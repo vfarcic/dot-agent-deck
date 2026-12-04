@@ -93,12 +93,14 @@ fn busy() -> RestartStopSet {
                 label: "lead".into(),
                 pane_id: Some("4".into()),
                 cwd: Some("/home/u/project".into()),
+                comes_back: None,
             },
             RestartAgent {
                 id: "a2".into(),
                 label: "coder".into(),
                 pane_id: Some("5".into()),
                 cwd: None,
+                comes_back: None,
             },
         ],
         roles: vec![OrchestrationRoleRecord {
@@ -265,6 +267,7 @@ fn upgrade_all_dialog_005_restart_now_waits_until_every_agent_was_on_screen() {
                 label: format!("worker-{i:02}"),
                 pane_id: Some(format!("{i}")),
                 cwd: None,
+                comes_back: None,
             })
             .collect(),
         roles: Vec::new(),
@@ -318,6 +321,7 @@ fn asking_thirty() -> UpgradeAllDialog {
                     label: format!("worker-{i:02}"),
                     pane_id: Some(format!("{i}")),
                     cwd: None,
+                    comes_back: None,
                 })
                 .collect(),
             roles: Vec::new(),

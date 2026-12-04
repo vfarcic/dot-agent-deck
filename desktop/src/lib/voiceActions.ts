@@ -1,4 +1,4 @@
-import type { CardTabSection, DeckView, InboxActionVerb } from "../types";
+import type { CardTabSection, DeckView, InboxActionVerb, SavedTaskTarget } from "../types";
 import type { VoiceDeckIdentityDto } from "./bridge";
 import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "./dashboardFilter";
 import type { CardStep, OverviewMode } from "./agentCards";
@@ -465,6 +465,16 @@ export type VoiceActionContext = {
   showInterruptedWork: (deckId?: string) => string | undefined | Promise<string | undefined>;
   /** PRD #1790 stage 2 — hide a daemon's interrupted work banner until it is another daemon process: records nothing. */
   hideInterruptedWork: (deckId: string) => void;
+  /**
+   * PRD #1790 decision D4 — send agent `agentId` the saved task the deck held
+   * when it started that agent over after a restart; with no agent named, the
+   * one agent on screen holding one. `target` is the row's deck, agent id and
+   * daemon process (review R5/R6), never an agent id alone. Answers
+   * `undefined` when it sent (or started sending), else the sentence saying
+   * why not. Served by the overview, whose rows carry the Send saved task
+   * button.
+   */
+  sendSavedTask: (target?: SavedTaskTarget) => string | undefined | Promise<string | undefined>;
   /**
    * PRD #1790 stage 2 — the open "Interrupted work" dialog's calls: reclaim,
    * dismiss and dismiss all by every route, and its own buttons. Published by
@@ -1574,6 +1584,20 @@ export const VOICE_ACTIONS = {
     run: (context: Pick<VoiceActionContext, "showInterruptedWork"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: { preselectDeckId?: string }) => {
       const refused = context.showInterruptedWork(target?.preselectDeckId || undefined);
       /* With several daemons the dashboard asks each again first (final reviewer 2), and reports once they answer. */
+      if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
+      else if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PRD #1790 decision D4 — Send saved task: the dashboard row's button of an
+     agent the deck started over after a restart, and its voice command
+     (`send_saved_task`). Posts the unit's saved task once. */
+  sendSavedTask: {
+    label: "Send an agent the saved task the deck held when it started it over",
+    voice: true,
+    needs: ["sendSavedTask"],
+    run: (context: Pick<VoiceActionContext, "sendSavedTask"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: SavedTaskTarget) => {
+      const refused = context.sendSavedTask(target);
       if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
       else if (refused !== undefined) context.reportRefused?.(refused);
     },
@@ -3126,7 +3150,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
  * dialog for; a dispatch of `openNewAgent` there is refused against its
  * `needs`, the way the overview refuses a deck overlay.
  */
-export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
+export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
 type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;

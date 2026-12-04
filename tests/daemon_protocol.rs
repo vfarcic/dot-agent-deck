@@ -191,6 +191,7 @@ async fn start_agent(server: &Server, command: &str) -> String {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .await;
@@ -226,6 +227,7 @@ async fn start_agent_for_pane_in(
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .await;
@@ -389,6 +391,7 @@ async fn start_agent_with_membership(server: &Server, membership: TabMembership)
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .await;
@@ -455,6 +458,7 @@ async fn start_agent_rejects_orchestration_cwd_with_control_byte() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .await;
@@ -544,6 +548,7 @@ async fn start_agent_round_trips_explicit_rows_cols() {
         authoring_kind: None,
         client_seeded_kind: None,
         remember_command: false,
+        from_snapshot: false,
     };
 
     // Wire round-trip: encode + decode via the same serde path the daemon
@@ -658,6 +663,7 @@ fn start_agent_round_trips_explicit_agent_type() {
         authoring_kind: None,
         client_seeded_kind: None,
         remember_command: false,
+        from_snapshot: false,
     };
 
     let json = serde_json::to_string(&req).unwrap();
@@ -690,6 +696,7 @@ fn start_agent_round_trips_explicit_agent_type() {
         authoring_kind: None,
         client_seeded_kind: None,
         remember_command: false,
+        from_snapshot: false,
     };
     let json_oc = serde_json::to_string(&req_oc).unwrap();
     let back_oc: AttachRequest = serde_json::from_str(&json_oc).unwrap();
@@ -794,6 +801,7 @@ fn attach_response_round_trips_running_agents_and_daemon_version() {
     resp.running_agents = Some(RunningAgentsSummary {
         count: 2,
         names: vec!["alpha".into(), "beta".into()],
+        forecast: Vec::new(),
     });
     resp.daemon_version = Some("0.31.1".into());
 
@@ -1051,6 +1059,7 @@ async fn start_agent_with_invalid_membership_name_is_rejected() {
                 authoring_kind: None,
                 client_seeded_kind: None,
                 remember_command: false,
+                from_snapshot: false,
             },
         )
         .await;
@@ -2816,6 +2825,7 @@ async fn config_gen_002_records_report_exact_cwd_config_file() {
         authoring_kind: None,
         client_seeded_kind: None,
         remember_command: false,
+        from_snapshot: false,
     })
     .unwrap();
     let id = issue_json_request(&server, request.take())
@@ -3447,6 +3457,7 @@ async fn start_agent_rejects_blank_command() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .await;
@@ -4151,6 +4162,7 @@ async fn start_agent_refuses_a_cwd_that_is_not_a_directory() {
         authoring_kind: None,
         client_seeded_kind: None,
         remember_command: false,
+        from_snapshot: false,
     };
 
     for (what, cwd) in [("a regular file", &file), ("a missing path", &missing)] {

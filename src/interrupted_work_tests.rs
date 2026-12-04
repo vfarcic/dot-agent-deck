@@ -1412,6 +1412,7 @@ fn a_list_is_fitted_to_the_reply_budget() {
         items: (0..40).map(|n| heavy_item(n, 40)).collect(),
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     };
     let whole: usize = unfitted.items.iter().map(json_len).sum();
     assert!(whole > crate::daemon_protocol::MAX_FRAME_LEN, "{whole}");
@@ -1808,6 +1809,7 @@ fn a_failed_resume_offers_start_over_and_a_restore_or_start_over_leaves_the_list
                 to: attempt(LIVE, 1),
                 how: restored,
                 session: None,
+                auto: false,
             },
         );
         let list = derive_in(&j, vec![restore_record(&w, &a, AgentType::ClaudeCode)], &[]);
@@ -1854,6 +1856,7 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
                 to: attempt(LIVE, n),
                 how: RestoredHow::Resumed,
                 session: None,
+                auto: false,
             },
         );
     };
@@ -1876,4 +1879,252 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
         !every_interrupted_attempt_restored(&j.read(), &work(9), live_only),
         "an item the read does not hold"
     );
+}
+
+// -- PRD #1790 review R12: the automatic restore says why. --
+
+fn auto_outcome(
+    name: &str,
+    outcome: AutoRestoreOutcomeKind,
+    reason: Option<&str>,
+    message: Option<&str>,
+) -> AutoRestoreOutcome {
+    AutoRestoreOutcome {
+        attempt: format!("r/{name}"),
+        name: Some(name.into()),
+        outcome,
+        reason: reason.map(str::to_string),
+        message: message.map(str::to_string),
+        successor_agent: None,
+        saved_task_held: false,
+    }
+}
+
+fn settled(outcomes: Vec<AutoRestoreOutcome>) -> AutoRestoreStatus {
+    AutoRestoreStatus {
+        process: "p".into(),
+        phase: AutoRestorePhase::Settled,
+        claimed: Vec::new(),
+        outcomes,
+        starting: Vec::new(),
+        held: None,
+        reason: None,
+        decided_runs: None,
+    }
+}
+
+/// Review R12: the notice names why each agent was started over or left,
+/// one sentence per reason, after the list it belongs to.
+#[test]
+fn the_notice_says_why_each_agent_was_not_brought_back() {
+    let status = settled(vec![
+        auto_outcome("planner", AutoRestoreOutcomeKind::Restored, None, None),
+        auto_outcome(
+            "helper",
+            AutoRestoreOutcomeKind::StartedOver,
+            Some("agent-cannot-resume"),
+            None,
+        ),
+        auto_outcome(
+            "coder",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some(AUTO_RESTORE_REASON_COMPUTER_RESTARTED),
+            None,
+        ),
+        auto_outcome(
+            "tester",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some(AUTO_RESTORE_REASON_COMPUTER_RESTARTED),
+            None,
+        ),
+        auto_outcome(
+            "reviewer",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some("not-resumed"),
+            None,
+        ),
+        auto_outcome(
+            "newer",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some("a-newer-reason"),
+            Some("A newer daemon's sentence."),
+        ),
+    ]);
+    assert_eq!(
+        auto_restore_notice(&status).unwrap(),
+        format!(
+            "{AUTO_RESTORE_DECK_RESTARTED} {AUTO_RESTORE_CONVERSATIONS}: planner. \
+             {AUTO_RESTORE_STARTED_OVER}: helper. helper: {} \
+             {AUTO_RESTORE_NOT_RESTORED}: coder, tester, reviewer, newer — {AUTO_RESTORE_SEE_LIST}. \
+             coder, tester: {AUTO_RESTORE_COMPUTER_RESTARTED} reviewer: {} newer: A newer daemon's sentence.",
+            restore_reason_sentence(RestoreReason::AgentCannotResume),
+            restore_reason_sentence(RestoreReason::NotResumed),
+        )
+    );
+}
+
+/// Review R12: a held notice says why it held.
+#[test]
+fn a_held_notice_says_why_it_held() {
+    for (reason, said) in [
+        (Some(RestoreReason::AutoHeld), AUTO_RESTORE_HELD),
+        (None, AUTO_RESTORE_HELD),
+        (
+            Some(RestoreReason::AutoStoreUnreadable),
+            AUTO_RESTORE_STORE_UNREADABLE,
+        ),
+        (
+            Some(RestoreReason::AutoConfigUnreadable),
+            AUTO_RESTORE_CONFIG_UNREADABLE,
+        ),
+    ] {
+        let status = AutoRestoreStatus {
+            phase: AutoRestorePhase::Held,
+            reason,
+            ..settled(Vec::new())
+        };
+        assert_eq!(
+            auto_restore_notice(&status).as_deref(),
+            Some(said),
+            "{reason:?}"
+        );
+    }
+}
+
+/// Review R12: a forecast line says why an agent starts over or does not
+/// come back, and nothing more for one that comes back.
+#[test]
+fn a_forecast_line_says_why() {
+    assert_eq!(
+        forecast_line("coder", Some(&ComesBack::conversation())),
+        format!("coder — {FORECAST_CONVERSATION}")
+    );
+    assert_eq!(
+        forecast_line(
+            "coder",
+            Some(&ComesBack::start_over(RestoreReason::AgentCannotResume))
+        ),
+        format!(
+            "coder — {FORECAST_START_OVER}. {}",
+            restore_reason_sentence(RestoreReason::AgentCannotResume)
+        )
+    );
+    assert_eq!(
+        forecast_line("coder", Some(&ComesBack::none(RestoreReason::AutoTooMany))),
+        format!("coder — {FORECAST_NONE}. {AUTO_RESTORE_TOO_MANY}")
+    );
+    assert_eq!(forecast_line("coder", None), "coder");
+}
+
+/// Review R12: an item's details say what the automatic restore did with an
+/// agent it did not bring back with its conversation, and why.
+#[test]
+fn item_details_say_what_the_automatic_restore_did() {
+    let status = settled(vec![
+        auto_outcome("planner", AutoRestoreOutcomeKind::Restored, None, None),
+        auto_outcome(
+            "coder",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some("auto-too-many"),
+            None,
+        ),
+        auto_outcome(
+            "helper",
+            AutoRestoreOutcomeKind::StartedOver,
+            Some("agent-cannot-resume"),
+            None,
+        ),
+    ]);
+    assert_eq!(
+        auto_outcome_detail(Some(&status), "r/coder").unwrap(),
+        format!("{AUTO_RESTORE_OUTCOME_NOT_RESTORED} {AUTO_RESTORE_TOO_MANY}")
+    );
+    assert_eq!(
+        auto_outcome_detail(Some(&status), "r/helper").unwrap(),
+        format!(
+            "{AUTO_RESTORE_OUTCOME_STARTED_OVER} {}",
+            restore_reason_sentence(RestoreReason::AgentCannotResume)
+        )
+    );
+    assert_eq!(auto_outcome_detail(Some(&status), "r/planner"), None);
+    assert_eq!(auto_outcome_detail(Some(&status), "r/other"), None);
+    assert_eq!(auto_outcome_detail(None, "r/coder"), None);
+}
+
+/// Scenario: A dispatched unit was started over on its own and its saved task was never sent. While the agent it became runs in a live run, or after a person closed it, the unit stays off the list; once a restart interrupted that agent or its run went away, the unit is listed again with Start over, the agent's own item is not listed beside it, and once the unit is closed the agent's item lists normally.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_its_task() {
+    use crate::work_journal::RestoredHow;
+    const DEAD: &str = "rundead";
+    let (unit, from) = (work(1), attempt(OLD, 1));
+    let successor_work = work(2);
+    let build = |run: &str, end: Option<EndHow>, person_closed: bool, unit_closed: bool| {
+        let to = attempt(run, 2);
+        let mut j = Journal::default();
+        j.opened(
+            &unit,
+            Launch::Dispatch,
+            None,
+            Refs::default(),
+            Some("/home/someone/code/p"),
+        )
+        .started(&unit, &from)
+        .ended(&unit, &from, EndHow::Interrupted)
+        .opened(
+            &successor_work,
+            Launch::Pane,
+            None,
+            Refs::default(),
+            Some("/home/someone/code/p"),
+        )
+        .started(&successor_work, &to)
+        .push(
+            LIVE,
+            Event::AttemptRestored {
+                work: unit.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                how: RestoredHow::StartedOver,
+                session: None,
+                auto: true,
+            },
+        );
+        if let Some(how) = end {
+            j.ended(&successor_work, &to, how);
+        }
+        if person_closed {
+            j.closed(&successor_work, CloseHow::Dismissed);
+        }
+        if unit_closed {
+            j.closed(&unit, CloseHow::StartedOver);
+        }
+        let records = vec![
+            restore_record(&unit, &from, crate::event::AgentType::ClaudeCode),
+            restore_record(&successor_work, &to, crate::event::AgentType::ClaudeCode),
+        ];
+        derive_in(&j, records, &[])
+    };
+    let restored = RestoreVerdict::NotRestorable {
+        reason: RestoreReason::Restored,
+    };
+    // Held by a live agent, or closed by a person: the unit stays off.
+    for list in [
+        build(LIVE, None, false, false),
+        build(LIVE, Some(EndHow::Closed), true, false),
+    ] {
+        assert!(ids(&list).is_empty(), "{:?}", ids(&list));
+    }
+    // No live agent holds the task: the unit alone, offered again.
+    for list in [
+        build(DEAD, None, false, false),
+        build(LIVE, Some(EndHow::Interrupted), false, false),
+        build(LIVE, Some(EndHow::Exited), false, false),
+    ] {
+        assert_eq!(ids(&list), vec![unit.clone()]);
+        assert_ne!(list.items[0].agents[0].restore, restored);
+    }
+    // The task was sent (the unit closed): the agent is ordinary work.
+    let list = build(LIVE, Some(EndHow::Interrupted), false, true);
+    assert_eq!(ids(&list), vec![successor_work.clone()]);
 }

@@ -247,6 +247,31 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
             );
         }
         #[cfg(target_os = "linux")]
+        if let Some(features) = deck_under_test_features()
+            && features.iter().any(|feature| feature == "e2e")
+        {
+            // Cargo keeps one `target/debug/dot-agent-deck` for every feature
+            // set, so a `--features e2e` build in the same checkout (a
+            // `cargo test-e2e`, a docs-screenshots run) that finishes before
+            // the harness freezes its copy leaves an e2e deck where the
+            // production one was. That deck honours the assumption by design,
+            // so what it does says nothing about the production daemon this
+            // half checks. The features are the frozen copy's, the binary the
+            // daemon below would run (review R13). The skip is said with
+            // `SKIP:` so gate evidence can tell this half did not run: the
+            // test still passes, so a pass is not evidence the half ran.
+            println!(
+                "SKIP: probe_012's production daemon half is UNVERIFIED: the deck under test {} \
+                 was built with features {features:?} by a concurrent build in this checkout; \
+                 rerun once no `--features e2e` build is running",
+                common::contained_deck_binary().display()
+            );
+            eprintln!(
+                "SKIP: probe_012's production daemon half is UNVERIFIED (deck built with {features:?})"
+            );
+            return;
+        }
+        #[cfg(target_os = "linux")]
         {
             use serde_json::{Value, json};
             let value = std::env::var(ASSUME).unwrap();
@@ -331,6 +356,60 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// The cargo features of the deck binary this process actually runs: the
+/// harness's frozen, contained copy ([`common::contained_deck_binary`]), not
+/// the mutable `target/<profile>/dot-agent-deck` a concurrent build may
+/// replace (PRD #1790 review R13). Cargo's records give them: the build in
+/// `deps/` that the contained copy is a hard link to (the same inode), or,
+/// where the harness had to copy it to another filesystem, the one build in
+/// `deps/` with the same bytes; then that build's fingerprint. `None` when
+/// the records do not say, so the caller goes on as without the check.
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn deck_under_test_features() -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    let contained = common::contained_deck_binary();
+    let frozen = contained.metadata().ok()?;
+    let built = std::path::Path::new(common::deck_binary_path());
+    let profile = built.parent()?;
+    let candidates: Vec<(String, std::fs::Metadata, std::path::PathBuf)> =
+        std::fs::read_dir(profile.join("deps"))
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let hash = name.strip_prefix("dot_agent_deck-")?;
+                // The binary has no extension; the library's files do.
+                (!hash.contains('.'))
+                    .then(|| (hash.to_string(), entry.metadata().ok(), entry.path()))
+            })
+            .filter_map(|(hash, meta, path)| Some((hash, meta?, path)))
+            .collect();
+    let same_bytes = |path: &std::path::Path| {
+        let read = |p: &std::path::Path| std::fs::read(p).ok();
+        read(path).is_some_and(|theirs| read(contained).is_some_and(|ours| ours == theirs))
+    };
+    let hash = candidates
+        .iter()
+        .find(|(_, meta, _)| meta.dev() == frozen.dev() && meta.ino() == frozen.ino())
+        .or_else(|| {
+            let mut same = candidates
+                .iter()
+                .filter(|(_, meta, path)| meta.len() == frozen.len() && same_bytes(path));
+            match (same.next(), same.next()) {
+                (Some(one), None) => Some(one),
+                _ => None,
+            }
+        })
+        .map(|(hash, _, _)| hash.clone())?;
+    let fingerprint = profile
+        .join(".fingerprint")
+        .join(format!("dot-agent-deck-{hash}"))
+        .join("bin-dot-agent-deck.json");
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fingerprint).ok()?).ok()?;
+    serde_json::from_str(record["features"].as_str()?).ok()
 }
 
 /// Scenario: Parse e2e assumption lists naming `claude@release` entries, a release nobody recorded and a number from another agent's range among them, and lists with an entry that is not one: another agent (Codex included, since the Codex activation), the agent's serialized name, a pre-release or build, a missing agent or release, an empty entry, an entry named twice. A list of valid entries gives exactly those pairs; any other entry refuses the whole list, also next to valid ones.

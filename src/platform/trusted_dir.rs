@@ -359,6 +359,10 @@ mod unix {
         /// Make this directory's entries durable: `fsync` on the held
         /// descriptor.
         pub(crate) fn sync(&self) -> io::Result<()> {
+            #[cfg(test)]
+            if crate::platform::trusted_dir::test_seams::take_sync_failure() {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
             // SAFETY: a live descriptor.
             cvt(unsafe { libc::fsync(self.fd.as_raw_fd()) })?;
             Ok(())
@@ -955,6 +959,22 @@ pub(crate) mod test_seams {
         static RENAME_INTO_FAILURE: Cell<Option<i32>> = const { Cell::new(None) };
         static OWNER_ONLY_FAILURE: Cell<bool> = const { Cell::new(false) };
         static ROLLBACK_FAILURE: Cell<bool> = const { Cell::new(false) };
+        static SYNC_FAILURES: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// The next `count` directory syncs on this thread fail.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn fail_next_syncs(count: u32) {
+        SYNC_FAILURES.with(|slot| slot.set(count));
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn take_sync_failure() -> bool {
+        SYNC_FAILURES.with(|slot| {
+            let left = slot.get();
+            slot.set(left.saturating_sub(1));
+            left > 0
+        })
     }
 
     /// The next `create_new_owner_only` on this thread creates its file and

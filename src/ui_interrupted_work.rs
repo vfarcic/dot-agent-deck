@@ -270,6 +270,15 @@ pub(super) struct InterruptedWork {
     /// one said. Checked before a restore or start-over is sent: a daemon
     /// known not to is sent nothing, and the overlay says so.
     restore_capable: Option<bool>,
+    /// PRD #1790: the restart notice was raised from this process's
+    /// automatic restore, so a dismissed one is not raised again.
+    auto_notice_raised: bool,
+    /// PRD #1790: when the list was last asked for again while the automatic
+    /// restore was still bringing agents back.
+    auto_polled: Option<std::time::Instant>,
+    /// PRD #1790 decision D4: Send saved task's answers, as sentences.
+    saved_task_tx: mpsc::Sender<String>,
+    saved_task_rx: mpsc::Receiver<String>,
     /// The L1 seam's record of every request sent, in order; `None` in
     /// production, where each is sent to the daemon instead.
     recorder: Option<Vec<Recorded>>,
@@ -287,6 +296,7 @@ pub(super) struct Recorded {
 impl Default for InterruptedWork {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
+        let (saved_task_tx, saved_task_rx) = mpsc::channel();
         InterruptedWork {
             instance: None,
             fetched_for: None,
@@ -306,6 +316,10 @@ impl Default for InterruptedWork {
             show_op: None,
             question_seen: Vec::new(),
             restore_capable: None,
+            auto_notice_raised: false,
+            auto_polled: None,
+            saved_task_tx,
+            saved_task_rx,
             recorder: None,
             tx,
             rx,
@@ -615,11 +629,24 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
     };
     let iw = &mut ui.interrupted;
     if iw.fetched_for.as_deref() == Some(process) {
+        // PRD #1790: while the automatic restore is still bringing agents
+        // back, ask again now and then, so the notice follows it.
+        if auto_restore_in_progress(iw)
+            && iw.list_op.is_none()
+            && iw
+                .auto_polled
+                .is_none_or(|at| at.elapsed() >= AUTO_RESTORE_POLL)
+        {
+            iw.auto_polled = Some(std::time::Instant::now());
+            request_list(iw, false);
+        }
         return;
     }
     let InterruptedWork {
         tx,
         rx,
+        saved_task_tx,
+        saved_task_rx,
         recorder,
         generation,
         last_op,
@@ -654,9 +681,147 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
         message,
         tx,
         rx,
+        saved_task_tx,
+        saved_task_rx,
         ..InterruptedWork::default()
     };
     request_list(iw, false);
+}
+
+/// How often the list is asked for again while the automatic restore is
+/// bringing agents back.
+const AUTO_RESTORE_POLL: Duration = Duration::from_secs(1);
+
+/// The attached daemon's automatic restore status, as its list said.
+fn own_auto_status(iw: &InterruptedWork) -> Option<&words::AutoRestoreStatus> {
+    let auto = iw.list.as_ref()?.auto_restore.as_ref()?;
+    (iw.instance.as_deref() == Some(auto.process.as_str())).then_some(auto)
+}
+
+/// Whether the attached daemon is still planning or bringing agents back.
+fn auto_restore_in_progress(iw: &InterruptedWork) -> bool {
+    own_auto_status(iw).is_some_and(|auto| {
+        matches!(
+            auto.phase,
+            words::AutoRestorePhase::Planning | words::AutoRestorePhase::Running
+        )
+    })
+}
+
+/// PRD #1790 (§3.3): the after-restart notice from the attached daemon's
+/// automatic restore, when it has something to say; with a held saved task,
+/// how to send it.
+pub(super) fn auto_restore_notice(ui: &UiState) -> Option<String> {
+    let mut text = own_auto_status(&ui.interrupted).and_then(words::auto_restore_notice)?;
+    if holds_saved_task(ui) {
+        text.push_str(&format!(
+            " {} {}",
+            words::SAVED_TASK_NOT_SENT_HINT,
+            words::send_saved_task_key_hint(&display_notation(
+                &ui.keybindings,
+                KbAction::SendSavedTask
+            ))
+        ));
+    }
+    Some(text)
+}
+
+/// PRD #1790: whether the attached daemon holds a saved task for any agent
+/// it started over.
+pub(super) fn holds_saved_task(ui: &UiState) -> bool {
+    own_auto_status(&ui.interrupted)
+        .is_some_and(|auto| auto.outcomes.iter().any(|outcome| outcome.saved_task_held))
+}
+
+/// PRD #1790 decision D4: send agent `agent`'s held saved task, from the
+/// selected card. The answer arrives as a status message, and the list is
+/// asked for again so the card stops offering it.
+///
+/// The request is bound to the daemon process whose list said the agent
+/// holds the task (review R6): a daemon that replaced it is sent nothing.
+pub(super) fn send_saved_task(ui: &mut UiState, agent: Option<&str>) {
+    let Some((agent, process)) = saved_task_target(&ui.interrupted, agent) else {
+        ui.status_message = Some((
+            words::SAVED_TASK_SELECT.to_string(),
+            std::time::Instant::now(),
+        ));
+        return;
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let tx = ui.interrupted.saved_task_tx.clone();
+    handle.spawn(async move {
+        let sent = match tokio::time::timeout(
+            LIST_TIMEOUT,
+            client().send_saved_task(&agent, None, &process),
+        )
+        .await
+        {
+            Err(_) => Err(format!(
+                "{} {}",
+                words::DAEMON_FAILED,
+                ClientError::TimedOut(LIST_TIMEOUT)
+            )),
+            Ok(Err(e)) => Err(failure(e)),
+            Ok(Ok(answer)) => Ok(answer),
+        };
+        let _ = tx.send(saved_task_sentence(sent));
+    });
+}
+
+/// The agent a Send saved task press acts on and the daemon process that
+/// listed its held task, or `None` when the attached daemon's own list holds
+/// no task for it.
+pub(super) fn saved_task_target(
+    iw: &InterruptedWork,
+    agent: Option<&str>,
+) -> Option<(String, String)> {
+    let agent = agent?;
+    let auto = own_auto_status(iw).filter(|auto| auto.saved_task_held(agent))?;
+    Some((agent.to_string(), auto.process.clone()))
+}
+
+/// What the status line says of a Send saved task's answer.
+fn saved_task_sentence(
+    sent: Result<crate::daemon_client::PinnedQuery<Result<(), String>>, String>,
+) -> String {
+    use crate::daemon_client::PinnedQuery;
+    match sent {
+        Ok(PinnedQuery::Answered { value: Ok(()), .. }) => words::SAVED_TASK_SENT.to_string(),
+        Ok(PinnedQuery::Answered {
+            value: Err(sentence),
+            ..
+        }) => words::display_value(&sentence),
+        Ok(PinnedQuery::OtherInstance) => words::SAVED_TASK_OTHER_PROCESS.to_string(),
+        Ok(PinnedQuery::Unsupported) => words::SAVED_TASK_UNSUPPORTED.to_string(),
+        Err(message) => message,
+    }
+}
+
+/// PRD #1790: the restart notice follows the automatic restore. Raised once
+/// per daemon process when there is something to say; its words updated
+/// while it is shown; a dismissed one stays dismissed.
+///
+/// PR #2646 review (Greptile P2): each process's words are kept beside the
+/// others until the notice is dismissed, so a replacement daemon's notice
+/// does not overwrite an earlier one the person has not read.
+fn follow_auto_notice(ui: &mut UiState) {
+    let Some(text) = auto_restore_notice(ui) else {
+        return;
+    };
+    let Some((process, covers)) = own_auto_status(&ui.interrupted)
+        .map(|auto| (auto.process.clone(), auto.decided_runs.clone()))
+    else {
+        return;
+    };
+    if !ui.interrupted.auto_notice_raised {
+        ui.interrupted.auto_notice_raised = true;
+        ui.restart_notice.get_or_insert_with(RestartNotice::default);
+    }
+    if let Some(notice) = ui.restart_notice.as_mut() {
+        notice.follow_auto_covering(&process, covers, text);
+    }
 }
 
 /// PRD #1790 stage 2: apply the answers that arrived since the last frame.
@@ -664,12 +829,28 @@ pub(super) fn drain(ui: &mut UiState) {
     while let Ok(answer) = ui.interrupted.rx.try_recv() {
         apply(ui, answer);
     }
+    // PRD #1790 decision D4: what Send saved task did; the list is asked for
+    // again so the notice and the key follow it.
+    while let Ok(sentence) = ui.interrupted.saved_task_rx.try_recv() {
+        ui.status_message = Some((sentence, std::time::Instant::now()));
+        if ui.interrupted.list_op.is_none() {
+            request_list(&mut ui.interrupted, false);
+        }
+    }
 }
 
 /// Apply one daemon answer: only one the TUI still waits for, from the
 /// daemon process it is attached to; any other is dropped before it changes
 /// anything.
 pub(super) fn apply(ui: &mut UiState, answer: Answer) {
+    let listed = matches!(answer, Answer::Listed { .. });
+    apply_answer(ui, answer);
+    if listed {
+        follow_auto_notice(ui);
+    }
+}
+
+fn apply_answer(ui: &mut UiState, answer: Answer) {
     let iw = &mut ui.interrupted;
     let tag = answer.tag();
     if tag.generation != iw.generation {
@@ -1693,6 +1874,7 @@ fn details_body(
     git: Option<&GitFacts>,
     show: Option<&InterruptedShow>,
     asked: bool,
+    auto: Option<&words::AutoRestoreStatus>,
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![row(
@@ -1804,6 +1986,10 @@ fn details_body(
             "      ",
             text_dim(),
         ));
+        // Review R12: what the automatic restore did with it, and why.
+        if let Some(said) = words::auto_outcome_detail(auto, agent.attempt.as_str()) {
+            lines.extend(wrapped(&said, width, "      ", text_dim()));
+        }
     }
     if item.agents_omitted > 0 {
         lines.extend(wrapped(
@@ -2167,8 +2353,9 @@ pub(super) fn render_overlay(
             let git = item
                 .and_then(|item| item.git.as_ref())
                 .or_else(|| iw.item(id).and_then(|listed| listed.git.as_ref()));
+            let auto = own_auto_status(iw);
             let body = item
-                .map(|item| details_body(item, git, show.as_deref(), *asked, width))
+                .map(|item| details_body(item, git, show.as_deref(), *asked, auto, width))
                 .unwrap_or_default();
             (body, None, Vec::new())
         }

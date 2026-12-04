@@ -44,6 +44,7 @@ fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
         items: vec![item(AGENT_ID, ItemKind::Agent, "shell"), unit],
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     };
     let text = render_list(&list);
     let title = text.find(words::INTERRUPTED_WORK_TITLE).unwrap();
@@ -80,6 +81,7 @@ fn an_incomplete_list_and_omitted_items_are_said() {
         items: vec![item(UNIT_ID, ItemKind::Unit, "a")],
         incomplete: true,
         omitted: 4,
+        auto_restore: None,
     };
     let text = render_list(&list);
     assert!(text.contains(words::LIST_INCOMPLETE), "{text}");
@@ -730,6 +732,7 @@ fn replacing_daemon(
                                         .collect(),
                                     incomplete: false,
                                     omitted: 0,
+                                    auto_restore: None,
                                 }),
                                 ..AttachResponse::ok()
                             },

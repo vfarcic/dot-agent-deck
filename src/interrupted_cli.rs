@@ -916,6 +916,42 @@ pub fn render_start_over(outcome: &words::StartOverOutcome) -> CliOutput {
     }
 }
 
+/// PRD #1790 decision D4: `dot-agent-deck send-saved-task <agent-id>`: send
+/// an automatically started-over unit's saved task, once.
+pub async fn run_send_saved_task(
+    client: &DaemonClient,
+    agent: &str,
+    identity: &AmbientIdentity,
+) -> CliOutput {
+    // Review R6: bound to the daemon process whose list says the agent holds
+    // a saved task, so a daemon that replaced it in between is sent nothing.
+    let process = match client.list_interrupted_work_pinned(false, None).await {
+        Ok(PinnedQuery::Answered { value, instance }) => match (value.auto_restore, instance) {
+            (Some(auto), Some(instance)) if auto.process == instance => instance,
+            _ => return failed(words::SAVED_TASK_NONE, EXIT_REFUSED),
+        },
+        Ok(PinnedQuery::Unsupported | PinnedQuery::OtherInstance) => {
+            return failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD);
+        }
+        Err(e) => return client_error(e),
+    };
+    match client
+        .send_saved_task(agent, identity.claim(), &process)
+        .await
+    {
+        Ok(PinnedQuery::Answered { value: Ok(()), .. }) => {
+            ok(format!("{}\n", crate::interrupted_work::SAVED_TASK_SENT))
+        }
+        Ok(PinnedQuery::Answered {
+            value: Err(sentence),
+            ..
+        }) => failed(shown(&sentence), EXIT_REFUSED),
+        Ok(PinnedQuery::OtherInstance) => failed(words::SAVED_TASK_OTHER_PROCESS, EXIT_REFUSED),
+        Ok(PinnedQuery::Unsupported) => failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD),
+        Err(e) => client_error(e),
+    }
+}
+
 /// The output for an identity [`crate::close_cli::ambient_identity`] refused.
 pub fn identity_error_output(message: String) -> CliOutput {
     failed(shown(&message), EXIT_REFUSED)

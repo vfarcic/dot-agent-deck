@@ -247,6 +247,35 @@ pub enum RestoreReason {
     /// restore or a start over recorded its successor), while another agent
     /// of the same item is still interrupted, so the item stays listed.
     Restored,
+    /// PRD #1790 (automatic restore): the deck stopped unexpectedly soon after
+    /// it last brought agents back on its own, so this start did not bring
+    /// them back ([`AutoRestoreStatus::held`]).
+    AutoHeld,
+    /// PRD #1790 (automatic restore): bringing agents back after a restart is
+    /// switched off (`[daemon] restore_after_restart = false`, or
+    /// `DOT_AGENT_DECK_AUTO_RESTORE=off`).
+    AutoOff,
+    /// PRD #1790 (automatic restore, review R3/A6): the deck brings back at
+    /// most [`crate::auto_restore::MAX_AUTO_RESTORE`] agents on its own per
+    /// start, and this one was past that limit.
+    AutoTooMany,
+    /// PRD #1790 (automatic restore, audit A7): the deck could not read its
+    /// record of earlier restarts, so it brought nothing back on its own.
+    AutoStoreUnreadable,
+    /// PRD #1790 (automatic restore, audit A9): the deck's config file exists
+    /// but could not be read, so it brought nothing back on its own.
+    AutoConfigUnreadable,
+    /// PRD #1790 (automatic restore, review R1/N3/K1): the agent's command
+    /// gives it a task or runs it without a person, so the deck does not
+    /// bring it back on its own. A person still can.
+    CommandPrompt,
+    /// PR #2646 review: the folder it runs in is not on disk.
+    FolderMissing,
+    /// PR #2646 review: another account could change the folder it runs in,
+    /// or the path to it.
+    FolderUnsafe,
+    /// PR #2646 review: another agent is, or may be, in its conversation.
+    SessionInUse,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1306,6 +1335,15 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
             "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone."
         }
         RestoreReason::Restored => "The deck already brought this agent back.",
+        RestoreReason::AutoHeld => AUTO_RESTORE_HELD,
+        RestoreReason::AutoOff => AUTO_RESTORE_OFF,
+        RestoreReason::AutoTooMany => AUTO_RESTORE_TOO_MANY,
+        RestoreReason::AutoStoreUnreadable => AUTO_RESTORE_STORE_UNREADABLE,
+        RestoreReason::AutoConfigUnreadable => AUTO_RESTORE_CONFIG_UNREADABLE,
+        RestoreReason::CommandPrompt => AUTO_RESTORE_COMMAND_PROMPT,
+        RestoreReason::FolderMissing => FORECAST_FOLDER_MISSING,
+        RestoreReason::FolderUnsafe => FORECAST_FOLDER_UNSAFE,
+        RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1481,6 +1519,11 @@ pub enum RestoreRefusal {
     /// Audit F3: the agent's recorded command reopens an earlier
     /// conversation, so starting it over would not start fresh.
     CommandReopens,
+    /// PRD #1790 review R1: the arguments the agent is really started with
+    /// give it a task, or run it without a person, so the daemon's own
+    /// automatic restore did not start it (the launch shim refused before
+    /// the agent ran).
+    CommandPrompt,
     /// Audit F3: the started-over agent reported its old conversation, or
     /// no conversation in time, so it was stopped before anything was sent.
     NotFresh,
@@ -1579,6 +1622,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         }
         RestoreRefusal::BadSelection => {
             "Refused: the request named an agent twice, named too many agents, or used an id that is too long."
+        }
+        RestoreRefusal::CommandPrompt => {
+            "Refused: the agent's command gives it a task or runs it without you, so the deck does not bring it back on its own. Restore it yourself if you want that task run again."
         }
         RestoreRefusal::CommandReopens => {
             "Refused: the agent's command reopens an earlier conversation, so starting it over would not start fresh. Start it yourself without that option."
@@ -1710,6 +1756,513 @@ pub struct StartOverOutcome {
     pub item: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// PRD #1790: the automatic restore after a restart, as clients see it.
+// ---------------------------------------------------------------------------
+
+/// Where this daemon's automatic restore is ([`AutoRestoreStatus::phase`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoRestorePhase {
+    /// Reading what the restart interrupted and choosing what comes back.
+    Planning,
+    /// Bringing the chosen agents back, one after another.
+    Running,
+    /// Every chosen agent came back or was left listed.
+    Settled,
+    /// The deck stopped unexpectedly soon after it last brought agents back,
+    /// so this start brought nothing back ([`AutoRestoreStatus::held`]).
+    Held,
+    /// Bringing agents back after a restart is switched off.
+    Off,
+    /// A phase of a newer daemon's.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of one agent the automatic restore chose, or left because the
+/// computer restarted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoRestoreOutcomeKind {
+    /// Back in its conversation, waiting for the person.
+    Restored,
+    /// Started again in its folder without its conversation, nothing sent.
+    StartedOver,
+    /// Not brought back; it stays in Interrupted work.
+    NotRestored,
+    /// An outcome of a newer daemon's.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One agent the automatic restore handled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestoreOutcome {
+    /// The interrupted attempt.
+    pub attempt: String,
+    /// The agent's name, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub outcome: AutoRestoreOutcomeKind,
+    /// Why it was started over or not brought back, as a wire code: a
+    /// [`RestoreReason`] or a [`RestoreRefusal`] code, or
+    /// [`AUTO_RESTORE_REASON_COMPUTER_RESTARTED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The sentence for `reason`, for a client that does not know the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The agent id of the agent that took its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_agent: Option<String>,
+    /// A started-over dispatched unit whose saved task has not been sent yet:
+    /// Send saved task ([`crate::daemon_protocol::AttachRequest::SendSavedTask`])
+    /// sends it once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved_task_held: bool,
+}
+
+/// Why a start held its automatic restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestoreHeld {
+    /// [`AUTO_RESTORE_HELD_CRASH`].
+    pub reason: String,
+    /// The daemon run that stopped unexpectedly after its own restore.
+    pub of_run: String,
+}
+
+/// The wire code of [`AutoRestoreHeld::reason`]: the deck stopped
+/// unexpectedly soon after it last restored agents.
+pub const AUTO_RESTORE_HELD_CRASH: &str = "crash-after-restore";
+/// [`AutoRestoreHeld::reason`]: the record of earlier restarts could not be
+/// read (audit A7).
+pub const AUTO_RESTORE_HELD_STORE: &str = "store-unreadable";
+/// [`AutoRestoreHeld::reason`]: the config file exists and could not be read
+/// (audit A9).
+pub const AUTO_RESTORE_HELD_CONFIG: &str = "config-unreadable";
+/// The outcome reason of an agent from before the computer restarted.
+pub const AUTO_RESTORE_REASON_COMPUTER_RESTARTED: &str = "computer-restarted";
+
+/// PRD #1790: what the daemon's automatic restore after its start did, on
+/// [`InterruptedList::auto_restore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestoreStatus {
+    /// The daemon process this is of
+    /// ([`crate::daemon_protocol::daemon_instance_id`]): a client shows the
+    /// notice only for the daemon it is connected to.
+    pub process: String,
+    pub phase: AutoRestorePhase,
+    /// The attempts this start chose to bring back.
+    #[serde(default)]
+    pub claimed: Vec<String>,
+    /// What came of each, in the order they were handled, and the agents
+    /// left because the computer restarted.
+    #[serde(default)]
+    pub outcomes: Vec<AutoRestoreOutcome>,
+    /// Review R4: agents this start has spawned and not yet settled (a
+    /// restore waiting for its confirmation), by agent id, so a client that
+    /// attaches meanwhile can tell them from agents a person started.
+    /// Cleared once the restore settles. Additive: an older daemon sends
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting: Vec<String>,
+    /// Set when the phase is [`AutoRestorePhase::Held`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<AutoRestoreHeld>,
+    /// Why nothing was brought back: [`RestoreReason::AutoOff`], or, with
+    /// [`AutoRestorePhase::Held`], [`RestoreReason::AutoHeld`],
+    /// [`RestoreReason::AutoStoreUnreadable`] or
+    /// [`RestoreReason::AutoConfigUnreadable`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RestoreReason>,
+    /// PRD #1790 (audit B6): the earlier daemon processes
+    /// ([`crate::daemon_protocol::daemon_instance_id`], which is also each
+    /// one's work-journal run) whose stopped agents this start took
+    /// responsibility for, once it has decided: the runs its plan decided
+    /// ([`crate::auto_restore::RunFile::decided_runs`]), whether it brought
+    /// their agents back, started them over, left them, held, or found the
+    /// automatic restore switched off. One start can decide several runs, and
+    /// covers every one: each of their interrupted agents is accounted for by
+    /// this notice or listed in Interrupted work. A client hides or dismisses
+    /// an agent it saw stopped by a restart, in favour of this notice, only
+    /// when the process the agent ran under is listed here. `None` while
+    /// planning, and from a daemon that predates the field: the client then
+    /// knows nothing of what the notice covers, and keeps every stopped agent
+    /// shown. Additive: no `PROTOCOL_VERSION` change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_runs: Option<Vec<String>>,
+}
+
+impl AutoRestoreStatus {
+    /// The outcome whose successor is agent `agent_id`, when it is a
+    /// started-over unit whose saved task is still held.
+    pub fn saved_task_held(&self, agent_id: &str) -> bool {
+        self.outcomes.iter().any(|outcome| {
+            outcome.saved_task_held && outcome.successor_agent.as_deref() == Some(agent_id)
+        })
+    }
+
+    /// Whether this status says anything a person should be told after a
+    /// restart: it is still bringing agents back, it held, or it handled at
+    /// least one agent.
+    pub fn has_notice(&self) -> bool {
+        match self.phase {
+            AutoRestorePhase::Running | AutoRestorePhase::Held => true,
+            AutoRestorePhase::Settled => !self.outcomes.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+/// While the automatic restore is bringing agents back.
+pub const AUTO_RESTORE_RUNNING: &str = "Bringing agents back after the restart…";
+/// The automatic restore held: the deck crashed soon after it last restored.
+pub const AUTO_RESTORE_HELD: &str = "The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work.";
+/// An agent past the most the deck brings back on its own after a restart.
+pub const AUTO_RESTORE_TOO_MANY: &str = "The deck brings back at most 64 agents on its own after a restart, and this one is past that limit.";
+/// The deck could not read its record of earlier restarts.
+pub const AUTO_RESTORE_STORE_UNREADABLE: &str = "The deck could not read its record of earlier restarts, so it does not bring agents back on its own. They are listed in Interrupted work.";
+/// The config file exists and could not be read.
+pub const AUTO_RESTORE_CONFIG_UNREADABLE: &str = "The deck could not read its config file, so it does not bring agents back on its own until the file is fixed. They are listed in Interrupted work.";
+/// Bringing agents back after a restart is switched off.
+pub const AUTO_RESTORE_OFF: &str =
+    "Bringing agents back after a restart is switched off, so this agent was not brought back.";
+/// The notice's list of agents back in their conversations.
+pub const AUTO_RESTORE_CONVERSATIONS: &str = "Back with their conversations, waiting for you";
+/// The notice's list of agents started over.
+pub const AUTO_RESTORE_STARTED_OVER: &str = "Started over without their conversations";
+/// The notice's list of agents not brought back.
+pub const AUTO_RESTORE_NOT_RESTORED: &str = "Not brought back";
+/// What the notice opens with.
+pub const AUTO_RESTORE_DECK_RESTARTED: &str = "The deck restarted.";
+/// What the notice's not-brought-back list ends with.
+pub const AUTO_RESTORE_SEE_LIST: &str = "see Interrupted work";
+/// An agent from before the computer restarted.
+pub const AUTO_RESTORE_COMPUTER_RESTARTED: &str =
+    "The computer restarted since this agent ran, so the deck did not bring it back.";
+/// A client's start of an agent the automatic restore is bringing back.
+pub const AUTO_RESTORE_PENDING: &str = "The deck is bringing this agent back after its restart.";
+/// Review R7: a saved workspace's start of an agent the automatic restore
+/// already brought back and that is still running.
+pub const AUTO_RESTORE_ALREADY_BACK: &str = "This agent is already back after the deck restarted.";
+/// Review N2: a saved workspace's start of an agent that is, or may be,
+/// listed as interrupted and was not brought back.
+pub const AUTO_RESTORE_LISTED: &str = "The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. Open Interrupted work to restore it or start it over.";
+/// Review R1: the outcome code of an agent whose command gives it a task.
+pub const AUTO_RESTORE_REASON_COMMAND_PROMPT: &str = "command-prompt";
+/// Review R1: why such an agent was not brought back on its own.
+pub const AUTO_RESTORE_COMMAND_PROMPT: &str = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
+/// PR #2646 review G1: a forecast for an agent whose folder is not on disk.
+pub const FORECAST_FOLDER_MISSING: &str = "The agent's folder is not on disk.";
+/// A forecast for an agent whose folder another account could change.
+pub const FORECAST_FOLDER_UNSAFE: &str =
+    "Another account could change the agent's folder, or the path to it.";
+/// A forecast for an agent another agent shares its conversation with.
+pub const FORECAST_SESSION_IN_USE: &str =
+    "Another agent is, or may be, in the agent's conversation.";
+/// Audit A4: the outcome code of an agent the automatic restore did not
+/// start over because it could not prove the old process gone.
+pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";
+/// Audit A4: why such an agent was not started over on its own.
+pub const AUTO_RESTORE_OLD_PROCESS_UNKNOWN: &str = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
+/// A restart's forecast for an agent that comes back with its conversation.
+pub const FORECAST_CONVERSATION: &str = "back with its conversation, waiting for you";
+/// A restart's forecast for an agent that starts over.
+pub const FORECAST_START_OVER: &str =
+    "starts over without its conversation; its saved task is not sent";
+/// A restart's forecast for an agent that does not come back.
+pub const FORECAST_NONE: &str = "will not come back";
+/// The card line of a started-over unit whose saved task is held.
+pub const SAVED_TASK_HELD: &str =
+    "Started over after the restart without its conversation. Its saved task was not sent.";
+/// The action that sends a held saved task.
+pub const SEND_SAVED_TASK: &str = "Send saved task";
+/// What Send saved task says once the task was sent.
+pub const SAVED_TASK_SENT: &str = "Saved task sent.";
+/// Send saved task for an agent with no held task.
+pub const SAVED_TASK_NONE: &str = "Refused: this agent has no saved task waiting to be sent.";
+/// The TUI's notice line for a started-over agent whose task is held.
+pub const SAVED_TASK_NOT_SENT_HINT: &str = "Its saved task was not sent.";
+/// The TUI's key hint for Send saved task.
+pub fn send_saved_task_key_hint(key: &str) -> String {
+    format!("Select its card and press {key} to send it.")
+}
+/// Send saved task with no card selected that holds one.
+pub const SAVED_TASK_SELECT: &str =
+    "Select the card of an agent the deck started over whose saved task was not sent.";
+/// Send saved task pressed on an agent listed by another daemon process than
+/// the one running now (review R6): the deck restarted since.
+pub const SAVED_TASK_OTHER_PROCESS: &str = "Refused: the deck restarted since this agent was shown, so its saved task was not sent. Look at the agent again and send it from there.";
+/// Send saved task against a daemon that cannot send saved tasks.
+pub const SAVED_TASK_UNSUPPORTED: &str =
+    "This deck's daemon cannot send saved tasks; upgrade it to use Send saved task.";
+/// Send saved task that could not read or post the task.
+pub const SAVED_TASK_FAILED: &str =
+    "The deck could not send the saved task. Give it to the agent yourself.";
+/// Send saved task whose send could not be recorded first (PR #2646 audit
+/// N2): nothing was sent, so that a restart cannot send it a second time.
+pub const SAVED_TASK_NOT_RECORDED: &str = "Refused: the deck could not record that it is sending the saved task, so it did not send it. Give it to the agent yourself.";
+/// Send saved task that sent nothing and could not record that either (PR
+/// #2646 re-check B1): the agent's work stays unlisted after it stops until
+/// a later send succeeds or records that it failed.
+pub const SAVED_TASK_NOT_REOPENED: &str = "The deck could not send the saved task, and could not record that it was not sent, so if this agent stops, its work is not listed again. Send saved task again, or give the task to the agent yourself.";
+
+/// What a restart does to one running agent (PRD #1790, the forecast).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComesBackKind {
+    /// It comes back with its conversation and waits.
+    Conversation,
+    /// It is started again without its conversation.
+    StartOver,
+    /// It does not come back.
+    None,
+    /// A forecast of a newer daemon's.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A restart's forecast for one running agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComesBack {
+    pub kind: ComesBackKind,
+    /// Why it starts over or does not come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RestoreReason>,
+}
+
+impl ComesBack {
+    pub fn conversation() -> Self {
+        Self {
+            kind: ComesBackKind::Conversation,
+            reason: None,
+        }
+    }
+    pub fn start_over(reason: RestoreReason) -> Self {
+        Self {
+            kind: ComesBackKind::StartOver,
+            reason: Some(reason),
+        }
+    }
+    pub fn none(reason: RestoreReason) -> Self {
+        Self {
+            kind: ComesBackKind::None,
+            reason: Some(reason),
+        }
+    }
+}
+
+/// The forecast line for one agent, in the words every client shows.
+pub fn forecast_sentence(kind: ComesBackKind) -> &'static str {
+    match kind {
+        ComesBackKind::Conversation => FORECAST_CONVERSATION,
+        ComesBackKind::StartOver => FORECAST_START_OVER,
+        ComesBackKind::None | ComesBackKind::Unknown => FORECAST_NONE,
+    }
+}
+
+/// `label — <forecast>`, the line a restart question shows per agent, and,
+/// when the agent starts over or does not come back, why (review R12):
+/// `label — <forecast>. <reason sentence>`.
+pub fn forecast_line(label: &str, comes_back: Option<&ComesBack>) -> String {
+    match comes_back {
+        Some(comes_back) => {
+            let said = forecast_sentence(comes_back.kind);
+            match comes_back
+                .reason
+                .filter(|_| comes_back.kind != ComesBackKind::Conversation)
+            {
+                Some(reason) => format!("{label} — {said}. {}", restore_reason_sentence(reason)),
+                None => format!("{label} — {said}"),
+            }
+        }
+        None => label.to_string(),
+    }
+}
+
+/// The sentence of an automatic outcome's reason code.
+/// The automatic restore's own sentence for an outcome code, where it says
+/// more than the manual action's sentence for the same code would: the
+/// computer restarted, a command that gives its agent a task (review R1), an
+/// old process the deck cannot account for (audit A4).
+fn auto_code_sentence(code: &str) -> Option<&'static str> {
+    match code {
+        AUTO_RESTORE_REASON_COMPUTER_RESTARTED => Some(AUTO_RESTORE_COMPUTER_RESTARTED),
+        AUTO_RESTORE_REASON_COMMAND_PROMPT => Some(AUTO_RESTORE_COMMAND_PROMPT),
+        AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN => Some(AUTO_RESTORE_OLD_PROCESS_UNKNOWN),
+        _ => None,
+    }
+}
+
+pub fn auto_outcome_sentence(code: &str) -> String {
+    if let Some(sentence) = auto_code_sentence(code) {
+        return sentence.to_string();
+    }
+    let quoted = serde_json::Value::String(code.to_string());
+    if let Ok(reason) = serde_json::from_value::<RestoreReason>(quoted.clone())
+        && reason != RestoreReason::Unknown
+    {
+        return restore_reason_sentence(reason).to_string();
+    }
+    match serde_json::from_value::<RestoreRefusal>(quoted) {
+        Ok(refusal) => restore_refusal_sentence(refusal).to_string(),
+        Err(_) => restore_reason_sentence(RestoreReason::Unknown).to_string(),
+    }
+}
+
+/// The sentence saying why an automatic outcome started its agent over or
+/// left it (review R12): the sentence of its reason code when this build
+/// knows the code, else the daemon's own `message` (a newer daemon's reason),
+/// else `None`.
+pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
+    if outcome.outcome == AutoRestoreOutcomeKind::Restored {
+        return None;
+    }
+    let known = outcome.reason.as_deref().and_then(|code| {
+        if let Some(sentence) = auto_code_sentence(code) {
+            return Some(sentence.to_string());
+        }
+        let quoted = serde_json::Value::String(code.to_string());
+        if let Ok(reason) = serde_json::from_value::<RestoreReason>(quoted.clone())
+            && reason != RestoreReason::Unknown
+        {
+            return Some(restore_reason_sentence(reason).to_string());
+        }
+        match serde_json::from_value::<RestoreRefusal>(quoted) {
+            Ok(refusal) if refusal != RestoreRefusal::Unknown => {
+                Some(restore_refusal_sentence(refusal).to_string())
+            }
+            _ => None,
+        }
+    });
+    known
+        .or_else(|| outcome.message.as_deref().map(display_value))
+        .or_else(|| {
+            outcome
+                .reason
+                .as_ref()
+                .map(|_| restore_reason_sentence(RestoreReason::Unknown).to_string())
+        })
+}
+
+/// The sentence of a held automatic restore: why it held (review R12).
+pub fn auto_restore_held_sentence(status: &AutoRestoreStatus) -> &'static str {
+    match status.reason {
+        Some(
+            reason @ (RestoreReason::AutoStoreUnreadable | RestoreReason::AutoConfigUnreadable),
+        ) => restore_reason_sentence(reason),
+        _ => AUTO_RESTORE_HELD,
+    }
+}
+
+/// The after-restart notice built from the daemon's automatic restore, or
+/// `None` when it has nothing to say. One sentence per kind of outcome, each
+/// followed by why its agents were started over or left (review R12), one
+/// sentence per reason: `name, name: <why>`.
+pub fn auto_restore_notice(status: &AutoRestoreStatus) -> Option<String> {
+    if !status.has_notice() {
+        return None;
+    }
+    match status.phase {
+        AutoRestorePhase::Held => return Some(auto_restore_held_sentence(status).to_string()),
+        AutoRestorePhase::Running if status.outcomes.is_empty() => {
+            return Some(AUTO_RESTORE_RUNNING.to_string());
+        }
+        _ => {}
+    }
+    let of = |kind: AutoRestoreOutcomeKind| -> Vec<&AutoRestoreOutcome> {
+        status
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.outcome == kind)
+            .collect()
+    };
+    let name = |outcome: &AutoRestoreOutcome| {
+        outcome
+            .name
+            .clone()
+            .unwrap_or_else(|| outcome.attempt.clone())
+    };
+    let names = |outcomes: &[&AutoRestoreOutcome]| -> String {
+        outcomes
+            .iter()
+            .map(|outcome| name(outcome))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // The outcomes' reasons, in the order first given, each with the names
+    // it is the reason of.
+    let why = |outcomes: &[&AutoRestoreOutcome], parts: &mut Vec<String>| {
+        let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+        for outcome in outcomes {
+            let Some(sentence) = auto_outcome_reason(outcome) else {
+                continue;
+            };
+            match grouped.iter_mut().find(|(said, _)| *said == sentence) {
+                Some((_, who)) => who.push(name(outcome)),
+                None => grouped.push((sentence, vec![name(outcome)])),
+            }
+        }
+        for (sentence, who) in grouped {
+            parts.push(format!("{}: {sentence}", who.join(", ")));
+        }
+    };
+    let mut parts = vec![AUTO_RESTORE_DECK_RESTARTED.to_string()];
+    let restored = of(AutoRestoreOutcomeKind::Restored);
+    if !restored.is_empty() {
+        parts.push(format!(
+            "{AUTO_RESTORE_CONVERSATIONS}: {}.",
+            names(&restored)
+        ));
+    }
+    let started = of(AutoRestoreOutcomeKind::StartedOver);
+    if !started.is_empty() {
+        parts.push(format!("{AUTO_RESTORE_STARTED_OVER}: {}.", names(&started)));
+        why(&started, &mut parts);
+    }
+    let left = of(AutoRestoreOutcomeKind::NotRestored);
+    if !left.is_empty() {
+        parts.push(format!(
+            "{AUTO_RESTORE_NOT_RESTORED}: {} — {AUTO_RESTORE_SEE_LIST}.",
+            names(&left)
+        ));
+        why(&left, &mut parts);
+    }
+    if status.phase == AutoRestorePhase::Running {
+        parts.push(AUTO_RESTORE_RUNNING.to_string());
+    }
+    Some(parts.join(" "))
+}
+
+/// The line an item's details show under an agent the automatic restore
+/// handled and did not bring back with its conversation (review R12):
+/// [`AUTO_RESTORE_OUTCOME_STARTED_OVER`] or
+/// [`AUTO_RESTORE_OUTCOME_NOT_RESTORED`], then why. `None` for an agent it
+/// did not handle, or brought back.
+pub fn auto_outcome_detail(status: Option<&AutoRestoreStatus>, attempt: &str) -> Option<String> {
+    let outcome = status?
+        .outcomes
+        .iter()
+        .find(|outcome| outcome.attempt == attempt)?;
+    let label = match outcome.outcome {
+        AutoRestoreOutcomeKind::StartedOver => AUTO_RESTORE_OUTCOME_STARTED_OVER,
+        AutoRestoreOutcomeKind::NotRestored => AUTO_RESTORE_OUTCOME_NOT_RESTORED,
+        _ => return None,
+    };
+    Some(match auto_outcome_reason(outcome) {
+        Some(sentence) => format!("{label} {sentence}"),
+        None => label.to_string(),
+    })
+}
+
+/// An item's details, under an agent the automatic restore started over.
+pub const AUTO_RESTORE_OUTCOME_STARTED_OVER: &str =
+    "After the restart the deck started this agent over without its conversation.";
+/// An item's details, under an agent the automatic restore did not bring back.
+pub const AUTO_RESTORE_OUTCOME_NOT_RESTORED: &str =
+    "After the restart the deck did not bring this agent back on its own.";
+
 /// The list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptedList {
@@ -1726,6 +2279,12 @@ pub struct InterruptedList {
     /// Items left out past [`MAX_LISTED_ITEMS`], the oldest ones.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: usize,
+    /// PRD #1790: what this daemon's automatic restore after its start did
+    /// ([`crate::auto_restore`]). Absent from a daemon that does not
+    /// advertise [`crate::daemon_protocol::CAP_AUTO_RESTORE`], and from a
+    /// daemon with no work journal. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_restore: Option<AutoRestoreStatus>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1832,6 +2391,7 @@ pub fn derive_with_home(
         items,
         incomplete,
         omitted: 0,
+        auto_restore: None,
     }
 }
 
@@ -1956,6 +2516,7 @@ pub fn fit_list(list: &mut InterruptedList, budget: usize, reserve_per_item: usi
         items: Vec::new(),
         incomplete: list.incomplete,
         omitted: total,
+        auto_restore: list.auto_restore.clone(),
     });
     let mut kept = 0;
     for item in list.items.iter_mut() {
@@ -2137,6 +2698,17 @@ struct Index<'a> {
     /// Review (Qodo #5): attempts a restore or start over brought back
     /// (`attempt_restored`'s `from`).
     restored: HashSet<&'a AttemptId>,
+    /// PR #2646 review Q7: attempts the daemon started over on its own, and
+    /// the agent each became. A dispatched unit's is closed only once a
+    /// person sent that agent its saved task, so until then this is what
+    /// says the unit carries on.
+    auto_started_over: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// Attempts whose agent exited by itself.
+    exited: HashSet<&'a AttemptId>,
+    /// PR #2646 audit A5: the agents a dispatched unit was started over as
+    /// on its own, while that unit is not closed: each stands in for its
+    /// unit, and is not listed on its own.
+    stand_ins: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
     /// one pass (review R5).
@@ -2171,6 +2743,9 @@ impl<'a> Index<'a> {
             role_of: HashMap::new(),
             restore_failed: HashSet::new(),
             restored: HashSet::new(),
+            auto_started_over: HashMap::new(),
+            exited: HashSet::new(),
+            stand_ins: HashSet::new(),
             sessions: HashMap::new(),
         };
         let mut seen: HashSet<&WorkId> = HashSet::new();
@@ -2216,6 +2791,9 @@ impl<'a> Index<'a> {
                 Event::AttemptEnded { attempt, how, .. } => {
                     let interrupted = ends.entry(attempt).or_insert(false);
                     *interrupted |= *how == EndHow::Interrupted;
+                    if *how == EndHow::Exited {
+                        index.exited.insert(attempt);
+                    }
                 }
                 Event::Reported {
                     report_id,
@@ -2230,17 +2808,52 @@ impl<'a> Index<'a> {
                     unit_id,
                     destination: *destination,
                 }),
+                // PR #2646 audit N2: a reopen withdraws the `started_over`
+                // closes a saved task's sends wrote before posts that
+                // failed. Every one written before it, not only the latest
+                // (re-check B1): an earlier send whose reopen could not be
+                // written is repaired by a later one. A send whose post
+                // succeeded writes no reopen, so its close stays.
+                Event::Closed {
+                    how: CloseHow::Reopened,
+                    ..
+                } => {
+                    if let Some(hows) = index.closes.get_mut(work) {
+                        hows.retain(|h| *h != CloseHow::StartedOver);
+                        if hows.is_empty() {
+                            index.closes.remove(work);
+                        }
+                    }
+                }
                 Event::Closed { how, .. } => index.closes.entry(work).or_default().push(*how),
-                Event::RestoreFailed { attempt, .. } => {
+                // Review R1: an automatic restore the launch shim refused
+                // before the agent ran (its command gives it a task) left the
+                // conversation untouched, so a person can still restore it.
+                Event::RestoreFailed { attempt, shim, .. }
+                    if *shim != Some(crate::work_journal::ShimOutcome::CommandPrompt) =>
+                {
                     index.restore_failed.insert(attempt);
                 }
+                Event::RestoreFailed { .. } => {}
                 Event::AttemptSession { .. } => {
                     if let Some(report) = crate::work_journal::own_session_report(line) {
                         crate::work_journal::keep_latest(&mut index.sessions, report);
                     }
                 }
-                Event::AttemptRestored { from, .. } => {
+                Event::AttemptRestored {
+                    from,
+                    to,
+                    how,
+                    auto,
+                    ..
+                } => {
                     index.restored.insert(from);
+                    if *auto && *how == crate::work_journal::RestoredHow::StartedOver {
+                        index.auto_started_over.insert(from, to);
+                    } else {
+                        // A person brought it back since.
+                        index.auto_started_over.remove(from);
+                    }
                 }
                 Event::Linked { .. } => {}
             }
@@ -2262,6 +2875,23 @@ impl<'a> Index<'a> {
             }
         }
         index.join_records(launches, &works_of);
+        let stand_ins: HashSet<&AttemptId> = index
+            .auto_started_over
+            .iter()
+            .filter(|(from, _)| {
+                works_of.get(*from).is_some_and(|works| {
+                    works.iter().any(|work| {
+                        index
+                            .opened
+                            .get(work)
+                            .is_some_and(|opened| opened.launch == Launch::Dispatch)
+                            && !index.closes.contains_key(work)
+                    })
+                })
+            })
+            .map(|(_, to)| *to)
+            .collect();
+        index.stand_ins = stand_ins;
         index
     }
 
@@ -2367,8 +2997,48 @@ impl<'a> Index<'a> {
                         AttemptState::Ended { interrupted: true }
                             | AttemptState::Open { live: false }
                     )
-                )
+                ) && !self.carried_on(work, attempt)
+                    && !self.stand_ins.contains(attempt)
             })
+    }
+
+    /// PR #2646 review Q7: whether `attempt`, of the dispatched unit `work`,
+    /// carries on as the agent the daemon started it over as, whose saved
+    /// task was not sent yet. Not once that agent exited by itself, nor once
+    /// a restart interrupted it or its run went away (audit A5): no live
+    /// agent holds the saved task then, so it is for a person to start the
+    /// unit over with, and the agent's own item is not listed beside it
+    /// ([`Self::stand_ins`]). An agent a person closed keeps the unit closed.
+    fn carried_on(&self, work: &WorkId, attempt: &AttemptId) -> bool {
+        self.opened
+            .get(work)
+            .is_some_and(|opened| opened.launch == Launch::Dispatch)
+            && self
+                .auto_started_over
+                .get(attempt)
+                .is_some_and(|to| !self.let_go(to))
+    }
+
+    /// PR #2646 review Q7, audit A5: `attempt` was started over on its own,
+    /// and the agent it became no longer holds its saved task
+    /// ([`Self::let_go`]).
+    fn successor_exited(&self, attempt: &AttemptId) -> bool {
+        self.auto_started_over
+            .get(attempt)
+            .is_some_and(|to| self.let_go(to))
+    }
+
+    /// Audit A5: the started-over agent `to` exited by itself, was
+    /// interrupted by a restart, or belonged to a run that went away with it
+    /// open: no agent in a live run holds the saved task it was started for.
+    fn let_go(&self, to: &AttemptId) -> bool {
+        self.exited.contains(to)
+            || matches!(
+                self.attempt_state.get(to),
+                Some(
+                    AttemptState::Ended { interrupted: true } | AttemptState::Open { live: false }
+                )
+            )
     }
 
     fn has_live_attempt(&self, work: &WorkId) -> bool {
@@ -2639,7 +3309,7 @@ impl<'a> Index<'a> {
             none(RestoreReason::OrchestrationLater)
         } else if !interrupted {
             none(RestoreReason::NotInterrupted)
-        } else if self.restored.contains(attempt) {
+        } else if self.restored.contains(attempt) && !self.successor_exited(attempt) {
             // Review (Qodo #5): brought back by a request that left another
             // agent of the item interrupted; not offered again.
             none(RestoreReason::Restored)

@@ -34,6 +34,10 @@ pub const CONFIG_KEYS: &[(&str, &str)] = &[
         "Notify once when an agent's question has waited this many minutes; 0 turns it off (default: 10)",
     ),
     (
+        "daemon.restore_after_restart",
+        "Bring agents back with their conversations after the daemon restarts (default: true)",
+    ),
+    (
         "doorbell.claude",
         "Type the doorbell into Claude Code and check its input box (default: true)",
     ),
@@ -217,6 +221,47 @@ impl DoorbellConfig {
     }
 }
 
+/// PRD #1790 (decision D6): the `[daemon]` table. `restore_after_restart`:
+/// after the daemon starts again, it brings back on its own the agents the
+/// restart interrupted ([`crate::auto_restore`]); `false` leaves them in
+/// Interrupted work for a person. `DOT_AGENT_DECK_AUTO_RESTORE=off` wins over
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaemonConfig {
+    pub restore_after_restart: bool,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            restore_after_restart: true,
+        }
+    }
+}
+
+impl DaemonConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// PRD #1790: `[daemon] restore_after_restart` from the config file, read
+/// bounded the way the daemon reads its doorbell switch: on when there is no
+/// file, and `None` when a file exists and could not be read (audit A9), so a
+/// broken file that said `false` does not turn it back on.
+pub fn restore_after_restart() -> Option<bool> {
+    restore_after_restart_from(DashboardConfig::load_bounded_status())
+}
+
+/// [`restore_after_restart`] from one bounded load.
+pub(crate) fn restore_after_restart_from(load: BoundedLoad) -> Option<bool> {
+    match load.file {
+        ConfigFile::Failed => None,
+        ConfigFile::Absent | ConfigFile::Read => Some(load.config.daemon.restore_after_restart),
+    }
+}
+
 /// Issue #519: the removed `[idle_art]` section is deliberately NOT declared
 /// here as an accepted-and-ignored field. `DashboardConfig` sets no
 /// `#[serde(deny_unknown_fields)]`, so serde drops unknown tables silently and
@@ -250,6 +295,10 @@ pub struct DashboardConfig {
     /// a `config set` of another key writes no `[notifications]` table.
     #[serde(skip_serializing_if = "NotificationsConfig::is_default")]
     pub notifications: NotificationsConfig,
+    /// PRD #1790 ([`DaemonConfig`]). Not serialised at its default, so a
+    /// `config set` of another key writes no `[daemon]` table.
+    #[serde(skip_serializing_if = "DaemonConfig::is_default")]
+    pub daemon: DaemonConfig,
     /// PRD #2119: inert. Nothing opens the config-generation dialog on its
     /// own, so nothing reads this; the key stays accepted so existing configs
     /// and `config set auto_config_prompt …` keep working.
@@ -282,6 +331,7 @@ const DASHBOARD_KEYS: &[&str] = &[
     "bell",
     "doorbell",
     "notifications",
+    "daemon",
     "auto_config_prompt",
     "host_metrics",
 ];
@@ -407,6 +457,7 @@ impl Default for DashboardConfig {
             bell: BellConfig::default(),
             doorbell: DoorbellConfig::default(),
             notifications: NotificationsConfig::default(),
+            daemon: DaemonConfig::default(),
             auto_config_prompt: true,
             host_metrics: toml::Table::new(),
         }
@@ -625,6 +676,7 @@ impl DashboardConfig {
             "bell.on_waiting_for_input" => Ok(self.bell.on_waiting_for_input.to_string()),
             "bell.on_idle" => Ok(self.bell.on_idle.to_string()),
             "bell.on_error" => Ok(self.bell.on_error.to_string()),
+            "daemon.restore_after_restart" => Ok(self.daemon.restore_after_restart.to_string()),
             "doorbell.claude" => Ok(self.doorbell.claude.to_string()),
             "doorbell.codex" => Ok(self.doorbell.codex.to_string()),
             "doorbell.antigravity" => Ok(self.doorbell.antigravity.to_string()),
@@ -682,6 +734,10 @@ impl DashboardConfig {
             }
             "bell.on_error" => {
                 self.bell.on_error = parse_bool(value)?;
+                Ok(())
+            }
+            "daemon.restore_after_restart" => {
+                self.daemon.restore_after_restart = parse_bool(value)?;
                 Ok(())
             }
             "doorbell.claude" => {
@@ -5429,6 +5485,7 @@ answer = 42
             bell,
             doorbell,
             notifications,
+            daemon,
             auto_config_prompt,
             host_metrics,
         } = &mut config;
@@ -5437,6 +5494,7 @@ answer = 42
         bell.enabled = !bell.enabled;
         doorbell.claude = !doorbell.claude;
         notifications.question_after_minutes += 1;
+        daemon.restore_after_restart = !daemon.restore_after_restart;
         *auto_config_prompt = !*auto_config_prompt;
         host_metrics.insert("disk_warn_percent".into(), toml::Value::Integer(80));
         let written: toml::Table = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
@@ -7884,5 +7942,45 @@ max_per_run = 3
                 None => std::env::remove_var("DOT_AGENT_DECK_CONFIG_GEN_STATE"),
             }
         }
+    }
+
+    /// PRD #1790 audit A9: a config file that says
+    /// `restore_after_restart = false` and is broken elsewhere must not turn
+    /// the automatic restore back on; with no file it is on.
+    #[test]
+    fn a_broken_config_that_opted_out_does_not_turn_automatic_restore_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.toml");
+        std::fs::write(
+            &broken,
+            "[daemon]\nrestore_after_restart = false\n[host_metrics\n",
+        )
+        .unwrap();
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(&broken)),
+            None
+        );
+        let wrong_type = dir.path().join("wrong-type.toml");
+        std::fs::write(
+            &wrong_type,
+            "default_command = 3\n[daemon]\nrestore_after_restart = false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(&wrong_type)),
+            None
+        );
+        let opted_out = dir.path().join("opted-out.toml");
+        std::fs::write(&opted_out, "[daemon]\nrestore_after_restart = false\n").unwrap();
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(&opted_out)),
+            Some(false)
+        );
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(
+                &dir.path().join("absent.toml")
+            )),
+            Some(true)
+        );
     }
 }

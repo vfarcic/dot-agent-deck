@@ -79,6 +79,7 @@ fn live_003_a_batch_action_makes_an_interactive_agent_write_its_sentinel() {
                 authoring_kind: None,
                 client_seeded_kind: None,
                 remember_command: false,
+                from_snapshot: false,
             },
         )
         .expect("start batch fixture agent");
@@ -371,6 +372,7 @@ fn live_001_a_real_agent_publishes_its_card_and_acts_on_a_card_action() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .expect("start interactive Haiku");
@@ -642,6 +644,7 @@ fn live_002_a_real_agents_reported_pull_request_is_checked_by_the_deck() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .expect("start interactive Haiku");

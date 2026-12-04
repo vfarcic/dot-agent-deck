@@ -603,7 +603,10 @@ fn restart_after(signal: libc::c_int, torn_tail: bool) -> Restarted {
     let scratch = common::harness_tempdir().unwrap();
     let state = scratch.path().join("state");
     let state_env = state.to_string_lossy().into_owned();
-    let mut first = inbox::daemon_unbound(&[("DOT_AGENT_DECK_STATE_DIR", &state_env)]);
+    let mut first = inbox::daemon_unbound(&[
+        ("DOT_AGENT_DECK_STATE_DIR", &state_env),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+    ]);
     let repo = first.home.join("journal-restart-repo");
     journal::init_repo(&repo);
     let caller = route::start(&first, "journal-caller", json!({"cwd": repo}));
@@ -654,7 +657,10 @@ fn restart_after(signal: libc::c_int, torn_tail: bool) -> Restarted {
     }
     let dead_bytes = std::fs::read(&dead).unwrap();
 
-    let mut second = inbox::daemon_unbound(&[("DOT_AGENT_DECK_STATE_DIR", &state_env)]);
+    let mut second = inbox::daemon_unbound(&[
+        ("DOT_AGENT_DECK_STATE_DIR", &state_env),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+    ]);
     assert!(second.is_alive_public(), "the second daemon must start");
 
     // What the dead run recorded is still readable after the restart.
@@ -717,7 +723,10 @@ fn journal_restart_003_launch_details_and_changed_sessions_survive() {
     let scratch = common::harness_tempdir().unwrap();
     let state = scratch.path().join("state");
     let state_env = state.to_string_lossy().into_owned();
-    let mut first = inbox::daemon_unbound(&[("DOT_AGENT_DECK_STATE_DIR", &state_env)]);
+    let mut first = inbox::daemon_unbound(&[
+        ("DOT_AGENT_DECK_STATE_DIR", &state_env),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+    ]);
     let cwd = first.home.join("restore-workspace");
     std::fs::create_dir(&cwd).unwrap();
     let command = route::command(&first.home);
@@ -766,7 +775,10 @@ fn journal_restart_003_launch_details_and_changed_sessions_survive() {
     );
     assert!(first.wait_for_exit(common::load_scaled(Duration::from_secs(20))));
     drop(pane);
-    let mut second = inbox::daemon_unbound(&[("DOT_AGENT_DECK_STATE_DIR", &state_env)]);
+    let mut second = inbox::daemon_unbound(&[
+        ("DOT_AGENT_DECK_STATE_DIR", &state_env),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+    ]);
     assert!(second.is_alive_public(), "the fresh daemon must be serving");
 
     let read = dot_agent_deck::work_journal::read_journal(&state).unwrap();
@@ -812,7 +824,10 @@ fn journal_restart_003_launch_details_and_changed_sessions_survive() {
     let mut records = Vec::new();
     for entry in std::fs::read_dir(&records_dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "json") {
+        if path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name.ends_with(".json")
+        }) {
             assert_eq!(
                 std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600,

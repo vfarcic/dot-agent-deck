@@ -125,6 +125,7 @@ fn copymode_live_001_copy_mode_yanks_what_a_live_agent_printed() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .expect("start interactive Haiku");

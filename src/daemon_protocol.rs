@@ -1418,6 +1418,21 @@ pub const CAP_INTERRUPTED_WORK: &str = "interrupted-work";
 /// client (issue #2494), and nothing in the daemon reads it.
 pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 
+/// Capability string for PRD #1790's automatic restore: after its start the
+/// daemon brings back on its own the agents a restart interrupted
+/// ([`crate::auto_restore`]), and its [`crate::interrupted_work::InterruptedList`]
+/// carries `auto_restore`. A TUI that sees it applies its saved workspace per
+/// pane rather than all or nothing, and builds its after-restart notice from
+/// the daemon's outcomes. Additive: no [`PROTOCOL_VERSION`] bump. Advertised
+/// on Unix only, like [`CAP_RESTORE_AGENTS`].
+pub const CAP_AUTO_RESTORE: &str = "auto-restore";
+
+/// Capability string for [`AttachRequest::SendSavedTask`] (PRD #1790
+/// decision D4): send an automatically started-over unit its saved task,
+/// once. Withheld by [`crate::daemon_client::DaemonClient::send_saved_task`]
+/// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
+pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
+
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
 /// message an orchestration's orchestrator, or a folder's one standalone
 /// agent, by folder and/or orchestration name. Held by
@@ -1634,6 +1649,8 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_AGENT_CARDS_CATALOG_EDIT,
     CAP_INTERRUPTED_WORK,
     CAP_RESTORE_AGENTS,
+    CAP_AUTO_RESTORE,
+    CAP_SEND_SAVED_TASK,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,
@@ -2040,6 +2057,17 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // and an older client receives updates with an extra sentence. Listing it
     // would only make the desktop refuse every mixed-version connection. Its
     // fragment is `changelog.d/2485.feature.md`.
+    // PRD #1790 (the maintainer's decision of 2026-12-03, audit B4), at the
+    // current PROTOCOL_VERSION without moving it. Restore, Start over, Send
+    // saved task, Reclaim and Dismiss of interrupted work used to read an
+    // absent `caller` as the person's request; a daemon now refuses them
+    // whenever the process that sent the request runs in one of its panes or
+    // cannot be placed (`crate::request_origin`). Nothing on the wire moved;
+    // what moved is which requests are refused: an older TUI or desktop app
+    // run inside one of the daemon's own panes, whose request a released
+    // daemon carried out, is now refused. `changelog.d/1790.breaking.md` is
+    // its fragment.
+    "1790-person-only-verbs-refused-from-panes",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -2667,6 +2695,19 @@ pub enum AttachRequest {
         /// `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remember_command: bool,
+        /// PRD #1790 review R7: this start replays a saved workspace (the
+        /// TUI's daemon-empty restore). While the daemon runs an agent its
+        /// automatic restore brought back with the same command in the same
+        /// folder, such a start is refused for that agent's life
+        /// ([`crate::interrupted_work::AUTO_RESTORE_ALREADY_BACK`]); a start
+        /// without it is refused only until the restore is stable, so a
+        /// person's deliberate new pane is never refused for long.
+        ///
+        /// Not gated: an older daemon drops the key, and its own guard is the
+        /// one it had. No `PROTOCOL_VERSION` bump: an additive optional
+        /// field, omitted when `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_snapshot: bool,
     },
     StopAgent {
         id: String,
@@ -2786,7 +2827,10 @@ pub enum AttachRequest {
         mode: crate::interrupted_work::RestoreMode,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
-        /// The calling agent's pane claim. Absent: a person.
+        /// The calling agent's pane claim. Absent is not proof of a
+        /// person: the request is still refused when the process that sent
+        /// it runs in one of the daemon's panes or cannot be placed
+        /// ([`crate::request_origin`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
     },
@@ -2803,9 +2847,38 @@ pub enum AttachRequest {
         agent: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
-        /// The calling agent's pane claim. Absent: a person.
+        /// The calling agent's pane claim. Absent is not proof of a
+        /// person: the request is still refused when the process that sent
+        /// it runs in one of the daemon's panes or cannot be placed
+        /// ([`crate::request_origin`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
+    },
+    /// PRD #1790 decision D4: send agent `agent` (an agent id) the saved
+    /// task its dispatched unit had, once. Only an agent the daemon's
+    /// automatic restore started over without its conversation holds one;
+    /// the restore sent it nothing. Refused for an agent caller, for an agent
+    /// holding no saved task, and a second time. Answered `ok` when the task
+    /// was posted as the agent's first message, else an error carrying the
+    /// sentence to show.
+    ///
+    /// **Withheld unless the daemon advertises [`CAP_SEND_SAVED_TASK`]** on
+    /// the connection that carries it, so no [`PROTOCOL_VERSION`] bump.
+    SendSavedTask {
+        agent: String,
+        /// The calling agent's pane claim. Absent is not proof of a
+        /// person: the request is still refused when the process that sent
+        /// it runs in one of the daemon's panes or cannot be placed
+        /// ([`crate::request_origin`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerClaim>,
+        /// Review R6 / audit A3: the daemon process ([`daemon_instance_id`])
+        /// whose list or card offered the action. Agent ids are per process,
+        /// so the request is refused unless it names this one: a press from
+        /// before a restart is not carried out on whichever agent now holds
+        /// the id. Additive and optional on the wire; required by the daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
     },
     CloseAgents {
         selector: CloseSelector,
@@ -4060,6 +4133,13 @@ pub struct RestartAgent {
     pub pane_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// PRD #1790: what the restart does to this agent: back with its
+    /// conversation, started over, or not back
+    /// ([`crate::auto_restore::forecast`]). Display only, like `label`;
+    /// absent from a daemon that does not restore agents on its own.
+    /// Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comes_back: Option<crate::interrupted_work::ComesBack>,
 }
 
 impl RestartStopSet {
@@ -4204,6 +4284,12 @@ pub struct RunningAgentsSummary {
     /// carried only a count decode the names as an empty `Vec`.
     #[serde(default)]
     pub names: Vec<String>,
+    /// PRD #1790: each agent's restart forecast, in the order of `names`
+    /// (`None` where the daemon could not tell). Empty from a daemon that
+    /// does not restore agents on its own, so a client falls back to its
+    /// older wording. Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
 }
 
 impl RunningAgentsSummary {
@@ -4218,6 +4304,7 @@ impl RunningAgentsSummary {
         Self {
             count: records.len(),
             names,
+            forecast: Vec::new(),
         }
     }
 }
@@ -4267,6 +4354,14 @@ pub struct StopDaemonRefusal {
     /// line of the multi-line form is a header that omits `--force`, so a
     /// client cutting it there would show a refusal with no way out of it.
     pub summary: String,
+    /// PRD #1790 review R10: the daemon's restart forecast for each agent in
+    /// [`Self::agent_ids`], in that order (`None` where it could not tell), so
+    /// a client names what would become of each agent that holds the stop up,
+    /// remote decks included. Empty from an older daemon, a forced stop, or a
+    /// refusal that holds no agent; a client then says each one will not come
+    /// back. Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
 }
 
 /// Which of the two `daemon stop` guards refused (issue #1049).
@@ -5098,6 +5193,47 @@ pub struct AttachResponse {
 pub fn daemon_instance_id() -> &'static str {
     try_daemon_instance_id()
         .unwrap_or_else(|reason| panic!("this process has no daemon identity: {reason}"))
+}
+
+/// PRD #1790 (maintainer decision 2026-12-03): whether a person-only verb
+/// is refused as coming from an agent — the request carries a pane claim, or
+/// the process that sent it runs in one of this daemon's panes or cannot be
+/// placed ([`crate::request_origin`]). An absent claim alone no longer proves
+/// a person: an agent can remove its pane's variables from its environment,
+/// but not its place in the process table.
+///
+/// PR #2646 review (Qodo item 3): the process-table walk runs off the async
+/// worker ([`crate::request_origin::of_stream_off_worker`]), so a slow read
+/// of one sender's ancestry does not stall the daemon's other clients.
+async fn from_agent_or_pane(
+    caller: Option<&CallerClaim>,
+    stream: &IpcStream,
+    registry: &Arc<AgentPtyRegistry>,
+) -> bool {
+    caller.is_some()
+        || !crate::request_origin::of_stream_off_worker(stream, registry)
+            .await
+            .is_person()
+}
+
+/// PRD #1790 decision D4: why [`AttachRequest::SendSavedTask`] is refused
+/// before anything is looked up, or `None`: a request from an agent
+/// ([`from_agent_or_pane`]), and, review R6 / audit A3, a request that names no daemon
+/// process or another one than `ours`.
+pub(crate) fn send_saved_task_refusal(
+    from_agent: bool,
+    instance: Option<&str>,
+    ours: Option<&str>,
+) -> Option<&'static str> {
+    if from_agent {
+        return Some(crate::interrupted_work::restore_refusal_sentence(
+            crate::interrupted_work::RestoreRefusal::AgentCaller,
+        ));
+    }
+    match (instance, ours) {
+        (Some(theirs), Some(ours)) if theirs == ours => None,
+        _ => Some(crate::interrupted_work::SAVED_TASK_OTHER_PROCESS),
+    }
 }
 
 /// PRD #1666 part 2 (G-fix6): [`daemon_instance_id`], or why this process
@@ -6807,11 +6943,27 @@ async fn handle_restart_daemon(
         let resp = restart_refusal_for_stop();
         return answer_without_accepting(stream, restart, guard, Some(admission), &resp).await;
     }
-    let at_stake = {
+    let mut at_stake = {
         let role_maps = state.read().await;
         let roles = role_maps.live_orchestration_roles(registry);
         stop_set(&roles, &registry.agent_records())
     };
+    // PRD #1790: what the restart does to each agent, display only (the
+    // confirmation compares ids). Read on the blocking pool: it reads the
+    // journal.
+    {
+        let forecaster = Arc::clone(registry);
+        let ids: Vec<String> = at_stake.agents.iter().map(|a| a.id.clone()).collect();
+        if let Ok(forecasts) = tokio::task::spawn_blocking(move || {
+            crate::auto_restore::forecast_registry(&forecaster, &ids)
+        })
+        .await
+        {
+            for agent in &mut at_stake.agents {
+                agent.comes_back = forecasts.get(&agent.id).copied();
+            }
+        }
+    }
 
     // 4.
     if let Some(reply) = restart_decision(&at_stake, confirm.as_ref()) {
@@ -7609,6 +7761,7 @@ async fn handle_connection(
                     // Issue #1540: a role start is not a form start, so it
                     // never records the deck's last command.
                     remember_command: false,
+                    from_snapshot: false,
                 },
                 Some(prep_token),
                 use_configured_command,
@@ -7693,18 +7846,59 @@ async fn handle_connection(
         // Issue #1049: the guarded wire stop. `AttachRequest::StopDaemon`'s own
         // docs say why this exists beside BOTH the PID path and `KIND_SHUTDOWN`.
         AttachRequest::StopDaemon { force } => {
+            // PRD #1790 review N6: the same admission freeze `RestartDaemon`
+            // takes, from before the agents are listed to the drain, so an
+            // agent that starts while the forecast is read is not stopped
+            // unasked. Dropped by any answer that stops nothing. A forced stop
+            // is not refused for a respawn that does not settle: it was asked
+            // to stop whatever runs.
+            let admission = match registry.freeze_admission_for_stop().await {
+                Ok(admission) => Some(admission),
+                Err(crate::agent_pty::RespawnsInFlight) if force => None,
+                Err(crate::agent_pty::RespawnsInFlight) => {
+                    warn!("StopDaemon refused: an agent is being restarted");
+                    let resp = AttachResponse::err(
+                        "stop-daemon refused: an agent of this daemon is being restarted and did \
+                         not finish in time; try again once it is back",
+                    );
+                    write_resp(&mut stream, &resp).await?;
+                    return Ok(());
+                }
+            };
+            #[cfg(test)]
+            restart
+                .checkpoint(crate::daemon_restart::RestartPause::StopFrozen)
+                .await;
             // The two inputs the refusal reads, from the same sources the
             // `ListAgents` arm above reads them from. Deliberately not a second
             // derivation of either: if these drifted from that arm, the wire
-            // stop and the CLI stop — which reads exactly that reply — would
-            // start disagreeing about whether a deck is safe to stop, and a
+            // stop and the CLI's pid path — which reads exactly that reply —
+            // would start disagreeing about whether a deck is safe to stop, and a
             // guard that disagrees with the guard beside it is worse than
             // either alone.
             let agent_ids: Vec<String> =
                 registry.agent_records().into_iter().map(|r| r.id).collect();
             let roles = state.read().await.live_orchestration_roles(&registry);
-            if let Some(refusal) = crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)
+            // PRD #1790 decision D5: an agent that comes back with its
+            // conversation after the restart does not hold the stop up; the
+            // others still do, named.
+            let (agent_ids, forecast) = if force || agent_ids.is_empty() {
+                (agent_ids, Vec::new())
+            } else {
+                let forecaster = Arc::clone(&registry);
+                let ids = agent_ids.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::auto_restore::not_coming_back_forecast(&forecaster, &ids)
+                })
+                .await
+                .unwrap_or((agent_ids, Vec::new()))
+            };
+            if let Some(mut refusal) =
+                crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)
             {
+                // PRD #1790 review R10: what would become of each agent that
+                // holds the stop up, for the client's refusal to say.
+                refusal.forecast = forecast;
                 warn!(
                     reason = ?refusal.reason,
                     role_count = refusal.roles.len(),
@@ -7718,6 +7912,7 @@ async fn handle_connection(
                 resp.orchestration_roles = Some(roles);
                 resp.agents = Some(agent_ids);
                 resp.stop_refusal = Some(refusal);
+                drop(admission);
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
@@ -7754,12 +7949,17 @@ async fn handle_connection(
                 let resp = AttachResponse::err(
                     crate::daemon_restart::STOP_REFUSED_RESTART_COMMITTED.to_string(),
                 );
+                drop(admission);
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             };
-            // A failed write returns here and drops `claim`, withdrawing it.
+            // A failed write returns here and drops `claim` and `admission`,
+            // withdrawing both.
             write_resp(&mut stream, &AttachResponse::ok()).await?;
             claim.confirm("stop-daemon");
+            if let Some(admission) = admission {
+                admission.keep();
+            }
             // Issue #1109's disclosure, which this path lacked (PRD #1487
             // audit D1): `--force` stops live agents and roles, and the
             // acceptance log above carries only their counts. After the ack —
@@ -7822,6 +8022,7 @@ async fn handle_connection(
             authoring_kind,
             client_seeded_kind,
             remember_command,
+            from_snapshot,
         } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("start-agent");
@@ -8090,6 +8291,57 @@ async fn handle_connection(
                 _ => (command, agent_type, display_name, seed),
             };
 
+            // PRD #1790 §1.5, review R7: while the daemon's automatic restore
+            // is bringing back an agent with this command in this folder, or
+            // runs one it brought back, a client's start of the same agent (a
+            // TUI replaying its saved workspace, say) would duplicate it, and
+            // during the restore make it refuse `directory-in-use`. Refused
+            // with a sentence instead; any other start goes through.
+            // Review N2: and whatever its phase, a saved workspace's start of
+            // an agent it lists as interrupted and did not bring back.
+            // PR #2646 review: `admission` is held until the spawn below is
+            // done, so a restore of the same agent waits for it. Audit A3:
+            // taken over the launch as it will run, so after a configured
+            // role's command replaced the request's, and in the folder the
+            // child will start in (its `HOME` when the request names none).
+            let (admission, mut refused) = match registry
+                .auto_restore()
+                .admit(
+                    command.as_deref(),
+                    cwd.as_deref(),
+                    &env,
+                    from_snapshot,
+                    |agent| {
+                        // Live only: an exited successor no longer blocks a start.
+                        registry
+                            .agent_records()
+                            .iter()
+                            .any(|record| record.id == agent)
+                    },
+                )
+                .await
+            {
+                Ok(admission) => (Some(admission), None),
+                Err(sentence) => (None, Some(sentence)),
+            };
+            if refused.is_none() && from_snapshot {
+                refused = crate::auto_restore::snapshot_refusal(
+                    &registry,
+                    command.as_deref(),
+                    agent_type.as_ref(),
+                    cwd.as_deref(),
+                )
+                .await;
+            }
+            if let Some(sentence) = refused {
+                info!(from_snapshot, "start-agent refused: {sentence}");
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::err(format!("start-agent: {sentence}")),
+                )
+                .await?;
+                return Ok(());
+            }
             // PRD #93 round-5: capture the bits we need to populate the
             // daemon's `AppState` role map BEFORE the spawn (we'll need
             // the pane id from env and the orchestration metadata from
@@ -8300,6 +8552,13 @@ async fn handle_connection(
             };
             #[cfg(not(unix))]
             let spawned = registry.spawn_agent(opts);
+            // Published or failed. Audit A4: a published agent stays admitted
+            // while the automatic restore may still bring one back, so the
+            // restore does not depend on its launch record having been
+            // written.
+            if let (Some(admission), Ok(id)) = (admission, spawned.as_ref()) {
+                admission.published(id);
+            }
             // The child has entered its directory (or the spawn failed), so the
             // held descriptor has done its job; it is `CLOEXEC` and never reached
             // the agent.
@@ -8654,9 +8913,9 @@ async fn handle_connection(
         } => {
             // Every refusal, an agent caller's included, is a report on an
             // `ok` response, as `CloseAgents`' are.
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome =
-                crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, caller.as_ref())
-                    .await;
+                crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, from_agent).await;
             let resp = AttachResponse {
                 interrupted_reclaim: Some(outcome),
                 ..AttachResponse::ok()
@@ -8664,8 +8923,9 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::DismissInterrupted { ids, all, caller } => {
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome =
-                crate::interrupted_work_daemon::dismiss(&registry, ids, all, caller.as_ref()).await;
+                crate::interrupted_work_daemon::dismiss(&registry, ids, all, from_agent).await;
             let resp = AttachResponse {
                 interrupted_dismiss: Some(outcome),
                 ..AttachResponse::ok()
@@ -8681,6 +8941,7 @@ async fn handle_connection(
         } => {
             // PRD #1790 stage 3: every check again, then start, confirm and
             // deliver, or stop and refuse — see `crate::agent_restore`.
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::restore(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -8691,7 +8952,7 @@ async fn handle_connection(
                 agents,
                 mode,
                 dry_run,
-                caller.as_ref(),
+                from_agent,
             )
             .await;
             let resp = AttachResponse {
@@ -8706,6 +8967,7 @@ async fn handle_connection(
             dry_run,
             caller,
         } => {
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::start_over(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -8715,12 +8977,33 @@ async fn handle_connection(
                 id,
                 agent,
                 dry_run,
-                caller.as_ref(),
+                from_agent,
             )
             .await;
             let resp = AttachResponse {
                 interrupted_start_over: Some(outcome),
                 ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::SendSavedTask {
+            agent,
+            caller,
+            instance,
+        } => {
+            // PRD #1790 decision D4: a person's request only, like a restore,
+            // and only for this daemon process's agent (review R6).
+            let resp = if let Some(refused) = send_saved_task_refusal(
+                from_agent_or_pane(caller.as_ref(), &stream, &registry).await,
+                instance.as_deref(),
+                try_daemon_instance_id().ok(),
+            ) {
+                AttachResponse::err(refused.to_string())
+            } else {
+                match crate::agent_restore::send_saved_task(&registry, &agent).await {
+                    Ok(_) => AttachResponse::ok(),
+                    Err(sentence) => AttachResponse::err(sentence.to_string()),
+                }
             };
             write_resp(&mut stream, &resp).await?
         }
@@ -9316,7 +9599,29 @@ async fn handle_connection(
             resp.supervised =
                 restart.install().supervisor != crate::daemon_restart::Supervisor::None;
             if !omit_running_agents {
-                let summary = RunningAgentsSummary::from_records(&registry.agent_records());
+                let records = registry.agent_records();
+                let mut summary = RunningAgentsSummary::from_records(&records);
+                // PRD #1790: a client of another build is about to ask
+                // whether to restart this daemon, so say what the restart
+                // does to each agent. Only then: the forecast reads the
+                // journal, and every gated request opens with a `Hello`.
+                let other_build = client_build_version
+                    .as_deref()
+                    .is_some_and(|theirs| theirs != crate::build_id::local_build_id());
+                if other_build && !records.is_empty() {
+                    let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+                    let forecaster = Arc::clone(&registry);
+                    if let Ok(forecasts) = tokio::task::spawn_blocking(move || {
+                        crate::auto_restore::forecast_registry(&forecaster, &ids)
+                    })
+                    .await
+                    {
+                        summary.forecast = records
+                            .iter()
+                            .map(|r| forecasts.get(&r.id).copied())
+                            .collect();
+                    }
+                }
                 resp = resp.with_running_agents(summary);
             }
             resp.hook_binary_notices = Some(state.read().await.hook_binaries.notices());
@@ -14337,6 +14642,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let back: AttachRequest = serde_json::from_str(&json).unwrap();
@@ -14375,6 +14681,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
@@ -14418,6 +14725,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -14461,6 +14769,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -16706,6 +17015,7 @@ mod tests {
             authoring_kind,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let plain = serde_json::to_value(start(None)).unwrap();
         assert!(
@@ -17428,6 +17738,67 @@ mod tests {
     #[cfg(unix)]
     fn stop_set_ids(set: &RestartStopSet) -> std::collections::BTreeSet<String> {
         set.agents.iter().map(|a| a.id.clone()).collect()
+    }
+
+    /// Scenario: an unforced stop reaches a daemon running nothing. While it
+    /// holds its admission freeze, another client's start is refused; the stop
+    /// is then accepted, and starts stay refused through the drain (PRD #1790
+    /// review N6).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_racing_a_guarded_stop_is_refused_not_stopped_unasked() {
+        let fx = RestartFixture::start().await;
+        let checkpoint = fx
+            .restart
+            .pause_at(crate::daemon_restart::RestartPause::StopFrozen);
+        let stopping = {
+            let sock = fx.sock.clone();
+            tokio::spawn(async move {
+                crate::daemon_client::DaemonClient::new(sock)
+                    .stop_daemon(false)
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(30), checkpoint.reached.notified())
+            .await
+            .expect("the stop took its freeze");
+        fx.start_agent()
+            .await
+            .expect_err("a start while the stop is decided must be refused");
+        checkpoint.resume.notify_one();
+        // The fixture's server outlives the drain, so only the decision is
+        // asserted: the freeze is kept and the registry drains.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !fx.registry.is_shutting_down() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the stop was accepted");
+        assert!(fx.registry.is_admission_frozen(), "the freeze is kept");
+        assert!(fx.agent_ids().is_empty());
+        stopping.abort();
+    }
+
+    /// Scenario: an unforced stop of a daemon running an agent that would not
+    /// come back is refused; the agent keeps running and agents may start
+    /// again (PRD #1790 review N6).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_guarded_stop_releases_its_freeze() {
+        let fx = RestartFixture::start().await;
+        let agent = fx.start_agent().await.expect("the agent starts");
+        let refused = fx.client().stop_daemon(false).await;
+        assert!(
+            matches!(refused, Err(crate::daemon_stop::StopError::Refused(_))),
+            "{refused:?}"
+        );
+        assert!(!fx.registry.is_admission_frozen());
+        let another = fx.start_agent().await.expect("agents may start again");
+        assert_eq!(
+            fx.agent_ids(),
+            std::collections::BTreeSet::from([agent, another])
+        );
     }
 
     /// Scenario: a client confirms restarting a daemon running one agent.
@@ -20635,4 +21006,59 @@ mod question_answer_tests {
 /// PRD #1666 §6.4: a Retry or Cancel names a message by its exact id.
 fn is_valid_message_id_text(text: &str) -> bool {
     crate::inbox::is_valid_message_id(text)
+}
+
+#[cfg(test)]
+mod send_saved_task_tests {
+    use super::*;
+
+    /// PRD #1790 review R6 / audit A3: Send saved task is carried out only
+    /// for the daemon process that listed the agent. Agent ids are per
+    /// process, so a request naming no process, or one from before a
+    /// restart, is refused rather than sent to whichever agent now holds
+    /// the id; an agent's request is refused as before.
+    #[test]
+    fn an_unpinned_or_stale_send_saved_task_is_refused() {
+        let ours = "process-b";
+        let other = crate::interrupted_work::SAVED_TASK_OTHER_PROCESS;
+        assert_eq!(
+            send_saved_task_refusal(false, None, Some(ours)),
+            Some(other)
+        );
+        assert_eq!(
+            send_saved_task_refusal(false, Some("process-a"), Some(ours)),
+            Some(other)
+        );
+        assert_eq!(
+            send_saved_task_refusal(false, Some(ours), None),
+            Some(other)
+        );
+        assert_eq!(send_saved_task_refusal(false, Some(ours), Some(ours)), None);
+        assert_eq!(
+            send_saved_task_refusal(true, Some(ours), Some(ours)),
+            Some(crate::interrupted_work::restore_refusal_sentence(
+                crate::interrupted_work::RestoreRefusal::AgentCaller
+            ))
+        );
+    }
+
+    /// The pin is an additive optional field: absent from the wire when
+    /// unset, and an older request without it still decodes (and is then
+    /// refused by the daemon).
+    #[test]
+    fn the_send_saved_task_pin_is_additive_on_the_wire() {
+        let pinned = AttachRequest::SendSavedTask {
+            agent: "1".into(),
+            caller: None,
+            instance: Some("process-b".into()),
+        };
+        let json = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(json["instance"], "process-b", "{json}");
+        let mut older = json.clone();
+        older.as_object_mut().unwrap().remove("instance");
+        match serde_json::from_value::<AttachRequest>(older).unwrap() {
+            AttachRequest::SendSavedTask { instance, .. } => assert_eq!(instance, None),
+            other => panic!("{other:?}"),
+        }
+    }
 }

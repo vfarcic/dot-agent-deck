@@ -56,6 +56,7 @@
 //! optional `SIGKILL` escalation on top, but the graceful path is
 //! identical.
 
+use crate::interrupted_work::ComesBack;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -301,6 +302,10 @@ pub async fn ensure_compatible_daemon_or_die(
         }
         MismatchAction::AgentsPresent { names } => names,
     };
+    // PRD #1790 (§7.3): what the restart does to each agent — the daemon's
+    // own forecast when it gave one, else this build's over the local state
+    // directory, since this build is the one that starts next.
+    let forecast = restart_forecast(probe.response.running_agents.as_ref(), &agents).await;
     tracing::debug!(
         target: "build_version_handshake",
         local_build,
@@ -370,6 +375,7 @@ pub async fn ensure_compatible_daemon_or_die(
             daemon_build_for_prompt.as_deref(),
             &local_build_for_prompt,
             &agents_for_prompt,
+            &forecast,
             protocol,
         )
     })
@@ -885,7 +891,8 @@ async fn request_shutdown_over_protocol(attach_path: &Path) {
 
 /// Poll until the daemon stops answering connects on `attach_path`, or
 /// `budget` elapses. Returns `true` on the former. Used by
-/// [`terminate_daemon_graceful`]'s wait loops.
+/// [`terminate_daemon_graceful`]'s wait loops and by the local wire stop
+/// ([`crate::daemon_stop::run_daemon_stop`]).
 ///
 /// "Daemon is gone" is `UnixStream::connect` failure (typically
 /// `ECONNREFUSED` against a stale inode after the listener fd was
@@ -894,7 +901,7 @@ async fn request_shutdown_over_protocol(attach_path: &Path) {
 /// does not unlink its socket on exit; only the next `daemon serve`'s
 /// `bind(2)` cleanup does — so a file-existence poll would unconditionally
 /// time out against a real production daemon that just died.
-async fn poll_daemon_gone(attach_path: &Path, budget: Duration) -> bool {
+pub(crate) async fn poll_daemon_gone(attach_path: &Path, budget: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < budget {
         // PRD #163 M3: the file-existence short-circuit is only meaningful where
@@ -988,10 +995,89 @@ fn render_non_tty_error(daemon_build: Option<&str>, local_build: &str) -> String
 /// relabelled — declining still keeps the daemon and its agents, but this binary
 /// exits instead of attaching, so "keep current daemon" alone would promise an
 /// attach that is not coming.
+#[cfg(test)]
 fn render_mismatch_prompt(
     daemon_build: Option<&str>,
     local_build: &str,
     agents: &[String],
+    protocol: ProtocolCheck,
+) -> String {
+    render_mismatch_prompt_with(daemon_build, local_build, agents, &[], protocol)
+}
+
+/// PRD #1790: the L1 seam for the mismatch prompt with a restart forecast:
+/// the prompt a person sees when this binary's build differs from the running
+/// daemon's and the attach protocol matches, with each agent's line saying
+/// what the restart does to it (`forecast[i]` for `agents[i]`; `None`, or a
+/// shorter `forecast`, keeps that line's older wording).
+pub fn render_mismatch_prompt_forecast(
+    daemon_build: Option<&str>,
+    local_build: &str,
+    agents: &[String],
+    forecast: &[Option<ComesBack>],
+) -> String {
+    render_mismatch_prompt_with(
+        daemon_build,
+        local_build,
+        agents,
+        forecast,
+        ProtocolCheck::Compatible,
+    )
+}
+
+/// PRD #1790: the restart forecast for `agents`, in their order: this
+/// build's over the local state directory where it names the agent (matched
+/// by label, else id), since this build is the one a restart brings up and
+/// restores them (review R11); else the daemon's (`summary.forecast`) when it
+/// gave one per agent. Empty when neither says anything.
+async fn restart_forecast(
+    summary: Option<&RunningAgentsSummary>,
+    agents: &[String],
+) -> Vec<Option<ComesBack>> {
+    let state_dir = crate::config::state_dir();
+    let local =
+        tokio::task::spawn_blocking(move || crate::auto_restore::local_forecast(&state_dir).ok())
+            .await
+            .ok()
+            .flatten();
+    merge_restart_forecast(
+        summary.map(|summary| summary.forecast.as_slice()),
+        agents,
+        local.as_ref(),
+    )
+}
+
+/// [`restart_forecast`]'s choice, given what each side said.
+pub(crate) fn merge_restart_forecast(
+    daemon: Option<&[Option<ComesBack>]>,
+    agents: &[String],
+    local: Option<&crate::auto_restore::LocalForecast>,
+) -> Vec<Option<ComesBack>> {
+    let daemon = daemon.filter(|forecast| forecast.len() == agents.len());
+    if daemon.is_none() && local.is_none() {
+        return Vec::new();
+    }
+    agents
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            local
+                .and_then(|local| {
+                    local.agents.iter().find(|agent| {
+                        agent.label.as_deref() == Some(name.as_str()) || agent.id == *name
+                    })
+                })
+                .map(|agent| agent.comes_back)
+                .or_else(|| daemon.and_then(|forecast| forecast[i]))
+        })
+        .collect()
+}
+
+fn render_mismatch_prompt_with(
+    daemon_build: Option<&str>,
+    local_build: &str,
+    agents: &[String],
+    forecast: &[Option<ComesBack>],
     protocol: ProtocolCheck,
 ) -> String {
     let daemon_display = daemon_build.unwrap_or("<unknown>");
@@ -1010,11 +1096,24 @@ fn render_mismatch_prompt(
         ));
     }
     out.push('\n');
-    out.push_str("   Restarting to upgrade will stop these agents:\n");
-    for name in agents {
+    // PRD #1790: with a forecast, the heading says the agents restart and each
+    // line says what becomes of it; without one, the older wording.
+    if forecast.iter().any(Option::is_some) {
+        out.push_str("   Restarting to upgrade restarts these agents:\n");
+    } else {
+        out.push_str("   Restarting to upgrade will stop these agents:\n");
+    }
+    for (i, name) in agents.iter().enumerate() {
         // FIX 4: sanitize each daemon-supplied name at the render seam so a
         // control / bidi codepoint can't perturb or spoof this line.
-        out.push_str(&format!("   {}\n", sanitize_for_prompt(name, false)));
+        let name = sanitize_for_prompt(name, false);
+        out.push_str(&format!(
+            "   {}\n",
+            crate::interrupted_work::forecast_line(
+                &name,
+                forecast.get(i).copied().flatten().as_ref()
+            )
+        ));
     }
     out.push('\n');
     match protocol {
@@ -1126,6 +1225,7 @@ fn interactive_prompt(
     daemon_build: Option<&str>,
     local_build: &str,
     agents: &[String],
+    forecast: &[Option<ComesBack>],
     protocol: ProtocolCheck,
 ) -> InteractiveDecision {
     use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
@@ -1138,7 +1238,7 @@ fn interactive_prompt(
         }
     }
 
-    let prompt = render_mismatch_prompt(daemon_build, local_build, agents, protocol);
+    let prompt = render_mismatch_prompt_with(daemon_build, local_build, agents, forecast, protocol);
     let raw_ok = enable_raw_mode().is_ok();
     let _guard = raw_ok.then_some(RawModeGuard);
 
@@ -1301,6 +1401,7 @@ mod tests {
                 .with_running_agents(RunningAgentsSummary {
                     count: 1,
                     names: vec!["alpha".into()],
+                    forecast: Vec::new(),
                 });
                 let _ = write_resp(&mut stream, &resp).await;
             }
@@ -1735,6 +1836,7 @@ mod tests {
         RunningAgentsSummary {
             count,
             names: names.iter().map(|s| s.to_string()).collect(),
+            forecast: Vec::new(),
         }
     }
 
@@ -1833,5 +1935,37 @@ mod tests {
                 c as u32
             );
         }
+    }
+
+    /// PRD #1790 review R11: the mismatch prompt shows this build's forecast
+    /// ahead of the running daemon's, since this build is the one a restart
+    /// brings up; the daemon's fills in an agent this build does not name.
+    #[test]
+    fn the_mismatch_prompt_prefers_this_builds_forecast() {
+        use crate::interrupted_work::RestoreReason;
+        let back = ComesBack::conversation();
+        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
+        let agents = vec!["coder".to_string(), "reviewer".to_string()];
+        let local = crate::auto_restore::LocalForecast {
+            enabled: true,
+            agents: vec![crate::auto_restore::LocalForecastAgent {
+                id: "1".into(),
+                label: Some("coder".into()),
+                comes_back: back,
+            }],
+        };
+        assert_eq!(
+            merge_restart_forecast(Some(&[Some(over), Some(over)]), &agents, Some(&local)),
+            vec![Some(back), Some(over)]
+        );
+        assert_eq!(
+            merge_restart_forecast(Some(&[Some(over), Some(over)]), &agents, None),
+            vec![Some(over), Some(over)]
+        );
+        assert_eq!(
+            merge_restart_forecast(None, &agents, Some(&local)),
+            vec![Some(back), None]
+        );
+        assert!(merge_restart_forecast(None, &agents, None).is_empty());
     }
 }

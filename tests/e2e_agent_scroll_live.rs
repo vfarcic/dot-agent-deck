@@ -225,6 +225,7 @@ fn launch_claude(name: &str, fullscreen: bool) -> (TuiDeck, String, tempfile::Te
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .expect("start interactive Haiku");

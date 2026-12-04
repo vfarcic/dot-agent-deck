@@ -1231,6 +1231,17 @@ export interface CardActionOptions {
 }
 
 /** The card the user acted on. */
+/**
+ * PRD #1790 review R5/R6 — the agent a Send saved task press is for: the deck
+ * it is on, its per-daemon id, and the daemon process (`incarnation`) that
+ * listed it, carried from the row or card the person pressed.
+ */
+export interface SavedTaskTarget {
+  deckId: string;
+  agentId: string;
+  incarnation: string | undefined;
+}
+
 export interface AgentCardTarget {
   deckId: string;
   instanceId: string;
@@ -1460,6 +1471,12 @@ export interface AgentPullRequestChecks {
 export interface AgentSession {
   /** HONEST. Per-daemon monotonic integer, so it is unique only within a daemon. */
   id: string;
+  /**
+   * PRD #1790 decision D4 — the deck started this dispatched unit over after
+   * a restart, without its conversation, and holds its saved task until a
+   * person sends it (Send saved task). Absent otherwise.
+   */
+  savedTaskHeld?: boolean;
   /** HONEST. */
   paneId?: string;
   /** HONEST. Orchestration role name, else the agent type. */
@@ -2375,6 +2392,15 @@ export interface DeckRuntimeState {
    * it. Absent where the bridge offers none (a render-only test runtime).
    */
   interruptedWork?: import("./hooks/useInterruptedWork").InterruptedWorkRuntime;
+  /**
+   * PRD #1790 decision D4 — send the agent `target` names the saved task its
+   * deck held when it started the agent over after a restart. `target` is the
+   * row's own deck and daemon process (review R5/R6): nothing is sent to
+   * another deck, nor to a process that replaced the one that listed it.
+   * Settles with `undefined` once sent, or the sentence saying why it was
+   * not. Absent where the bridge offers none.
+   */
+  sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**

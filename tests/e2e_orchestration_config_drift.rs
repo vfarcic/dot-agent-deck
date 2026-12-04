@@ -71,6 +71,7 @@ fn seed_orchestration(daemon: &DaemonProc, cwd: &str) {
                 authoring_kind: None,
                 client_seeded_kind: None,
                 remember_command: false,
+                from_snapshot: false,
             })
             .expect("StartAgent over the attach socket");
         assert!(

@@ -152,6 +152,35 @@ pub(crate) async fn start_over(
     .await
 }
 
+/// PRD #1790 decision D4: send agent `agent` the saved task its deck held,
+/// bound to daemon process `instance`, the one whose card offered it (review
+/// R6): a process that replaced it is sent nothing. `None` once sent, else
+/// the sentence saying why not.
+pub(crate) async fn send_saved_task(
+    client: &DaemonClient,
+    instance: &str,
+    agent: &str,
+) -> Result<Option<String>, String> {
+    use dot_agent_deck::daemon_client::PinnedQuery;
+    use dot_agent_deck::interrupted_work as words;
+    match tokio::time::timeout(
+        RESTORE_TIMEOUT,
+        client.send_saved_task(agent, None, instance),
+    )
+    .await
+    {
+        Err(_) => Ok(Some(words::SAVED_TASK_FAILED.to_string())),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(PinnedQuery::Answered { value: Ok(()), .. })) => Ok(None),
+        Ok(Ok(PinnedQuery::Answered {
+            value: Err(sentence),
+            ..
+        })) => Ok(Some(words::display_value(&sentence))),
+        Ok(Ok(PinnedQuery::OtherInstance)) => Ok(Some(words::SAVED_TASK_OTHER_PROCESS.to_string())),
+        Ok(Ok(PinnedQuery::Unsupported)) => Ok(Some(words::SAVED_TASK_UNSUPPORTED.to_string())),
+    }
+}
+
 /// Dismiss exactly the items `ids` name — never "all", so an item listed
 /// after the person was asked is not dismissed unseen. No pane claim.
 ///

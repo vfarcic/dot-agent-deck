@@ -53,6 +53,7 @@ fn delivery_007_hook_teaches_daemon_agent_type_for_reconnect() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("StartAgent over the attach socket");
     assert!(
@@ -150,6 +151,7 @@ fn live_006_fresh_tui_renders_live_working_status_on_reconnect() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("StartAgent over the attach socket");
     assert!(
@@ -294,6 +296,7 @@ fn live_012_agent_event_status_survives_real_tui_reconnect() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("StartAgent ordinary pane over the real daemon attach socket");
     assert!(
@@ -371,6 +374,7 @@ fn live_019_a_reconnected_event_stream_catches_the_card_up() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("StartAgent ordinary pane over the real daemon attach socket");
     assert!(

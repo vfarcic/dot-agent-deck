@@ -112,6 +112,9 @@ impl FleetDeck {
             "# Fleet fixture\n",
         )
         .unwrap();
+        // The repository is the daemon's HOME, where a `codex` on `PATH` the
+        // deck probes writes while `git add -A` runs.
+        std::fs::write(daemon.cwd().join(".git/info/exclude"), "/.codex/\n").unwrap();
         common::commit_fixture_repo(daemon.cwd());
         Self {
             daemon,

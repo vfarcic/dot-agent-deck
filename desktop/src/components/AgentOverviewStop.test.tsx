@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
 import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
+import { StopRefusedError } from "../lib/actionError";
+import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
 import { AgentOverview, agentKey } from "./AgentOverview";
 
 /**
@@ -473,6 +475,29 @@ describe("stopping a whole daemon from its card (issue #1073)", () => {
 
     await act(async () => { settleFirst?.({ ok: true, message: "The daemon accepted the stop and is still shutting down." }); });
     expect(screen.getByTestId("overview-daemon-notice")).toHaveTextContent("Local daemon: Daemon stopped gracefully.");
+  });
+
+  /** Scenario: Stop daemon on a remote daemon's card is refused because an agent there would not come back. The dialog stays open as "Stop refused" with the daemon's sentence, the agent's line and the CLI's way to stop anyway, as the TUI's Stop shows it; OK closes it and nothing else is sent. */
+  it("shows a refused stop in the dialog, in the TUI's words (PRD #1790 R10)", async () => {
+    const summary = "daemon has 1 managed agent(s) running; pass --force to terminate them";
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => {
+      throw new StopRefusedError(`${summary}\ncoder — will not come back\n${STOP_ANYWAY_HINT}`, summary, ["coder — will not come back"]);
+    });
+    render(<AgentOverview runtime={live(runAction)} onNavigate={vi.fn()} />);
+
+    fireEvent.click(within(card(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("daemon-stop"));
+    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Stop daemon" }));
+
+    const refused = await screen.findByTestId("confirm-refusal");
+    expect(within(refused).getByRole("heading")).toHaveTextContent(STOP_REFUSED_TITLE);
+    expect(refused).toHaveTextContent(summary);
+    expect(within(refused).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["coder — will not come back"]);
+    expect(refused).toHaveTextContent(STOP_ANYWAY_HINT);
+    expect(within(refused).queryByRole("button", { name: "Stop daemon" })).toBeNull();
+    expect(screen.queryByTestId("overview-daemon-notice")).not.toBeInTheDocument();
+    fireEvent.click(within(refused).getByRole("button", { name: "OK" }));
+    expect(confirmation()).toBeNull();
+    expect(runAction).toHaveBeenCalledTimes(1);
   });
 
   /** Scenario: The local daemon's card offers Stop daemon too, and it stops the local daemon by its own id. */

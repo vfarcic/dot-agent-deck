@@ -188,6 +188,29 @@ describe("ConfirmDialog on the overlay stack", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  /** Scenario: Confirm runs an action the daemon refuses. The dialog stays open and shows the refusal in place of the question: its title, the refusal, one line per thing holding it up and how to proceed anyway, with OK as its only button; OK closes it, and a newer confirmation shows its own question. */
+  it("shows a refusal in place of the question until OK (PRD #1790 R10)", async () => {
+    const refusal = { title: "Stop refused", summary: "daemon has 1 managed agent(s) running", lines: ["coder — will not come back"], hint: "To stop anyway, run: dot-agent-deck daemon stop --force" };
+    const onClose = vi.fn();
+    const refused = { ...STATE, action: async () => refusal };
+    const { rerender } = render(<ConfirmDialog state={refused} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close agent" }));
+    await act(async () => undefined);
+    expect(onClose).not.toHaveBeenCalled();
+    const dialog = screen.getByTestId("confirm-refusal");
+    expect(dialog).toHaveTextContent("Stop refused");
+    expect(dialog).toHaveTextContent(refusal.summary);
+    expect(screen.getByRole("listitem")).toHaveTextContent("coder — will not come back");
+    expect(dialog).toHaveTextContent(refusal.hint);
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["OK"]);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(<ConfirmDialog state={{ ...STATE }} onClose={onClose} />);
+    expect(screen.queryByTestId("confirm-refusal")).toBeNull();
+    expect(screen.getByRole("button", { name: "Close agent" })).toBeEnabled();
+  });
+
   /** Scenario: The voice surface's own "Always allow?" confirmation stays off the stack: it fences nothing and "close" does not reach it, as before. */
   it("stays off the stack inside the voice surface", () => {
     const onClose = vi.fn();

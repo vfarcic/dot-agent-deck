@@ -107,8 +107,8 @@ reason = "Dismisses the status toast: a dismissal."
 [[site]]
 file = "desktop/src/App.tsx"
 handler = "onClick"
-code = "onDismissRestart"
-reason = "Dismisses the toast naming the agents a deck restart stopped: a dismissal."
+code = "notice.dismiss"
+reason = "Dismisses one restart notice (the agents a deck restart stopped, or what a deck brought back after it): a dismissal."
 
 [[site]]
 file = "desktop/src/App.tsx"
@@ -737,6 +737,18 @@ file = "desktop/src/components/ConfirmDialog.tsx"
 handler = "onClick"
 code = "onClose"
 reason = "Confirmation dialog Cancel: a dismissal, not a capability."
+
+[[site]]
+file = "desktop/src/components/ConfirmDialog.tsx"
+handler = "onMouseDown"
+code = "onClose"
+reason = "A refused act's dialog backdrop (PRD #1790 review R10, the Stop daemon refusal): a dismissal, not a capability."
+
+[[site]]
+file = "desktop/src/components/ConfirmDialog.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "A refused act's OK (PRD #1790 review R10, the Stop daemon refusal): a dismissal of a dialog that did nothing; voice's `close` does the same."
 
 [[site]]
 file = "desktop/src/components/ConfirmDialog.tsx"

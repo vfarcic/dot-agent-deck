@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
 use crate::agent_pty::TabMembership;
@@ -2376,6 +2376,19 @@ struct UiState {
     /// PRD #92 F1 widened this from 2 to 3 options; Detach remains the
     /// default so the existing muscle memory does not become destructive.
     quit_confirm_selected: usize,
+    /// PRD #1790: what Stop's restart does to each agent, by this build's
+    /// forecast over the local state directory, shown in the quit dialog;
+    /// empty until it is read, and when nothing could be read.
+    quit_forecast: Vec<(String, crate::interrupted_work::ComesBack)>,
+    /// Where the forecast's background read puts it; `None` while the quit
+    /// dialog is closed.
+    quit_forecast_slot: Option<QuitForecastSlot>,
+    /// Whether the quit dialog reads the forecast at all: set by the running
+    /// TUI only, so a render test reads no state directory.
+    forecasts_live: bool,
+    /// PRD #1790 review R10: the daemon refused Stop, and the Stop dialog
+    /// shows why in place of its question until it is dismissed.
+    stop_refusal: Option<StopRefusalView>,
     /// PRD #241 M3: selected option in the close-confirmation modal
     /// (0=Cancel, 1=Close). Only meaningful when `mode == CloseConfirm`; it is
     /// re-seeded to the Cancel default every time the dialog is armed.
@@ -2546,6 +2559,32 @@ struct RestartNotice {
     agents: Vec<(StoppedIdentity, crate::daemon_client::StoppedAgent)>,
     /// The first line of the list the overlay shows.
     scroll: usize,
+    /// PRD #1790 (§3.3): the notice built from each attached daemon
+    /// process's automatic restore
+    /// ([`crate::interrupted_work::auto_restore_notice`]), which replaces
+    /// "these agents were stopped" when the daemon brought agents back on its
+    /// own. PR #2646 review (Greptile P2, rule 22): one entry per daemon
+    /// process, in the order they were raised, so a replacement daemon's
+    /// notice does not overwrite an earlier one the person has not read.
+    /// Each replaces only the stopped agents its daemon says it accounts
+    /// for ([`Self::superseded`], audit B6).
+    auto: Vec<AutoNotice>,
+    /// The daemon processes whose automatic notice the person dismissed
+    /// while stopped agents of a later restart kept the notice up, so a
+    /// listing of that process does not raise it again.
+    dismissed_auto: Vec<String>,
+}
+
+/// One daemon process's automatic restore notice in a [`RestartNotice`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoNotice {
+    process: String,
+    text: String,
+    /// Audit B6: the earlier daemon processes whose stopped agents this
+    /// notice accounts for, as its daemon said
+    /// ([`crate::interrupted_work::AutoRestoreStatus::decided_runs`]);
+    /// `None` when it did not say.
+    covers: Option<Vec<String>>,
 }
 
 impl RestartNotice {
@@ -2555,11 +2594,133 @@ impl RestartNotice {
         crate::daemon_client::agents_stopped_by_restart_notice(&self.agent_names())
     }
 
-    /// What the footer shows: the first names, and how many more there are.
+    /// What the footer shows: the first names, and how many more there are;
+    /// or the automatic restore's notice (PRD #1790). Audit B6: stopped
+    /// agents no automatic notice replaces were stopped by a later restart,
+    /// so their names come first, where a narrow footer still shows them.
     fn summary(&self) -> String {
-        crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names())
+        let stopped = self.shown_agent_names();
+        let mut parts: Vec<String> = Vec::new();
+        if !stopped.is_empty() {
+            parts.push(crate::daemon_client::agents_stopped_by_restart_summary(
+                &stopped,
+            ));
+        }
+        parts.extend(self.auto_texts().into_iter().map(str::to_string));
+        parts.join(" ")
     }
 
+    /// Audit B6: whether the automatic notice `notice` replaces the stopped
+    /// agent `identity`: its daemon says it accounts for the agents of the
+    /// daemon process the agent ran under
+    /// ([`crate::interrupted_work::AutoRestoreStatus::decided_runs`]). Which
+    /// processes this client happened to see in between says nothing of
+    /// that: a restart it never saw may have stopped the agent and left it
+    /// to Interrupted work. A notice that does not say (an older daemon), or
+    /// an agent whose process is not known, replaces nothing: the agent stays
+    /// named, and the first `c` leaves it.
+    fn superseded(identity: &StoppedIdentity, notice: &AutoNotice) -> bool {
+        let Some(ran_under) = identity.process.as_deref() else {
+            return false;
+        };
+        ran_under != notice.process
+            && notice
+                .covers
+                .as_ref()
+                .is_some_and(|runs| runs.iter().any(|run| run == ran_under))
+    }
+
+    /// The stopped agents no automatic notice replaces, which the notice
+    /// names beside the automatic ones.
+    fn shown_agents(
+        &self,
+    ) -> impl Iterator<Item = &(StoppedIdentity, crate::daemon_client::StoppedAgent)> {
+        self.agents.iter().filter(|(identity, _)| {
+            !self
+                .auto
+                .iter()
+                .any(|notice| Self::superseded(identity, notice))
+        })
+    }
+
+    fn shown_agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
+        self.shown_agents()
+            .map(|(_, agent)| agent.clone())
+            .collect()
+    }
+
+    /// The person dismissed the notice. With automatic notices, those go,
+    /// with the stopped agents they replace, and `false` says the stopped
+    /// agents of a later restart are still to be read (audit B6); otherwise
+    /// everything goes and the answer is `true`.
+    fn dismiss(&mut self) -> bool {
+        if self.auto.is_empty() {
+            return true;
+        }
+        let auto = std::mem::take(&mut self.auto);
+        self.agents
+            .retain(|(identity, _)| !auto.iter().any(|notice| Self::superseded(identity, notice)));
+        self.dismissed_auto
+            .extend(auto.into_iter().map(|notice| notice.process));
+        self.scroll = 0;
+        self.agents.is_empty()
+    }
+
+    /// Whether the footer names stopped agents beside automatic results,
+    /// the summary that may need a second row
+    /// ([`restart_notice_rows`]).
+    fn shares_footer(&self) -> bool {
+        !self.auto.is_empty() && self.shown_agents().next().is_some()
+    }
+
+    fn auto_texts(&self) -> Vec<&str> {
+        self.auto
+            .iter()
+            .map(|notice| notice.text.as_str())
+            .collect()
+    }
+
+    /// [`Self::follow_auto_covering`] for a notice that says nothing of what
+    /// it covers, as an older daemon's does.
+    #[cfg(test)]
+    fn follow_auto(&mut self, process: &str, text: String) {
+        self.follow_auto_covering(process, None, text);
+    }
+
+    /// PRD #1790: show `text` as daemon process `process`'s automatic restore
+    /// notice, accounting for the agents of the processes `covers` names
+    /// (audit B6): in place of the words it showed before, or after the
+    /// others when the process has none yet.
+    fn follow_auto_covering(&mut self, process: &str, covers: Option<Vec<String>>, text: String) {
+        if self
+            .dismissed_auto
+            .iter()
+            .any(|dismissed| dismissed == process)
+        {
+            return;
+        }
+        match self
+            .auto
+            .iter_mut()
+            .find(|notice| notice.process == process)
+        {
+            Some(notice) => {
+                notice.text = text;
+                // What a notice covers is decided once; an update that does
+                // not say keeps what an earlier one said.
+                if covers.is_some() {
+                    notice.covers = covers;
+                }
+            }
+            None => self.auto.push(AutoNotice {
+                process: process.to_string(),
+                text,
+                covers,
+            }),
+        }
+    }
+
+    #[cfg(test)]
     fn agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
         self.agents.iter().map(|(_, agent)| agent.clone()).collect()
     }
@@ -2821,6 +2982,10 @@ impl UiState {
             config_gen_exists: None,
             config_gen_selected: 0,
             quit_confirm_selected: 0,
+            quit_forecast: Vec::new(),
+            quit_forecast_slot: None,
+            forecasts_live: false,
+            stop_refusal: None,
             close_confirm: CloseConfirmState::default(),
             close_confirm_target: None,
             stop_confirm_selected: 0,
@@ -5106,12 +5271,13 @@ fn process_restart_drops(
         let (role, orchestration) = tab_manager
             .role_of_pane(pane_id)
             .map_or((None, None), |(role, name)| (Some(role), Some(name)));
+        let process = pane.pane_incarnation(pane_id).unwrap_or_default();
         stopped.join(
             StoppedIdentity {
                 pane: Some(pane_id.clone()),
                 key: None,
                 agent: pane.pane_agent_id(pane_id),
-                process: pane.pane_incarnation(pane_id).unwrap_or_default(),
+                process,
             },
             crate::daemon_client::StoppedAgent {
                 label: ui
@@ -6340,6 +6506,9 @@ pub enum Action {
     HideInterruptedWork,
     /// PRD #1790 stage 2: a key or click in the interrupted work list.
     InterruptedWork(interrupted_work_view::Press),
+    /// PRD #1790 decision D4: send the selected card's agent its held saved
+    /// task (default `T`).
+    SendSavedTask,
     /// Issue #1635: open the upgrade dialog. Shared by the `open_upgrade` key
     /// (default `u`) and a click on the footer's update badge.
     OpenUpgrade,
@@ -8322,6 +8491,22 @@ fn cancel_quit_confirm(ui: &mut UiState) {
 /// index 1 = Yes.
 fn handle_stop_confirm_key(key: KeyEvent, ui: &mut UiState) -> Action {
     const STOP_OPTION_COUNT: usize = 2;
+    // PRD #1790 review R10: the daemon refused the stop; the dialog shows why
+    // until Enter or Esc dismisses it, back to the deck, which kept running.
+    if ui.stop_refusal.is_some() {
+        return match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => {
+                ui.stop_refusal = None;
+                ui.stop_confirm_selected = 0;
+                ui.quit_confirm_selected = 0;
+                ui.quit_confirm_over_antigravity_notice = false;
+                ui.mode = UiMode::Normal;
+                Action::Continue
+            }
+            _ => Action::Continue,
+        };
+    }
     match key.code {
         // Ctrl+C inside the secondary dialog: same hard-quit semantic as
         // the primary dialog. Daemon sees the implicit detach.
@@ -10257,6 +10442,11 @@ fn handle_normal_key(
     {
         return Action::HideInterruptedWork;
     }
+    // PRD #1790 decision D4: Send saved task (default `T`), while the daemon
+    // holds a saved task for an agent it started over.
+    if interrupted_work_view::holds_saved_task(ui) && kb.matches(KbAction::SendSavedTask, &key) {
+        return Action::SendSavedTask;
+    }
     // Issue #1635: open the upgrade dialog the footer badge names (default
     // `u`), shared with a click on the badge.
     if pressed(KbAction::OpenUpgrade) {
@@ -12165,9 +12355,38 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
     let shutdown_result = pane
         .as_any()
         .downcast_ref::<EmbeddedPaneController>()
-        .map(|embedded| embedded.shutdown_daemon());
+        .map(|embedded| embedded.stop_daemon_guarded());
     match shutdown_result {
-        Some(Ok(())) | None => Flow::Break,
+        Some(Ok(crate::embedded_pane::GuardedStop::Stopped)) | None => Flow::Break,
+        // PRD #1790 review R10: the daemon refused, as `daemon stop` and the
+        // desktop's Stop are refused, because an agent it runs would not come
+        // back after the restart. Nothing stopped; the Stop dialog says why
+        // and how to stop anyway.
+        Some(Ok(crate::embedded_pane::GuardedStop::Refused { refusal, names })) => {
+            let forecast = crate::auto_restore::local_forecast(&config::state_dir()).ok();
+            ui.stop_refusal = Some(StopRefusalView::from_parts(
+                &refusal,
+                forecast.as_ref(),
+                &names,
+            ));
+            ui.mode = UiMode::StopConfirm;
+            ui.stop_confirm_selected = 0;
+            Flow::Continue
+        }
+        // PRD #1790 review N5: the daemon did not say whether the stop is
+        // safe, so it was not asked to stop.
+        Some(Ok(crate::embedded_pane::GuardedStop::Unchecked(reason))) => {
+            tracing::warn!(%reason, "stop not sent: the daemon did not answer the capability query");
+            ui.status_message = Some((
+                format!("{} {STOP_ANYWAY_HINT}", crate::daemon_stop::STOP_UNCHECKED),
+                std::time::Instant::now(),
+            ));
+            ui.mode = UiMode::Normal;
+            ui.stop_confirm_selected = 0;
+            ui.quit_confirm_selected = 0;
+            ui.quit_confirm_over_antigravity_notice = false;
+            Flow::Continue
+        }
         Some(Err(e)) => {
             tracing::warn!(
                 error = %e,
@@ -12763,6 +12982,7 @@ fn dispatch_action(
             // `handle_stop_confirm_key`.
             ui.stop_confirm_agent_count = agent_count;
             ui.stop_confirm_selected = 0;
+            ui.stop_refusal = None;
             ui.mode = UiMode::StopConfirm;
         }
         Action::StopAndQuit => {
@@ -13342,6 +13562,7 @@ fn dispatch_action(
                             // Issue #1496: a built-in option's card is an
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
+                            from_snapshot: false,
                         },
                     ) {
                         Ok((new_id, resolved_name)) => {
@@ -13461,6 +13682,7 @@ fn dispatch_action(
             }
             ui.stop_confirm_agent_count = count;
             ui.stop_confirm_selected = 0;
+            ui.stop_refusal = None;
             ui.mode = UiMode::StopConfirm;
         }
         // A modal's [Cancel]: back to the dashboard, except the quit
@@ -13765,15 +13987,29 @@ fn dispatch_action(
             }
         }
         Action::DismissRestartNotice => {
-            ui.restart_notice = None;
-            if ui.mode == UiMode::RestartNotice {
-                ui.mode = UiMode::Normal;
+            // Audit B6: dismissing the automatic notices leaves a later
+            // restart's stopped agents to be read.
+            if ui
+                .restart_notice
+                .as_mut()
+                .is_none_or(RestartNotice::dismiss)
+            {
+                ui.restart_notice = None;
+                if ui.mode == UiMode::RestartNotice {
+                    ui.mode = UiMode::Normal;
+                }
             }
         }
         Action::OpenInterruptedWork => {
             interrupted_work_view::open(ui, &snapshot.stream_incarnation)
         }
         Action::HideInterruptedWork => interrupted_work_view::hide_footer(ui),
+        Action::SendSavedTask => {
+            let agent = selected_id
+                .and_then(|sid| snapshot.sessions.get(sid))
+                .and_then(|session| session.agent_id.clone());
+            interrupted_work_view::send_saved_task(ui, agent.as_deref());
+        }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
@@ -14199,65 +14435,274 @@ pub fn should_apply_snapshot(state: &AppState) -> bool {
 /// PRD #1790 stage 3 (brief §11-Q1, option b; catalog `journal/restore/018`):
 /// whether the daemon-empty saved-workspace restore leaves `saved` for the
 /// restore question instead of starting its command again as a blank agent.
-/// True only for a saved pane whose folder and exact command are those of a
+/// True for a saved pane whose folder and exact command are those of a
 /// launch record that `interrupted` lists as an agent offered a resume,
-/// joined by both the item's work id and the agent's attempt. A Start-over or any other
-/// verdict, a different folder or command, or a record of another attempt
-/// or work starts the pane as before. It starts nothing and checks no
+/// joined by both the item's work id and the agent's attempt. When the
+/// daemon restores on its own (`interrupted.auto_restore` is set, PRD #1790
+/// review R2), any listed agent of a known type matches, whatever its
+/// verdict, as does one its automatic restore claimed. Otherwise a Start-over
+/// or any other verdict, a different folder or command, or a record of
+/// another attempt or work starts the pane as before. It starts nothing and checks no
 /// process: the daemon's own checks run when the restore is asked for.
 pub fn should_defer_saved_agent_restore(
     saved: &config::SavedPane,
     interrupted: &crate::interrupted_work::InterruptedList,
     launches: &[crate::launch_records::LaunchRecord],
 ) -> bool {
+    let matches = |record: &crate::launch_records::LaunchRecord| {
+        record.cwd.as_deref() == Some(saved.dir.as_str())
+            && record.command.as_deref() == Some(saved.command.as_str())
+    };
+    // PRD #1790 §1.5: an agent the daemon's automatic restore claimed is
+    // brought back by the daemon, restored or not, so the saved pane is not
+    // started beside it.
+    if let Some(auto) = interrupted.auto_restore.as_ref()
+        && launches.iter().any(|record| {
+            matches(record)
+                && auto
+                    .claimed
+                    .iter()
+                    .any(|claimed| *claimed == record.attempt.to_string())
+        })
+    {
+        return true;
+    }
+    // Review R2: a daemon that restores on its own has decided every agent it
+    // still lists — held, failed, started over or left for a person — so a
+    // saved agent pane matching one is never started beside that decision,
+    // whatever its verdict. A plain shell still comes back from the saved
+    // workspace.
+    let automatic = interrupted.auto_restore.is_some();
     interrupted.items.iter().any(|item| {
         item.agents.iter().any(|agent| {
-            agent.restore == crate::interrupted_work::RestoreVerdict::Resume
+            let is_agent = agent
+                .agent_type
+                .as_ref()
+                .is_some_and(|kind| *kind != AgentType::None);
+            (agent.restore == crate::interrupted_work::RestoreVerdict::Resume
+                || (automatic && is_agent))
                 && launches.iter().any(|record| {
-                    record.work == item.id
-                        && record.attempt == agent.attempt
-                        && record.cwd.as_deref() == Some(saved.dir.as_str())
-                        && record.command.as_deref() == Some(saved.command.as_str())
+                    record.work == item.id && record.attempt == agent.attempt && matches(record)
                 })
         })
     })
+}
+
+/// PRD #1790 §1.5: whether every agent the daemon runs now is one its
+/// automatic restore brought back, so the saved workspace is applied pane by
+/// pane (each claimed agent skipped) rather than not at all. False when the
+/// daemon runs no agent, any other agent, or did not restore on its own.
+fn hydration_is_automatic_restore(
+    list: &crate::interrupted_work::InterruptedList,
+    records: &[crate::agent_pty::AgentRecord],
+) -> bool {
+    let Some(auto) = list.auto_restore.as_ref() else {
+        return false;
+    };
+    // Review R4: an agent it spawned and is still confirming counts too, so
+    // attaching meanwhile does not lose the saved shells.
+    !records.is_empty()
+        && records.iter().all(|record| {
+            auto.starting.contains(&record.id)
+                || auto
+                    .outcomes
+                    .iter()
+                    .any(|outcome| outcome.successor_agent.as_deref() == Some(record.id.as_str()))
+        })
 }
 
 /// The bound on the interrupted work list the saved-workspace restore asks
 /// for before it starts saved panes ([`saved_restore_deferral`]).
 const SAVED_RESTORE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// PRD #1790 stage 3: what [`should_defer_saved_agent_restore`] decides
-/// from — the attached daemon's interrupted work list and the launch records
-/// in this user's state directory — or `None` when no saved pane is left for
-/// the restore question.
+/// PRD #1790 stage 3: what the saved workspace's restore does with its plain
+/// panes ([`saved_restore_deferral`]).
+#[derive(Debug, PartialEq)]
+enum SavedRestore {
+    /// Every saved pane starts.
+    All,
+    /// Each starts unless [`should_defer_saved_agent_restore`] leaves it, by
+    /// the attached daemon's interrupted work list and the launch records in
+    /// this user's state directory.
+    Defer(
+        Box<crate::interrupted_work::InterruptedList>,
+        Vec<crate::launch_records::LaunchRecord>,
+    ),
+    /// Review N2: only plain shells start ([`crate::auto_restore::plain_shell`]).
+    ShellsOnly,
+    /// Review F4: the daemon already runs agents and which of them its
+    /// automatic restore brought back is not known, so of the saved workspace
+    /// only the plain shells that are not running start
+    /// ([`missing_saved_shells`]).
+    MissingShells,
+}
+
+/// PRD #1790 review F4: which of `saved`'s panes are plain shells that none of
+/// the `running` panes is, by position. A running pane of the same folder
+/// counts as a saved shell when it has its name too, whatever runs in it
+/// (a saved workspace records no command for a pane it got from the daemon),
+/// and otherwise when no agent is known to run in it; each counts once.
+fn missing_saved_shells(
+    saved: &[config::SavedPane],
+    running: &[crate::embedded_pane::HydratedPane],
+) -> HashSet<usize> {
+    let mut left: Vec<_> = running
+        .iter()
+        .filter(|pane| pane.tab_membership.is_none())
+        .collect();
+    let mut missing: Vec<usize> = saved
+        .iter()
+        .enumerate()
+        .filter(|(_, pane)| {
+            pane.orchestration.is_none() && crate::auto_restore::plain_shell(Some(&pane.command))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    for by_name in [true, false] {
+        missing.retain(|index| {
+            let pane = &saved[*index];
+            let found = left.iter().position(|run| {
+                run.cwd.as_deref() == Some(pane.dir.as_str())
+                    && if by_name {
+                        run.display_name.as_deref() == Some(pane.name.as_str())
+                    } else {
+                        run.agent_type
+                            .as_ref()
+                            .is_none_or(|kind| *kind == AgentType::None)
+                    }
+            });
+            match found {
+                Some(found) => {
+                    left.remove(found);
+                    false
+                }
+                None => true,
+            }
+        });
+    }
+    missing.into_iter().collect()
+}
+
+/// [`SavedRestore`] for a list or launch records that could not be read:
+/// whether the daemon restores on its own (`None`: it did not say). One that
+/// answered and does not, an older daemon, has its saved panes started as
+/// before.
+fn saved_restore_unread(auto_restores: Option<bool>) -> SavedRestore {
+    match auto_restores {
+        Some(false) => SavedRestore::All,
+        Some(true) | None => SavedRestore::ShellsOnly,
+    }
+}
+
+/// PRD #1790 §1.5 and review N4: what to apply of the saved workspace although
+/// the daemon already runs agents. Its deferral when every one of them is one
+/// the automatic restore brought back or is bringing back; its missing plain
+/// shells (review F4) when that cannot be told: the list, the launch records or
+/// the agents could not be read, the restore is still running, or the agents
+/// that ran have ended. `None` to leave the workspace to the daemon: it did not
+/// bring anything back on its own, or someone else started an agent since.
 ///
-/// It defers only when it can read the list. When the daemon does not answer
-/// within [`SAVED_RESTORE_LIST_TIMEOUT`], the request fails or the launch
-/// records cannot be read, every saved pane starts as it did before PRD #1790
-/// stage 3, fresh, and a `warn!` names the reason (PR #2497 review): holding
-/// back saved panes on a list nobody read would drop them silently. The
-/// person then closes the fresh pane and restores the agent from Interrupted
-/// work, as `docs/session-management.md` says.
+/// The list and the agents are two reads, so an agent that started between
+/// them is in no status yet: the status is read again before an agent that
+/// cannot be classified decides it, and again while the restore is still
+/// running, at most [`HYDRATION_READS`] times.
+fn automatic_restore_hydration(
+    mut deferral: impl FnMut() -> SavedRestore,
+    mut records: impl FnMut() -> Option<Vec<crate::agent_pty::AgentRecord>>,
+) -> Option<SavedRestore> {
+    // A daemon that answered and brought nothing back, or an older one, is
+    // `All`: what it runs is not the automatic restore's.
+    let unclassified = |restore: SavedRestore| match restore {
+        SavedRestore::All => None,
+        _ => Some(SavedRestore::MissingShells),
+    };
+    match deferral() {
+        SavedRestore::Defer(..) => {}
+        other => return unclassified(other),
+    }
+    for read in 0..HYDRATION_READS {
+        let Some(records) = records() else {
+            return Some(SavedRestore::MissingShells);
+        };
+        // The status as it is once those agents were listed.
+        let (list, launches) = match deferral() {
+            SavedRestore::Defer(list, launches) => (list, launches),
+            other => return unclassified(other),
+        };
+        if hydration_is_automatic_restore(&list, &records) {
+            return Some(SavedRestore::Defer(list, launches));
+        }
+        let running = list
+            .auto_restore
+            .as_ref()
+            .is_some_and(|auto| auto.phase == crate::interrupted_work::AutoRestorePhase::Running);
+        // Settled: one more look, in case an agent it listed ended meanwhile.
+        if !running && read > 0 {
+            // Every agent it ran has ended, so none of them holds the
+            // workspace.
+            let ended = records.is_empty() && list.auto_restore.is_some();
+            return ended.then_some(SavedRestore::MissingShells);
+        }
+        if running && read + 1 < HYDRATION_READS {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    Some(SavedRestore::MissingShells)
+}
+
+/// [`automatic_restore_hydration`] for the saved workspace `saved`: a workspace
+/// with no plain pane has nothing to apply, and one whose plain panes are all
+/// shells has no agent to defer, so of it the missing shells start.
+fn saved_restore_beside_agents(
+    saved: &config::SavedSession,
+    deferral: impl FnMut() -> SavedRestore,
+    records: impl FnMut() -> Option<Vec<crate::agent_pty::AgentRecord>>,
+) -> Option<SavedRestore> {
+    if !saved.panes.iter().any(|pane| pane.orchestration.is_none()) {
+        return None;
+    }
+    let restore = automatic_restore_hydration(deferral, records)?;
+    Some(match restore {
+        SavedRestore::Defer(..) if !has_saved_command(saved) => SavedRestore::MissingShells,
+        other => other,
+    })
+}
+
+/// Whether `saved` has a plain pane that records a command.
+fn has_saved_command(saved: &config::SavedSession) -> bool {
+    saved
+        .panes
+        .iter()
+        .any(|pane| pane.orchestration.is_none() && !pane.command.is_empty())
+}
+
+/// The most times [`automatic_restore_hydration`] reads the agents and the
+/// status.
+const HYDRATION_READS: usize = 5;
+
+/// PRD #1790 stage 3: [`SavedRestore`] for the saved workspace `saved`.
+///
+/// When the daemon does not answer within [`SAVED_RESTORE_LIST_TIMEOUT`], the
+/// request fails or the launch records cannot be read, which saved agents the
+/// daemon still lists is not known. A daemon that restores agents on its own
+/// decided about them, so only plain shells start (review N2), and a session
+/// warning names each pane left; an older one has no such decision, so every
+/// saved pane starts, as it did before PRD #1790 stage 3.
 ///
 /// The launch records are read locally, but only a record whose work id and
 /// attempt are those of an item and agent this daemon listed can match: a
 /// work id carries the deck id of the state directory that minted it and 64
 /// random bits, so a record of another deck's (a remote daemon's) matches
 /// nothing.
-fn saved_restore_deferral(
-    saved: &config::SavedSession,
-) -> Option<(
-    crate::interrupted_work::InterruptedList,
-    Vec<crate::launch_records::LaunchRecord>,
-)> {
-    if !saved
-        .panes
-        .iter()
-        .any(|pane| pane.orchestration.is_none() && !pane.command.is_empty())
-    {
-        return None;
+fn saved_restore_deferral(saved: &config::SavedSession) -> SavedRestore {
+    if !has_saved_command(saved) {
+        return SavedRestore::All;
     }
+    ask_saved_restore()
+}
+
+/// [`saved_restore_deferral`]'s question to the daemon.
+fn ask_saved_restore() -> SavedRestore {
     let answered = tokio::runtime::Handle::try_current()
         .map_err(|error| format!("no async runtime to ask the daemon on: {error}"))
         .map(|handle| {
@@ -14266,10 +14711,26 @@ fn saved_restore_deferral(
             )
             .with_protocol_gate();
             handle.block_on(async {
-                tokio::time::timeout(
-                    SAVED_RESTORE_LIST_TIMEOUT,
-                    client.list_interrupted_work(false, None),
-                )
+                tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, async {
+                    // PRD #1790 §1.5: a daemon still planning its automatic
+                    // restore has not said what it claims yet; ask again
+                    // within the bound.
+                    loop {
+                        let answer = client.list_interrupted_work(false, None).await;
+                        let planning = matches!(
+                            &answer,
+                            Ok(crate::daemon_client::GatedQuery::Answered(list))
+                                if list.auto_restore.as_ref().is_some_and(|auto| {
+                                    auto.phase
+                                        == crate::interrupted_work::AutoRestorePhase::Planning
+                                })
+                        );
+                        if !planning {
+                            return answer;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                })
                 .await
                 .ok()
             })
@@ -14279,15 +14740,246 @@ fn saved_restore_deferral(
             crate::launch_records::read_all(&config::state_dir())
         })
     }) {
-        Ok(deferral) => deferral,
+        Ok(Some((list, launches))) => SavedRestore::Defer(Box::new(list), launches),
+        Ok(None) => SavedRestore::All,
         Err(reason) => {
+            let restore = saved_restore_unread(daemon_auto_restores());
             tracing::warn!(
                 reason = %reason,
-                "saved workspace: no saved pane was deferred for the restore question because \
-                 the interrupted work list could not be read; saved panes start fresh"
+                ?restore,
+                "saved workspace: the interrupted work list could not be read"
             );
-            None
+            restore
         }
+    }
+}
+
+/// Whether the attached daemon restores agents on its own
+/// ([`crate::daemon_protocol::CAP_AUTO_RESTORE`]), `None` when it does not
+/// answer within [`SAVED_RESTORE_LIST_TIMEOUT`].
+fn daemon_auto_restores() -> Option<bool> {
+    let handle = tokio::runtime::Handle::try_current().ok()?;
+    let client = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    );
+    handle
+        .block_on(async {
+            tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.capabilities()).await
+        })
+        .ok()?
+        .ok()
+        .map(|caps| caps.supports(crate::daemon_protocol::CAP_AUTO_RESTORE))
+}
+
+#[cfg(test)]
+mod saved_restore_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn status(phase: &str, starting: &[&str]) -> SavedRestore {
+        SavedRestore::Defer(
+            Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "items": [], "incomplete": false, "omitted": 0,
+                    "auto_restore": {
+                        "process": "p", "phase": phase, "claimed": ["r/1"],
+                        "outcomes": [], "starting": starting,
+                    },
+                }))
+                .unwrap(),
+            ),
+            Vec::new(),
+        )
+    }
+
+    fn agent(id: &str) -> crate::agent_pty::AgentRecord {
+        serde_json::from_value(serde_json::json!({"id": id, "rows": 24, "cols": 80})).unwrap()
+    }
+
+    /// Review N2: an unread list starts every saved pane only for a daemon
+    /// that said it does not restore on its own.
+    #[test]
+    fn an_unread_list_starts_only_shells_unless_the_daemon_is_older() {
+        assert_eq!(saved_restore_unread(Some(false)), SavedRestore::All);
+        assert_eq!(saved_restore_unread(Some(true)), SavedRestore::ShellsOnly);
+        assert_eq!(saved_restore_unread(None), SavedRestore::ShellsOnly);
+    }
+
+    /// Review N4: an agent listed before the status names it is classified by
+    /// reading the status again, so the saved shells are applied; one that
+    /// stays unknown once the restore settled leaves the workspace alone.
+    #[test]
+    fn an_unclassified_agent_is_decided_by_a_later_status() {
+        let reads = Cell::new(0);
+        let late = automatic_restore_hydration(
+            || {
+                reads.set(reads.get() + 1);
+                // The successor's entry shows up on the third read.
+                status("running", if reads.get() < 3 { &[] } else { &["7"] })
+            },
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(late, Some(status("running", &["7"])));
+        let person =
+            automatic_restore_hydration(|| status("settled", &[]), || Some(vec![agent("7")]));
+        assert_eq!(person, None);
+    }
+
+    fn saved(name: &str, dir: &str, command: &str) -> config::SavedPane {
+        config::SavedPane {
+            dir: dir.into(),
+            name: name.into(),
+            command: command.into(),
+            mode: None,
+            orchestration: None,
+        }
+    }
+
+    fn session(panes: &[config::SavedPane]) -> config::SavedSession {
+        config::SavedSession {
+            panes: panes.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    fn mixed() -> config::SavedSession {
+        session(&[
+            saved("coder", "/repo", "claude"),
+            saved("shell", "/repo", ""),
+        ])
+    }
+
+    /// Review F4, the list or the launch records: not read at first.
+    #[test]
+    fn an_unread_list_still_starts_the_missing_shells() {
+        let restore = saved_restore_beside_agents(
+            &mixed(),
+            || SavedRestore::ShellsOnly,
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4, the list or the launch records: not read the second time.
+    #[test]
+    fn a_status_lost_between_reads_still_starts_the_missing_shells() {
+        let reads = Cell::new(0);
+        let restore = saved_restore_beside_agents(
+            &mixed(),
+            || {
+                reads.set(reads.get() + 1);
+                match reads.get() {
+                    1 => status("running", &["7"]),
+                    _ => SavedRestore::ShellsOnly,
+                }
+            },
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4: the agents could not be listed.
+    #[test]
+    fn a_failed_agent_read_still_starts_the_missing_shells() {
+        let restore = saved_restore_beside_agents(&mixed(), || status("running", &["7"]), || None);
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4: the successor hydrated at startup ended before the agents
+    /// were listed.
+    #[test]
+    fn an_ended_successor_still_starts_the_missing_shells() {
+        for phase in ["running", "settled"] {
+            let restore =
+                saved_restore_beside_agents(&mixed(), || status(phase, &[]), || Some(Vec::new()));
+            assert_eq!(restore, Some(SavedRestore::MissingShells), "{phase}");
+        }
+    }
+
+    /// Review F4: the restore is still running after the last read.
+    #[test]
+    fn an_agent_never_classified_still_starts_the_missing_shells() {
+        let restore = saved_restore_beside_agents(
+            &mixed(),
+            || status("running", &[]),
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4: a workspace of shells only asks too, and starts the missing
+    /// ones; one with no plain pane starts nothing.
+    #[test]
+    fn saved_shells_with_no_command_start_beside_the_restored_agents() {
+        let restored = || status("settled", &["7"]);
+        let agents = || Some(vec![agent("7")]);
+        let shells = session(&[saved("shell", "/repo", "")]);
+        assert_eq!(
+            saved_restore_beside_agents(&shells, restored, agents),
+            Some(SavedRestore::MissingShells)
+        );
+        assert_eq!(
+            saved_restore_beside_agents(&mixed(), restored, agents),
+            Some(restored()),
+            "agent panes are deferred one by one"
+        );
+        assert_eq!(
+            saved_restore_beside_agents(&session(&[]), restored, agents),
+            None
+        );
+    }
+
+    /// Review F4: a daemon that brought nothing back, or an older one, owns
+    /// the workspace as before.
+    #[test]
+    fn a_daemon_that_restored_nothing_keeps_the_workspace() {
+        let restore =
+            saved_restore_beside_agents(&mixed(), || SavedRestore::All, || Some(vec![agent("7")]));
+        assert_eq!(restore, None);
+    }
+
+    fn pane(name: &str, dir: &str, kind: Option<AgentType>) -> crate::embedded_pane::HydratedPane {
+        crate::embedded_pane::HydratedPane {
+            pane_id: name.into(),
+            agent_id: name.into(),
+            display_name: Some(name.into()),
+            cwd: Some(dir.into()),
+            tab_membership: None,
+            agent_type: kind,
+            live: None,
+            orchestrator_context_path: None,
+            incarnation: crate::daemon_client::Incarnation::UNNAMED,
+        }
+    }
+
+    /// Review F4: a saved shell that is running does not start again, each
+    /// running pane accounts for one, and an agent is not a shell.
+    #[test]
+    fn only_saved_shells_that_are_not_running_are_missing() {
+        let panes = [
+            saved("coder", "/repo", "claude"),
+            saved("one", "/repo", ""),
+            saved("two", "/repo", "bash"),
+            saved("logs", "/repo", "tail -f log"),
+            saved("other", "/other", ""),
+        ];
+        let missing = |running: &[crate::embedded_pane::HydratedPane]| {
+            let mut missing: Vec<_> = missing_saved_shells(&panes, running).into_iter().collect();
+            missing.sort_unstable();
+            missing
+        };
+        assert_eq!(missing(&[]), vec![1, 2, 4]);
+        let coder = pane("coder", "/repo", Some(AgentType::ClaudeCode));
+        assert_eq!(missing(std::slice::from_ref(&coder)), vec![1, 2, 4]);
+        let two = pane("two", "/repo", None);
+        assert_eq!(missing(&[coder.clone(), two.clone()]), vec![1, 4]);
+        // Renamed, it is still a shell of that folder.
+        let renamed = pane("renamed", "/repo", Some(AgentType::None));
+        assert_eq!(missing(&[coder, renamed]), vec![2, 4]);
+        // Saved without its command, an agent that is back under its name is
+        // no missing shell.
+        let back = pane("one", "/repo", Some(AgentType::ClaudeCode));
+        assert_eq!(missing(&[back]), vec![2, 4]);
     }
 }
 
@@ -14295,8 +14987,8 @@ fn saved_restore_deferral(
 /// decision from the daemon's answer, `None` when it gave none within its
 /// bound. `Ok(Some(..))` defers by what was read; `Ok(None)` has nothing to
 /// defer, because the daemon does not list interrupted work or offers no
-/// resume; `Err` names why the list or the launch records could not be read,
-/// and defers nothing either.
+/// resume; `Err` names why the list or the launch records could not be read
+/// ([`saved_restore_unread`]).
 pub fn saved_restore_deferral_from(
     answered: Option<
         Result<
@@ -14328,7 +15020,16 @@ pub fn saved_restore_deferral_from(
             .iter()
             .any(|agent| agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
     });
-    if !offers_resume {
+    // PRD #1790 §1.5: or the daemon's automatic restore claimed agents, whose
+    // items may already have left the list.
+    // Review R2: or the daemon restores on its own and still lists work,
+    // which the saved workspace must not start beside its decision.
+    let claims = list
+        .auto_restore
+        .as_ref()
+        .is_some_and(|auto| !auto.claimed.is_empty() || !auto.starting.is_empty())
+        || (list.auto_restore.is_some() && !list.items.is_empty());
+    if !offers_resume && !claims {
         return Ok(None);
     }
     let launches = read_launches()
@@ -15744,6 +16445,7 @@ pub fn run_tui(
 
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
+    ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
     // deck does (X11/Wayland serve a copy from the process that made it).
@@ -15822,6 +16524,8 @@ pub fn run_tui(
     // it back on `list_agents`). Empty on the daemon-empty path. Consumed
     // by `SavedFocus::retain_pane_ids` at the restore seam after both blocks.
     let mut daemon_pane_ids: HashSet<String> = HashSet::new();
+    // PRD #1790 review F4: what the daemon ran then, for `missing_saved_shells`.
+    let mut hydrated_panes: Vec<crate::embedded_pane::HydratedPane> = Vec::new();
 
     // PRD #76 M2.x / M2.11: in external-daemon mode the daemon may already
     // own live agents from a previous TUI session (the user ssh-disconnected
@@ -15839,6 +16543,7 @@ pub fn run_tui(
     // metadata intact — no separate persistence file is required.
     if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
         let hydrated = embedded.hydrate_from_daemon();
+        hydrated_panes = hydrated.clone();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         for h in &hydrated {
             let mut st = state.blocking_write();
@@ -16251,7 +16956,30 @@ pub fn run_tui(
     // panes (fresh daemon / crash recovery) do we load and apply the snapshot.
     // The precedence decision lives in the pure `should_apply_snapshot` seam so
     // it stays structural (any hydrated managed_pane_id) rather than flag-driven.
-    let apply_snapshot = should_apply_snapshot(&state.blocking_read());
+    let mut apply_snapshot = should_apply_snapshot(&state.blocking_read());
+    // PRD #1790 §1.5: a daemon whose every agent is one its automatic restore
+    // brought back has not taken over the saved workspace; it is applied pane
+    // by pane, each agent the restore claimed skipped, so saved shells and
+    // other panes come back too.
+    let mut preread: Option<(config::SavedSession, SavedRestore)> = None;
+    if !apply_snapshot {
+        let saved = config::SavedSession::load();
+        if let Some(deferral) = saved_restore_beside_agents(&saved, ask_saved_restore, || {
+            let client = crate::daemon_client::DaemonClient::new(
+                crate::endpoint_resolve::client_attach_socket_path(),
+            );
+            tokio::runtime::Handle::try_current()
+                .ok()?
+                .block_on(async {
+                    tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
+                })
+                .ok()?
+                .ok()
+        }) {
+            apply_snapshot = true;
+            preread = Some((saved, deferral));
+        }
+    }
     if apply_snapshot {
         // Ensure the terminal has up-to-date dimensions before we resize
         // any PTYs — without this, get_frame().area() may return stale or
@@ -16263,16 +16991,32 @@ pub fn run_tui(
         // when the restore gate (`apply_snapshot`) is true, so it can't be folded
         // into the unconditional read without entangling the gate. Two loads by
         // design; see the note at the top-of-function read.
-        let saved = config::SavedSession::load();
         // PRD #1790 stage 3: a saved agent the daemon can resume is left for
-        // the restore question rather than started blank, when the deck can
-        // read the interrupted work list now; otherwise it starts fresh.
-        let restore_deferral = saved_restore_deferral(&saved);
+        // the restore question rather than started blank; when the deck
+        // cannot read the interrupted work list of a daemon that restores on
+        // its own, only plain shells start (review N2).
+        let (saved, restore_deferral) = match preread.take() {
+            Some(read) => read,
+            None => {
+                let saved = config::SavedSession::load();
+                let deferral = saved_restore_deferral(&saved);
+                (saved, deferral)
+            }
+        };
         // PRD #89 M2b.3 — the first orchestration tab rebuilt from the snapshot,
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
         let mut first_restored_orch_tab: Option<usize> = None;
-        for saved_pane in &saved.panes {
+        let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells)
+            .then(|| missing_saved_shells(&saved.panes, &hydrated_panes));
+        for (index, saved_pane) in saved.panes.iter().enumerate() {
+            // PRD #1790 review F4: nothing else of the workspace.
+            if missing_shells
+                .as_ref()
+                .is_some_and(|missing| !missing.contains(&index))
+            {
+                continue;
+            }
             let dir = std::path::Path::new(&saved_pane.dir);
             if !dir.is_dir() {
                 ui.session_warnings.push(format!(
@@ -16373,10 +17117,26 @@ pub fn run_tui(
                 ui.session_warnings
                     .push(legacy_mode_restore_warning(&saved_pane.name, mode_name));
             }
-            if let Some((interrupted, launches)) = &restore_deferral
-                && should_defer_saved_agent_restore(saved_pane, interrupted, launches)
-            {
-                continue;
+            match &restore_deferral {
+                SavedRestore::Defer(interrupted, launches)
+                    if should_defer_saved_agent_restore(saved_pane, interrupted, launches) =>
+                {
+                    continue;
+                }
+                // PRD #1790 review N2: which saved agents the daemon still
+                // lists is not known, so none is started.
+                SavedRestore::ShellsOnly
+                    if !crate::auto_restore::plain_shell(Some(&saved_pane.command)) =>
+                {
+                    ui.session_warnings
+                        .push(crate::untrusted_text::escape_control_and_bidi(&format!(
+                            "Warning: saved pane '{}' was not started: {}",
+                            saved_pane.name,
+                            crate::interrupted_work::AUTO_RESTORE_LISTED
+                        )));
+                    continue;
+                }
+                _ => {}
             }
             let cmd = if saved_pane.command.is_empty() {
                 None
@@ -16422,6 +17182,10 @@ pub fn run_tui(
                     // Issue #1540: a restore is not a form submit.
                     remember_command: false,
                     authoring_kind: None,
+                    // PRD #1790 review R7: a replay of the saved workspace,
+                    // which the daemon refuses for an agent it already
+                    // brought back on its own.
+                    from_snapshot: true,
                 },
             ) {
                 Ok((new_id, _resolved)) => {
@@ -19932,7 +20696,53 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
 
 /// Draw the open modal overlay in `area`, recording its click targets on `ui`.
 /// The restart notice's own list is drawn by [`render_overlays`].
+/// The quit dialog's forecast, read off the event loop.
+type QuitForecastSlot =
+    std::sync::Arc<std::sync::Mutex<Option<Vec<(String, crate::interrupted_work::ComesBack)>>>>;
+
+/// PRD #1790: start reading the quit dialog's forecast when it opens, take
+/// it once read, and forget it when the dialog closes.
+fn follow_quit_forecast(ui: &mut UiState) {
+    if ui.mode != UiMode::QuitConfirm {
+        ui.quit_forecast_slot = None;
+        ui.quit_forecast.clear();
+        return;
+    }
+    if !ui.forecasts_live {
+        return;
+    }
+    match &ui.quit_forecast_slot {
+        None => {
+            let slot: QuitForecastSlot = Default::default();
+            let filled = std::sync::Arc::clone(&slot);
+            let _ = std::thread::Builder::new()
+                .name("quit-forecast".into())
+                .spawn(move || {
+                    let lines = crate::auto_restore::local_forecast(&config::state_dir())
+                        .map(|forecast| {
+                            forecast
+                                .agents
+                                .into_iter()
+                                .map(|agent| (agent.label.unwrap_or(agent.id), agent.comes_back))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Ok(mut slot) = filled.lock() {
+                        *slot = Some(lines);
+                    }
+                });
+            ui.quit_forecast_slot = Some(slot);
+        }
+        Some(slot) => {
+            if let Some(lines) = slot.lock().ok().and_then(|mut slot| slot.take()) {
+                ui.quit_forecast = lines;
+            }
+        }
+    }
+}
+
 fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
+    follow_quit_forecast(ui);
     if ui.mode == UiMode::Help {
         ui.modal_button_rects = render_help_overlay(frame, area, &ui.keybindings);
     }
@@ -20009,7 +20819,12 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         ));
     }
     if ui.mode == UiMode::QuitConfirm {
-        confirmation = Some(render_quit_confirm(frame, area, ui.quit_confirm_selected));
+        confirmation = Some(render_quit_confirm(
+            frame,
+            area,
+            ui.quit_confirm_selected,
+            &ui.quit_forecast,
+        ));
     }
     if ui.mode == UiMode::CloseConfirm {
         confirmation = Some(render_close_confirm(frame, area, &ui.close_confirm));
@@ -20080,12 +20895,15 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         // contract); its keystrokes (y/n/Enter/Esc) remain the only path.
         confirmation = Some(ConfirmDrawing {
             buttons: Vec::new(),
-            choices: render_stop_confirm(
-                frame,
-                area,
-                ui.stop_confirm_selected,
-                ui.stop_confirm_agent_count,
-            ),
+            choices: match ui.stop_refusal.as_ref() {
+                Some(refusal) => render_stop_refusal(frame, area, refusal),
+                None => render_stop_confirm(
+                    frame,
+                    area,
+                    ui.stop_confirm_selected,
+                    ui.stop_confirm_agent_count,
+                ),
+            },
         });
     }
     ui.confirm_drawing = confirmation.map(|drawing| (ui.mode, drawing));
@@ -22209,10 +23027,99 @@ impl ConfirmLayout {
     }
 }
 
+/// PRD #1790: the quit dialog's heading for Stop's restart forecast.
+const QUIT_FORECAST_HEADING: &str = "When the deck starts again after Stop:";
+
 const QUIT_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 10,
     first_choice: 3,
 };
+
+/// The quit dialog's width when the terminal has room and no forecast line
+/// needs more.
+const QUIT_MIN_WIDTH: u16 = 64;
+
+/// PRD #1790: the quit dialog's width in `area`, and the rows of Stop's
+/// restart forecast under its choices: the heading, then one entry per agent,
+/// each indented two columns under it. The popup widens, up to the terminal,
+/// until every entry fits on one row; an entry wider than that wraps, its
+/// continuation rows indented two columns further, so no sentence loses its
+/// end. No forecast leaves the dialog at its usual width and adds no rows.
+fn quit_forecast_layout(
+    forecast: &[(String, crate::interrupted_work::ComesBack)],
+    area: Rect,
+) -> (u16, Vec<String>) {
+    use unicode_width::UnicodeWidthStr;
+    /// The borders, the dialog's two-space text indent, and a column of right
+    /// margin.
+    const CHROME: u16 = 2 + 2 + 1;
+    let max_width = area.width.saturating_sub(4);
+    if forecast.is_empty() {
+        return (QUIT_MIN_WIDTH.min(max_width), Vec::new());
+    }
+    let entries: Vec<String> = forecast
+        .iter()
+        .map(|(label, comes_back)| {
+            crate::interrupted_work::forecast_line(
+                &crate::untrusted_text::escape_control_and_bidi(label),
+                Some(comes_back),
+            )
+        })
+        .collect();
+    let widest = entries
+        .iter()
+        .map(|entry| entry.width() + 2)
+        .chain(std::iter::once(QUIT_FORECAST_HEADING.width()))
+        .max()
+        .unwrap_or(0);
+    let widest = u16::try_from(widest)
+        .unwrap_or(u16::MAX)
+        .saturating_add(CHROME);
+    let popup_width = QUIT_MIN_WIDTH.max(widest).min(max_width);
+    let text_width = usize::from(popup_width.saturating_sub(CHROME)).max(1);
+    let mut lines: Vec<String> = wrap_words(QUIT_FORECAST_HEADING, text_width);
+    for entry in &entries {
+        // The first row has the entry's two-column indent; the rest have four.
+        let mut rows: Vec<String> = Vec::new();
+        for word in entry.split_whitespace() {
+            match rows.last_mut() {
+                Some(row) if row.width() + 1 + word.width() <= text_width => {
+                    row.push(' ');
+                    row.push_str(word);
+                }
+                Some(_) => rows.push(format!("    {word}")),
+                None => rows.push(format!("  {word}")),
+            }
+        }
+        // A single word wider than the row is the one thing wrapping cannot
+        // place; it is cut rather than drawn over the border.
+        lines.extend(
+            rows.iter()
+                .map(|row| truncate_with_ellipsis(row, text_width)),
+        );
+    }
+    (popup_width, lines)
+}
+
+/// PRD #1790: `lines` of the quit dialog's forecast cut to the `room` rows a
+/// short terminal leaves it, one of them the blank row above it. When they
+/// do not all fit, the last row shown is `…`, saying more follow; with no room
+/// for the blank row, the heading and that `…`, the forecast is left out, so it never
+/// pushes the buttons or the key hint off the dialog.
+fn fit_quit_forecast(mut lines: Vec<String>, room: u16) -> Vec<String> {
+    let room = usize::from(room);
+    if lines.len() < room {
+        return lines;
+    }
+    if room < 3 {
+        return Vec::new();
+    }
+    lines.truncate(room - 1);
+    if let Some(last) = lines.last_mut() {
+        *last = "  …".to_string();
+    }
+    lines
+}
 const CLOSE_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 9,
     first_choice: 3,
@@ -22497,12 +23404,62 @@ fn refuse_undrawn_pick(key: &KeyEvent, ui: &UiState) -> Option<Action> {
     (!drawn || !shown.contains(choice)).then_some(Action::Continue)
 }
 
-fn render_quit_confirm(frame: &mut Frame, area: Rect, selected: usize) -> ConfirmDrawing {
-    let popup_width = 64u16.min(area.width.saturating_sub(4));
-    let popup_height = QUIT_CONFIRM.popup_height(0, area);
-    let x = (area.width.saturating_sub(popup_width)) / 2;
-    let y = (area.height.saturating_sub(popup_height)) / 2;
+fn render_quit_confirm(
+    frame: &mut Frame,
+    area: Rect,
+    selected: usize,
+    forecast: &[(String, crate::interrupted_work::ComesBack)],
+) -> ConfirmDrawing {
+    // PRD #1790: under the choices, what Stop's restart does to each agent.
+    // The popup widens, up to the terminal, to show each agent's forecast on
+    // one line; a line the terminal is too narrow for wraps instead of losing
+    // its end, and the popup grows a row per wrapped line.
+    let (forecast_width, forecast_lines) = quit_forecast_layout(forecast, area);
+    let wanted = if forecast_lines.is_empty() {
+        0
+    } else {
+        u16::try_from(forecast_lines.len() + 1).unwrap_or(u16::MAX)
+    };
+    let popup_height = QUIT_CONFIRM.popup_height(wanted, area);
+    // A terminal too short for every forecast row keeps the buttons and the
+    // key hint in place: the forecast shows the rows that fit, its last one
+    // saying more follow.
+    let forecast_lines = fit_quit_forecast(
+        forecast_lines,
+        popup_height.saturating_sub(QUIT_CONFIRM.rows),
+    );
+    // PR #2646 review C1: the forecast arrives while the dialog is open, so it
+    // grows from the box it opened in, whose left edge is where the buttons
+    // and the choices start and whose bottom edge the buttons sit on: it
+    // widens to the right, and to the left only for the columns the right has
+    // no room for, under which the buttons and the choices keep their column.
+    // It grows upwards; only where the rows above it do not suffice does it
+    // reach further down, and then the buttons move straight down, so the cell
+    // one was aimed at is never another button's.
+    let base_width = QUIT_MIN_WIDTH.min(area.width.saturating_sub(4));
+    let popup_width = if forecast_lines.is_empty() {
+        base_width
+    } else {
+        forecast_width
+    };
+    let base_height = QUIT_CONFIRM.popup_height(0, area);
+    let base_x = (area.width.saturating_sub(base_width)) / 2;
+    let base_bottom = (area.height.saturating_sub(base_height)) / 2 + base_height;
+    const MARGIN: u16 = 2;
+    let x = base_x.min(area.width.saturating_sub(popup_width + MARGIN));
+    let y = if popup_height > base_height {
+        base_bottom.saturating_sub(popup_height).max(MARGIN)
+    } else {
+        base_bottom - popup_height
+    };
     let popup_area = Rect::new(x, y, popup_width, popup_height);
+    // The columns the dialog's own words, its choices and its buttons have.
+    let column = Rect {
+        x: base_x,
+        width: popup_area.right().saturating_sub(base_x),
+        ..popup_area
+    };
+    let indent = " ".repeat(usize::from(base_x - x));
 
     frame.render_widget(Clear, popup_area);
 
@@ -22520,7 +23477,7 @@ fn render_quit_confirm(frame: &mut Frame, area: Rect, selected: usize) -> Confir
     let mut text = vec![
         Line::from(""),
         Line::styled(
-            "  Quit dot-agent-deck?",
+            format!("{indent}  Quit dot-agent-deck?"),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -22538,14 +23495,22 @@ fn render_quit_confirm(frame: &mut Frame, area: Rect, selected: usize) -> Confir
             text_primary()
         };
         text.push(Line::styled(
-            format!("  {cursor} {label:<7} \u{2014} {desc}"),
+            format!("{indent}  {cursor} {label:<7} \u{2014} {desc}"),
             style,
         ));
+    }
+    if !forecast_lines.is_empty() {
+        text.push(Line::from(""));
+        text.extend(
+            forecast_lines
+                .into_iter()
+                .map(|line| Line::styled(format!("  {line}"), text_primary())),
+        );
     }
 
     text.push(Line::from(""));
     text.push(Line::styled(
-        "  Up/Down: navigate  Enter: confirm  Esc: cancel",
+        format!("{indent}  Up/Down: navigate  Enter: confirm  Esc: cancel"),
         text_primary(),
     ));
 
@@ -22570,14 +23535,14 @@ fn render_quit_confirm(frame: &mut Frame, area: Rect, selected: usize) -> Confir
         Button::new("Cancel", "", Action::DismissModal, true),
     ];
     let btn_row = Rect {
-        x: popup_area.x + 1,
+        x: column.x + 1,
         y: popup_area.y + popup_area.height.saturating_sub(3),
-        width: popup_area.width.saturating_sub(2),
+        width: column.width.saturating_sub(2),
         height: 1,
     };
     ConfirmDrawing {
         buttons: render_confirm_buttons(frame, &buttons, btn_row),
-        choices: QUIT_CONFIRM.choices(popup_area, 0, options.map(|(label, _)| label), selected),
+        choices: QUIT_CONFIRM.choices(column, 0, options.map(|(label, _)| label), selected),
     }
 }
 
@@ -22794,6 +23759,119 @@ fn render_stop_confirm(
     let paragraph = Paragraph::new(text).block(block);
     frame.render_widget(paragraph, popup_area);
     STOP_CONFIRM.choices(popup_area, 0, options.map(|(label, _)| label), selected)
+}
+
+/// PRD #1790 review R10: the daemon's refusal of Stop, built in
+/// [`crate::daemon_stop`] so the desktop's Stop daemon shows the same words
+/// (CLAUDE.md rule 22).
+pub use crate::daemon_stop::{STOP_ANYWAY_HINT, STOP_REFUSED_TITLE, StopRefusalView};
+
+/// PRD #1790 review R10: the Stop dialog once the daemon refused: its
+/// refusal, each agent that holds the stop up and why, and how to stop
+/// anyway. Wide enough, where the terminal allows, that the refusal reads on
+/// one row; a longer row wraps by words. PR #2646 review Q5: on a terminal too
+/// short for every agent, the list ends in how many more there are, so OK and
+/// the key hint stay on screen.
+fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) -> ConfirmChoices {
+    use unicode_width::UnicodeWidthStr;
+    const CHROME: u16 = 6;
+    let max_width = area.width.saturating_sub(4);
+    let widest = std::iter::once(view.summary.width())
+        .chain(view.agents.iter().map(|a| a.width() + 2))
+        .chain(std::iter::once(STOP_ANYWAY_HINT.width()))
+        .max()
+        .unwrap_or(0);
+    let popup_width = u16::try_from(widest)
+        .unwrap_or(u16::MAX)
+        .saturating_add(CHROME)
+        .max(68)
+        .min(max_width);
+    let text_width = usize::from(popup_width.saturating_sub(CHROME)).max(1);
+    let mut body: Vec<Line> = vec![Line::from("")];
+    for row in wrap_words(&view.summary, text_width) {
+        body.push(Line::styled(
+            format!("  {row}"),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    body.push(Line::from(""));
+    let hint = wrap_words(STOP_ANYWAY_HINT, text_width);
+    // Each agent's rows, with the agent they are of.
+    let mut agents: Vec<(usize, String)> = Vec::new();
+    for (n, agent) in view.agents.iter().enumerate() {
+        for (i, row) in wrap_words(agent, text_width.saturating_sub(2).max(1))
+            .into_iter()
+            .enumerate()
+        {
+            let indent = if i == 0 { "  · " } else { "    " };
+            agents.push((n, format!("{indent}{row}")));
+        }
+    }
+    // Besides the agents and the rows above and below them: the border, a
+    // blank row, OK, a blank row and the key hint, and the blank row between
+    // OK and the hint.
+    let others = u16::try_from(body.len() + 1 + hint.len() + 4 + 2).unwrap_or(u16::MAX);
+    let room = usize::from(area.height.saturating_sub(4).saturating_sub(others));
+    if agents.len() > room {
+        agents.truncate(room.saturating_sub(1));
+        // An agent cut within its rows counts as one more: it is not all here.
+        let whole = agents.last().map_or(0, |(n, _)| n + 1);
+        let more = view.agents.len().saturating_sub(whole);
+        if room > 0 && more > 0 {
+            agents.push((whole, format!("  … and {more} more")));
+        }
+    }
+    body.extend(
+        agents
+            .into_iter()
+            .map(|(_, row)| Line::styled(row, text_primary())),
+    );
+    body.push(Line::from(""));
+    for row in hint {
+        body.push(Line::styled(format!("  {row}"), text_primary()));
+    }
+    body.push(Line::from(""));
+    let first_choice = u16::try_from(body.len()).unwrap_or(u16::MAX);
+    let selected = Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    body.push(Line::styled("  > OK", selected));
+    body.push(Line::from(""));
+    body.push(Line::styled(
+        "  Enter / Esc returns to the deck; nothing was stopped",
+        text_primary(),
+    ));
+    let rows = u16::try_from(body.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    let layout = ConfirmLayout { rows, first_choice };
+    let popup_height = layout.popup_height(0, area);
+    let x = (area.width.saturating_sub(popup_width)) / 2;
+    let y = (area.height.saturating_sub(popup_height)) / 2;
+    let popup_area = Rect::new(x, y, popup_width, popup_height);
+    frame.render_widget(Clear, popup_area);
+    let block = Block::default()
+        .title(format!(" {STOP_REFUSED_TITLE} "))
+        .title_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Red));
+    frame.render_widget(Paragraph::new(body).block(block), popup_area);
+    layout.choices(popup_area, 0, ["OK"], 0)
+}
+
+/// L1 seam: [`render_stop_refusal`] into a standalone buffer.
+#[doc(hidden)]
+pub fn render_stop_refusal_to_buffer(
+    view: &StopRefusalView,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_stop_refusal(frame, frame_area, view);
+    })
 }
 
 /// Width of the star prompt popup.
@@ -24226,14 +25304,24 @@ fn render_restart_notice_overlay(
     keybindings: &KeybindingConfig,
     interrupted_hint: Option<String>,
 ) -> Vec<(Action, Rect)> {
-    let entries: Vec<String> = notice
-        .agents
-        .iter()
+    // PRD #1790 (§3.3): with the automatic restore's notice, its sentences
+    // are what the overlay lists, and no stopped agent is. PR #2646 review
+    // G3: they scroll, since forty agents' outcomes are longer than a short
+    // terminal.
+    // Audit B6: the stopped agents no automatic notice replaces are listed
+    // after the automatic notices.
+    let shown: Vec<String> = notice
+        .shown_agents()
         .map(|(_, agent)| agent.to_string())
         .collect();
+    let entries: Vec<String> = if !notice.auto.is_empty() {
+        Vec::new()
+    } else {
+        shown.clone()
+    };
     // As wide as the widest entry needs, from the list's usual width up to
     // `RESTART_NOTICE_LIST_MAX_WIDTH`, and never wider than the frame.
-    let widest = entries
+    let widest = shown
         .iter()
         .map(|entry| unicode_width::UnicodeWidthStr::width(entry.as_str()))
         .max()
@@ -24246,12 +25334,56 @@ fn render_restart_notice_overlay(
     // Inside the border, an entry's first row is indented by two columns and
     // its continuation rows by four.
     let text_width = usize::from(popup_width.saturating_sub(2 + 4));
-    let opening = crate::upgrade_dialog::wrap(
-        &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
-        usize::from(popup_width.saturating_sub(2 + 2)),
-    );
-    // Each visual row of the list, with the index of the agent it belongs to.
+    let opening_width = usize::from(popup_width.saturating_sub(2 + 2));
+    // Each visual row of the list, with the index of the agent it belongs to
+    // (of the automatic notice, its row).
     let mut rows: Vec<(usize, String)> = Vec::new();
+    let opening = if notice.auto.is_empty() {
+        crate::upgrade_dialog::wrap(
+            &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+            opening_width,
+        )
+    } else {
+        // Each daemon process's notice, a blank row between two.
+        for (at, auto) in notice.auto_texts().into_iter().enumerate() {
+            if at > 0 {
+                rows.push((rows.len(), String::new()));
+            }
+            for row in crate::upgrade_dialog::wrap(auto, opening_width) {
+                rows.push((rows.len(), format!("  {row}")));
+            }
+        }
+        if !shown.is_empty() {
+            rows.push((rows.len(), String::new()));
+            for row in crate::upgrade_dialog::wrap(
+                &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+                opening_width,
+            ) {
+                rows.push((rows.len(), format!("  {row}")));
+            }
+            for entry in &shown {
+                for (n, row) in crate::upgrade_dialog::wrap(entry, text_width)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let indent = if n == 0 { "  " } else { "    " };
+                    rows.push((rows.len(), format!("{indent}{row}")));
+                }
+            }
+        }
+        Vec::new()
+    };
+    // The opening words and the blank row under them.
+    let opening_rows = if opening.is_empty() {
+        0
+    } else {
+        opening.len() + 1
+    };
+    let (listed, row_style) = if !notice.auto.is_empty() {
+        (rows.len(), Style::default().fg(Color::Yellow))
+    } else {
+        (entries.len(), text_primary())
+    };
     for (index, entry) in entries.iter().enumerate() {
         let wrapped = crate::upgrade_dialog::wrap(entry, text_width);
         for (n, row) in wrapped.into_iter().enumerate() {
@@ -24274,7 +25406,7 @@ fn render_restart_notice_overlay(
     let hint_rows = hint_lines.len();
     let popup_height = rows
         .len()
-        .saturating_add(opening.len() + 1 + 3 + 2 + hint_rows)
+        .saturating_add(opening_rows.max(1) + 3 + 2 + hint_rows)
         .min(usize::from(area.height.saturating_sub(2))) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
@@ -24284,19 +25416,16 @@ fn render_restart_notice_overlay(
     let footer_height: u16 = 2 + hint_rows as u16;
     let inner_height = popup_height.saturating_sub(2);
     let shown =
-        usize::from(inner_height.saturating_sub(footer_height)).saturating_sub(opening.len() + 1);
+        usize::from(inner_height.saturating_sub(footer_height)).saturating_sub(opening_rows);
     notice.scroll = notice.scroll.min(rows.len().saturating_sub(shown));
     let last = (notice.scroll + shown).min(rows.len());
     let title = match (
         rows.get(notice.scroll),
         last.checked_sub(1).and_then(|l| rows.get(l)),
     ) {
-        (Some((first, _)), Some((end, _))) if last - notice.scroll < rows.len() => format!(
-            " Restart notice · {}–{} of {} ",
-            first + 1,
-            end + 1,
-            notice.agents.len()
-        ),
+        (Some((first, _)), Some((end, _))) if last - notice.scroll < rows.len() => {
+            format!(" Restart notice · {}–{} of {} ", first + 1, end + 1, listed)
+        }
         _ => " Restart notice ".to_string(),
     };
     let block = Block::default()
@@ -24310,11 +25439,13 @@ fn render_restart_notice_overlay(
         .into_iter()
         .map(|row| Line::styled(format!("  {row}"), Style::default().fg(Color::Yellow)))
         .collect();
-    lines.push(Line::from(""));
+    if opening_rows > 0 {
+        lines.push(Line::from(""));
+    }
     lines.extend(
         rows[notice.scroll..last]
             .iter()
-            .map(|(_, row)| Line::styled(row.clone(), text_primary())),
+            .map(|(_, row)| Line::styled(row.clone(), row_style)),
     );
     // PRD #1666 part 2 (G-fix7f): a popup with no row left for the list says
     // how to see it, rather than showing its opening words over nothing.
@@ -24427,8 +25558,11 @@ fn restart_notice_buttons_width(keybindings: &KeybindingConfig, keys: bool) -> u
 
 /// How many footer rows the restart notice takes at `width`: one, or two when
 /// its summary and buttons do not fit side by side, so the buttons are not
-/// drawn over the summary. A summary wider than `width` is still cut at the
-/// frame's edge; the list (`a`) names every agent.
+/// drawn over the summary, or three when automatic results share the summary
+/// with stopped agents and it is wider than `width` too, so it wraps onto a
+/// second row rather than losing what either says (audit B6). Otherwise a
+/// summary wider than `width` is cut at the frame's edge, as one wider than
+/// two rows is; the list (`a`) names every agent.
 fn restart_notice_rows(
     notice: &RestartNotice,
     keybindings: &KeybindingConfig,
@@ -24439,8 +25573,10 @@ fn restart_notice_rows(
     let buttons = usize::from(restart_notice_buttons_width(keybindings, keys));
     if summary + buttons <= usize::from(width) {
         1
-    } else {
+    } else if summary <= usize::from(width) || !notice.shares_footer() {
         2
+    } else {
+        3
     }
 }
 
@@ -24459,7 +25595,10 @@ fn render_restart_notice_row(
     frame.render_widget(Clear, area);
     let buttons = restart_notice_buttons(keybindings, keys);
     let text_area = if area.height >= 2 {
-        Rect { height: 1, ..area }
+        Rect {
+            height: area.height - 1,
+            ..area
+        }
     } else {
         Rect {
             width: area
@@ -24468,15 +25607,19 @@ fn render_restart_notice_row(
             ..area
         }
     };
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            notice.summary(),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        text_area,
-    );
+    let summary = Paragraph::new(Line::styled(
+        notice.summary(),
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    ));
+    // One row is cut at the frame's edge; two rows wrap (audit B6).
+    let summary = if text_area.height >= 2 {
+        summary.wrap(Wrap { trim: true })
+    } else {
+        summary
+    };
+    frame.render_widget(summary, text_area);
     let button_row = Rect {
         y: area.y + area.height.saturating_sub(1),
         height: 1,
@@ -27410,9 +28553,22 @@ pub fn render_quit_confirm_to_buffer(
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
+    render_quit_confirm_forecast_to_buffer(selected, &[], width, height)
+}
+
+/// PRD #1790: [`render_quit_confirm_to_buffer`] with Stop's restart forecast:
+/// each `(label, comes_back)` is one running agent and what the restart does
+/// to it, as the running quit dialog shows it under its choices. An empty
+/// `forecast` draws the dialog as before.
+pub fn render_quit_confirm_forecast_to_buffer(
+    selected: usize,
+    forecast: &[(String, crate::interrupted_work::ComesBack)],
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
     draw_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        render_quit_confirm(frame, frame_area, selected);
+        render_quit_confirm(frame, frame_area, selected, forecast);
     })
 }
 
@@ -30629,6 +31785,11 @@ pub enum InterruptedSeamStep {
 #[doc(hidden)]
 pub const INTERRUPTED_SEAM_FIRST_DAEMON: &str = "seam-daemon-1";
 
+/// PRD #1790 stage 2 L1 seam: the daemon process the seam's stopped agents
+/// ran under, which the deck replaced with [`INTERRUPTED_SEAM_FIRST_DAEMON`].
+#[doc(hidden)]
+pub const INTERRUPTED_SEAM_REPLACED_DAEMON: &str = "replaced";
+
 /// PRD #1790 stage 2 L1 seam: what kind of request an answer step answers.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30772,7 +31933,12 @@ pub fn run_interrupted_work_seam(
                     pane: Some(format!("restart-seam-{i}")),
                     key: None,
                     agent: Some(i.to_string()),
-                    process: crate::daemon_client::Incarnation::from(Some("replaced".to_string())),
+                    // The replaced daemon, whose agents the attached
+                    // daemon's automatic notice speaks for when its listing
+                    // names this process among its decided runs (audit B6).
+                    process: crate::daemon_client::Incarnation::from(Some(
+                        INTERRUPTED_SEAM_REPLACED_DAEMON.to_string(),
+                    )),
                 },
                 crate::daemon_client::StoppedAgent {
                     label: (*label).to_string(),
@@ -49085,6 +50251,295 @@ mod tests {
 
     fn plain(ch: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
+    }
+
+    /// Scenario: Process A's automatic result stays unread through a restart into B with automatic restore off, where beta starts. Beta's pane detects the next restart before the stream learns C; beta must be named in the footer and opened notice and survive dismissal of A's older result, including after the stream catches up.
+    #[spec("journal/restore/172")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_172_pane_loss_before_stream_preserves_later_stopped_agents() {
+        use crate::daemon_client::{Incarnation, restart_fixture::RestartingDaemon};
+        use crate::embedded_pane::{EmbeddedPaneController, PaneLostReason};
+        use tokio::sync::RwLock;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("process-b") });
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pane = controller.create_pane(Some("cat"), None).unwrap();
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tab_manager = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-a"));
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", Some(&pane), "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("alpha") && before.contains("beta"),
+            "control: alpha's unread notice and running beta are visible:\n{before}"
+        );
+        daemon.restart_as("process-c");
+        controller.mark_pane_lost_for_test(&pane, PaneLostReason::DeckRestarted);
+        // The real pane-loss path precedes the independent stream update.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-c"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let caught_up = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta")
+                && overlay.contains("beta")
+                && dismissed.contains("beta")
+                && caught_up.contains("beta"),
+            "pane-first restart detection must keep beta visible and preserve it across the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}\nafter stream catch-up:\n{caught_up}"
+        );
+    }
+
+    /// Scenario: Beta stops in the B-to-C restart and gamma stops in C-to-D, with both drops queued before one render. D's automatic result for gamma must leave beta visibly stopped, and the first dismiss key must preserve beta after clearing the automatic results.
+    #[spec("journal/restore/173")]
+    #[test]
+    fn journal_restore_173_queued_restarts_preserve_each_stopped_agents_notice() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(named("process-c"));
+            st.sessions.insert(
+                "gamma-card".into(),
+                restart_card("gamma-card", None, "gamma", "process-c"),
+            );
+            st.learn_stream_incarnation(named("process-d"));
+        }
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta") && stopped.contains("gamma"),
+            "control: both queued restarts name their stopped agents:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "D's automatic result must not hide beta from the earlier B-to-C restart or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
+    }
+
+    /// Scenario: The client sees beta on B, disconnects through C's non-automatic restart, and reconnects only to D, whose automatic result describes gamma from C. Beta must remain named in the footer and opened notice and survive the first dismiss key because D's gamma result does not account for beta.
+    #[spec("journal/restore/180")]
+    #[test]
+    fn journal_restore_180_an_unobserved_restart_preserves_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("beta"),
+            "control: beta was visible on B:\n{before}"
+        );
+        // No event from C reaches this client. C already decided B's run
+        // with automatic restore off; D restores only gamma, started on C.
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-d"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta"),
+            "control: detecting B-to-D names stopped beta before the automatic result:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("gamma") && overlay.contains("gamma"),
+            "control: D's automatic result names gamma:\n{footer}\n{overlay}"
+        );
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "missing C must not let D's gamma-only result hide beta or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
+    }
+
+    /// Audit B6: an automatic notice replaces a stopped agent only when its
+    /// daemon lists the process the agent ran under; one start deciding
+    /// several runs covers each, and a notice that does not say covers none.
+    #[test]
+    fn an_automatic_notice_replaces_only_the_runs_its_daemon_decided() {
+        let stopped = |process: &str, label: &str| {
+            (
+                StoppedIdentity {
+                    pane: Some(format!("{label}-pane")),
+                    key: None,
+                    agent: None,
+                    process: crate::daemon_client::Incarnation::from(Some(process.to_string())),
+                },
+                crate::daemon_client::StoppedAgent {
+                    label: label.to_string(),
+                    role: None,
+                    orchestration: None,
+                },
+            )
+        };
+        let mut notice = RestartNotice::default();
+        for (process, label) in [("b", "beta"), ("c", "gamma"), ("e", "epsilon")] {
+            let (identity, agent) = stopped(process, label);
+            notice.join(identity, agent);
+        }
+        // D decided B's and C's runs; E's agent ran under a later process.
+        notice.follow_auto_covering(
+            "d",
+            Some(vec!["b".into(), "c".into()]),
+            "back: delta".into(),
+        );
+        let shown: Vec<String> = notice
+            .shown_agent_names()
+            .into_iter()
+            .map(|agent| agent.label)
+            .collect();
+        assert_eq!(shown, ["epsilon"]);
+        // A later word of D's that does not say keeps what D said.
+        notice.follow_auto_covering("d", None, "back: delta.".into());
+        assert_eq!(notice.shown_agent_names().len(), 1);
+        assert!(!notice.dismiss(), "epsilon is still to be read");
+        assert_eq!(notice.agent_names().len(), 1);
+
+        // A notice that says nothing of what it covers replaces nobody.
+        let mut silent = RestartNotice::default();
+        let (identity, agent) = stopped("b", "beta");
+        silent.join(identity, agent);
+        silent.follow_auto("d", "back: delta".into());
+        assert_eq!(silent.shown_agent_names().len(), 1);
+        assert!(!silent.dismiss());
+        assert_eq!(silent.agent_names().len(), 1);
+    }
+
+    /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
+    #[spec("journal/restore/164")]
+    #[test]
+    fn journal_restore_164_an_old_automatic_notice_preserves_later_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-b",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        let initial = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            initial.contains("alpha"),
+            "control: the earlier automatic result is unread:\n{initial}"
+        );
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("process-b".into())));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(Incarnation::from(Some("process-c".into())));
+        }
+        // C supplies no automatic result (restore is off), so the genuine
+        // restart-drop path adds beta beside the retained automatic result.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "an unread automatic result must not hide a later restart's stopped beta or erase it when dismissed; footer:\n{footer}\nopened notice:\n{overlay}\nafter dismissing the old result:\n{dismissed}"
+        );
     }
 
     /// Scenario: a deck restart is noticed in two frames — first one pane's reattach, then the event stream — and another status message is shown between them. The second frame's agents join the notice the first frame raised, so one notice names both, in a footer row of its own beside the other message. A notice the user dismissed with its key (`c`) is not extended: the second frame raises a new one naming only its agents (control).

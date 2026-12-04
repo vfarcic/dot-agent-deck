@@ -191,7 +191,7 @@ fn launcher_option_takes_arg(launcher: &str, opt: &str) -> bool {
 /// options containing `c` counts; a LONG option like `--rcfile` (which merely
 /// happens to contain the letter `c`) is deliberately NOT command mode, so a
 /// startup-file path is never mistaken for a `-c` script.
-fn is_shell_command_flag(arg: &str) -> bool {
+pub(crate) fn is_shell_command_flag(arg: &str) -> bool {
     match arg.strip_prefix('-') {
         Some(rest) if !rest.is_empty() && !rest.starts_with('-') => {
             rest.chars().all(|c| c.is_ascii_alphabetic()) && rest.contains('c')

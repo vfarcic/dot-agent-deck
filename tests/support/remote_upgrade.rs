@@ -308,6 +308,7 @@ impl Remote {
                     authoring_kind: None,
                     client_seeded_kind: None,
                     remember_command: false,
+                    from_snapshot: false,
                 },
             )
             .unwrap();

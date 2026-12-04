@@ -9,8 +9,8 @@ import {
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
   detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, dismissOneQuestion, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
   progressLine, publishInterruptedDialog, reclaimMessage, reportLines, reportRangeSentence, resolveSpokenItem, unpushedSentence, wouldRemove,
-  agentName, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
-  type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
+  agentName, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
+  type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 
@@ -674,7 +674,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
         </header>
         {message && <p className="interrupted-message" role="status" data-testid="interrupted-message">{message}</p>}
         {view.kind === "list" && <ListView deck={deck} ordered={ordered} selected={selected} busy={busy} registry={registry} listRef={listRef} />}
-        {view.kind === "details" && <DetailsView view={view} item={detailsItem(view.show?.item, item(view.id))} busy={busy} registry={registry} />}
+        {view.kind === "details" && <DetailsView view={view} item={detailsItem(view.show?.item, item(view.id))} outcomes={deck.list?.auto_restore?.process === deck.instance ? deck.list?.auto_restore?.outcomes : undefined} busy={busy} registry={registry} />}
         {view.kind === "restore" && <RestoreView view={view} item={item(view.id)} busy={busy} registry={registry} question={restoreAsk} presented={restorePresented} />}
         {view.kind === "reclaim" && <ReclaimView view={view} item={item(view.id)} busy={busy} registry={registry} question={question} presented={presented} />}
         {view.kind === "dismissOne" && confirmItem && (
@@ -768,7 +768,7 @@ function RestoreButton({ busy, registry }: { busy: boolean; registry: Registry }
 }
 
 /** PRD #1790 stage 3 — each of an item's agents and whether it can come back, as the TUI's details and the CLI's `interrupted show` list them. */
-function AgentFacts({ item }: { item: InterruptedItem }) {
+function AgentFacts({ item, outcomes }: { item: InterruptedItem; outcomes?: readonly AutoOutcome[] }) {
   if (!item.agents?.length && !item.agents_omitted) return null;
   return (
     <ul className="interrupted-agents" data-testid="interrupted-agents">
@@ -776,6 +776,8 @@ function AgentFacts({ item }: { item: InterruptedItem }) {
         <li key={agent.attempt} data-testid="interrupted-agent">
           <span>{LABEL_AGENT}: {displayValue(agent.name ?? "")}{agent.role ? ` (${displayValue(agent.role)})` : ""} · {LABEL_ATTEMPT}: {displayValue(agent.attempt)}{agent.folder ? ` · ${LABEL_FOLDER}: ${displayValue(agent.folder)}` : ""}</span>
           <span className="interrupted-note">{restoreVerdictSentence(agent.restore)}</span>
+          {/* Review R12 — what the automatic restore did with it, and why. */}
+          {autoOutcomeDetail(outcomes, agent.attempt) && <span className="interrupted-note" data-testid="interrupted-agent-auto-outcome">{autoOutcomeDetail(outcomes, agent.attempt)}</span>}
         </li>
       ))}
       {(item.agents_omitted ?? 0) > 0 && <li className="interrupted-note">{omittedSentence(item.agents_omitted ?? 0)}</li>}
@@ -783,7 +785,7 @@ function AgentFacts({ item }: { item: InterruptedItem }) {
   );
 }
 
-function DetailsView({ view, item, busy, registry }: { view: Extract<View, { kind: "details" }>; item?: InterruptedItem; busy: boolean; registry: Registry }) {
+function DetailsView({ view, item, outcomes, busy, registry }: { view: Extract<View, { kind: "details" }>; item?: InterruptedItem; outcomes?: readonly AutoOutcome[]; busy: boolean; registry: Registry }) {
   if (!item) return null;
   const show = view.asked ? view.show : undefined;
   const total = item.reports.length + (item.reports_omitted ?? 0);
@@ -801,7 +803,7 @@ function DetailsView({ view, item, busy, registry }: { view: Extract<View, { kin
         {item.git && fact(LABEL_GIT, gitFactsLine(item.git))}
         {item.reports.map((report) => <div key={report.report_id} className="interrupted-fact" data-testid="interrupted-report-entry"><dt>{LABEL_REPORT}</dt><dd>{displayValue(report.report_id)}, {keptUntil(report.kept_until_ms)}</dd></div>)}
       </dl>
-      <AgentFacts item={item} />
+      <AgentFacts item={item} outcomes={outcomes} />
       {show && (from > 0 || typeof show.next_reports_from === "number") && item.reports.length > 0 && <p className="interrupted-note" data-testid="interrupted-report-range">{reportRangeSentence(from + 1, from + item.reports.length, total)}</p>}
       {item.cut && <p className="interrupted-note">{ITEM_CUT}</p>}
       {view.failed && <p className="interrupted-message" role="status" data-testid="interrupted-report-failed">{view.failed}</p>}

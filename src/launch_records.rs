@@ -55,8 +55,10 @@
 //! own id syntax before using it; pass a resume id to the agent as one literal
 //! argument, never interpolated into shell text; open the `cwd` and a saved
 //! dispatch task without following symlinks and check they are owned by the
-//! user and not writable by others; and keep the user's explicit confirmation
-//! and the check that the old agent process is gone before starting anything.
+//! user and not writable by others; and keep the check that the old agent
+//! process is gone before starting anything. Who may act is a person through
+//! the wire, or the daemon's own automatic restore through entries the wire
+//! cannot reach (PRD #1790; the rules are in the maintainer page below).
 //!
 //! The maintainer page is `docs/develop/work-journal.md`.
 

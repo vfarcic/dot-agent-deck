@@ -2752,6 +2752,8 @@ export interface DeckBridge {
   interruptedWorkRestore?(target: InterruptedTarget, id: string, agents: string[], mode: RestoreMode, dryRun: boolean): Promise<InterruptedReply<RestoreOutcome>>;
   /** PRD #1790 stage 3 — start attempt `agent` of item `id` over in its folder, without its conversation (`interrupted_work_start_over`). */
   interruptedWorkStartOver?(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>>;
+  /** PRD #1790 decision D4 — send agent `agentId` on deck `deckId` its held saved task (`send_saved_task`), bound to daemon process `instanceId`, the one whose row offered it (review R6): `undefined` once sent, else the sentence saying why not. */
+  sendSavedTask?(deckId: string, instanceId: string, agentId: string): Promise<string | undefined>;
   dispose(): Promise<void>;
 }
 
@@ -2944,6 +2946,24 @@ export function fixtureDesktopFeatures(search = window.location.search): Desktop
 const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
 
 /** Whether the crate's `validate_pasted_project_path` would accept `path` on a Unix deck — absolute, and free of ASCII controls. */
+/**
+ * PRD #1790 — `forecast=1` on the `upgrade` preview: the restart question
+ * says what becomes of each agent, as a daemon with automatic restore does.
+ * An agent the deck can resume comes back with its conversation, one it
+ * cannot starts over, and an orchestration's role or a pane with no agent
+ * does not come back.
+ */
+const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
+
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+  /* An orchestration's roles do not come back on their own yet. */
+  if (agent.inOrchestration || agent.tab.kind === "orchestration") return { kind: "none", reason: "orchestration-later" };
+  const agentType = agent.agentType;
+  if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
+  if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };
+  return { kind: "start_over", reason: "agent-cannot-resume" };
+}
+
 function fixtureAcceptsPath(path: string): boolean {
   return path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
 }
@@ -3862,7 +3882,10 @@ class FixtureDeckBridge implements DeckBridge {
   private readonly interrupted = (() => {
     const asked = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("interrupted");
     const restorable = asked === "restore" || asked === "restore-long";
-    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long");
+    /* PRD #1790 — `interrupted=auto-held` (the deck held its automatic restore after a crash loop) and `interrupted=auto-started-over` (it started a unit over and holds its saved task). */
+    /* `interrupted=auto-docs` is the same over the `docs` state's agents, for the docs screenshots. */
+    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : undefined;
+    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic);
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
     return this.interrupted.list(target);
@@ -3881,6 +3904,10 @@ class FixtureDeckBridge implements DeckBridge {
   }
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     return this.interrupted.startOver(target, id, agent, dryRun);
+  }
+  /** PRD #1790 decision D4 — the preview's Send saved task: once per agent the `interrupted=auto-started-over` scene holds a task for. */
+  async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
+    return this.interrupted.sendSavedTask(deckId, instanceId, agentId);
   }
   /**
    * PRD #2374 decision 2026-11-24 — the preview's card actions editor, for
@@ -4771,7 +4798,7 @@ class FixtureDeckBridge implements DeckBridge {
       progress("restarting");
       await pause();
       const atStake: UpgradeStopSet = {
-        agents: deck.agents.map((agent) => ({ id: agent.id, label: agent.displayName || agent.role, ...(agent.paneId ? { paneId: agent.paneId } : {}), ...(agent.cwd ? { cwd: agent.cwd } : {}) })),
+        agents: deck.agents.map((agent) => ({ id: agent.id, label: agent.displayName || agent.role, ...(agent.paneId ? { paneId: agent.paneId } : {}), ...(agent.cwd ? { cwd: agent.cwd } : {}), ...(fixtureForecast ? { comesBack: fixtureComesBack(agent) } : {}) })),
         roles: [],
       };
       if (atStake.agents.length) {
@@ -6943,6 +6970,12 @@ export class TauriDeckBridge implements DeckBridge {
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     const invoke = await this.getInvoke();
     return normalizeInterruptedReply(await invoke<unknown>("interrupted_work_start_over", { deckId: target.deckId, instanceId: target.instance, id, agent, dryRun }), isStartOverOutcome);
+  }
+
+  async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const refused = await invoke<unknown>("send_saved_task", { deckId, instanceId, agentId });
+    return typeof refused === "string" ? refused : undefined;
   }
 
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {

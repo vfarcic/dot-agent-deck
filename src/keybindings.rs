@@ -115,6 +115,9 @@ pub enum Action {
     /// PRD #1790 stage 2: hide the footer row that counts the interrupted
     /// work, until the TUI attaches to another daemon process.
     HideInterruptedWork,
+    /// PRD #1790 decision D4: send the selected card's agent the saved task
+    /// the deck held when it started the agent over after a restart.
+    SendSavedTask,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -451,6 +454,16 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "hide_interrupted_work",
         default: "X",
         description: "Hide the interrupted work footer",
+    },
+    // PRD #1790 decision D4: Send saved task on a card the deck started over
+    // after a restart. `T` is free in command mode. Last in canonical order,
+    // for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::SendSavedTask,
+        section: Section::Dashboard,
+        name: "send_saved_task",
+        default: "T",
+        description: "Send saved task",
     },
 ];
 

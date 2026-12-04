@@ -280,6 +280,14 @@ impl<E: SshExecutor> SshDaemonPort<E> {
         Ok(probe)
     }
 
+    /// PRD #1790: `daemon forecast --json` through the remote's installed
+    /// binary: what a restart onto it does to each agent there. `None` when
+    /// that build predates the command or the answer does not read.
+    pub fn forecast(&self) -> Option<crate::auto_restore::LocalForecast> {
+        self.run_json("daemon forecast --json", self.probe_deadline)
+            .ok()
+    }
+
     /// The shortest budget [`Self::probe_within`] honours — the executor's
     /// [`SshExecutor::min_bounded_run`].
     pub fn min_probe_budget(&self) -> Duration {
@@ -717,6 +725,7 @@ mod tests {
                 label: "it's; rm -rf ~".into(),
                 pane_id: None,
                 cwd: None,
+                comes_back: None,
             }],
             roles: vec![],
         };
@@ -806,6 +815,7 @@ mod tests {
                 label: "one".into(),
                 pane_id: None,
                 cwd: None,
+                comes_back: None,
             }],
             roles: vec![],
         };
@@ -858,6 +868,7 @@ mod tests {
                 label: "one".into(),
                 pane_id: None,
                 cwd: None,
+                comes_back: None,
             }],
             roles: vec![],
         };
