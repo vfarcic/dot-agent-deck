@@ -2181,8 +2181,40 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), `journal/restore/252`'s protocol-faithful synthetic daemon refusing the first start's `ListAgents`, then a second TUI started on the `session.toml` the first one left.
 - **Agent:** none (synthetic records: an ordinary agent the deck runs and a saved shell it does not).
 - **Asserts:** with the startup listing refused, nothing is started and the status line says the saved workspace was not restored; quitting that TUI leaves the saved shell in `session.toml`; the next start, whose listing works, starts the saved shell and shows its card.
-- **Does not assert:** that a pane the person opened in the first run is saved beside the carried ones, or that one opened again by hand is saved once (`ui::tests::a_session_save_keeps_the_panes_a_failed_listing_held_back` at L1), saved orchestrations (carried by `carried_saved_teams`, PRD #1790 Stage 4), the timeout variant, or the desktop app, which neither replays nor saves a workspace.
+- **Does not assert:** that a pane the person opened in the first run is saved beside the carried ones, or that one opened again by hand is saved once (`ui::tests::a_session_save_keeps_the_panes_a_failed_listing_held_back` at L1), what happens when the person closes or renames a reopened one, or reopens one of two alike (`journal/restore/260`–`263` at L1), saved orchestrations (carried by `carried_saved_teams`, PRD #1790 Stage 4), the timeout variant, or the desktop app, which neither replays nor saves a workspace.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/260 — A reopened held shell the person closes stays closed.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): the New agent form's `adopt_opened_plain_pane`, then `SavedSession::snapshot` and `keep_held_trust_restores`, the two steps every session save composes. L1 rather than beside `journal/restore/258` at L2 because that fixture's synthetic daemon answers no close request and its New agent form would have to be driven through the folder picker to the saved shell's folder.
+- **Agent:** none (synthetic saved panes).
+- **Asserts:** with a saved shell held back by a failed startup listing, a shell the person opens by hand with the same folder, name and command, then closes, is not in the next save.
+- **Does not assert:** the close key and its confirmation, the quit dialog, or the next start reading the file (`journal/restore/258` covers that half at L2).
+- **Platform coverage:** all.
+
+##### journal/restore/261 — A reopened held shell the person renames is saved once.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`), as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes).
+- **Asserts:** with a saved shell held back by a failed startup listing, reopened by hand and then renamed, the save holds exactly one shell, under the new name.
+- **Does not assert:** the rename dialog, or the daemon learning the new name.
+- **Platform coverage:** all.
+
+##### journal/restore/262 — One reopened shell stands for one held shell.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`), as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes).
+- **Asserts:** with two held saved shells of the same folder, name and command, reopening one by hand leaves the other held, so the save holds two shells.
+- **Does not assert:** which of two alike entries is handed over (they save the same), or saved orchestrations, which are carried by `carried_saved_teams`.
+- **Platform coverage:** all.
+
+##### journal/restore/263 — A shell already on screen stands for one held shell.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes`, then the save as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes and a pane as startup hydration records it).
+- **Asserts:** when a start rebuilt a shell from the daemon's listing and then could not list the daemon again, and the saved session holds two shells alike, the save holds the rebuilt shell once and the other one once.
+- **Does not assert:** the startup path that reaches that state (`journal/restore/223` covers the failed re-list at L2).
+- **Platform coverage:** all.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 

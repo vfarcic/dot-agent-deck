@@ -2064,9 +2064,12 @@ struct UiState {
     /// them, so it neither started them nor let the person close them. Like
     /// [`Self::held_saved_team_restores`], each stays in the saved session
     /// unchanged ([`keep_held_trust_restores`]), so a later start whose
-    /// listing works decides about it; one the person opened again in this
-    /// run, with the same folder, name and command, is saved from its live
-    /// pane instead.
+    /// listing works decides about it. A live pane with the same folder,
+    /// name and command takes one entry off this list, one for one: one
+    /// already on screen when the list is made ([`hold_unlisted_saved_panes`])
+    /// and one the person opens again by hand ([`adopt_opened_plain_pane`]).
+    /// From then on that live pane alone stands for it, so closing it drops
+    /// it and renaming it saves the new name only.
     held_unlisted_saved_panes: Vec<config::SavedPane>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
@@ -13817,8 +13820,9 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            ui.pane_metadata.insert(
-                                new_id.clone(),
+                            adopt_opened_plain_pane(
+                                ui,
+                                &new_id,
                                 config::SavedPane {
                                     dir: dir_str.clone(),
                                     name: req.name.clone(),
@@ -14558,16 +14562,61 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
         })
         .cloned()
         .collect();
-    // Journal/restore/258: a carried pane the person opened again is saved
-    // from its live pane, not twice.
-    let unlisted: Vec<config::SavedPane> = ui
-        .held_unlisted_saved_panes
-        .iter()
-        .filter(|held| !session.panes.iter().any(|live| same_plain_pane(live, held)))
-        .cloned()
-        .collect();
     session.panes.extend(held);
-    session.panes.extend(unlisted);
+    // Journal/restore/258: a carried pane the person opened again left this
+    // list when they opened it ([`adopt_opened_plain_pane`]), so its live
+    // pane alone is saved for it.
+    session
+        .panes
+        .extend(ui.held_unlisted_saved_panes.iter().cloned());
+}
+
+/// Record the pane the person just opened from the New agent form, so a
+/// session save keeps it. Journal/restore/260-262: when it is a pane this
+/// run holds unseen ([`UiState::held_unlisted_saved_panes`]) — the same
+/// folder, name (as its card shows it) and command — one held entry is
+/// handed over to it and leaves the list, so from now on the live pane
+/// alone stands for it: closing it drops it, renaming it saves the new name
+/// only, and a second identical held entry stays held.
+fn adopt_opened_plain_pane(ui: &mut UiState, pane_id: &str, meta: config::SavedPane) {
+    let shown = pane_as_saved(ui, pane_id, &meta);
+    take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+    ui.pane_metadata.insert(pane_id.to_owned(), meta);
+}
+
+/// Journal/restore/258: hold back `saved`, the saved panes a start could not
+/// decide about because what the daemon runs could not be listed.
+/// Journal/restore/263: each pane already on screen (rebuilt from the
+/// daemon's listing before the decision) stands for one matching entry, so
+/// it is saved from its live pane, once, and a second entry like it stays
+/// held.
+fn hold_unlisted_saved_panes<'a>(
+    ui: &mut UiState,
+    saved: impl IntoIterator<Item = &'a config::SavedPane>,
+) {
+    let mut held: Vec<config::SavedPane> = saved.into_iter().cloned().collect();
+    for (pane_id, meta) in &ui.pane_metadata {
+        take_one_matching(&mut held, &pane_as_saved(ui, pane_id, meta));
+    }
+    ui.held_unlisted_saved_panes = held;
+}
+
+/// The pane `pane_id` as a session save writes it: its recorded metadata
+/// under the name its card shows ([`config::SavedSession::snapshot`]).
+fn pane_as_saved(ui: &UiState, pane_id: &str, meta: &config::SavedPane) -> config::SavedPane {
+    let mut shown = meta.clone();
+    if let Some(name) = ui.pane_display_names.get(pane_id) {
+        shown.name = name.clone();
+    }
+    shown
+}
+
+/// Remove the first of `held` that [`same_plain_pane`] matches with `live`,
+/// so one live pane stands for one held entry.
+fn take_one_matching(held: &mut Vec<config::SavedPane>, live: &config::SavedPane) {
+    if let Some(index) = held.iter().position(|entry| same_plain_pane(live, entry)) {
+        held.remove(index);
+    }
 }
 
 /// Journal/restore/258: two saved panes outside an orchestration that name
@@ -18317,15 +18366,13 @@ pub fn run_tui(
                     // start stay in the saved session.
                     RunningRelist::Unknown => {
                         surface_saved_workspace_unknown(&mut ui);
-                        ui.held_unlisted_saved_panes = saved
-                            .panes
-                            .iter()
-                            .filter(|pane| {
+                        hold_unlisted_saved_panes(
+                            &mut ui,
+                            saved.panes.iter().filter(|pane| {
                                 pane.orchestration.is_none()
                                     && crate::auto_restore::plain_shell(Some(&pane.command))
-                            })
-                            .cloned()
-                            .collect();
+                            }),
+                        );
                         HashSet::new()
                     }
                 },
@@ -18736,11 +18783,13 @@ pub fn run_tui(
         // none of the saved panes either, so a quit or a save in this run
         // does not erase them.
         if matches!(relist, RunningRelist::Unknown) {
-            ui.held_unlisted_saved_panes = saved
-                .panes
-                .into_iter()
-                .filter(|pane| pane.orchestration.is_none())
-                .collect();
+            hold_unlisted_saved_panes(
+                &mut ui,
+                saved
+                    .panes
+                    .iter()
+                    .filter(|pane| pane.orchestration.is_none()),
+            );
         }
     }
 
@@ -50609,33 +50658,147 @@ mod tests {
         );
     }
 
-    /// Scenario: a start that could not list the daemon's agents carries the
-    /// saved session's plain panes; the person opens a new pane and opens one
-    /// of the carried ones again by hand. A session save keeps every carried
-    /// pane once, the new pane beside them, and saves the reopened one from
-    /// its live pane rather than twice.
-    #[test]
-    fn a_session_save_keeps_the_panes_a_failed_listing_held_back() {
-        let plain = |dir: &str, name: &str| config::SavedPane {
+    fn held_plain(dir: &str, name: &str) -> config::SavedPane {
+        config::SavedPane {
             dir: dir.to_string(),
             name: name.to_string(),
             command: String::new(),
             mode: None,
             orchestration: None,
-        };
+        }
+    }
+
+    /// Open `meta` as the person does from the New agent form, under
+    /// `pane_id`: its card's name, then the pane recorded for the save.
+    fn open_plain_by_hand(
+        ui: &mut UiState,
+        live: &mut HashSet<String>,
+        pane_id: &str,
+        meta: config::SavedPane,
+    ) {
+        ui.pane_display_names
+            .insert(pane_id.to_string(), meta.name.clone());
+        live.insert(pane_id.to_string());
+        adopt_opened_plain_pane(ui, pane_id, meta);
+    }
+
+    /// The session a save writes now (`flush_session_snapshot_if_due` and the
+    /// quit save): the live panes, then what this run holds for later.
+    fn save_now(ui: &mut UiState, live: &HashSet<String>) -> Vec<config::SavedPane> {
+        let mut session =
+            config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, live);
+        keep_held_trust_restores(ui, &mut session);
+        session.panes
+    }
+
+    /// Scenario: a start that could not list the daemon's agents carries the
+    /// saved session's plain panes; the person opens a new pane and opens one
+    /// of the carried ones again by hand. A session save keeps the carried
+    /// pane they did not open, the new pane beside it, and saves the reopened
+    /// one from its live pane rather than twice.
+    #[test]
+    fn a_session_save_keeps_the_panes_a_failed_listing_held_back() {
         let mut ui = default_ui();
-        ui.held_unlisted_saved_panes = vec![plain("/p/a", "shell"), plain("/p/b", "reopened")];
-        let mut session = config::SavedSession {
-            panes: vec![plain("/p/new", "opened-now"), plain("/p/b", "reopened")],
-            ..Default::default()
-        };
-        keep_held_trust_restores(&ui, &mut session);
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes =
+            vec![held_plain("/p/a", "shell"), held_plain("/p/b", "reopened")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/new", "opened-now"));
+        open_plain_by_hand(&mut ui, &mut live, "2", held_plain("/p/b", "reopened"));
         assert_eq!(
-            serde_json::to_value(&session.panes).unwrap(),
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
             serde_json::to_value(vec![
-                plain("/p/new", "opened-now"),
-                plain("/p/b", "reopened"),
-                plain("/p/a", "shell"),
+                held_plain("/p/new", "opened-now"),
+                held_plain("/p/b", "reopened"),
+                held_plain("/p/a", "shell"),
+            ])
+            .unwrap()
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved shell; the person opens that shell again by hand, then closes
+    /// it, and quits. The save the quit writes no longer holds the shell, so
+    /// the next start does not bring back the pane the person closed.
+    #[spec("journal/restore/260")]
+    #[test]
+    fn journal_restore_260_a_reopened_held_shell_the_person_closes_stays_closed() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes = vec![held_plain("/p/a", "shell")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/a", "shell"));
+        // The person closes it: the close drops its card and its record.
+        live.remove("1");
+        ui.pane_metadata.remove("1");
+        let saved = save_now(&mut ui, &live);
+        assert!(
+            saved.is_empty(),
+            "a held shell the person reopened and closed must not be saved again: {saved:?}"
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved shell; the person opens it again by hand, renames the live pane
+    /// and quits. The save holds exactly one shell, under the new name.
+    #[spec("journal/restore/261")]
+    #[test]
+    fn journal_restore_261_a_reopened_held_shell_the_person_renames_is_saved_once() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes = vec![held_plain("/p/a", "shell")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/a", "shell"));
+        ui.pane_display_names
+            .insert("1".to_string(), "renamed".to_string());
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "renamed")]).unwrap()
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds two
+    /// saved shells with the same folder, name and command; the person opens
+    /// one of them again by hand and quits. The save holds two shells: the
+    /// live one, and the one still held.
+    #[spec("journal/restore/262")]
+    #[test]
+    fn journal_restore_262_one_reopened_shell_stands_for_one_held_shell() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes =
+            vec![held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/a", "shell"));
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(vec![
+                held_plain("/p/a", "shell"),
+                held_plain("/p/a", "shell")
+            ])
+            .unwrap()
+        );
+    }
+
+    /// Scenario: a start rebuilds a shell from the daemon's listing, then
+    /// cannot list the daemon again when it decides about the saved
+    /// workspace, which holds that shell and a second one like it. A save
+    /// holds the rebuilt shell once and the second one once: the pane already
+    /// on screen stands for one saved entry, not for both and not for none.
+    #[spec("journal/restore/263")]
+    #[test]
+    fn journal_restore_263_a_shell_already_on_screen_stands_for_one_held_shell() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        // Hydration: the daemon's shell is on screen before the decision.
+        ui.pane_display_names
+            .insert("1".to_string(), "shell".to_string());
+        ui.pane_metadata
+            .insert("1".to_string(), held_plain("/p/a", "shell"));
+        live.insert("1".to_string());
+        let saved = [held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
+        hold_unlisted_saved_panes(&mut ui, saved.iter());
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(vec![
+                held_plain("/p/a", "shell"),
+                held_plain("/p/a", "shell")
             ])
             .unwrap()
         );
