@@ -214,6 +214,35 @@ fn only_unread_reports_left_for_a_gone_caller_or_set_aside_count_as_kept() {
     assert_eq!(kept_reports_for(&j.lines, &[], &orch), 0);
 }
 
+/// The lineage walk counts at most `MAX_LINEAGE` works, the reader's own
+/// included, even when one work was restored from more works than are left.
+#[test]
+fn kept_reports_follow_at_most_max_lineage_works() {
+    let reader = work(1);
+    let now = attempt(LIVE, 1);
+    let mut j = Journal::default();
+    j.started(&reader, &now, "p1");
+    let mut store = Vec::new();
+    for n in 0..(MAX_LINEAGE as u64 + 10) {
+        let earlier = work(100 + n);
+        j.push(
+            LIVE,
+            Event::AttemptRestored {
+                work: earlier.clone(),
+                from: attempt(OLD, 100 + n),
+                to: now.clone(),
+                how: crate::work_journal::RestoredHow::Resumed,
+                session: None,
+                auto: false,
+            },
+        );
+        let report = format!("r-{n}");
+        j.reported(&work(9), &report, None, &earlier);
+        store.push(kept(&report, KeptState::Adopted(AdoptedState::Pinned)));
+    }
+    assert_eq!(kept_reports_for(&j.lines, &store, &reader), MAX_LINEAGE - 1);
+}
+
 #[test]
 fn the_kept_reports_sentence_counts_them() {
     assert_eq!(kept_reports_sentence(0), "");

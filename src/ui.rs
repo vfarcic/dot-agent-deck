@@ -2034,6 +2034,14 @@ struct UiState {
     /// each stays in the saved session unchanged ([`keep_held_trust_restores`]),
     /// so the next start asks about it again.
     declined_trust_restores: Vec<config::SavedPane>,
+    /// PRD #1790 Stage 4: saved orchestrations the startup restore held back
+    /// because the daemon's answer could not tell whether it brings them
+    /// back ([`SavedTeamVerdict::Unknown`]). Nothing of one is started and its
+    /// prompt is not sent; like [`Self::declined_trust_restores`], each stays
+    /// in the saved session unchanged ([`keep_held_trust_restores`]) until it
+    /// is open in a live tab, so a later start whose daemon can say it does
+    /// not have the team starts it once from its saved layout.
+    held_saved_team_restores: Vec<config::SavedPane>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
     /// once ([`poll_trust_requests`]).
@@ -2911,6 +2919,7 @@ impl UiState {
             trust_prompt: None,
             pending_trust_restores: std::collections::VecDeque::new(),
             declined_trust_restores: Vec::new(),
+            held_saved_team_restores: Vec::new(),
             trust_requests_seen: std::collections::BTreeSet::new(),
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
@@ -14401,7 +14410,10 @@ fn dispatch_action(
 /// PRD #1885: add to `session` every saved orchestration the startup restore
 /// held back for approval — still waiting for its prompt, open in it, or
 /// declined — exactly as it was saved, so a save made before it is approved
-/// does not drop it and the next start asks about it again. One whose
+/// does not drop it and the next start asks about it again. PRD #1790 Stage
+/// 4: so is every saved orchestration held back because the daemon could not
+/// say whether it brings it back ([`UiState::held_saved_team_restores`]), so
+/// the next start decides about it again. One whose
 /// orchestration (the same project and config name) is open in a live tab, and
 /// so is already saved from that tab, is left out rather than restored twice.
 fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
@@ -14418,6 +14430,7 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
         .map(|pending| &pending.saved_pane)
         .chain(open)
         .chain(&ui.declined_trust_restores)
+        .chain(&ui.held_saved_team_restores)
         .filter(|held| {
             let Some(orch) = held.orchestration.as_ref() else {
                 return true;
@@ -17765,6 +17778,7 @@ pub fn run_tui(
                              again."
                         ));
                         held_saved_teams.push(title);
+                        ui.held_saved_team_restores.push(saved_pane.clone());
                         continue;
                     }
                     SavedTeamVerdict::Absent => {}
@@ -49733,6 +49747,42 @@ mod tests {
         keep_held_trust_restores(&ui, &mut session);
         let names: Vec<&str> = session.panes.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["live", "waiting", "open", "declined"]);
+    }
+
+    /// Scenario: two saved orchestrations are held back because the daemon
+    /// could not say whether it brings them back. A session save keeps the
+    /// one no live tab saves exactly as it was saved, and leaves out the one
+    /// whose orchestration is open in a live tab now, so it is saved once.
+    #[test]
+    fn a_session_save_keeps_a_held_saved_team_until_it_is_live() {
+        let saved = |project: &str, name: &str| config::SavedPane {
+            dir: project.to_string(),
+            name: name.to_string(),
+            command: String::new(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: 1,
+                roles: vec!["orchestrator".to_string()],
+                start_role_index: 0,
+                orchestrator_prompt: format!("PROMPT-{name}"),
+                config_name: name.to_string(),
+                project_path: project.to_string(),
+                started_role_indices: Vec::new(),
+                display_title: None,
+            }),
+        };
+        let mut ui = default_ui();
+        ui.held_saved_team_restores.push(saved("/p/held", "held"));
+        ui.held_saved_team_restores.push(saved("/p/live", "live"));
+        let mut session = config::SavedSession {
+            panes: vec![saved("/p/live", "live")],
+            ..Default::default()
+        };
+        keep_held_trust_restores(&ui, &mut session);
+        assert_eq!(
+            serde_json::to_value(&session.panes).unwrap(),
+            serde_json::to_value(vec![saved("/p/live", "live"), saved("/p/held", "held")]).unwrap()
+        );
     }
 
     /// Scenario: Choose an approved orchestration whose config is unchanged:

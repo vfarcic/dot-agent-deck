@@ -233,9 +233,9 @@ pub fn idle_clear_worker(lines: &[Line], record: &LaunchRecord) -> bool {
 /// the interrupted-work list counts them ([`crate::interrupted_work`]).
 ///
 /// A restored agent serves a work of its own, so the works the generations
-/// it was restored from served are `reader`'s too, through every restart
-/// (each `attempt_restored` joins the work its new generation started under
-/// to the work of the one it came from).
+/// it was restored from served are `reader`'s too (each `attempt_restored`
+/// joins the work its new generation started under to the work of the one it
+/// came from), up to [`MAX_LINEAGE`] works, `reader`'s own included.
 pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) -> usize {
     let mut work_of: HashMap<&AttemptId, &WorkId> = HashMap::new();
     for line in lines {
@@ -254,14 +254,16 @@ pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) ->
     }
     let mut readers: HashSet<&WorkId> = HashSet::from([reader]);
     let mut queue: Vec<&WorkId> = vec![reader];
-    while let Some(at) = queue.pop() {
-        if readers.len() > MAX_LINEAGE {
-            break;
-        }
+    'walk: while let Some(at) = queue.pop() {
         for before in earlier.get(at).into_iter().flatten() {
-            if readers.insert(before) {
-                queue.push(before);
+            if readers.contains(before) {
+                continue;
             }
+            if readers.len() >= MAX_LINEAGE {
+                break 'walk;
+            }
+            readers.insert(before);
+            queue.push(before);
         }
     }
     let mut counted: HashSet<&str> = HashSet::new();
@@ -472,6 +474,10 @@ mod relinking {
                     arm_id: None,
                     seq: None,
                 },
+                // Asked under the inbox's lock, the one a delegation retires
+                // the pane's tasks under: a clear may have replaced the
+                // generation resolved above since.
+                &|| registry.agent_is_live_on_pane(&worker.agent, &worker.pane),
             );
             if bound {
                 #[cfg(test)]
