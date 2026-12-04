@@ -3385,6 +3385,205 @@ fn clear_worker_relink_race(before_respawn: bool) {
     );
 }
 
+/// Scenario: After a restart, restore a team's orchestrator, then make the work journal's read fail once just as its worker, the last member, is restored. The worker still owes its task from before the restart to the restored orchestrator: its report is accepted and reaches the orchestrator, because the failed read is tried again.
+#[spec("journal/restore/243")]
+#[test]
+fn journal_restore_243_a_failed_relink_read_is_tried_again() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (first, worker) = decks.delegate_task(&orchestrator, "RELINK-READ-T1-243");
+    let caller_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.stop_live();
+    let next = daemon_with(
+        &decks.state,
+        &decks.path,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "restore-race")],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator = decks.restore_member(&orchestrator, &caller_attempt);
+    let seams = decks.live.home.join("restore-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("restore-relink-read.fault"), b"").unwrap();
+    let worker = decks.restore_member(&worker, &worker_attempt);
+    assert!(
+        !seams.join("restore-relink-read.fault").exists(),
+        "fixture: the worker's relink must have met the failed read"
+    );
+    let done = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "RELINK-READ-DONE-243",
+        ],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    assert!(
+        done.status.success() && text(&received).contains("RELINK-READ-DONE-243"),
+        "a relink whose journal read failed once must still bind the worker's task to its \
+         orchestrator; work-done: {}; received: {}",
+        text(&done),
+        text(&received)
+    );
+}
+
+/// Scenario: Stop a sandbox daemon gracefully after its automatic restore wrote its plan and before it started the agent it claimed, then start another daemon. That agent comes back in its conversation on the next start, with one Restore-only note, and the stop is not taken for a crash after a restore, so nothing is held.
+#[spec("journal/restore/246")]
+#[test]
+fn journal_restore_246_a_stop_before_the_planned_starts_leaves_them_for_the_next_start() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("automatic-246");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.stop_live();
+    let next = automatic_daemon(
+        &decks.state,
+        &decks.path,
+        &[
+            ("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "auto-race"),
+            // Time to arm the pause before the plan is read.
+            ("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "5000"),
+        ],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let seams = decks.live.home.join("auto-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("auto-restore-plan-committed.armed"), b"").unwrap();
+    wait_restore_marker(&seams, "auto-restore-plan-committed.reached");
+    let running = decks.auto_status("running");
+    assert!(
+        running["claimed"]
+            .as_array()
+            .is_some_and(|claimed| claimed.iter().any(|a| a == attempt.as_str())),
+        "fixture: the plan must claim the agent: {running}"
+    );
+    assert_eq!(decks.starts().len(), 1, "fixture: nothing started yet");
+    decks.stop_live();
+    let next = automatic_daemon(&decks.state, &decks.path, &[]);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let settled = decks.auto_status("settled");
+    assert!(
+        settled["held"].is_null(),
+        "a graceful stop before any start must not hold the next start: {settled}"
+    );
+    let resumed = decks.auto_successor(&original);
+    decks.assert_first_message(&resumed, "restart note", ONLY_NOTE);
+    assert_eq!(
+        decks.starts().len(),
+        2,
+        "the claimed agent comes back once, on the next start"
+    );
+}
+
+/// The agent of `role` the daemon runs now, as its stand-in reported it.
+fn current_role(decks: &Decks, role: &str) -> Value {
+    let pane = RefCell::new(String::new());
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let records = common::agent_records_on(&decks.live.attach_socket);
+            match records
+                .iter()
+                .find(|r| r.display_name.as_deref() == Some(role))
+                .and_then(|r| r.pane_id_env.clone())
+            {
+                Some(found) => {
+                    *pane.borrow_mut() = found;
+                    true
+                }
+                None => false,
+            }
+        }),
+        "no {role} runs after the restart"
+    );
+    decks.wait_start(&pane.into_inner())
+}
+
+/// Scenario: After a restart, a restored clear worker's relink is paused before it binds its task T1 from before the restart; a fresh delegation of T2 then retires the worker's older tasks and is held before the worker restarts. The relink is let go and refused, and the daemon is stopped before T2 goes on. After the next start T1 is still retired: the worker's report of it is refused and nothing of it reaches the orchestrator.
+#[spec("journal/restore/248")]
+#[test]
+fn journal_restore_248_a_retired_carried_task_stays_retired_after_a_restart() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(true);
+    let (first, original_worker) = decks.delegate_task(&orchestrator, "RETIRED-T1-248");
+    let caller_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(
+        &decks.attempt(&string(&original_worker, "agent")),
+        "attempt",
+    );
+    decks.stop_live();
+    let next = daemon_with(
+        &decks.state,
+        &decks.path,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "restore-race")],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator = decks.restore_member(&orchestrator, &caller_attempt);
+    let item_id = string(&decks.item_for(&worker_attempt), "id");
+    let seams = decks.live.home.join("restore-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("restore-task-snapshot.armed"), b"").unwrap();
+    let pid = decks.live.pid() as libc::pid_t;
+    std::thread::scope(|scope| {
+        let restore = scope.spawn(|| {
+            decks.person(&[
+                "interrupted",
+                "restore",
+                &item_id,
+                "--agent",
+                &worker_attempt,
+                "--only",
+                "--yes",
+            ])
+        });
+        wait_restore_marker(&seams, "restore-task-snapshot.reached");
+        std::fs::write(seams.join("restore-task-clear-retired.armed"), b"").unwrap();
+        let _delegate = scope.spawn(|| {
+            decks.actor(
+                &orchestrator,
+                &["delegate", "--to", "coder", "--task", "RETIRED-T2-248"],
+            )
+        });
+        wait_restore_marker(&seams, "restore-task-clear-retired.reached");
+        std::fs::write(seams.join("restore-task-snapshot.release"), b"").unwrap();
+        exit(&restore.join().unwrap(), 0);
+        // T2's restart of the worker is still held: the daemon stops first.
+        // SAFETY: signal only the daemon pid this fixture owns, never a pattern.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    });
+    assert!(
+        decks
+            .live
+            .wait_for_exit(common::load_scaled(Duration::from_secs(20))),
+        "daemon did not stop"
+    );
+    assert!(!seams.join("restore-task-snapshot.timed-out").exists());
+    let next = automatic_daemon(&decks.state, &decks.path, &[]);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    decks.auto_status("settled");
+    let worker = current_role(&decks, "coder");
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    let late = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "RETIRED-T1-LATE-248",
+        ],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    assert!(
+        !late.status.success() && !text(&received).contains("RETIRED-T1-LATE-248"),
+        "a carried-over task refused because its worker's tasks were retired must stay \
+         retired after another restart; T1={first}; work-done: {}; received: {}",
+        text(&late),
+        text(&received)
+    );
+}
+
 fn automatic_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> common::DaemonProc {
     let mut env = vec![
         ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),

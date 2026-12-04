@@ -1968,4 +1968,70 @@ mod tests {
         );
         assert!(merge_restart_forecast(None, &agents, None).is_empty());
     }
+
+    /// Scenario: Two running agents are both labelled `coder`. This build's
+    /// forecast says the first comes back with its conversation and the
+    /// second starts over, and the daemon's per-agent forecast says the same.
+    /// The mismatch prompt keeps them apart: each agent gets its own forecast,
+    /// never the first `coder`'s for both, and without the daemon's forecast
+    /// the label alone does not hand the first one's to the second.
+    #[spec("journal/restore/245")]
+    #[test]
+    fn journal_restore_245_agents_sharing_a_label_keep_their_own_forecasts() {
+        use crate::interrupted_work::RestoreReason;
+        let back = ComesBack::conversation();
+        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
+        let agents = vec!["coder".to_string(), "coder".to_string()];
+        let local = crate::auto_restore::LocalForecast {
+            enabled: true,
+            agents: vec![
+                crate::auto_restore::LocalForecastAgent {
+                    id: "1".into(),
+                    label: Some("coder".into()),
+                    comes_back: back,
+                },
+                crate::auto_restore::LocalForecastAgent {
+                    id: "2".into(),
+                    label: Some("coder".into()),
+                    comes_back: over,
+                },
+            ],
+        };
+        assert_eq!(
+            merge_restart_forecast(Some(&[Some(back), Some(over)]), &agents, Some(&local)),
+            vec![Some(back), Some(over)],
+            "each `coder` keeps its own forecast"
+        );
+        assert_ne!(
+            merge_restart_forecast(None, &agents, Some(&local)),
+            vec![Some(back), Some(back)],
+            "a label two agents share must not give the first one's forecast to both"
+        );
+    }
+
+    /// Scenario: A daemon builds the running-agents summary its `Hello`
+    /// carries for two agents both labelled `coder`. On the wire the summary
+    /// names each agent's id beside its label, in the same order, so a client
+    /// can tell the two apart.
+    #[spec("journal/restore/245")]
+    #[test]
+    fn journal_restore_245_the_running_agents_summary_names_each_agents_id() {
+        let records: Vec<crate::agent_pty::AgentRecord> = ["1", "2"]
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "display_name": "coder", "rows": 24, "cols": 80
+                }))
+                .expect("an agent record")
+            })
+            .collect();
+        let wire = serde_json::to_value(RunningAgentsSummary::from_records(&records))
+            .expect("the summary encodes");
+        assert_eq!(wire["names"], serde_json::json!(["coder", "coder"]));
+        assert_eq!(
+            wire["ids"],
+            serde_json::json!(["1", "2"]),
+            "the summary must name each agent's id: {wire}"
+        );
+    }
 }

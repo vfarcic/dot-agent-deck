@@ -1841,6 +1841,9 @@ async fn run(
     if !written || items.is_empty() {
         return;
     }
+    // e2e only: the plan is on disk and nothing is started yet.
+    #[cfg(feature = "e2e")]
+    crate::task_completion::e2e_seams::pause("auto-restore-plan-committed").await;
     tracing::info!(
         agents = items.iter().map(|i| i.agents.len()).sum::<usize>(),
         "automatic restore: bringing agents back after the restart"

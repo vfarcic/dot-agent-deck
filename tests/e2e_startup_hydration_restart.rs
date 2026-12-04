@@ -29,12 +29,19 @@ struct StartupScript {
     after_gate: bool,
     after_commit: bool,
     fail_relist: bool,
+    /// The deck restarts again, B to C, while B's startup listing attaches:
+    /// both startup listings are then from a process the stream moved past.
+    double_restart: bool,
     relist_ready: AtomicBool,
     switched: AtomicBool,
     switched_notice: tokio::sync::Notify,
+    switched_again: AtomicBool,
+    switched_again_notice: tokio::sync::Notify,
     applied_log: PathBuf,
     records: Mutex<Vec<AgentRecord>>,
     successor: AgentRecord,
+    /// C's agent: a shell matching the saved one.
+    third: AgentRecord,
     trace: Mutex<Vec<String>>,
 }
 
@@ -88,6 +95,30 @@ impl StartupDaemon {
         after_commit: bool,
         fail_relist: bool,
     ) -> Self {
+        Self::build(
+            orchestration,
+            restart,
+            after_gate,
+            after_commit,
+            fail_relist,
+            false,
+        )
+    }
+
+    /// A deck that restarts twice during startup, A to B and B to C, each
+    /// while the listing of the process before it attaches.
+    fn double_restart() -> Self {
+        Self::build(false, true, false, false, false, true)
+    }
+
+    fn build(
+        orchestration: bool,
+        restart: bool,
+        after_gate: bool,
+        after_commit: bool,
+        fail_relist: bool,
+        double_restart: bool,
+    ) -> Self {
         let dir = common::harness_tempdir().unwrap();
         if after_gate || after_commit {
             let controls = dir.path().join("home/startup-pause");
@@ -132,17 +163,22 @@ impl StartupDaemon {
             if after_commit { "shell" } else { "ordinary-b" },
             &repo,
         );
+        let third = record("10", "30", "shell", &repo);
         let script = Arc::new(StartupScript {
             restart,
             after_gate,
             after_commit,
             fail_relist,
+            double_restart,
             relist_ready: AtomicBool::new(false),
             switched: AtomicBool::new(false),
             switched_notice: tokio::sync::Notify::new(),
+            switched_again: AtomicBool::new(false),
+            switched_again_notice: tokio::sync::Notify::new(),
             applied_log: dir.path().join("applied.log"),
             records: Mutex::new(vec![old]),
             successor,
+            third,
             trace: Mutex::new(Vec::new()),
         });
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -305,19 +341,34 @@ async fn surface(stream: &mut UnixStream, pane: &str, id: &str, name: &str) {
         .unwrap();
 }
 
-async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, process: Option<bool>) {
+/// The process answering now: 0 for A, 1 for B, 2 for C.
+fn process_now(script: &StartupScript) -> u8 {
+    if script.switched_again.load(Ordering::SeqCst) {
+        2
+    } else {
+        u8::from(script.switched.load(Ordering::SeqCst))
+    }
+}
+
+fn process_name(process: u8) -> &'static str {
+    ["A", "B", "C"][usize::from(process)]
+}
+
+async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, process: Option<u8>) {
     let Some((kind, payload)) = read_frame(&mut stream).await.unwrap() else {
         return;
     };
     assert_eq!(kind, KIND_REQ);
     let request: AttachRequest = serde_json::from_slice(&payload).unwrap();
-    let b = process.unwrap_or_else(|| script.switched.load(Ordering::SeqCst));
+    let p = process.unwrap_or_else(|| process_now(&script));
+    let b = p >= 1;
+    let c = p == 2;
     match request {
         AttachRequest::Hello { follow_on, .. } => {
             let mut response = AttachResponse::hello(PROTOCOL_VERSION).with_running_agents(
                 RunningAgentsSummary::from_records(&script.records.lock().unwrap()),
             );
-            response.instance_id = Some(if b { "startup-B" } else { "startup-A" }.into());
+            response.instance_id = Some(format!("startup-{}", process_name(p)));
             response.capabilities = Some(vec![
                 CAP_HELLO_FOLLOW_ON.into(),
                 CAP_AUTO_RESTORE.into(),
@@ -328,11 +379,11 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                 return;
             }
             if follow_on {
-                Box::pin(serve_startup(stream, script, Some(b))).await;
+                Box::pin(serve_startup(stream, script, Some(p))).await;
             }
         }
         AttachRequest::ListAgents => {
-            script.note(format!("list:{}", if b { "B" } else { "A" }));
+            script.note(format!("list:{}", process_name(p)));
             if b && script.fail_relist && script.relist_ready.load(Ordering::SeqCst) {
                 // Refuse only the re-list RPC. Hello, the subscriber and
                 // StartAgent remain reachable on B, so this is not an outage.
@@ -358,6 +409,15 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                     .wait_applied(script.successor.pane_id_env.as_deref().unwrap())
                     .await;
                 script.note("release:A-attach");
+            } else if b && !c && script.double_restart {
+                // B's startup listing attaches while the deck restarts again.
+                *script.records.lock().unwrap() = vec![script.third.clone()];
+                script.switched_again.store(true, Ordering::SeqCst);
+                script.switched_again_notice.notify_one();
+                script
+                    .wait_applied(script.third.pane_id_env.as_deref().unwrap())
+                    .await;
+                script.note("release:B-attach");
             }
             write_resp(&mut stream, &AttachResponse::ok())
                 .await
@@ -367,13 +427,24 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
             if !b && script.restart && !script.after_gate && !script.after_commit {
                 return;
             }
+            if b && !c && script.double_restart {
+                return;
+            }
             while read_frame(&mut stream).await.ok().flatten().is_some() {}
         }
         AttachRequest::SubscribeEvents { .. } => {
             write_resp(&mut stream, &AttachResponse::ok())
                 .await
                 .unwrap();
-            if b {
+            if c {
+                surface(
+                    &mut stream,
+                    script.third.pane_id_env.as_deref().unwrap(),
+                    "10",
+                    script.third.display_name.as_deref().unwrap(),
+                )
+                .await;
+            } else if b {
                 surface(
                     &mut stream,
                     script.successor.pane_id_env.as_deref().unwrap(),
@@ -381,6 +452,12 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                     script.successor.display_name.as_deref().unwrap(),
                 )
                 .await;
+                if script.double_restart {
+                    while !script.switched_again.load(Ordering::SeqCst) {
+                        script.switched_again_notice.notified().await;
+                    }
+                    return;
+                }
             } else {
                 // This old-process card gives the first frame a pending restart
                 // drop, as well as proving that A's subscription was learned.
@@ -395,12 +472,12 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
             while read_frame(&mut stream).await.ok().flatten().is_some() {}
         }
         AttachRequest::ListInterruptedWork { .. } => {
-            script.note(format!("restore-status:{}", if b { "B" } else { "A" }));
+            script.note(format!("restore-status:{}", process_name(p)));
             let mut response = AttachResponse::ok();
             response.interrupted_work = Some(serde_json::from_value(json!({
                 "items": [], "incomplete": false, "omitted": 0,
                 "auto_restore": {
-                    "process": if b { "startup-B" } else { "startup-A" },
+                    "process": format!("startup-{}", process_name(p)),
                     "phase": "running", "claimed": [], "outcomes": [],
                     "starting": script.records.lock().unwrap().iter().map(|record| record.id.clone()).collect::<Vec<_>>()
                 }
@@ -415,7 +492,7 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
         } => {
             script.note(format!(
                 "start:{}:{}",
-                if b { "B" } else { "A" },
+                process_name(p),
                 display_name.as_deref().unwrap_or("")
             ));
             let pane = env
@@ -664,4 +741,34 @@ fn journal_restore_223_failed_relist_cannot_duplicate_the_successors_saved_shell
             "B must still own exactly its original shell"
         );
     }
+}
+
+/// Scenario: Start the real TUI with a saved shell while the deck restarts twice during startup: A's listing attaches while the subscriber moves to B, and B's while it moves on to C, which already runs the matching shell. Both startup listings are then from a process the stream moved past. Startup must not take that for an empty daemon: C's shell stays the only one, with no duplicate card and no new shell started.
+#[spec("journal/restore/244")]
+#[test]
+fn journal_restore_244_exhausted_startup_listings_cannot_replay_the_saved_workspace() {
+    let daemon = StartupDaemon::double_restart();
+    let deck = daemon.launch(true);
+    deck.wait_for_in_grid("The deck restarted; these agents were stopped");
+    deck.wait_until_grid("C's existing shell is visible", shell_card_visible);
+    let trace = daemon.trace();
+    for line in ["list:A", "list:B", "release:A-attach", "release:B-attach"] {
+        assert!(
+            trace.iter().any(|seen| seen == line),
+            "fixture: both startup listings must be dropped ({line}); trace: {trace:?}"
+        );
+    }
+    let grid = deck.snapshot_grid();
+    let shell_cards = grid.lines().filter(|line| shell_card_visible(line)).count();
+    assert!(
+        shell_cards == 1 && !trace.iter().any(|line| line.starts_with("start:")),
+        "startup listings that were all dropped mean what runs is not known, not an empty \
+         daemon: keep C's saved shell without replay or duplicate cards \
+         (shell_cards={shell_cards}); trace: {trace:?}\n{grid}"
+    );
+    assert_eq!(
+        daemon.script.records.lock().unwrap().len(),
+        1,
+        "C must still own exactly its original shell"
+    );
 }

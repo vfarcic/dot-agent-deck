@@ -357,6 +357,11 @@ mod relinking {
             let journal = journal.clone();
             tokio::task::spawn_blocking(move || {
                 journal.flush();
+                // e2e only: one read that fails, as a transient I/O error does.
+                #[cfg(feature = "e2e")]
+                if crate::task_completion::e2e_seams::fault("restore-relink-read") {
+                    return None;
+                }
                 let read = journal.read().ok()?;
                 let launches = journal
                     .state_dir()

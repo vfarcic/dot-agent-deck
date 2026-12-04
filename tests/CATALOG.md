@@ -2056,6 +2056,54 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the daemon's choice of value (`journal/restore/241`), the TUI's warning (`journal/restore/240`), or the desktop's classification.
 - **Platform coverage:** mac+linux.
 
+##### journal/restore/243 — A team relink whose journal read fails once is tried again.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only one-shot `restore-relink-read` fault in the relink's read of the work journal and launch records.
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** after a restart the orchestrator is restored first; the read fails once as the worker, the last member, is restored; the worker's report of its task from before the restart is still accepted and reaches the restored orchestrator.
+- **Does not assert:** a read that keeps failing past the retries, a unit's relink (same read), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/244 — Startup listings that were all dropped do not replay the saved workspace.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), protocol-faithful synthetic daemon that restarts twice during startup (A to B to C), each while the previous process's startup listing attaches.
+- **Agent:** none (synthetic shell records).
+- **Asserts:** both startup listings are dropped; C's running shell, matching the saved one, stays the only shell card and no shell is started.
+- **Does not assert:** an orchestration saved in the workspace (decided the same way), a listing that fails outright, or the desktop app.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/245 — Agents sharing a label keep their own restart forecasts.
+
+- **Layer:** L1 pure merge of the two forecasts and the daemon's running-agents summary on the wire, fast tier (`src/build_version_handshake.rs`).
+- **Agent:** none.
+- **Asserts:** two agents both labelled `coder`, one coming back with its conversation and one starting over, each keep their own forecast; a label two agents share never hands the first one's forecast to both; the summary names each agent's id beside its label, in order.
+- **Does not assert:** the rendered mismatch prompt (`render_interrupted_work`), the local forecast's own reading of the state directory, or the desktop app.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/246 — A stop before the planned starts leaves them for the next start.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan reaching the disk and the first start.
+- **Agent:** synthetic resumable Claude stand-in; no credentials.
+- **Asserts:** the plan claims the agent and nothing starts; a graceful stop then, and a new start, bring the agent back once with its conversation and one Restore-only note, and the new start is not held.
+- **Does not assert:** a crash in the same window (the crash-loop guard's, `journal/restore/101`), a start in flight when the stop arrives, the restart forecast, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/247 — A start that times out before it was sent did not start.
+
+- **Layer:** L1 TUI pane controller against a scripted socket, fast tier (`src/embedded_pane.rs`), with a test-only shorter start bound.
+- **Agent:** none.
+- **Asserts:** a daemon that never answers `Hello` gets no start request, and the timeout reads as not started; one that answers `Hello` and never answers the start it was sent reads as may-have-started.
+- **Does not assert:** the saved team carried by the TUI's restore (`journal/restore/236` for not-started starts), the desktop's own start bound, or a real daemon.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/248 — A carried-over task refused as retired stays retired after a restart.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause after its snapshot and a pause after a clear worker's older tasks are retired.
+- **Agent:** synthetic resumable Claude team with a clear-on-delegate worker; no credentials.
+- **Asserts:** a fresh delegation retires the restored worker's older tasks while the relink is paused; the relink's carry-over is refused; the daemon stops before the worker restarts; after the next start the worker's report of the old task is refused and nothing of it reaches the orchestrator.
+- **Does not assert:** a task delegated in the same run whose restart did not happen (residual), the delegation that retired it (never posted here), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.

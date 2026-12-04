@@ -2056,6 +2056,7 @@ impl EmbeddedPaneController {
         // Cleanup on `attach` error OR `attach` timeout is best-effort
         // and bounded by `CREATE_PANE_STOP_TIMEOUT`; the original attach
         // error (or synthesized timeout error) is what propagates.
+        let start_bound = create_pane_start_timeout();
         let (agent_id, conn) = runtime
             .block_on(async move {
                 // PRD #1666 part 2 (G-fix4): the start, the attach and the
@@ -2079,7 +2080,7 @@ impl EmbeddedPaneController {
                     Ok::<_, ClientError>((id, client_for_calls))
                 };
                 let (id, client_for_calls) = match tokio::time::timeout(
-                    CREATE_PANE_START_TIMEOUT,
+                    start_bound,
                     start,
                 )
                 .await
@@ -3146,6 +3147,24 @@ fn start_may_have_run(error: &ClientError) -> bool {
 /// not stop the start — the daemon still creates the agent — so a restore that
 /// gave up came back as an unnamed, unfocused card.
 pub(crate) const CREATE_PANE_START_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: a shorter [`CREATE_PANE_START_TIMEOUT`] for starts made on
+    /// this thread, so a test of a start that runs out its bound does not
+    /// wait fifteen seconds.
+    pub(crate) static START_TIMEOUT_FOR_TEST: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`CREATE_PANE_START_TIMEOUT`], or a test's shorter bound.
+fn create_pane_start_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(bound) = START_TIMEOUT_FOR_TEST.with(std::cell::Cell::get) {
+        return bound;
+    }
+    CREATE_PANE_START_TIMEOUT
+}
 
 /// What an OpenCode start's reply may spend outside its `--version` probe
 /// ([`crate::opencode_version::PROBE_TIMEOUT`]) and still arrive inside
@@ -7897,6 +7916,127 @@ mod protocol_gate_tests {
             );
         }
         drop(controller);
+        drop(runtime);
+    }
+}
+
+/// PRD #1790 review (Qodo): a start that runs out its bound counts as
+/// may-have-started only once its request was written.
+#[cfg(all(test, unix))]
+mod start_timeout_tests {
+    use super::*;
+    use crate::daemon_protocol::{
+        AttachResponse, KIND_REQ, PROTOCOL_VERSION, bind_attach_listener, read_frame, write_resp,
+    };
+    use crate::pane::PaneController;
+    use spec::spec;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A daemon socket that holds every `Hello` unanswered when
+    /// `answer_hello` is false; otherwise it answers each `Hello` as a daemon
+    /// on this protocol does, and holds every `start-agent` it is sent
+    /// unanswered, counting it.
+    fn holding_daemon(
+        runtime: &tokio::runtime::Runtime,
+        answer_hello: bool,
+    ) -> (tempfile::TempDir, PathBuf, Arc<AtomicUsize>) {
+        // `bind_attach_listener` flips the process umask around its `bind(2)`.
+        static BIND_LOCK: Mutex<()> = Mutex::new(());
+        let (dir, path, listener) = {
+            let _guard = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let _runtime = runtime.enter();
+            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+            let path = dir.path().join("start-timeout.sock");
+            let listener = bind_attach_listener(&path).expect("bind the attach socket");
+            (dir, path, listener)
+        };
+        let starts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&starts);
+        runtime.spawn(async move {
+            while let Ok(mut stream) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    loop {
+                        let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await else {
+                            return;
+                        };
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&payload).expect("a JSON request");
+                        match request["op"].as_str() {
+                            Some("hello") if answer_hello => {
+                                let mut reply =
+                                    AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                                reply.instance_id = Some("start-timeout-247".into());
+                                let _ = write_resp(&mut stream, &reply).await;
+                                if request["follow_on"] != true {
+                                    return;
+                                }
+                            }
+                            Some("start-agent") => {
+                                seen.fetch_add(1, Ordering::SeqCst);
+                                while read_frame(&mut stream).await.ok().flatten().is_some() {}
+                                return;
+                            }
+                            Some("hello") => {
+                                while read_frame(&mut stream).await.ok().flatten().is_some() {}
+                                return;
+                            }
+                            _ => {
+                                let _ = write_resp(&mut stream, &AttachResponse::ok()).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        (dir, path, starts)
+    }
+
+    /// Scenario: Open an agent pane against a daemon socket that accepts the
+    /// connection and never answers its `Hello`, so the start request is never
+    /// written, and let the start's bound run out: the failure says nothing
+    /// started, so a saved team stays saved. Against a daemon that answers
+    /// `Hello` and then never answers the start it was sent, the same timeout
+    /// says the agent may have started.
+    #[spec("journal/restore/247")]
+    #[test]
+    fn journal_restore_247_a_start_that_timed_out_before_it_was_sent_did_not_start() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        START_TIMEOUT_FOR_TEST.with(|bound| bound.set(Some(Duration::from_millis(800))));
+        for answer_hello in [false, true] {
+            let (_dir, path, starts) = holding_daemon(&runtime, answer_hello);
+            let controller =
+                EmbeddedPaneController::new(path, runtime.handle().clone()).with_protocol_gate();
+            let created = controller.create_pane_with_options(
+                Some("cat"),
+                None,
+                crate::pane::AgentSpawnOptions::default(),
+            );
+            assert_eq!(
+                starts.load(Ordering::SeqCst),
+                usize::from(answer_hello),
+                "fixture: the start is written only once its Hello is answered"
+            );
+            match created {
+                Err(PaneError::MayHaveStarted(message)) => assert!(
+                    answer_hello,
+                    "a start whose request was never written was counted as may-have-started: \
+                     {message}"
+                ),
+                Err(PaneError::CommandFailed(message)) => assert!(
+                    !answer_hello,
+                    "a start written to the daemon and never answered was counted as not \
+                     started: {message}"
+                ),
+                other => panic!("the start must time out (answer_hello={answer_hello}): {other:?}"),
+            }
+            drop(controller);
+        }
+        START_TIMEOUT_FOR_TEST.with(|bound| bound.set(None));
         drop(runtime);
     }
 }
