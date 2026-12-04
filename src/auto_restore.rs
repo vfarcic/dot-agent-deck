@@ -1625,9 +1625,9 @@ fn plan(
             }
             count += 1;
             // PRD #1790 Stage 4, decision 5: a worker that starts fresh for
-            // each task comes back fresh while it is between tasks.
-            let clear_worker =
-                resume && crate::team_restore::idle_clear_worker(&snap.read.lines, record);
+            // each task comes back fresh while it is between tasks, whether
+            // or not its agent can be resumed.
+            let clear_worker = crate::team_restore::idle_clear_worker(&snap.read.lines, record);
             agents.push(Planned {
                 attempt: agent.attempt.clone(),
                 name: agent.name.clone(),
@@ -2026,9 +2026,12 @@ fn busy(reason: RestoreRefusal) -> bool {
 // ---------------------------------------------------------------------------
 
 /// What a restart would do to the running agent of `attempt`, from the
-/// journal and the launch records alone, as the next start would read it
-/// (§7.3). A pure function, so the daemon's stop set, a local upgrade
-/// prompt and `daemon forecast` agree.
+/// journal, the launch records and the project configuration of an
+/// orchestration worker's folder (whether its role starts fresh for each
+/// task, [`crate::team_restore::idle_clear_worker`]), as the next start would
+/// read them (§7.3). It changes nothing, and the daemon's stop set, a local
+/// upgrade prompt and `daemon forecast` all ask it, so they agree. Blocking:
+/// reads the project configuration.
 pub fn forecast(
     read: &JournalRead,
     launches: &[LaunchRecord],
@@ -2093,6 +2096,11 @@ pub fn forecast(
         // Audit A4: nor is one started over on its own without it.
         None if record.pid.is_none() || record.pid_start.is_none() => {
             ComesBack::none(RestoreReason::OldProcessUnknown)
+        }
+        // Decision 5: an idle clear worker loses nothing by starting over,
+        // whether or not its agent can be resumed.
+        None if crate::team_restore::idle_clear_worker(&read.lines, record) => {
+            ComesBack::start_over(RestoreReason::ClearWorker)
         }
         None => ComesBack::start_over(RestoreReason::AgentCannotResume),
     }

@@ -853,6 +853,17 @@ impl TaskLedger {
         Ok(())
     }
 
+    /// PRD #1790 Stage 4: whether any task this ledger knows, open or
+    /// settled, was bound to the worker generation `(pane_id, agent_id)`.
+    pub fn binds_generation(&self, pane_id: &str, agent_id: &str) -> bool {
+        self.open.values().any(|task| {
+            task.binding.worker_pane == pane_id && task.binding.worker_agent == agent_id
+        }) || self
+            .settled
+            .values()
+            .any(|task| task.worker_pane == pane_id && task.worker_agent == agent_id)
+    }
+
     pub fn lookup(&self, task_id: &str) -> TaskLookup<'_> {
         if let Some(task) = self.open.get(task_id) {
             return TaskLookup::Open(task);

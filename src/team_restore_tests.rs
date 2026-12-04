@@ -146,6 +146,24 @@ fn a_newer_task_to_the_same_pane_supersedes_the_older_one() {
 }
 
 #[test]
+fn a_task_carried_over_after_a_newer_delegation_does_not_supersede_it() {
+    let (orch, first, second) = (work(1), work(2), work(3));
+    let mut j = Journal::default();
+    // T1 before the restart; T2 delegated to the restored worker while a
+    // relink was between its read and its binding; then T1's carried row.
+    j.delegated(&first, &orch, "t-1")
+        .started(&first, &attempt(OLD, 2), "pane-2")
+        .delegated(&second, &orch, "t-2")
+        .started(&second, &attempt(LIVE, 7), "pane-9")
+        .started(&first, &attempt(LIVE, 7), "pane-9");
+    let owed: Vec<String> = owed_tasks(&j.lines)
+        .into_iter()
+        .map(|task| task.task_id)
+        .collect();
+    assert_eq!(owed, vec!["t-2".to_string()]);
+}
+
+#[test]
 fn a_restore_close_leaves_the_task_owed_but_a_pane_close_settles_it() {
     let (orch, task) = (work(1), work(2));
     let mut restored = Journal::default();

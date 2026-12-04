@@ -14900,47 +14900,134 @@ fn saved_orchestration_rebuilt<'a>(
     tabs.any(|(name, cwd)| name == title && cwd == dir)
 }
 
+/// PRD #1790 Stage 4: what a daemon that restores teams says of one saved
+/// orchestration tab ([`saved_team_verdict`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedTeamVerdict {
+    /// The daemon brought the team back, or still lists it: it is left to
+    /// the daemon.
+    LeftToDaemon,
+    /// The daemon's list is complete for the team and does not show it: it
+    /// starts again from its saved layout.
+    Absent,
+    /// The list could not be read, or does not show enough to tell: the team
+    /// is held back, with a warning, since the daemon may hold it.
+    Unknown,
+}
+
 /// PRD #1790 Stage 4: whether the saved orchestration tab `snap`, saved from
 /// `dir`, is left to a daemon that restores teams rather than started again
 /// from its saved layout with its prompt sent again. It is when the daemon
-/// brought the team back ([`saved_orchestration_rebuilt`]); when its list
+/// brought the team back ([`saved_orchestration_rebuilt`]); and when its list
 /// (`listed`) still shows it in Interrupted work, as an orchestration of
-/// that name in that folder or as a dispatched unit in that folder, from
-/// where it comes back with its conversation, unless none of its members
-/// can come back in its seat ([`RestoreReason::RoleSeatUnknown`]), which
-/// only the saved layout starts again; and when the list could not be read
-/// (`None`), since the daemon may hold it.
+/// that configuration name in that folder or as a dispatched unit in that
+/// folder, from where it comes back with its conversation, unless none of its
+/// members can come back in its seat ([`RestoreReason::RoleSeatUnknown`]),
+/// which only the saved layout starts again.
+///
+/// The answer is [`SavedTeamVerdict::Unknown`] when the list could not be read
+/// (`None`), and when it is not provably complete for this team: it says it
+/// is incomplete or omitted items, or an item that may be this team omitted
+/// members, was cut, or has a member whose folder it could not read.
 ///
 /// [`RestoreReason::RoleSeatUnknown`]: crate::interrupted_work::RestoreReason::RoleSeatUnknown
+fn saved_team_verdict<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    tabs: impl Iterator<Item = (&'a str, &'a str)>,
+    listed: Option<&crate::interrupted_work::InterruptedList>,
+) -> SavedTeamVerdict {
+    use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
+    if saved_orchestration_rebuilt(snap, dir, tabs) {
+        return SavedTeamVerdict::LeftToDaemon;
+    }
+    let Some(list) = listed else {
+        return SavedTeamVerdict::Unknown;
+    };
+    let config_name = snap.config_name.as_str();
+    let mut unsure = list.incomplete || list.omitted > 0;
+    for item in &list.items {
+        // Whether the item is this team by name, and whether it may be.
+        let (named, may_be_named) = match item.kind {
+            ItemKind::Orchestration => {
+                let exact = item.name.as_deref() == Some(config_name);
+                let may = exact
+                    || match item.name.as_deref() {
+                        None => true,
+                        Some(name) => item.cut && config_name.starts_with(name),
+                    };
+                (exact && !item.cut, may)
+            }
+            // A dispatched unit's worktree is its own.
+            ItemKind::Unit => (!item.cut, true),
+            ItemKind::Agent => (false, false),
+        };
+        if !may_be_named {
+            continue;
+        }
+        for agent in &item.agents {
+            if agent.restore
+                == (RestoreVerdict::NotRestorable {
+                    reason: RestoreReason::RoleSeatUnknown,
+                })
+            {
+                continue;
+            }
+            match agent.folder.as_deref() {
+                Some(folder) if folder == dir && named => {
+                    return SavedTeamVerdict::LeftToDaemon;
+                }
+                Some(folder) if folder == dir || (item.cut && dir.starts_with(folder)) => {
+                    unsure = true;
+                }
+                Some(_) => {}
+                None => unsure = true,
+            }
+        }
+        if item.agents_omitted > 0 {
+            unsure = true;
+        }
+    }
+    if unsure {
+        SavedTeamVerdict::Unknown
+    } else {
+        SavedTeamVerdict::Absent
+    }
+}
+
+/// PRD #1790 Stage 4: whether the saved orchestration tab `snap` is not
+/// started again from its saved layout: [`saved_team_verdict`] is anything
+/// but [`SavedTeamVerdict::Absent`].
+#[cfg(test)]
 fn saved_orchestration_left_to_daemon<'a>(
     snap: &config::OrchestrationSnapshot,
     dir: &str,
     tabs: impl Iterator<Item = (&'a str, &'a str)>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
 ) -> bool {
-    use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
-    if saved_orchestration_rebuilt(snap, dir, tabs) {
-        return true;
+    saved_team_verdict(snap, dir, tabs, listed) != SavedTeamVerdict::Absent
+}
+
+/// PRD #1790 Stage 4: the status line naming the saved teams `held` that the
+/// startup restore held back ([`SavedTeamVerdict::Unknown`]), shown in the
+/// running session; the full warning for each is printed on exit too.
+fn held_saved_teams_status(held: &[String]) -> Option<String> {
+    let names = held
+        .iter()
+        .map(|title| format!("'{title}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match held.len() {
+        0 => None,
+        1 => Some(format!(
+            "Orchestration {names} was not started again: look for it in Interrupted work \
+             (details are printed on exit)"
+        )),
+        _ => Some(format!(
+            "Orchestrations {names} were not started again: look for them in Interrupted \
+             work (details are printed on exit)"
+        )),
     }
-    let Some(list) = listed else {
-        return true;
-    };
-    list.items.iter().any(|item| {
-        let named = match item.kind {
-            ItemKind::Orchestration => item.name.as_deref() == Some(snap.config_name.as_str()),
-            // A dispatched unit's worktree is its own.
-            ItemKind::Unit => true,
-            ItemKind::Agent => false,
-        };
-        named
-            && item.agents.iter().any(|agent| {
-                agent.folder.as_deref() == Some(dir)
-                    && agent.restore
-                        != (RestoreVerdict::NotRestorable {
-                            reason: RestoreReason::RoleSeatUnknown,
-                        })
-            })
-    })
 }
 
 #[cfg(test)]
@@ -15019,6 +15106,55 @@ mod saved_restore_tests {
             "incomplete": false, "omitted": 0,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_list_not_complete_for_the_saved_team_holds_it_back() {
+        use crate::interrupted_work::InterruptedList;
+        let snap = team_snapshot();
+        let verdict = |list: &InterruptedList| {
+            saved_team_verdict(&snap, "/work/team", std::iter::empty(), Some(list))
+        };
+        let absent = |edit: &dyn Fn(&mut InterruptedList)| {
+            let mut list = listed_team(None);
+            list.items[0].agents[0].folder = Some("/other".into());
+            edit(&mut list);
+            verdict(&list)
+        };
+        assert_eq!(absent(&|_| {}), SavedTeamVerdict::Absent);
+        assert_eq!(verdict(&listed_team(None)), SavedTeamVerdict::LeftToDaemon);
+        assert_eq!(absent(&|l| l.incomplete = true), SavedTeamVerdict::Unknown);
+        assert_eq!(absent(&|l| l.omitted = 1), SavedTeamVerdict::Unknown);
+        assert_eq!(
+            absent(&|l| l.items[0].agents_omitted = 1),
+            SavedTeamVerdict::Unknown
+        );
+        assert_eq!(
+            absent(&|l| l.items[0].agents[0].folder = None),
+            SavedTeamVerdict::Unknown
+        );
+        // A cut name that may be this team's, with a member in its folder.
+        let mut cut = listed_team(None);
+        cut.items[0].name = Some("tea".into());
+        cut.items[0].cut = true;
+        assert_eq!(verdict(&cut), SavedTeamVerdict::Unknown);
+        // Another team's omitted members say nothing of this one.
+        assert_eq!(
+            absent(&|l| {
+                l.items[0].name = Some("other".into());
+                l.items[0].agents_omitted = 1;
+            }),
+            SavedTeamVerdict::Absent
+        );
+        assert_eq!(
+            saved_team_verdict(&snap, "/work/team", std::iter::empty(), None),
+            SavedTeamVerdict::Unknown
+        );
+        assert!(
+            held_saved_teams_status(&["Release review".into()])
+                .is_some_and(|status| status.contains("'Release review' was not started again"))
+        );
+        assert_eq!(held_saved_teams_status(&[]), None);
     }
 
     #[test]
@@ -16781,7 +16917,7 @@ pub fn run_tui(
     // native clipboard, once opened at the first copy, lives as long as the
     // deck does (X11/Wayland serve a copy from the process that made it).
     let mut clipboard = crate::clipboard::SystemClipboard::new(copy_to_clipboard_osc52);
-    let startup_hook_status = surface_startup_hook_note(&mut ui, startup_hooks);
+    let mut startup_hook_status = surface_startup_hook_note(&mut ui, startup_hooks);
     // PRD #196: restore the persisted global last-command so the new-pane form
     // can seed from it from the very first spawn of the session. Loaded
     // UNCONDITIONALLY — independent of the snapshot-restore gate below (which only
@@ -17362,6 +17498,10 @@ pub fn run_tui(
         } else {
             TeamListing::NotRestored
         };
+        // The saved teams held back because the daemon's answer could not
+        // tell whether it brings them back: named in the running session's
+        // status line once the loop is done, and printed on exit.
+        let mut held_saved_teams: Vec<String> = Vec::new();
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -17397,37 +17537,46 @@ pub fn run_tui(
                         _ => None,
                     })
                 };
-                let left = match &listed_teams {
+                let verdict = match &listed_teams {
                     TeamListing::NotRestored => {
-                        saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs())
-                    }
-                    TeamListing::Listed(list) => saved_orchestration_left_to_daemon(
-                        orch_snap,
-                        &saved_pane.dir,
-                        open_tabs(),
-                        Some(list),
-                    ),
-                    TeamListing::Unknown => {
-                        if !saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs()) {
-                            ui.session_warnings.push(
-                                crate::untrusted_text::escape_control_and_bidi(&format!(
-                                    "Warning: orchestration '{}' was not started again: the \
-                                     deck could not ask the daemon whether it is bringing it \
-                                     back. Look for it in Interrupted work; if it is not \
-                                     there, start it again.",
-                                    orch_snap
-                                        .display_title
-                                        .as_deref()
-                                        .filter(|title| !title.is_empty())
-                                        .unwrap_or(&orch_snap.config_name)
-                                )),
-                            );
+                        if saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs()) {
+                            SavedTeamVerdict::LeftToDaemon
+                        } else {
+                            SavedTeamVerdict::Absent
                         }
-                        true
+                    }
+                    TeamListing::Listed(list) => {
+                        saved_team_verdict(orch_snap, &saved_pane.dir, open_tabs(), Some(list))
+                    }
+                    TeamListing::Unknown => {
+                        saved_team_verdict(orch_snap, &saved_pane.dir, open_tabs(), None)
                     }
                 };
-                if left {
-                    continue;
+                match verdict {
+                    SavedTeamVerdict::LeftToDaemon => continue,
+                    SavedTeamVerdict::Unknown => {
+                        let title = crate::untrusted_text::escape_control_and_bidi(
+                            orch_snap
+                                .display_title
+                                .as_deref()
+                                .filter(|title| !title.is_empty())
+                                .unwrap_or(&orch_snap.config_name),
+                        );
+                        let why = if matches!(listed_teams, TeamListing::Unknown) {
+                            "the deck could not ask the daemon whether it is bringing it back"
+                        } else {
+                            "the daemon's list of interrupted work was not complete enough \
+                             to tell whether it is bringing it back"
+                        };
+                        ui.session_warnings.push(format!(
+                            "Warning: orchestration '{title}' was not started again: {why}. \
+                             Look for it in Interrupted work; if it is not there, start it \
+                             again."
+                        ));
+                        held_saved_teams.push(title);
+                        continue;
+                    }
+                    SavedTeamVerdict::Absent => {}
                 }
                 match resolve_orchestration_for_restore(orch_snap, &saved_pane.dir) {
                     Ok((orch_config, saved_start_idx)) => {
@@ -17639,6 +17788,13 @@ pub fn run_tui(
                     ));
                 }
             }
+        }
+        // PRD #1790 Stage 4: the saved teams held back are named in the
+        // running session, not only on exit; the first frame restarts the
+        // status line's clock, as it does the startup hook note's.
+        if let Some(status) = held_saved_teams_status(&held_saved_teams) {
+            ui.status_message = Some((status.clone(), std::time::Instant::now()));
+            startup_hook_status = Some(status);
         }
         // PRD #111 / CodeRabbit PR #114: land on the orchestration tab
         // chosen by the hydration block above (if any) instead of always

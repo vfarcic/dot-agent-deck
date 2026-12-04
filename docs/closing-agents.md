@@ -71,7 +71,7 @@ dot-agent-deck close --all [--yes] [--dry-run] [--force] [--keep-worktree] [--js
 | Argument | What it closes |
 |---|---|
 | `<UNIT>...` | The dispatched units with these names: the name given to `dispatch`. A unit started as an orchestration is closed whole, orchestrator first. |
-| `--unit-id <ID>...` | The dispatched units with these unit ids, as `--all` or an `ambiguous` refusal printed them. A unit id names one unit and the daemon never reuses it while it runs, so it cannot reach a different unit that took the same name later. A unit the deck brings back after a daemon restart together with the dispatcher that started it keeps its id ([Interrupted Work → Teams after a restart](interrupted-work.md#teams-after-a-restart)). Any other unit's id does not survive the restart, and an id from before it is very unlikely to match a unit of the new daemon. |
+| `--unit-id <ID>...` | The dispatched units with these unit ids, as `--all` or an `ambiguous` refusal printed them. A unit id names one unit and the daemon never reuses it while it runs, so it cannot reach a different unit that took the same name later. A unit the deck brings back after a daemon restart keeps its id, both when the dispatcher that started it comes back too and when the unit comes back without it, which leaves the unit for you to close ([Interrupted Work → Teams after a restart](interrupted-work.md#teams-after-a-restart)). Any other unit's id does not survive the restart, and an id from before it is very unlikely to match a unit of the new daemon. |
 | `--pane <PANE_ID>` | The one agent in this pane. |
 | `--orchestration-of <PANE_ID>` | Every role of the orchestration this pane belongs to, orchestrator first. |
 | `--all` | Nothing: it lists every unit you may close. |

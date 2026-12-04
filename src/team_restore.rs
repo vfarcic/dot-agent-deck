@@ -88,6 +88,12 @@ const MAX_LINEAGE: usize = 64;
 /// generation lineage (a generation and the ones restored from it, across
 /// restarts), or the same pane in the same run (a worker started again in
 /// its pane for its next task). Lines are in journal order.
+///
+/// Which of two tasks is newer is the order their delegations were opened
+/// in, not the order their workers started: a task a restore carried over
+/// to its worker writes its `attempt_started` when it is carried, which may
+/// be after a delegation made in that run, and that newer delegation stays
+/// the one owed.
 pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
     struct Delegated<'a> {
         task_id: &'a str,
@@ -107,11 +113,13 @@ pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
         }
     }
     let mut delegations: HashMap<&WorkId, Delegated<'_>> = HashMap::new();
+    // Where each delegation was opened, in journal order.
+    let mut opened_at: HashMap<&WorkId, usize> = HashMap::new();
     let mut latest_of: HashMap<Worker<'_>, &WorkId> = HashMap::new();
     let mut superseded: HashSet<&WorkId> = HashSet::new();
     let mut reported: HashSet<&str> = HashSet::new();
     let mut settled: HashSet<&WorkId> = HashSet::new();
-    for line in lines {
+    for (at, line) in lines.iter().enumerate() {
         match &line.event {
             Event::Opened {
                 work,
@@ -121,6 +129,7 @@ pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
                 ..
             } => {
                 if let Some(task_id) = refs.task_id.as_deref() {
+                    opened_at.insert(work, at);
                     delegations.insert(
                         work,
                         Delegated {
@@ -144,10 +153,18 @@ pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
                         Worker::Lineage(first_of(&previous, attempt)),
                         Worker::Pane(attempt.run(), pane.as_str()),
                     ] {
-                        if let Some(older) = latest_of.insert(worker, work)
-                            && older != work
-                        {
-                            superseded.insert(older);
+                        match latest_of.get(&worker).copied() {
+                            Some(other) if other == work => {}
+                            // Opened after this one: this one is the older.
+                            Some(other) if opened_at.get(other) > opened_at.get(work) => {
+                                superseded.insert(work);
+                            }
+                            other => {
+                                if let Some(older) = other {
+                                    superseded.insert(older);
+                                }
+                                latest_of.insert(worker, work);
+                            }
                         }
                     }
                 }
@@ -528,34 +545,21 @@ mod relinking {
             let Some(unit_id) = refs.unit_id.as_deref() else {
                 continue;
             };
-            if reported.contains(unit_id) || ended.contains(work) {
-                continue;
-            }
-            let dispatcher = match &refs.caller {
-                Some(caller) => live(caller),
-                // A dispatch an older build wrote names no caller: the one
-                // agent of its caller's work that reads reports, when only
-                // one is back.
-                None => {
-                    let mut back: Vec<Live> = Vec::new();
-                    for attempt in attempts_of.get(caller_work).into_iter().flatten() {
-                        let reads = launches
-                            .iter()
-                            .find(|r| r.attempt == **attempt)
-                            .is_none_or(reads_reports);
-                        if let Some(agent) = live(attempt).filter(|_| reads)
-                            && !back.iter().any(|b| b.agent == agent.agent)
-                        {
-                            back.push(agent);
-                        }
-                    }
-                    (back.len() == 1).then(|| back.remove(0))
-                }
-            };
+            // A dispatch an older build wrote names no caller, so nothing
+            // says which agent dispatched it: it stays orphaned, its report
+            // kept, and only a person closes it.
+            let dispatcher = refs.caller.as_ref().and_then(live);
+            // A unit carried over by an earlier relink while its dispatcher
+            // was not back is given it once it is, even after it reported:
+            // its kept report is not sent again, and only that dispatcher
+            // closes it.
             if registry.dispatched_units().get(unit_id).is_some() {
                 if let Some(dispatcher) = dispatcher {
                     adopt_dispatcher(daemon, unit_id, work, &dispatcher);
                 }
+                continue;
+            }
+            if reported.contains(unit_id) || ended.contains(work) {
                 continue;
             }
             // The unit's terminal agent: its one agent, or its orchestrator,

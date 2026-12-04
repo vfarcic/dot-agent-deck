@@ -1111,7 +1111,11 @@ impl InboxHub {
     /// delegate's post binds it, with its message not posted again (decision
     /// D9: nothing is delivered twice): it reads as acknowledged, so its
     /// worker's exit owes no undeliverable notice for it. `false` when the id
-    /// is already known to this run, or the report state is torn.
+    /// is already known to this run, when this run has already bound a task
+    /// to that worker generation (a delegation made after the restore, which
+    /// is newer than any carried over), or when the report state is torn.
+    /// Checked under the lock a delegate binds under, so a delegation that
+    /// lands while a relink is under way is never superseded by it.
     pub fn carry_over_task(
         &self,
         task_id: &str,
@@ -1119,6 +1123,12 @@ impl InboxHub {
     ) -> bool {
         let mut st = self.lock();
         match st.guarded_section(|_, reports| {
+            if reports
+                .tasks
+                .binds_generation(&binding.worker_pane, &binding.worker_agent)
+            {
+                return false;
+            }
             if reports.tasks.bind(task_id, binding).is_err() {
                 return false;
             }
