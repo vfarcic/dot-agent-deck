@@ -2032,6 +2032,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a start that times out (classified the same way, not driven here because its bound is 15 s), what becomes of the unanswered agent on the daemon, or real agents.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/240 — A rebuild whose seed is refused after its spawn drops the saved team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), the real daemon with no proxy; a plain file at `.dot-agent-deck` in the project folder and in the deck's state folder leaves a long first prompt nowhere to be saved.
+- **Agent:** bounded synthetic shell orchestrator declared as Pi, so its saved prompt is the start's seed; no credentials.
+- **Asserts:** the daemon spawns the role, refuses its first prompt and closes it; the warning names the team and says it may have started; detach drops the saved entry; a later start with both folders writable again does not run the command again.
+- **Does not assert:** whether the role's command ran before the daemon closed it, a seed refused because the deck filled up, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/241 — A start error says whether the daemon spawned the agent.
+
+- **Layer:** L1 real attach handler over a Unix socket, raw request and reply frames, fast tier (`src/daemon_protocol.rs`); test-only seams for a failed long-prompt save and the post-fork admission check.
+- **Agent:** `/bin/cat`; no credentials.
+- **Asserts:** a blank command and a missing folder are refused with `spawned: false`; a refused first prompt and a post-fork refusal are answered with `spawned: true`, and the seeded agent is gone.
+- **Does not assert:** how the client reads the field, every pre-fork refusal of the handler, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.

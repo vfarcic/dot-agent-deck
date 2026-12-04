@@ -14230,6 +14230,154 @@ mod tests {
         server.abort();
     }
 
+    /// One raw request frame to the attach socket at `sock`, and its reply as
+    /// JSON, so a test reads the reply's fields as they are on the wire.
+    #[cfg(unix)]
+    async fn raw_attach_request(
+        sock: &std::path::Path,
+        request: &serde_json::Value,
+    ) -> serde_json::Value {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::UnixStream::connect(sock)
+            .await
+            .expect("connect to the attach socket");
+        let body = serde_json::to_vec(request).expect("encode the request");
+        stream.write_all(&[KIND_REQ]).await.unwrap();
+        stream
+            .write_all(&(body.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut header = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(15), stream.read_exact(&mut header))
+            .await
+            .expect("the daemon answers within 15 s")
+            .expect("read the reply header");
+        assert_eq!(header[0], KIND_RESP, "a response frame");
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut reply = vec![0u8; len];
+        stream.read_exact(&mut reply).await.expect("read the reply");
+        serde_json::from_slice(&reply).expect("the reply is JSON")
+    }
+
+    /// Scenario: Send the real start handler four starts that fail: one with a
+    /// blank command and one whose folder does not exist, both refused before
+    /// any process is forked, then one whose long first prompt cannot be saved
+    /// and one refused by the post-fork admission check, both after the fork.
+    /// Each error reply says on the wire whether the daemon spawned the agent:
+    /// `spawned: false` for the first two, `spawned: true` for the last two.
+    #[spec("journal/restore/241")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn journal_restore_241_a_start_error_says_whether_the_daemon_spawned() {
+        let dir = tempfile::tempdir().expect("tempdir for the attach socket");
+        let sock = dir.path().join("attach.sock");
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (event_tx, _rx) = broadcast::channel(4096);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = {
+            let sock = sock.clone();
+            let registry = registry.clone();
+            let state = state.clone();
+            let event_tx = event_tx.clone();
+            tokio::spawn(async move {
+                let _ = run_attach_server_with_counter(
+                    &sock,
+                    registry,
+                    event_tx,
+                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    state,
+                )
+                .await;
+            })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::UnixStream::connect(&sock).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "attach socket never came up at {}",
+                sock.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let start = |command: &str, cwd: &str, pane: &str, seed: Option<&str>| {
+            serde_json::json!({
+                "op": "start-agent",
+                "command": command,
+                "cwd": cwd,
+                "rows": 24,
+                "cols": 80,
+                "env": [[DOT_AGENT_DECK_PANE_ID, pane]],
+                "seed": seed,
+            })
+        };
+
+        // Before any fork: the handler's own refusal, and the spawn's.
+        let blank = raw_attach_request(&sock, &start("   ", &cwd, "spawned-241-blank", None)).await;
+        let missing = dir.path().join("no-such-folder-241");
+        let missing = raw_attach_request(
+            &sock,
+            &start(
+                "/bin/cat",
+                &missing.to_string_lossy(),
+                "spawned-241-missing",
+                None,
+            ),
+        )
+        .await;
+        for (reply, what) in [(&blank, "a blank command"), (&missing, "a missing folder")] {
+            assert_eq!(reply["ok"], false, "control: {what} is refused: {reply}");
+            assert_eq!(
+                reply["spawned"], false,
+                "a refusal before the fork says nothing was spawned ({what}): {reply}"
+            );
+        }
+
+        // After the fork: the first prompt is refused.
+        let seeded = "spawned-241-seed";
+        crate::inbox_hub::SPILL_REFUSALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(seeded.to_string());
+        let long_seed = "a first prompt too long to hand over whole. ".repeat(4096);
+        let seed_refused =
+            raw_attach_request(&sock, &start("/bin/cat", &cwd, seeded, Some(&long_seed))).await;
+        assert_eq!(seed_refused["ok"], false, "control: {seed_refused}");
+        assert!(
+            seed_refused["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("first prompt")),
+            "control: the seed post is what failed: {seed_refused}"
+        );
+        assert_eq!(registry.pane_current_agent_id(seeded), None);
+
+        // After the fork: the post-fork admission check refuses the spawn.
+        registry.inject_fault_for_test(
+            crate::agent_pty::FAULT_SPAWN_BEFORE_PUBLISH,
+            crate::agent_pty::TestFault::Fail,
+        );
+        let after_fork = raw_attach_request(
+            &sock,
+            &start("/bin/cat", &cwd, "spawned-241-after-fork", None),
+        )
+        .await;
+        assert_eq!(after_fork["ok"], false, "control: {after_fork}");
+        for (reply, what) in [
+            (&seed_refused, "a refused first prompt"),
+            (&after_fork, "a post-fork refusal"),
+        ] {
+            assert_eq!(
+                reply["spawned"], true,
+                "an error after the fork says the agent was spawned ({what}): {reply}"
+            );
+        }
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
     /// PR #1735 third review, finding 1: a start whose seed is refused after
     /// the agent's own `SessionStart` hook already surfaced its card. The hook
     /// lands while the start is paused between its spawn and its seed post,

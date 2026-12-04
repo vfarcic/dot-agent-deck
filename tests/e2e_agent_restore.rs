@@ -2643,6 +2643,93 @@ fn journal_restore_239_lost_start_reply_drops_the_team() {
     may_have_started_rebuild_drops_the_team(&decks, &snapshot, &proxy, &sentinel);
 }
 
+/// Scenario: Restore a held one-role team whose start role is a Pi role, seeded at its start with a saved prompt too long to hand over whole, while neither the project folder nor the deck's state folder can hold the file the deck saves such a prompt in. The real daemon starts the role, then cannot post its first prompt, closes it and says so. The TUI warns that the team may have started and drops its saved entry, so a later start, with the folders writable again, does not run the role's command again.
+#[spec("journal/restore/240")]
+#[test]
+fn journal_restore_240_seed_refused_after_the_spawn_drops_the_team() {
+    let (decks, snapshot, _) = saved_team_fixture();
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    // The start role is a Pi role, so the TUI sends the saved prompt with the
+    // start as its seed, and the daemon posts it after the spawn.
+    let config = decks.repo.join(".dot-agent-deck.toml");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    assert!(contents.contains("start = true\n"), "control: {contents}");
+    std::fs::write(
+        &config,
+        contents.replace("start = true\n", "start = true\nagent = 'pi'\n"),
+    )
+    .unwrap();
+    decks.live.approve_project_trust(&decks.repo);
+    let mut saved = read_saved_team_session(&snapshot);
+    saved.panes[0]
+        .orchestration
+        .as_mut()
+        .unwrap()
+        .orchestrator_prompt = format!(
+        "SAVED-PROMPT-MUST-NOT-REPLAY-207 {}",
+        "a saved prompt too long to hand over whole. ".repeat(1500)
+    );
+    std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    // The deck saves a long first prompt under `.dot-agent-deck/` in the
+    // agent's folder, else in its state folder. A plain file at both paths
+    // leaves it nowhere to go: the daemon's check before the spawn passes,
+    // and the post after it fails.
+    let blockers = [
+        decks.repo.join(".dot-agent-deck"),
+        decks.state.join(".dot-agent-deck"),
+    ];
+    for blocker in &blockers {
+        assert!(
+            !blocker.exists(),
+            "control: {} is free before the fixture blocks it",
+            blocker.display()
+        );
+        std::fs::write(blocker, "not a directory\n").unwrap();
+    }
+
+    let mut tui = saved_team_tui(&decks, &snapshot);
+    tui.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut tui);
+    let warning = tui.stream_text();
+    assert!(
+        warning.contains("refused its first prompt"),
+        "control: the daemon spawned the role and then refused its first prompt: {warning}"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "control: the daemon closed the role it could not seed"
+    );
+    let after = read_saved_team_session(&snapshot);
+    // Whatever the closed role managed to write before the daemon closed it.
+    let ran_before = std::fs::read_to_string(&sentinel).ok();
+
+    for blocker in &blockers {
+        std::fs::remove_file(blocker).unwrap();
+    }
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_until_grid("later startup decision", |grid| {
+        grid.contains("No active agents") || grid.contains("Held team 207 [×]")
+    });
+    let grid = reopened.snapshot_grid();
+    // Give a wrongly carried team the time to run its command again.
+    let replayed = grid.contains("Held team 207 [×]")
+        && common::wait_until(common::child_boot_budget(), || {
+            std::fs::read_to_string(&sentinel).ok() != ran_before
+        });
+    detach_saved_team(&mut reopened);
+    assert!(
+        after.panes.iter().all(|pane| pane.orchestration.is_none())
+            && !replayed
+            && std::fs::read_to_string(&sentinel).ok() == ran_before,
+        "a start the daemon spawned before refusing its first prompt must drop the saved team, so a later start does not run it again; saved: {after:?}; replayed: {replayed}; warning: {warning}; later grid:\n{grid}"
+    );
+    assert!(
+        (warning.contains("Held team 207") || warning.contains("held-team-207"))
+            && warning.contains("may have started"),
+        "the warning must name the team and say it may have started: {warning}"
+    );
+}
+
 /// One request to the daemon at `socket`, answered.
 fn restore_proxy_request(socket: &Path, request: &Value) -> Value {
     let mut daemon = UnixStream::connect(socket).unwrap();
