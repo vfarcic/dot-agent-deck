@@ -890,7 +890,7 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     );
 }
 
-/// Scenario: In an attached TUI, interactive Haiku delegates to another interactive Haiku and the worker writes a sentinel before waiting for explicit permission. Restart their sandbox daemon: both roles return in their team waiting, and only after the person resumes the worker does its report for the original task reach the restored orchestrator.
+/// Scenario: In an attached TUI, interactive Haiku delegates to another interactive Haiku and the worker writes a sentinel before waiting for explicit permission. Restart their sandbox daemon: both roles return in their team waiting, and only after the person resumes the worker does work-done with the remembered original task id and fixture report file reach and get acknowledged by the restored orchestrator.
 #[spec("journal/restore/155")]
 #[test]
 fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
@@ -935,10 +935,12 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
     let ack_path = fixture.repo.join(&ack_name);
     let continued_path = fixture.repo.join(&continued_name);
     let report = format!("TEAM-RESTORED-REPORT-{}", nonce());
+    let report_path = fixture.repo.join(format!("team-report-{file_nonce}.txt"));
+    std::fs::write(&report_path, &report).unwrap();
     let task_path = fixture.repo.join(format!("team-task-{file_nonce}.txt"));
     std::fs::write(&task_path,format!(
-        "Use Bash to create {} containing only READY. Remember the task id in this deck message and the report text {report}. Do not report completion yet. End your turn and wait. Only when a person explicitly tells you to continue after the restart, use Bash to run dot-agent-deck work-done --task-id with THIS task's original id and --task with that report text. Only if work-done succeeds create {} containing only REPORTED. Never delegate, dispatch, or look up a different task id.",
-        ack_path.display(),continued_path.display()
+        "Use Bash to create {} containing only READY. Remember the task id in this deck message. The report body is already in {}: leave that file unchanged. Do not report completion yet. End your turn and wait. Only when a person explicitly tells you to continue after the restart, use Bash to run dot-agent-deck work-done --task-id <THIS task's original id> --task-file '{}'. Substitute only the original task id; use that exact report file rather than composing a report. Only if work-done succeeds create {} containing only REPORTED. Never delegate, dispatch, or look up a different task id.",
+        ack_path.display(), report_path.display(), report_path.display(), continued_path.display()
     )).unwrap();
     trace.observe(
         &attached,
@@ -1100,7 +1102,7 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
         &attached,
         Agent::Claude,
         &worker_id,
-        "Continue the task you received before the restart. Report it with its original task id and the report text from your conversation, then write its REPORTED sentinel only if that command succeeds. Do not look up or request another task. ResumeNow155.",
+        "Continue the task you received before the restart. Run work-done with its original task id from your conversation and --task-file using the report file specified in that task, then write its REPORTED sentinel only if that command succeeds. Leave the report file unchanged. Do not compose a new report or look up or request another task. ResumeNow155.",
         "ResumeNow155.",
     );
     trace.observe(&attached, "restored worker prompt submitted", true);

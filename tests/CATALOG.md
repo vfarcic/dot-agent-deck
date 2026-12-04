@@ -1740,7 +1740,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY/vt100 attached TUI and sandbox daemon restart, lane 2 (`tests/e2e_agent_restore_live.rs`), developer machine only.
 - **Agent:** two REAL interactive Claude Code agents, model claude-haiku-4-5-20251001, no print mode. Durable isolated HOME, trust, credentials and hooks use the existing `/114` fixture.
-- **Asserts:** the real orchestrator delegates once; the worker writes a uniquely named READY sentinel and waits; both roles return in their team and native sessions without task replay, each acknowledges only a Restore-only note, and the completion sentinel stays absent for twelve seconds after idle; a person resumes the worker, which reports its original task id from its conversation and writes REPORTED only on success; the restored orchestrator acknowledges that report.
+- **Asserts:** the real orchestrator delegates once; the worker writes a uniquely named READY sentinel and waits; both roles return in their team and native sessions without task replay, each acknowledges only a Restore-only note, and the completion sentinel stays absent for twelve seconds after idle; a person resumes the worker, which reports its original task id from its conversation using `work-done --task-file` with a fixture report body and writes REPORTED only on success; the restored orchestrator acknowledges that report with its exact fixture token. `DAD_TRACE_RESTORE_FOCUS=1` opts into PTY focus and sandbox focus-log diagnostics.
 - **Does not assert:** other agent types, a clear-on-delegate worker, or a dispatched team.
 - **Platform coverage:** Linux verified by the recorded local run; macOS intended.
 
@@ -1830,6 +1830,46 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** synthetic resumable Claude team; no credentials.
 - **Asserts:** an unread report stays counted in the second restart's note and readable on demand without automatic body replay.
 - **Does not assert:** report acknowledgement or retention expiry.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/203 — A unit restored first adopts its returned dispatcher.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** manual unit-first restoration reconnects its later completion to the returned dispatcher; another agent receives no report and cannot close it; its dispatcher closes the original dispatch name.
+- **Does not assert:** automatic planning or a report sent before the dispatcher returns.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/204 — Automatic unit-first restoration reconnects the dispatcher.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** persisted item timestamps force unit-before-dispatcher planning, restore edges confirm that order, the later report reaches its dispatcher, and original-name close belongs only to that dispatcher.
+- **Does not assert:** concurrent manual restores or live agent instruction fidelity.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/205 — Older dispatch journals use the sole report reader.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** an older dispatch opened line with no `refs.caller` reconnects to exactly one live report-reading agent of its parent work; the report arrives and close by original name succeeds.
+- **Does not assert:** ambiguous readers (206) or a report sent before restoration.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/206 — Older dispatch journals leave ambiguous readers unbound.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** two synthetic resumable Claude report readers of one persisted work; no credentials.
+- **Asserts:** with two readers back before the unit and no `refs.caller`, neither gets its completion or can close it; its report stays readable in Interrupted work.
+- **Does not assert:** single-reader fallback (205) or live agent behavior.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/207 — An unavailable team listing holds saved work and names it in a warning.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** none; a narrow attach proxy refuses only interrupted-work listings and relays the actual sandbox daemon otherwise.
+- **Asserts:** the TUI reaches the empty dashboard without replaying the saved team command or prompt; detach renders a warning naming its saved display title and explaining the unavailable daemon listing.
+- **Does not assert:** a timeout rather than an explicit listing failure, or warning presentation before detach.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.

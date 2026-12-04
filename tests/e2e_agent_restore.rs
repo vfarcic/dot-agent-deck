@@ -1140,6 +1140,421 @@ fn journal_restore_200_a_second_restart_still_counts_kept_reports() {
     );
 }
 
+/// Scenario: Restore a dispatched unit before its dispatcher, then restore the dispatcher and leave another agent running. The unit's later report reaches only its returned dispatcher, only that dispatcher can close it, and its original dispatch name still resolves.
+#[spec("journal/restore/203")]
+#[test]
+fn journal_restore_203_unit_first_manual_restore_adopts_its_dispatcher() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-203");
+    let (unit, _) = decks.dispatch_from(&dispatcher, "adopt-203");
+    let caller_attempt = string(&decks.attempt(&string(&dispatcher, "agent")), "attempt");
+    let unit_attempt = string(&decks.attempt(&string(&unit, "agent")), "attempt");
+    decks.restart();
+    let unit = decks.restore_member(&unit, &unit_attempt);
+    let dispatcher = decks.restore_member(&dispatcher, &caller_attempt);
+    let stranger = decks.start_pane("stranger-203");
+    assert_returned_dispatch(
+        &decks,
+        &unit,
+        &dispatcher,
+        &stranger,
+        "adopt-203",
+        "ADOPT-REPORT-203",
+    );
+}
+
+fn assert_returned_dispatch(
+    decks: &Decks,
+    unit: &Value,
+    dispatcher: &Value,
+    stranger: &Value,
+    name: &str,
+    report: &str,
+) {
+    exit(
+        &decks.actor(unit, &["work-done", "--done", "--task", report]),
+        0,
+    );
+    let received = decks.actor(dispatcher, &["inbox", "fetch"]);
+    let unrelated = decks.actor(stranger, &["inbox", "fetch"]);
+    assert!(
+        text(&received).contains(report),
+        "report must reach returned dispatcher: {}",
+        text(&received)
+    );
+    assert!(
+        !text(&unrelated).contains(report),
+        "unrelated agent received the unit report: {}",
+        text(&unrelated)
+    );
+    let refused = decks.actor(stranger, &["close", name, "--dry-run", "--force"]);
+    assert!(
+        !refused.status.success(),
+        "another agent must not close the adopted unit: {}",
+        text(&refused)
+    );
+    let closed = decks.actor(dispatcher, &["close", name]);
+    assert!(
+        closed.status.success(),
+        "returned dispatcher must close by original name: {}",
+        text(&closed)
+    );
+}
+
+/// Rewrite only the stopped sandbox's journal, preserving every field except
+/// the one a scenario deliberately varies. No daemon is writing these files.
+fn rewrite_stopped_journal(decks: &Decks, edit: impl Fn(&mut Value)) {
+    for path in journal::files(&decks.state) {
+        let lines = std::fs::read_to_string(&path).unwrap();
+        let rewritten = lines
+            .lines()
+            .map(|line| {
+                let mut value: Value = serde_json::from_str(line).unwrap();
+                edit(&mut value);
+                format!("{value}\n")
+            })
+            .collect::<String>();
+        std::fs::write(path, rewritten).unwrap();
+    }
+}
+
+/// Scenario: Force a dispatched unit's interrupted item to precede its dispatcher's item before automatic startup. Verify that restoration actually occurs in that order, then the unit reports to the returned dispatcher and only that dispatcher can close its original name.
+#[spec("journal/restore/204")]
+#[test]
+fn journal_restore_204_automatic_unit_first_order_reconnects_the_dispatcher() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-204");
+    let (unit, _) = decks.dispatch_from(&dispatcher, "auto-first-204");
+    let dispatcher_attempt = decks.attempt(&string(&dispatcher, "agent"));
+    let unit_attempt = decks.attempt(&string(&unit, "agent"));
+    let dispatcher_work = dispatcher_attempt["work"].clone();
+    let unit_work = unit_attempt["work"].clone();
+    decks.stop_live();
+    let newest = journal::lines(&decks.state)
+        .iter()
+        .filter_map(|line| line["ts_ms"].as_u64())
+        .max()
+        .unwrap();
+    rewrite_stopped_journal(&decks, |line| {
+        if line["work"] == unit_work {
+            line["ts_ms"] = json!(newest - 1_000);
+        } else if line["work"] == dispatcher_work {
+            line["ts_ms"] = json!(newest);
+        }
+    });
+    let next = automatic_daemon(&decks.state, &decks.path, &[]);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    decks.auto_status("settled");
+    let lines = journal::lines(&decks.state);
+    let restored_seq = |attempt: &Value| {
+        lines
+            .iter()
+            .find(|line| line["kind"] == "attempt_restored" && line["from"] == attempt["attempt"])
+            .unwrap_or_else(|| panic!("missing restore edge for {attempt}: {lines:?}"))["seq"]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(
+        restored_seq(&unit_attempt) < restored_seq(&dispatcher_attempt),
+        "fixture must restore the unit first"
+    );
+    let unit = decks.relationship_successor(&unit);
+    let dispatcher = decks.relationship_successor(&dispatcher);
+    let stranger = decks.start_pane_with(
+        "stranger-204",
+        &decks.folder("stranger-204"),
+        &decks.command(),
+    );
+    assert_returned_dispatch(
+        &decks,
+        &unit,
+        &dispatcher,
+        &stranger,
+        "auto-first-204",
+        "AUTO-FIRST-REPORT-204",
+    );
+}
+
+fn legacy_dispatch_readers(two: bool) {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("legacy-dispatcher");
+    let other = two.then(|| decks.start_pane("legacy-other-reader"));
+    let (unit, _) = decks.dispatch_from(&dispatcher, "legacy-unit");
+    let dispatcher_attempt = decks.attempt(&string(&dispatcher, "agent"));
+    let unit_attempt = string(&decks.attempt(&string(&unit, "agent")), "attempt");
+    let other_attempt = other
+        .as_ref()
+        .map(|other| string(&decks.attempt(&string(other, "agent")), "attempt"));
+    decks.stop_live();
+    if let Some(other_attempt) = &other_attempt {
+        move_attempt(
+            &decks.state,
+            other_attempt,
+            &string(&dispatcher_attempt, "work"),
+        );
+    }
+    let changed = std::cell::Cell::new(0);
+    rewrite_stopped_journal(&decks, |line| {
+        if line["kind"] == "opened" && line["refs"]["unit_id"].is_string() {
+            assert!(
+                line["refs"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("caller")
+                    .is_some()
+            );
+            changed.set(changed.get() + 1);
+        }
+    });
+    assert!(
+        changed.get() > 0,
+        "fixture must contain an older dispatch without refs.caller"
+    );
+    let next = daemon(&decks.state, &decks.path);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let item = decks.item_for(&string(&dispatcher_attempt, "attempt"));
+    let restored = decks.person(&[
+        "interrupted",
+        "restore",
+        &string(&item, "id"),
+        "--only",
+        "--yes",
+    ]);
+    exit(&restored, 0);
+    let dispatcher = decks.relationship_successor(&dispatcher);
+    let other = other
+        .as_ref()
+        .map(|other| decks.relationship_successor(other));
+    let unit = decks.restore_member(&unit, &unit_attempt);
+    let report = "LEGACY-DISPATCH-REPORT";
+    exit(
+        &decks.actor(&unit, &["work-done", "--done", "--task", report]),
+        0,
+    );
+    let received = decks.actor(&dispatcher, &["inbox", "fetch"]);
+    if let Some(other) = other {
+        let second = decks.actor(&other, &["inbox", "fetch"]);
+        assert!(
+            !text(&received).contains(report) && !text(&second).contains(report),
+            "ambiguous caller work must not choose a dispatcher; first: {}; second: {}",
+            text(&received),
+            text(&second)
+        );
+        for reader in [&dispatcher, &other] {
+            assert!(
+                !decks
+                    .actor(reader, &["close", "legacy-unit", "--dry-run", "--force"])
+                    .status
+                    .success(),
+                "neither report reader owns the ambiguous unit"
+            );
+        }
+        let shown = decks.person(&[
+            "interrupted",
+            "show",
+            &string(&decks.item_for(&unit_attempt), "id"),
+        ]);
+        assert!(
+            text(&shown).contains(report),
+            "unrouted report must stay readable in recovery: {}",
+            text(&shown)
+        );
+    } else {
+        assert!(
+            text(&received).contains(report),
+            "the sole report reader must receive the legacy unit report: {}",
+            text(&received)
+        );
+        exit(&decks.actor(&dispatcher, &["close", "legacy-unit"]), 0);
+    }
+}
+
+/// Scenario: Restore a dispatcher from an older journal whose dispatched unit names its caller's work but has no refs.caller. With exactly one live report reader in that work, the unit's later report reaches that reader and it can close the unit by name.
+#[spec("journal/restore/205")]
+#[test]
+fn journal_restore_205_legacy_dispatch_uses_the_only_report_reader() {
+    legacy_dispatch_readers(false);
+}
+
+/// Scenario: Restore two report-reading agents of one work before restoring its unit from an older journal without refs.caller. Neither reader receives the unit's report or can close it, and the report remains readable in Interrupted work.
+#[spec("journal/restore/206")]
+#[test]
+fn journal_restore_206_legacy_dispatch_refuses_ambiguous_report_readers() {
+    legacy_dispatch_readers(true);
+}
+
+/// A narrow attach proxy: all real daemon traffic passes through except its
+/// interrupted-work listing, whose explicit error models an unavailable list.
+struct UnavailableTeamList {
+    socket: PathBuf,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refused: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl UnavailableTeamList {
+    fn new(socket: PathBuf, upstream: PathBuf) -> Self {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let refused = Arc::new(AtomicUsize::new(0));
+        let stop = stopping.clone();
+        let refusals = refused.clone();
+        let thread = std::thread::spawn(move || {
+            while let Ok((mut client, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let upstream = upstream.clone();
+                let refusals = refusals.clone();
+                std::thread::spawn(move || {
+                    let _ = (|| -> std::io::Result<()> {
+                        let mut daemon = UnixStream::connect(upstream)?;
+                        for socket in [&client, &daemon] {
+                            socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+                            socket.set_write_timeout(Some(Duration::from_secs(30)))?;
+                        }
+                        // Hello with follow_on and the gated request use one
+                        // connection. Relay the actual handshake before deciding.
+                        loop {
+                            let (header, bytes) = restore_proxy_frame(&mut client)?;
+                            let request: Value = serde_json::from_slice(&bytes)?;
+                            if request["op"] == "list-interrupted-work" {
+                                refusals.fetch_add(1, Ordering::SeqCst);
+                                let body = serde_json::to_vec(
+                                    &json!({"ok":false,"error":"fixture: team list unavailable"}),
+                                )?;
+                                client.write_all(&[dot_agent_deck::daemon_protocol::KIND_RESP])?;
+                                client.write_all(&(body.len() as u32).to_be_bytes())?;
+                                client.write_all(&body)?;
+                                return Ok(());
+                            }
+                            daemon.write_all(&header)?;
+                            daemon.write_all(&bytes)?;
+                            if request["op"] == "hello" && request["follow_on"] == true {
+                                let (header, bytes) = restore_proxy_frame(&mut daemon)?;
+                                client.write_all(&header)?;
+                                client.write_all(&bytes)?;
+                                continue;
+                            }
+                            let mut reader = client.try_clone()?;
+                            let mut writer = daemon.try_clone()?;
+                            let inbound = std::thread::spawn(move || {
+                                let _ = std::io::copy(&mut reader, &mut writer);
+                                let _ = writer.shutdown(std::net::Shutdown::Write);
+                            });
+                            let _ = std::io::copy(&mut daemon, &mut client);
+                            let _ = client.shutdown(std::net::Shutdown::Both);
+                            let _ = daemon.shutdown(std::net::Shutdown::Both);
+                            let _ = inbound.join();
+                            return Ok(());
+                        }
+                    })();
+                });
+            }
+        });
+        Self {
+            socket,
+            stopping,
+            refused,
+            thread: Some(thread),
+        }
+    }
+}
+
+fn restore_proxy_frame(socket: &mut UnixStream) -> std::io::Result<([u8; 5], Vec<u8>)> {
+    let mut header = [0; 5];
+    socket.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    if len > 16 * 1024 * 1024 {
+        return Err(std::io::Error::other("oversized fixture frame"));
+    }
+    let mut body = vec![0; len];
+    socket.read_exact(&mut body)?;
+    Ok((header, body))
+}
+
+impl Drop for UnavailableTeamList {
+    fn drop(&mut self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.socket);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Scenario: Open a saved team layout through an attach proxy that refuses only the daemon's interrupted-team listing. The TUI leaves the team and its saved prompt unstarted, then renders a warning naming the held team when the person detaches.
+#[spec("journal/restore/207")]
+#[test]
+fn journal_restore_207_unavailable_team_list_warns_without_replaying_saved_work() {
+    let decks = Decks::start();
+    let title = "Held team 207";
+    let snapshot = decks.root.join("held-team-207.toml");
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    let saved = json!({"panes":[{
+        "dir":decks.repo,"name":"saved-orchestrator-207",
+        "command":format!("touch '{}'; exec sleep 120", sentinel.display()),
+        "orchestration":{"version":1,"config_name":"held-team-207","project_path":decks.repo,
+            "roles":["orchestrator"],"start_role_index":0,"started_role_indices":[0],
+            "display_title":title,"orchestrator_prompt":"SAVED-PROMPT-MUST-NOT-REPLAY-207"}
+    }]});
+    let saved: dot_agent_deck::config::SavedSession = serde_json::from_value(saved).unwrap();
+    std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    let proxy = UnavailableTeamList::new(
+        decks.root.join("held-list.sock"),
+        decks.live.attach_socket.clone(),
+    );
+    let mut tui = common::TuiDeck::builder()
+        .with_pty_size(180, 45)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            proxy.socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            decks.live.hook_socket.to_string_lossy(),
+        )
+        .with_env("DOT_AGENT_DECK_STATE_DIR", decks.state.to_string_lossy())
+        .with_env("DOT_AGENT_DECK_SESSION", snapshot.to_string_lossy())
+        .without_agent_credentials()
+        .launch_with_fixture("minimal");
+    tui.wait_for_in_grid("No active agents");
+    assert!(
+        proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "fixture must refuse the actual team listing"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "saved team must not be replayed"
+    );
+    assert!(!sentinel.exists(), "saved command must not run");
+    assert!(
+        decks.inbox(None).is_empty(),
+        "saved prompt must not be sent"
+    );
+    tui.send_keys(b"\x03");
+    tui.wait_for_in_grid("Quit dot-agent-deck?");
+    tui.send_keys(b"\r");
+    assert_eq!(
+        tui.wait_for_exit_within(common::child_boot_budget()),
+        Some(true)
+    );
+    tui.wait_for_stream_string(&format!(
+        "Warning: orchestration '{title}' was not started again"
+    ));
+    tui.wait_for_stream_string("could not ask the daemon");
+    assert!(
+        !sentinel.exists(),
+        "saved command must stay unstarted through detach"
+    );
+}
+
 fn automatic_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> common::DaemonProc {
     let mut env = vec![
         ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
