@@ -488,6 +488,36 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "team-restore",
+        description: "A team the daemon brought back on its own after a restart: the TUI's orchestration tab with `orchestrator`, `coder` and `reviewer` back in their seats, and the desktop dashboard's rows for the same three; each client's restart notice says the orchestrator came back with its conversation and the two workers, idle between tasks, started over in their seats (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "saved-team-undecided",
+        description: "A saved team the deck did not start again because it could not tell whether the daemon is bringing it back: the TUI's status line naming it and pointing to Interrupted work (PRD #1790). TUI only: the saved session is the TUI's.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "saved-team-undecided-exit",
+        description: "The same saved team after quitting the TUI: the full warning it prints on exit, saying why the team was not started again and to look for it in Interrupted work (PRD #1790). TUI only.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "saved-team-kept",
+        description: "Saved teams the TUI could not start now and keeps for a later start, as its exit warnings list them: a missing folder, a missing and an unreadable configuration, an approval that could not be checked, and a start refused before anything ran (PRD #1790). TUI only.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "saved-team-removed",
+        description: "Saved teams the TUI removed from the saved session, as its exit warnings list them: one gone from its configuration, one whose roles changed, and one whose start failed after part of it had started (PRD #1790). TUI only.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "saved-team-later-start",
+        description: "A saved team held back at one start opens at the next, once the daemon's list says it is not bringing it back: one tab, each role in its seat (PRD #1790). TUI only.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "project-trust",
         description: "Review project commands for the orchestration `team`, changed since it was approved: `coder` changed, `tester` new, `reviewer` removed — opened from New Agent in both clients (PRD #1885).",
         clients: &[Client::Tui, Client::Desktop],

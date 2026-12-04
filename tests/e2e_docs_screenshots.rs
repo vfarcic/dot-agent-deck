@@ -2469,3 +2469,589 @@ fn docs_screenshot_stop_refusal_launcher() {
             && grid.contains("daemon stop --force")
     });
 }
+
+// ---------------------------------------------------------------------------
+// PRD #1790 Stage 4: a team comes back after a restart, and what the TUI says
+// of a saved team it did not start again.
+// ---------------------------------------------------------------------------
+
+/// The roles of every team in these scenes, the first one the start role.
+const TEAM_ROLES: [&str; 3] = ["orchestrator", "coder", "reviewer"];
+
+/// What a scene's printed warnings show in place of [`team_folders`]' path,
+/// so no harness path reaches an image. As long as that path, so the swap
+/// moves no cell, a wrapped line's included.
+const TEAM_DISPLAY_ROOT: &str = "/home/dev/code";
+
+/// A folder for the saved teams' projects whose path is exactly as long as
+/// [`TEAM_DISPLAY_ROOT`], the way `project-trust` places its project: the
+/// warnings printed on exit name these folders.
+fn team_folders() -> tempfile::TempDir {
+    const RANDOM: usize = 5;
+    let prefix_len = TEAM_DISPLAY_ROOT.len() - "/tmp/".len() - RANDOM;
+    let root = tempfile::Builder::new()
+        .prefix(&"dad-docs-teams"[..prefix_len])
+        .rand_bytes(RANDOM)
+        .tempdir_in("/tmp")
+        .expect("create the scene's team folders");
+    assert_eq!(
+        root.path().to_str().expect("UTF-8 path").len(),
+        TEAM_DISPLAY_ROOT.len(),
+        "the team folders' path must be as long as the one displayed"
+    );
+    root
+}
+
+impl AutoRestoreScene {
+    /// A project config in `dir` holding one orchestration, `name`, of
+    /// [`TEAM_ROLES`], each role the stand-in Claude Code.
+    fn write_team_config(&self, dir: &Path, name: &str) {
+        let command = serde_json::to_string(&self.command()).unwrap();
+        let mut config = format!("[[orchestrations]]\nname = '{name}'\n");
+        for (index, role) in TEAM_ROLES.iter().enumerate() {
+            config.push_str(&format!(
+                "[[orchestrations.roles]]\nname = '{role}'\nstart = {}\ncommand = {command}\n",
+                index == 0
+            ));
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(".dot-agent-deck.toml"), config).unwrap();
+    }
+
+    /// Start the team `name` in the scene's project as the TUI starts one:
+    /// each of [`TEAM_ROLES`] in its seat, approved first, and wait until the
+    /// journal holds each role's conversation so a restart can bring it back.
+    fn start_team(&self, name: &str) {
+        self.write_team_config(&self.repo, name);
+        self.live.approve_project_trust(&self.repo);
+        for (index, role) in TEAM_ROLES.iter().enumerate() {
+            let pane = format!("{name}-{role}");
+            let reply = inbox::attach(
+                &self.live,
+                serde_json::json!({
+                    "op":"start-agent", "command":self.command(), "cwd":self.repo,
+                    "display_name":role, "agent_type":"claude_code", "rows":40, "cols":140,
+                    "env":[["DOT_AGENT_DECK_PANE_ID", pane]],
+                    "tab_membership":{"kind":"orchestration", "name":name,
+                        "role_name":role, "role_index":index, "is_start_role":index == 0,
+                        "orchestration_id":format!("{name}-instance"),
+                        "orchestration_cwd":self.repo}
+                }),
+            );
+            assert_eq!(reply["ok"], true, "team role start: {reply}");
+            let started = self.wait_start(&pane);
+            self.wait_journaled(&started);
+        }
+    }
+
+    /// Write a saved session holding one saved orchestration tab per entry
+    /// of `teams`, `(folder, configuration name, title)`, each of
+    /// [`TEAM_ROLES`] and started from its first role with a saved prompt,
+    /// and answer the file's path for `DOT_AGENT_DECK_SESSION`.
+    fn write_saved_teams(&self, teams: &[(&Path, &str, &str)]) -> PathBuf {
+        let panes: Vec<_> = teams
+            .iter()
+            .map(|(dir, config, title)| {
+                serde_json::json!({
+                    "dir":dir, "name":TEAM_ROLES[0], "command":self.command(),
+                    "orchestration":{"version":1, "config_name":config,
+                        "project_path":dir, "roles":TEAM_ROLES,
+                        "start_role_index":0, "started_role_indices":[0, 1, 2],
+                        "display_title":title,
+                        "orchestrator_prompt":"Ship the checkout retry: plan it, build it, review it."}
+                })
+            })
+            .collect();
+        let saved: dot_agent_deck::config::SavedSession =
+            serde_json::from_value(serde_json::json!({ "panes": panes })).unwrap();
+        let session = self.root.join("saved-session.toml");
+        std::fs::write(&session, toml::to_string(&saved).unwrap()).unwrap();
+        session
+    }
+
+    /// The TUI started on the saved session `session`, attached through
+    /// `attach` (the daemon's socket, or a [`TeamAttachProxy`] in front of
+    /// it): the start that decides about the saved teams.
+    fn saved_session_tui(&self, session: &Path, attach: &Path) -> TuiDeck {
+        let attach = attach.to_string_lossy().into_owned();
+        let hooks = self.live.hook_socket.to_string_lossy().into_owned();
+        let state = self.state.to_string_lossy().into_owned();
+        let session = session.to_string_lossy().into_owned();
+        let path = self.path.clone();
+        launch_with(|builder| {
+            builder
+                .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach)
+                .with_env("DOT_AGENT_DECK_SOCKET", hooks)
+                .with_env("DOT_AGENT_DECK_STATE_DIR", state)
+                .with_env("DOT_AGENT_DECK_SESSION", session)
+                .with_env("PATH", path)
+        })
+    }
+}
+
+/// Quit the TUI as a user does, `Ctrl+C` and `Enter` on the quit dialog's
+/// default, and wait until it has exited and printed its warnings.
+fn quit_deck(deck: &mut TuiDeck) {
+    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
+        deck.send_keys(b"\x04");
+        deck.wait_for_absence("[Command Mode Ctrl+D]");
+    }
+    deck.send_keys(b"\x03");
+    deck.wait_for_in_grid("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(common::child_boot_budget()),
+        Some(true),
+        "the deck did not exit after Quit"
+    );
+}
+
+/// [`capture`] of the terminal a quit deck left behind, its printed
+/// warnings, with `folders` ([`team_folders`]), when the warnings name them,
+/// shown as [`TEAM_DISPLAY_ROOT`]. Refuses a frame in which any part of that
+/// path survives.
+fn capture_exit(
+    deck: &TuiDeck,
+    folders: Option<&Path>,
+    scenario: &str,
+    ready: impl Fn(&str) -> bool,
+) {
+    let page = deck.capture_screen_when(scenario, |screen| {
+        ready(&screen.contents()).then(|| {
+            render_page(
+                screen,
+                &format!("{scenario} (TUI)"),
+                &RenderOptions::default(),
+            )
+        })
+    });
+    let page = match folders {
+        None => page,
+        Some(folders) => {
+            let raw = folders.to_str().expect("UTF-8 path");
+            let leaf = folders
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a UTF-8 folder name");
+            let page = page.replace(raw, TEAM_DISPLAY_ROOT);
+            assert!(
+                !page.contains(leaf),
+                "a part of the team folders' path {raw} survived the swap"
+            );
+            page
+        }
+    };
+    write_page(scenario, &page);
+}
+
+/// An attach proxy in front of the scene's daemon: every request passes
+/// through except those `answer` answers itself, the way
+/// `tests/e2e_agent_restore.rs`'s `UnavailableTeamList` does for the restore
+/// tests. A deck attached through it sees the daemon's own answers otherwise.
+struct TeamAttachProxy {
+    socket: PathBuf,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    answered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TeamAttachProxy {
+    fn start(
+        socket: PathBuf,
+        upstream: PathBuf,
+        answer: impl Fn(&serde_json::Value) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> Self {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let answer = Arc::new(answer);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let (stop, count) = (stopping.clone(), answered.clone());
+        let thread = std::thread::spawn(move || {
+            while let Ok((mut client, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let (upstream, answer, count) = (upstream.clone(), answer.clone(), count.clone());
+                std::thread::spawn(move || {
+                    let _ = (|| -> std::io::Result<()> {
+                        let mut daemon = UnixStream::connect(upstream)?;
+                        for socket in [&client, &daemon] {
+                            socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+                            socket.set_write_timeout(Some(Duration::from_secs(30)))?;
+                        }
+                        loop {
+                            let (header, bytes) = proxy_frame(&mut client)?;
+                            let request: serde_json::Value = serde_json::from_slice(&bytes)?;
+                            if let Some(reply) = answer(&request) {
+                                count.fetch_add(1, Ordering::SeqCst);
+                                let body = serde_json::to_vec(&reply)?;
+                                client.write_all(&[dot_agent_deck::daemon_protocol::KIND_RESP])?;
+                                client.write_all(&(body.len() as u32).to_be_bytes())?;
+                                client.write_all(&body)?;
+                                return Ok(());
+                            }
+                            daemon.write_all(&header)?;
+                            daemon.write_all(&bytes)?;
+                            // A hello with `follow_on` keeps the connection for
+                            // the request after it: relay its reply and read on.
+                            if request["op"] == "hello" && request["follow_on"] == true {
+                                let (header, bytes) = proxy_frame(&mut daemon)?;
+                                client.write_all(&header)?;
+                                client.write_all(&bytes)?;
+                                continue;
+                            }
+                            let mut reader = client.try_clone()?;
+                            let mut writer = daemon.try_clone()?;
+                            let inbound = std::thread::spawn(move || {
+                                let _ = std::io::copy(&mut reader, &mut writer);
+                                let _ = writer.shutdown(std::net::Shutdown::Write);
+                            });
+                            let _ = std::io::copy(&mut daemon, &mut client);
+                            let _ = client.shutdown(std::net::Shutdown::Both);
+                            let _ = daemon.shutdown(std::net::Shutdown::Both);
+                            let _ = inbound.join();
+                            return Ok(());
+                        }
+                    })();
+                });
+            }
+        });
+        Self {
+            socket,
+            stopping,
+            answered,
+            thread: Some(thread),
+        }
+    }
+
+    /// How many requests the proxy answered itself.
+    fn answered(&self) -> usize {
+        self.answered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for TeamAttachProxy {
+    fn drop(&mut self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// One frame of the attach protocol: its five-byte header and its body.
+fn proxy_frame(socket: &mut std::os::unix::net::UnixStream) -> std::io::Result<([u8; 5], Vec<u8>)> {
+    use std::io::Read;
+    let mut header = [0; 5];
+    socket.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    if len > 16 * 1024 * 1024 {
+        return Err(std::io::Error::other("oversized frame"));
+    }
+    let mut body = vec![0; len];
+    socket.read_exact(&mut body)?;
+    Ok((header, body))
+}
+
+/// The proxy answer that leaves the deck unable to read the daemon's
+/// interrupted work list, so it cannot tell whether the daemon is bringing a
+/// saved team back.
+fn unreadable_team_list(request: &serde_json::Value) -> Option<serde_json::Value> {
+    (request["op"] == "list-interrupted-work").then(
+        || serde_json::json!({"ok":false, "error":"the interrupted work list could not be read"}),
+    )
+}
+
+/// The saved team the undecided and later-start scenes hold back.
+const HELD_TEAM_CONFIG: &str = "checkout";
+const HELD_TEAM_TITLE: &str = "Checkout retry";
+
+/// Scenario: Run a team of three stand-in Claude Code roles, `orchestrator`,
+/// `coder` and `reviewer`, stop the daemon and start a new one, which brings
+/// the team back on its own. Attach the TUI: the team's tab is open with each
+/// role back in its seat, and the footer's notice says the orchestrator came
+/// back with its conversation and the two workers, which start fresh for each
+/// task and were between tasks, started over; that frame is written as
+/// `team-restore-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_team_restore() {
+    html_dir();
+    let mut scene = AutoRestoreScene::without_agents();
+    scene.start_team("release-team");
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    capture(&deck, "team-restore", |grid| {
+        grid.contains("release-team")
+            && TEAM_ROLES.iter().all(|role| grid.contains(role))
+            && grid.contains("The deck restarted.")
+            && grid.contains(AUTO_NOTICE_BACK)
+            && grid.contains("Started over without their conversations: coder, reviewer")
+    });
+}
+
+/// Scenario: Save a session holding the team `Checkout retry`, then start the
+/// TUI on it against a daemon whose interrupted work list cannot be read. The
+/// deck does not start the team again, and its status line names it and
+/// points to Interrupted work; that frame is written as
+/// `saved-team-undecided-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_saved_team_undecided() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.write_team_config(&scene.repo, HELD_TEAM_CONFIG);
+    scene.live.approve_project_trust(&scene.repo);
+    let session = scene.write_saved_teams(&[(&scene.repo, HELD_TEAM_CONFIG, HELD_TEAM_TITLE)]);
+    let proxy = TeamAttachProxy::start(
+        scene.root.join("undecided.sock"),
+        scene.live.attach_socket.clone(),
+        unreadable_team_list,
+    );
+    let deck = scene.saved_session_tui(&session, &proxy.socket);
+    capture(&deck, "saved-team-undecided", |grid| {
+        grid.contains(&format!(
+            "Orchestration '{HELD_TEAM_TITLE}' was not started again"
+        )) && grid.contains("No active agents")
+    });
+    assert!(
+        proxy.answered() > 0,
+        "the proxy never refused the team list"
+    );
+    assert!(scene.starts().is_empty(), "the held team must not start");
+}
+
+/// Scenario: As `saved-team-undecided`, then quit the deck: the terminal
+/// shows the full warning it prints on exit, saying the team was not started
+/// again because the deck could not ask the daemon whether it is bringing it
+/// back, and to look for it in Interrupted work; that frame is written as
+/// `saved-team-undecided-exit-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_saved_team_undecided_exit() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.write_team_config(&scene.repo, HELD_TEAM_CONFIG);
+    scene.live.approve_project_trust(&scene.repo);
+    let session = scene.write_saved_teams(&[(&scene.repo, HELD_TEAM_CONFIG, HELD_TEAM_TITLE)]);
+    let proxy = TeamAttachProxy::start(
+        scene.root.join("undecided.sock"),
+        scene.live.attach_socket.clone(),
+        unreadable_team_list,
+    );
+    let mut deck = scene.saved_session_tui(&session, &proxy.socket);
+    deck.wait_for_in_grid("was not started again");
+    quit_deck(&mut deck);
+    capture_exit(&deck, None, "saved-team-undecided-exit", |grid| {
+        let key = common::search_key(grid);
+        key.contains(&common::search_key(&format!(
+            "Warning: orchestration '{HELD_TEAM_TITLE}' was not started again"
+        ))) && key.contains(&common::search_key("Look for it in Interrupted work"))
+    });
+}
+
+/// Scenario: Save a session holding five teams, each of which the deck
+/// cannot start now for a reason that may go away: `nightly-docs`'s folder
+/// is missing, `release-prep`'s folder has no configuration, `billing`'s
+/// configuration cannot be read, `search-tuning`'s approval cannot be checked,
+/// and `checkout`'s start is refused before anything ran. Start the TUI on it
+/// and quit: the terminal shows the warning printed for each, and the deck
+/// keeps all five for a later start; that frame is written as
+/// `saved-team-kept-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_saved_team_kept() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    let folders = team_folders();
+    let missing = folders.path().join("nightly-docs");
+    let unconfigured = folders.path().join("release-prep");
+    std::fs::create_dir_all(&unconfigured).unwrap();
+    let unreadable = folders.path().join("billing");
+    std::fs::create_dir_all(&unreadable).unwrap();
+    std::fs::write(
+        unreadable.join(".dot-agent-deck.toml"),
+        "[[orchestrations]]\nname = 'billing\n",
+    )
+    .unwrap();
+    let unchecked = folders.path().join("search");
+    scene.write_team_config(&unchecked, "search-tuning");
+    scene.live.approve_project_trust(&unchecked);
+    scene.write_team_config(&scene.repo, HELD_TEAM_CONFIG);
+    scene.live.approve_project_trust(&scene.repo);
+    let session = scene.write_saved_teams(&[
+        (&missing, "nightly-docs", "nightly-docs"),
+        (&unconfigured, "release-prep", "release-prep"),
+        (&unreadable, "billing", "billing"),
+        (&unchecked, "search-tuning", "search-tuning"),
+        (&scene.repo, HELD_TEAM_CONFIG, HELD_TEAM_CONFIG),
+    ]);
+    let proxy = TeamAttachProxy::start(
+        scene.root.join("kept.sock"),
+        scene.live.attach_socket.clone(),
+        |request| {
+            if request["op"] == "project-trust-state" && request["orchestration"] == "search-tuning"
+            {
+                return Some(serde_json::json!({
+                    "ok":false, "error":"the approval store could not be read"
+                }));
+            }
+            (request["op"] == "start-agent"
+                && request["tab_membership"]["name"] == HELD_TEAM_CONFIG)
+                .then(|| {
+                    serde_json::json!({
+                        "ok":false, "error":"start-agent: daemon is shutting down",
+                        "spawned":false
+                    })
+                })
+        },
+    );
+    let mut deck = scene.saved_session_tui(&session, &proxy.socket);
+    deck.wait_for_in_grid("No active agents");
+    quit_deck(&mut deck);
+    assert!(scene.starts().is_empty(), "no team may start");
+    let kept = std::fs::read_to_string(&session).unwrap();
+    for team in [
+        "nightly-docs",
+        "release-prep",
+        "billing",
+        "search-tuning",
+        HELD_TEAM_CONFIG,
+    ] {
+        assert!(
+            kept.contains(&format!("config_name = \"{team}\"")),
+            "{team} must be kept for a later start: {kept}"
+        );
+    }
+    capture_exit(&deck, Some(folders.path()), "saved-team-kept", |grid| {
+        let key = common::search_key(grid);
+        [
+            "skipping pane",
+            "release-prep' not found — no project config",
+            "failed to load project config",
+            "its approval could not be checked",
+            "failed to rebuild orchestration 'checkout'",
+        ]
+        .iter()
+        .all(|line| key.contains(&common::search_key(line)))
+    });
+}
+
+/// Scenario: Save a session holding three teams the deck will not keep:
+/// `api-review` is no longer in its folder's configuration, `docs-sweep`'s
+/// configuration now has other roles, and `checkout`'s second role is refused
+/// after its first one started. Start the TUI on it and quit: the terminal
+/// shows the warning printed for each, and the deck removes all three from
+/// the saved session; that frame is written as `saved-team-removed-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_saved_team_removed() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    let folders = team_folders();
+    let renamed = folders.path().join("api");
+    scene.write_team_config(&renamed, "api-audit");
+    let reshaped = folders.path().join("handbook");
+    std::fs::create_dir_all(&reshaped).unwrap();
+    std::fs::write(
+        reshaped.join(".dot-agent-deck.toml"),
+        format!(
+            "[[orchestrations]]\nname = 'docs-sweep'\n[[orchestrations.roles]]\nname = 'writer'\nstart = true\ncommand = {}\n",
+            serde_json::to_string(&scene.command()).unwrap()
+        ),
+    )
+    .unwrap();
+    scene.write_team_config(&scene.repo, HELD_TEAM_CONFIG);
+    scene.live.approve_project_trust(&scene.repo);
+    let session = scene.write_saved_teams(&[
+        (&renamed, "api-review", "api-review"),
+        (&reshaped, "docs-sweep", "docs-sweep"),
+        (&scene.repo, HELD_TEAM_CONFIG, HELD_TEAM_CONFIG),
+    ]);
+    let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = starts.clone();
+    let proxy = TeamAttachProxy::start(
+        scene.root.join("removed.sock"),
+        scene.live.attach_socket.clone(),
+        move |request| {
+            (request["op"] == "start-agent"
+                && request["tab_membership"]["name"] == HELD_TEAM_CONFIG
+                && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1)
+                .then(|| {
+                    serde_json::json!({
+                        "ok":false, "error":"start-agent: daemon is shutting down",
+                        "spawned":false
+                    })
+                })
+        },
+    );
+    let mut deck = scene.saved_session_tui(&session, &proxy.socket);
+    deck.wait_until_grid("the partly started team is rolled back", |grid| {
+        grid.contains("No active agents")
+    });
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            common::agent_records_on(&scene.live.attach_socket).is_empty()
+        }),
+        "the partly started team must be stopped again"
+    );
+    quit_deck(&mut deck);
+    let kept = std::fs::read_to_string(&session).unwrap_or_default();
+    assert!(
+        !kept.contains("config_name"),
+        "every team must be removed from the saved session: {kept}"
+    );
+    capture_exit(&deck, Some(folders.path()), "saved-team-removed", |grid| {
+        let key = common::search_key(grid);
+        [
+            "orchestration 'api-review' not found in",
+            "role set changed",
+            "removed from your saved session",
+        ]
+        .iter()
+        .all(|line| key.contains(&common::search_key(line)))
+    });
+}
+
+/// Scenario: As `saved-team-undecided`, quit, then start the TUI on the same
+/// saved session against the daemon itself, whose list says it is not
+/// bringing the team back: the deck starts `Checkout retry` from its saved
+/// layout, one tab with each role in its seat, and that frame is written as
+/// `saved-team-later-start-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_saved_team_later_start() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.write_team_config(&scene.repo, HELD_TEAM_CONFIG);
+    scene.live.approve_project_trust(&scene.repo);
+    let session = scene.write_saved_teams(&[(&scene.repo, HELD_TEAM_CONFIG, HELD_TEAM_TITLE)]);
+    {
+        let proxy = TeamAttachProxy::start(
+            scene.root.join("undecided.sock"),
+            scene.live.attach_socket.clone(),
+            unreadable_team_list,
+        );
+        let mut held = scene.saved_session_tui(&session, &proxy.socket);
+        held.wait_for_in_grid("was not started again");
+        quit_deck(&mut held);
+    }
+    assert!(scene.starts().is_empty(), "the held team must not start");
+    let deck = scene.saved_session_tui(&session, &scene.live.attach_socket);
+    capture(&deck, "saved-team-later-start", |grid| {
+        // Each role's agent has reported in: no `No agent` placeholder left.
+        grid.matches(&format!("{HELD_TEAM_TITLE} [×]")).count() == 1
+            && TEAM_ROLES.iter().all(|role| grid.contains(role))
+            && grid.matches("ClaudeCode").count() == TEAM_ROLES.len()
+            && !grid.contains("No agent")
+            && !grid.contains("was not started again")
+    });
+}
