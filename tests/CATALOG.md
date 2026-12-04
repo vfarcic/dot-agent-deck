@@ -2016,6 +2016,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** changed role sequences, mismatched canonical paths, invalid start indices, or real agents.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/238 — A rebuild whose attach is refused after its start drops the saved team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing only AttachStream once the role's command has written a sentinel.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** the one-role team's start is accepted and its command runs once; the refused attach leaves the daemon empty; the warning names the team and says it may have started; detach drops the saved entry; a later start against the empty daemon does not run the command again.
+- **Does not assert:** an attach that times out rather than being refused, multi-role teams (233), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/239 — A rebuild whose start reply is lost drops the saved team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy relaying StartAgent to the daemon and closing the connection without its reply; the fixture stops the started agent so the daemon is empty.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** the daemon accepts the start and the command runs once; the warning names the team and says it may have started; detach drops the saved entry; a later start against the empty daemon does not run the command again.
+- **Does not assert:** a start that times out (classified the same way, not driven here because its bound is 15 s), what becomes of the unanswered agent on the daemon, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.

@@ -1595,6 +1595,16 @@ impl UnavailableTeamList {
         upstream: PathBuf,
         answer: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static,
     ) -> Self {
+        Self::intercept_with(socket, upstream, move |request| {
+            answer(request).map(ProxyAction::Answer)
+        })
+    }
+
+    fn intercept_with(
+        socket: PathBuf,
+        upstream: PathBuf,
+        answer: impl Fn(&Value) -> Option<ProxyAction> + Send + Sync + 'static,
+    ) -> Self {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1626,8 +1636,21 @@ impl UnavailableTeamList {
                         loop {
                             let (header, bytes) = restore_proxy_frame(&mut client)?;
                             let request: Value = serde_json::from_slice(&bytes)?;
-                            if let Some(answer) = answer(&request) {
+                            if let Some(action) = answer(&request) {
                                 refusals.fetch_add(1, Ordering::SeqCst);
+                                let answer = match action {
+                                    ProxyAction::Answer(answer) => answer,
+                                    ProxyAction::LoseReply(after) => {
+                                        // The daemon acts on the request; its
+                                        // reply never reaches the client.
+                                        daemon.write_all(&header)?;
+                                        daemon.write_all(&bytes)?;
+                                        let (_, reply) = restore_proxy_frame(&mut daemon)?;
+                                        after(&serde_json::from_slice(&reply)?);
+                                        let _ = client.shutdown(std::net::Shutdown::Both);
+                                        return Ok(());
+                                    }
+                                };
                                 let body = serde_json::to_vec(&answer)?;
                                 client.write_all(&[dot_agent_deck::daemon_protocol::KIND_RESP])?;
                                 client.write_all(&(body.len() as u32).to_be_bytes())?;
@@ -1665,6 +1688,16 @@ impl UnavailableTeamList {
             thread: Some(thread),
         }
     }
+}
+
+/// What [`UnavailableTeamList::intercept_with`] does with a selected request.
+enum ProxyAction {
+    /// Answer it with this reply; the daemon never sees it.
+    Answer(Value),
+    /// Relay it to the daemon, hand the daemon's reply to the callback, then
+    /// close the client's connection without answering: a reply lost after
+    /// the daemon acted.
+    LoseReply(Box<dyn FnOnce(&Value) + Send>),
 }
 
 fn restore_proxy_frame(socket: &mut UnixStream) -> std::io::Result<([u8; 5], Vec<u8>)> {
@@ -2548,6 +2581,131 @@ fn journal_restore_233_partial_rebuild_drops_work_that_already_started() {
         std::fs::read_to_string(sentinel).unwrap(),
         "started\n",
         "later startup must not repeat the first role's command"
+    );
+}
+
+/// Scenario: Restore a held one-role team whose start-agent succeeds and runs its sentinel command, then have the proxy refuse the TUI's attach to it. The TUI warns that the team may have started and drops its saved entry, so a later start against an empty daemon does not run the command again.
+#[spec("journal/restore/238")]
+#[test]
+fn journal_restore_238_refused_attach_after_start_drops_the_team() {
+    let (decks, snapshot, _) = saved_team_fixture();
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    let started = sentinel.clone();
+    let proxy = UnavailableTeamList::intercept(
+        decks.root.join("attach-refused-238.sock"),
+        decks.live.attach_socket.clone(),
+        move |request| {
+            (request["op"] == "attach-stream").then(|| {
+                assert!(
+                    common::wait_until(common::child_boot_budget(), || started.exists()),
+                    "control: the role's command runs before its attach is refused"
+                );
+                json!({"ok":false,"error":"fixture: attach refused 238"})
+            })
+        },
+    );
+    may_have_started_rebuild_drops_the_team(&decks, &snapshot, &proxy, &sentinel);
+}
+
+/// Scenario: Restore a held one-role team through a proxy that relays its start-agent to the daemon, lets the command run, then closes the connection without the daemon's reply. The TUI warns that the team may have started and drops its saved entry, so a later start against an empty daemon does not run the command again.
+#[spec("journal/restore/239")]
+#[test]
+fn journal_restore_239_lost_start_reply_drops_the_team() {
+    let (decks, snapshot, _) = saved_team_fixture();
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    let started = sentinel.clone();
+    let daemon = decks.live.attach_socket.clone();
+    let proxy = UnavailableTeamList::intercept_with(
+        decks.root.join("lost-reply-239.sock"),
+        decks.live.attach_socket.clone(),
+        move |request| {
+            if request["op"] != "start-agent" {
+                return None;
+            }
+            let (started, daemon) = (started.clone(), daemon.clone());
+            Some(ProxyAction::LoseReply(Box::new(move |reply| {
+                assert_eq!(reply["ok"], true, "control: the daemon accepts the start");
+                assert!(
+                    common::wait_until(common::child_boot_budget(), || started.exists()),
+                    "control: the accepted role runs its command"
+                );
+                // Keep the daemon empty: what is under test is the TUI's
+                // decision about a start whose answer it never read.
+                let id = reply["id"].as_str().unwrap().to_string();
+                let stopped = restore_proxy_request(
+                    &daemon,
+                    &json!({"op":"stop-agent","id":id,"keep_worktree":true}),
+                );
+                assert_eq!(stopped["ok"], true, "control: fixture stops it: {stopped}");
+            })))
+        },
+    );
+    may_have_started_rebuild_drops_the_team(&decks, &snapshot, &proxy, &sentinel);
+}
+
+/// One request to the daemon at `socket`, answered.
+fn restore_proxy_request(socket: &Path, request: &Value) -> Value {
+    let mut daemon = UnixStream::connect(socket).unwrap();
+    daemon
+        .set_read_timeout(Some(common::child_boot_budget()))
+        .unwrap();
+    let body = serde_json::to_vec(request).unwrap();
+    daemon
+        .write_all(&[dot_agent_deck::daemon_protocol::KIND_REQ])
+        .unwrap();
+    daemon
+        .write_all(&(body.len() as u32).to_be_bytes())
+        .unwrap();
+    daemon.write_all(&body).unwrap();
+    let (_, reply) = restore_proxy_frame(&mut daemon).unwrap();
+    serde_json::from_slice(&reply).unwrap()
+}
+
+fn may_have_started_rebuild_drops_the_team(
+    decks: &Decks,
+    snapshot: &Path,
+    proxy: &UnavailableTeamList,
+    sentinel: &Path,
+) {
+    let mut tui = saved_team_tui_on(decks, snapshot, &proxy.socket);
+    tui.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut tui);
+    assert!(
+        proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "control: the fixture must act on the team's start"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sentinel).unwrap(),
+        "started\n",
+        "control: the role's command ran once"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "control: the daemon is empty again"
+    );
+    let warning = tui.stream_text();
+    let after = read_saved_team_session(snapshot);
+    let mut reopened = saved_team_tui(decks, snapshot);
+    reopened.wait_until_grid("later startup decision", |grid| {
+        grid.contains("No active agents") || grid.contains("Held team 207 [×]")
+    });
+    let grid = reopened.snapshot_grid();
+    // Give a wrongly carried team the time to run its command again.
+    let replayed = grid.contains("Held team 207 [×]")
+        && common::wait_until(common::child_boot_budget(), || {
+            std::fs::read_to_string(sentinel).ok().as_deref() != Some("started\n")
+        });
+    detach_saved_team(&mut reopened);
+    assert!(
+        after.panes.iter().all(|pane| pane.orchestration.is_none())
+            && !replayed
+            && std::fs::read_to_string(sentinel).unwrap() == "started\n",
+        "a rebuild that may have started its role must drop the saved team, so a later start does not run it again; saved: {after:?}; replayed: {replayed}; warning: {warning}; later grid:\n{grid}"
+    );
+    assert!(
+        (warning.contains("Held team 207") || warning.contains("held-team-207"))
+            && warning.contains("may have started"),
+        "the warning must name the team and say it may have started: {warning}"
     );
 }
 
