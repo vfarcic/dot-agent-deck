@@ -1841,6 +1841,7 @@ pub(crate) async fn snapshot_with(
             all_decks: crate::dto::all_decks_applied(),
             host_metrics: None,
             ended_roles: Vec::new(),
+            snapshot_seq: crate::dto::next_snapshot_seq(),
         };
     }
 
@@ -1848,6 +1849,8 @@ pub(crate) async fn snapshot_with(
         if view.needs_fetch(tokio::time::Instant::now()).is_none() {
             let records = view.records();
             let host = held_host_metrics(view);
+            // The watcher's view is kept current by the stream, so it is read
+            // now.
             return connected_snapshot(
                 connection,
                 records,
@@ -1855,6 +1858,7 @@ pub(crate) async fn snapshot_with(
                 host,
                 view.incarnation().cloned(),
                 view.ended_roles().to_vec(),
+                crate::dto::next_snapshot_seq(),
             );
         }
         // PRD #1258 M4: the host sample rides the same refreshes the list does —
@@ -1864,8 +1868,8 @@ pub(crate) async fn snapshot_with(
         // at `HOST_METRICS_REPLY_TIMEOUT` (2 s), so it can lengthen a refresh by
         // at most that much, and only when the deck's sample is slower than its
         // agent list.
-        let (listing, host) = tokio::join!(
-            bounded_reply("ListAgents", daemon.client.list_agents_detailed()),
+        let ((listing, seq), host) = tokio::join!(
+            listed_with_seq(&daemon.client),
             fetch_host_metrics(&daemon.client),
         );
         return match listing {
@@ -1881,6 +1885,7 @@ pub(crate) async fn snapshot_with(
                     host,
                     view.incarnation().cloned(),
                     view.ended_roles().to_vec(),
+                    seq,
                 )
             }
             Err(error) => {
@@ -1896,8 +1901,8 @@ pub(crate) async fn snapshot_with(
     // PRD #742 M14: bounded, like the handshake above it. This is the call that
     // produces a deck's FIRST snapshot, so a peer that stalls here is a deck the
     // webview never hears from rather than a request that is merely slow.
-    let (listing, host) = tokio::join!(
-        bounded_reply("ListAgents", daemon.client.list_agents_detailed()),
+    let ((listing, seq), host) = tokio::join!(
+        listed_with_seq(&daemon.client),
         fetch_host_metrics(&daemon.client),
     );
     match listing {
@@ -1908,6 +1913,7 @@ pub(crate) async fn snapshot_with(
             host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
             listing.incarnation,
             listing.ended_roles,
+            seq,
         ),
         Err(error) => {
             // The held link just failed to carry a request. Whatever is at the
@@ -1919,6 +1925,19 @@ pub(crate) async fn snapshot_with(
             disconnected_with_reason(endpoint, links, error).await
         }
     }
+}
+
+/// PRD #1790 PR C (journal/restore/213, 214): the deck's agent list, with the
+/// [`crate::dto::next_snapshot_seq`] drawn the moment its reply arrived —
+/// before the host-metrics answer it is joined with, which can take longer.
+async fn listed_with_seq(
+    client: &DaemonClient,
+) -> (
+    Result<dot_agent_deck::daemon_client::AgentListing, String>,
+    u64,
+) {
+    let listing = bounded_reply("ListAgents", client.list_agents_detailed()).await;
+    (listing, crate::dto::next_snapshot_seq())
 }
 
 /// The disconnected snapshot for `endpoint`, carrying why it is not connected
@@ -1996,9 +2015,11 @@ fn connected_snapshot(
     host_metrics: Option<HostMetricsReportDto>,
     incarnation: Option<dot_agent_deck::daemon_client::Incarnation>,
     ended_roles: Vec<dot_agent_deck::ended_role::EndedRole>,
+    snapshot_seq: u64,
 ) -> DesktopSnapshot {
     let incarnation = incarnation.unwrap_or_default();
     DesktopSnapshot {
+        snapshot_seq,
         ended_roles: ended_roles.into_iter().map(Into::into).collect(),
         connection: DesktopConnection {
             running_agent_count: Some(records.len()),

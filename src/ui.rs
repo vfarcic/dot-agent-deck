@@ -4021,10 +4021,18 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
 /// ids are daemon-local, so such a listing describes no pane this client
 /// shows, and what it says per pane id is not the current agent's.
 fn hydrated_listing_superseded(st: &crate::state::AppState, h: &HydratedPane) -> bool {
-    st.process_replaced(&h.incarnation)
-        || (!h.incarnation.is_unnamed()
+    incarnation_superseded(st, &h.incarnation)
+}
+
+/// [`hydrated_listing_superseded`] for anything learned from `process`.
+fn incarnation_superseded(
+    st: &crate::state::AppState,
+    process: &crate::daemon_client::Incarnation,
+) -> bool {
+    st.process_replaced(process)
+        || (!process.is_unnamed()
             && !st.stream_incarnation.is_unnamed()
-            && !h.incarnation.same_process(&st.stream_incarnation))
+            && !process.same_process(&st.stream_incarnation))
 }
 
 /// How many listings [`current_startup_hydration`] reads before it gives up on
@@ -4032,29 +4040,56 @@ fn hydrated_listing_superseded(st: &crate::state::AppState, h: &HydratedPane) ->
 const STARTUP_HYDRATION_LISTINGS: usize = 2;
 
 /// Journal/restore/201, 202: startup hydration's listing, decided once, as a
-/// whole, at the point it is applied: `list` reads one and wires a local
-/// attachment for each of its panes. A listing any of whose panes was learned
-/// from a process the stream has moved past ([`hydrated_listing_superseded`])
-/// describes no pane this client shows, and every consumer of it — the card
-/// seed, the pane names, the rebuilt tabs and their role and orchestrator maps,
-/// the pane ids a saved focus keeps, the saved shells it counts as running —
-/// would key what it says by a pane id the successor reuses. So such a listing
-/// reaches none of them: `forget` drops each attachment it wired, and the
-/// process the stream is on now is listed in its place. Should that one be
-/// superseded too, nothing is hydrated, and the stream's own cards stand.
+/// whole: `list` reads one and wires a local attachment for each of its panes.
+/// A listing any of whose panes was learned from a process the stream has
+/// moved past ([`hydrated_listing_superseded`]) describes no pane this client
+/// shows, and every consumer of it — the card seed, the pane names, the rebuilt
+/// tabs and their role and orchestrator maps, the pane ids a saved focus keeps,
+/// the saved shells it counts as running — would key what it says by a pane id
+/// the successor reuses. So such a listing reaches none of them: `forget` drops
+/// each attachment it wired, and the process the stream is on now is listed in
+/// its place. Should that one be superseded too, nothing is hydrated, and the
+/// stream's own cards stand. [`commit_startup_hydration`] with nothing to
+/// prepare or write.
+#[cfg(test)]
 fn current_startup_hydration(
+    state: &crate::state::SharedState,
+    list: impl FnMut() -> Vec<HydratedPane>,
+    forget: impl FnMut(&HydratedPane),
+) -> Vec<HydratedPane> {
+    commit_startup_hydration(state, list, forget, |_| (), |_, _, ()| ())
+}
+
+/// Journal/restore/211, 212: [`current_startup_hydration`] as one transaction.
+/// Everything that waits — reading project configs, asking the daemon — is
+/// `prepare`'s, before the commit point. At the commit point the state's write
+/// lock is taken, the one [`crate::state::AppState::learn_stream_incarnation`]
+/// takes when the event stream reaches another daemon process, the listing is
+/// checked against the stream again, and `commit` writes everything the listing
+/// says while that lock is held, with nothing awaited in between. So a restart
+/// the subscriber learns either comes first, and the listing is dropped whole
+/// with nothing of it written, or after, and the restart's own cleanup removes
+/// what `commit` wrote: the cards, and with them the role placements on their
+/// panes. `commit` must take no lock on the state itself.
+fn commit_startup_hydration<P>(
     state: &crate::state::SharedState,
     mut list: impl FnMut() -> Vec<HydratedPane>,
     mut forget: impl FnMut(&HydratedPane),
+    mut prepare: impl FnMut(&[HydratedPane]) -> P,
+    mut commit: impl FnMut(&mut crate::state::AppState, &[HydratedPane], P),
 ) -> Vec<HydratedPane> {
+    let superseded = |st: &crate::state::AppState, hydrated: &[HydratedPane]| {
+        hydrated.iter().any(|h| hydrated_listing_superseded(st, h))
+    };
     for _ in 0..STARTUP_HYDRATION_LISTINGS {
         let hydrated = list();
-        let superseded = {
-            let st = state.blocking_read();
-            hydrated.iter().any(|h| hydrated_listing_superseded(&st, h))
-        };
-        if !superseded {
-            return hydrated;
+        if !superseded(&state.blocking_read(), &hydrated) {
+            let prepared = prepare(&hydrated);
+            let mut st = state.blocking_write();
+            if !superseded(&st, &hydrated) {
+                commit(&mut st, &hydrated, prepared);
+                return hydrated;
+            }
         }
         tracing::info!(
             panes = hydrated.len(),
@@ -5370,13 +5405,18 @@ fn process_restart_drops(
         state.blocking_write().retire_held_placeholders(pane_id);
         if let Some(outcome) = tab_manager.forget_externally_closed_pane(pane_id) {
             left_active_tab |= outcome.tab_removed && outcome.was_active;
+            let mut st = state.blocking_write();
             if outcome.tab_removed {
                 ui.forget_closed_orchestration_tabs(tab_manager);
-                let mut st = state.blocking_write();
                 for dead in &outcome.dead_slot_pane_ids {
                     st.remove_sessions_for_pane(dead);
                 }
             }
+            // Journal/restore/211: the role, directory and orchestrator seat
+            // this pane held in that tab were the replaced process's agent's,
+            // even where the restarted deck's agent already has a card under
+            // the pane id, which keeps the pane registered below.
+            st.forget_replaced_role_placements(std::slice::from_ref(pane_id));
         }
         let mut st = state.blocking_write();
         if !st
@@ -14650,6 +14690,84 @@ fn missing_saved_shells(
     missing.into_iter().collect()
 }
 
+/// Journal/restore/212: the panes the daemon runs now, for a saved-workspace
+/// decision made after startup hydration committed `hydrated`. `None` while
+/// that listing is still the event stream's process's view, and the decision
+/// reads it. Once the stream has moved to another process
+/// ([`hydrated_listing_superseded`]), what that listing says ran describes no
+/// pane of the process the saved workspace would be restored onto, so `list`
+/// reads the daemon again and a listing from the stream's process is the view;
+/// one from a process the stream has also moved past is read again, at most
+/// [`STARTUP_HYDRATION_LISTINGS`] times, and nothing known to run is the view
+/// when no listing of the stream's process can be had.
+fn relisted_running_panes(
+    state: &SharedState,
+    hydrated: &[HydratedPane],
+    mut list: impl FnMut() -> Option<(
+        Vec<crate::agent_pty::AgentRecord>,
+        crate::daemon_client::Incarnation,
+    )>,
+) -> Option<Vec<HydratedPane>> {
+    let superseded = |listing: &[HydratedPane]| {
+        let st = state.blocking_read();
+        listing.iter().any(|h| hydrated_listing_superseded(&st, h))
+    };
+    if !superseded(hydrated) {
+        return None;
+    }
+    for _ in 0..STARTUP_HYDRATION_LISTINGS {
+        let Some((records, incarnation)) = list() else {
+            break;
+        };
+        if incarnation_superseded(&state.blocking_read(), &incarnation) {
+            continue;
+        }
+        let listing: Vec<HydratedPane> = records
+            .into_iter()
+            .map(|record| HydratedPane {
+                pane_id: record
+                    .pane_id_env
+                    .clone()
+                    .unwrap_or_else(|| record.id.clone()),
+                agent_id: record.id,
+                display_name: record.display_name,
+                cwd: record.cwd,
+                tab_membership: record.tab_membership,
+                agent_type: record.agent_type,
+                live: None,
+                orchestrator_context_path: None,
+                incarnation: incarnation.clone(),
+                restore_warning: record.restore_warning,
+            })
+            .collect();
+        if !superseded(&listing) {
+            return Some(listing);
+        }
+    }
+    tracing::info!(
+        "saved workspace: no listing of the event stream's daemon process could be read; deciding from none"
+    );
+    Some(Vec::new())
+}
+
+/// [`relisted_running_panes`]'s read of the daemon the deck attaches to now.
+fn list_running_agents() -> Option<(
+    Vec<crate::agent_pty::AgentRecord>,
+    crate::daemon_client::Incarnation,
+)> {
+    let client = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    );
+    let listing = tokio::runtime::Handle::try_current()
+        .ok()?
+        .block_on(async {
+            tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents_detailed()).await
+        })
+        .ok()?
+        .ok()?;
+    Some((listing.records, listing.incarnation.unwrap_or_default()))
+}
+
 /// [`SavedRestore`] for a list or launch records that could not be read:
 /// whether the daemon restores on its own (`None`: it did not say). One that
 /// answered and does not, an older daemon, has its saved panes started as
@@ -16613,7 +16731,460 @@ pub fn run_tui(
         // Journal/restore/201, 202: decided once, here, before anything below
         // reads the listing — a listing from a process the stream has moved
         // past is dropped whole, with the attachments it wired.
-        let hydrated = current_startup_hydration(
+        //
+        // Journal/restore/211: and as one transaction
+        // ([`commit_startup_hydration`]). `prepare` does everything that waits
+        // — the project-config reads and the daemon's ended roles — and
+        // `commit` writes everything the listing says — the cards, names and
+        // metadata, the rebuilt tabs with their role, cwd and orchestrator
+        // maps, and the landing tab — under the state's write lock, after the
+        // listing is checked against the stream once more.
+        struct PreparedBucket {
+            bucket: usize,
+            orch_config: OrchestrationConfig,
+            drift_warning: Option<String>,
+            role_pane_ids: Vec<Option<String>>,
+            dead_slot_synthetic_ids: Vec<String>,
+            start_role_index: usize,
+            mirror_seat: bool,
+        }
+        struct PreparedHydration {
+            partition: HydrationPartition,
+            buckets: Vec<PreparedBucket>,
+            ended: Vec<crate::ended_role::EndedRole>,
+            learned_from: crate::daemon_client::Incarnation,
+        }
+        let prepare = |hydrated: &[HydratedPane]| -> PreparedHydration {
+            // PRD #76 M2.12: partition hydrated panes by tab_membership and
+            // rebuild orchestration tabs from the project config. Panes
+            // claiming an orchestration that the cwd's project config
+            // doesn't know about (config-drift case from design decision 5)
+            // get logged loudly and left on the dashboard rather than getting
+            // a limbo tab.
+            let partition = partition_hydrated_panes(hydrated);
+            // Cache cwd → project config so the lookup happens once per
+            // distinct cwd regardless of how many buckets share it. A load
+            // error is kept as `Err` (issue #554, Qodo on PR #1281) so the
+            // orchestration loop can tell it apart from an absent file.
+            type ConfigLookup = Result<Option<crate::project_config::ProjectConfig>, String>;
+            let mut config_cache: std::collections::HashMap<String, ConfigLookup> =
+                std::collections::HashMap::new();
+            let lookup_config = |cache: &mut std::collections::HashMap<String, ConfigLookup>,
+                                 cwd: &str|
+             -> ConfigLookup {
+                if let Some(cached) = cache.get(cwd) {
+                    return cached.clone();
+                }
+                let loaded = load_project_config(std::path::Path::new(cwd)).map_err(|e| {
+                    tracing::error!(
+                        cwd = %cwd,
+                        error = %e,
+                        "hydration: failed to load project config; orchestration tabs rebuild from daemon roles"
+                    );
+                    e.to_string()
+                });
+                cache.insert(cwd.to_string(), loaded.clone());
+                loaded
+            };
+            let mut buckets = Vec::new();
+            for (index, bucket) in partition.orchestration_buckets.iter().enumerate() {
+                let cfg = lookup_config(&mut config_cache, &bucket.cwd);
+                let local_orch_config = cfg.as_ref().ok().and_then(Option::as_ref).and_then(|c| {
+                    c.orchestrations
+                        .iter()
+                        .find(|o| o.name == bucket.orchestration_name)
+                        .cloned()
+                });
+                // PRD #111: when the local project config file can't be
+                // resolved (laptop TUI reconnecting to a VM daemon whose
+                // `bucket.cwd` doesn't exist locally) or the local file
+                // doesn't carry an orchestration with this name (drift),
+                // synthesise a minimal `OrchestrationConfig` from the
+                // daemon-supplied bucket metadata. The synthesised config
+                // is structurally correct (same name, same role count,
+                // same role names, same start role) — only display-only
+                // enrichment fields (description, prompt_template) are
+                // missing. Without this fallback, every remote-reconnect
+                // user would see their orchestration panes dumped into the
+                // dashboard.
+                // Issue #554: the file-absent case (legitimate remote
+                // reconnect) stays at `info!` and off the screen; drift
+                // against a file that WAS read is decided by the pure helper
+                // and surfaced in `commit`, once the tab exists to carry the
+                // marker.
+                if matches!(cfg, Ok(None)) {
+                    tracing::info!(
+                        cwd = %bucket.cwd,
+                        orchestration = %bucket.orchestration_name,
+                        role_count = bucket.role_slots.len(),
+                        "hydration: rebuilding orchestration tab from synthesised config (local .dot-agent-deck.toml absent — remote daemon path)"
+                    );
+                }
+                let lookup = match &cfg {
+                    Err(error) => LocalOrchestrationConfig::Unreadable(error),
+                    Ok(None) => LocalOrchestrationConfig::Absent,
+                    Ok(Some(_)) => LocalOrchestrationConfig::Loaded(local_orch_config.as_ref()),
+                };
+                let drift_warning = orchestration_config_drift_warning(lookup, bucket);
+                if let Some(warning) = &drift_warning {
+                    tracing::warn!(
+                        cwd = %bucket.cwd,
+                        orchestration = %bucket.orchestration_name,
+                        role_count = bucket.role_slots.len(),
+                        local_config_lists_orchestration = local_orch_config.is_some(),
+                        "hydration: {warning}"
+                    );
+                }
+                let orch_config = resolve_orch_config_for_hydration(local_orch_config, bucket);
+                // Build a Vec<Option<String>> of length config.roles.len()
+                // from the role-slot entries. Out-of-range indices are
+                // config drift (design decision 5): log loudly and leave
+                // the pane on the dashboard.
+                let mut role_pane_ids: Vec<Option<String>> = vec![None; orch_config.roles.len()];
+                for slot in &bucket.role_slots {
+                    let role_index = slot.role_index;
+                    let pane_id = &slot.pane_id;
+                    if role_index >= orch_config.roles.len() {
+                        tracing::error!(
+                            cwd = %bucket.cwd,
+                            orchestration = %bucket.orchestration_name,
+                            role_index = role_index,
+                            role_count = orch_config.roles.len(),
+                            pane_id = %pane_id,
+                            "hydration: orchestration role_index out of range; dropping pane to dashboard"
+                        );
+                        continue;
+                    }
+                    if role_pane_ids[role_index].is_some() {
+                        tracing::error!(
+                            cwd = %bucket.cwd,
+                            orchestration = %bucket.orchestration_name,
+                            role_index = role_index,
+                            pane_id = %pane_id,
+                            "hydration: duplicate role_index in orchestration bucket; keeping first, dropping rest to dashboard"
+                        );
+                        continue;
+                    }
+                    role_pane_ids[role_index] = Some(pane_id.clone());
+                }
+                // M2.12 fixup auditor #2: if every claimed role slot was
+                // rejected above (out-of-range / duplicate), don't rebuild
+                // an empty orchestration tab — the user didn't ask for one,
+                // and it would only show dead frames. Drop the whole
+                // bucket; the rejected panes already routed themselves to
+                // the dashboard via the logs above.
+                if role_pane_ids.iter().all(Option::is_none) {
+                    tracing::warn!(
+                        cwd = %bucket.cwd,
+                        orchestration = %bucket.orchestration_name,
+                        role_count = orch_config.roles.len(),
+                        "hydration: skipping orchestration tab rebuild — no role slots survived filtering"
+                    );
+                    continue;
+                }
+                // Symptom 2 fix (`.dot-agent-deck/agent-card-lifecycle-bugs.md`):
+                // a role whose daemon agent died (most commonly a
+                // `clear = false` role that finishes its workflow and
+                // exits cleanly) is absent from `agent_records()` and
+                // therefore absent from `bucket.role_slots`. Assign a
+                // synthetic dead-slot pane id to every remaining `None`
+                // slot so every role in the config keeps its card on the
+                // rebuilt tab, even though only the live ones have
+                // backing PTYs on the right.
+                //
+                // CodeRabbit PR #118 finding #3: split assignment from
+                // placeholder-session seeding. Synthetic ids go into
+                // `role_pane_ids` first so they're reflected in the
+                // `role_statuses` the tab-open call computes (dead slots
+                // classify as `Failed`). Placeholder sessions are only
+                // inserted into `AppState` once the tab open succeeds.
+                // PRD #140 review: namespace the synthetic ids by the bucket's
+                // ROUTING IDENTITY, not `(cwd, name)`. Two same-`(name, cwd)`
+                // tabs are two buckets since M3.0, and a tuple-keyed id would
+                // alias a dead role across them onto one shared placeholder
+                // card.
+                let dead_slot_synthetic_ids =
+                    assign_synthetic_dead_slot_ids(&mut role_pane_ids, &bucket.identity());
+                // Issue #523 review: where the DAEMON registered the
+                // orchestrator, read off the surviving memberships — a
+                // restored tab may have been seated on a saved cursor the
+                // config would not pick (PRD #89 F3) — so focus and the
+                // orchestrator mirror follow the pane that may delegate.
+                let (start_role_index, mirror_seat) =
+                    rebuilt_tab_seat(&orch_config, &bucket.role_slots, &role_pane_ids);
+                buckets.push(PreparedBucket {
+                    bucket: index,
+                    orch_config,
+                    drift_warning,
+                    role_pane_ids,
+                    dead_slot_synthetic_ids,
+                    start_role_index,
+                    mirror_seat,
+                });
+            }
+            // Issue #1965: which role died and why, for the dead slots, from
+            // the daemon process these panes came from. A daemon request, so
+            // asked here rather than at the commit point.
+            let learned_from = hydrated
+                .first()
+                .map(|h| h.incarnation.clone())
+                .unwrap_or(crate::daemon_client::Incarnation::UNNAMED);
+            let ended = if buckets
+                .iter()
+                .any(|b| !b.dead_slot_synthetic_ids.is_empty())
+            {
+                embedded.ended_roles(&learned_from)
+            } else {
+                Vec::new()
+            };
+            // Let the synthetic daemon replace the accepted listing's process
+            // after the gate accepted it, before the commit point.
+            #[cfg(feature = "e2e")]
+            tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
+                "startup-hydration-after-cards",
+            ));
+            PreparedHydration {
+                partition,
+                buckets,
+                ended,
+                learned_from,
+            }
+        };
+        let commit = |st: &mut crate::state::AppState,
+                      hydrated: &[HydratedPane],
+                      prepared: PreparedHydration| {
+            for h in hydrated {
+                st.register_pane(h.pane_id.clone());
+                // Carry the daemon-recorded cwd through to the seeded session
+                // so the session card shows the right directory.
+                //
+                // PRD #162: seed the card from the daemon's live, event-derived
+                // `SessionSnapshot` (`h.live`) when one is attached, so the
+                // reconnected dashboard shows the agent's REAL status / active
+                // tool / tool count / prompt context immediately — not a bare
+                // `Idle` reset until the next event arrives. When `h.live` is
+                // `None` (older daemon, dummy-state attach path, or an agent
+                // that never emitted an event) `seed_hydrated_session` falls
+                // back to the bare `insert_placeholder_session` placeholder.
+                //
+                // PRD #76 M2.13: the daemon-recorded spawn-time `agent_type` is
+                // still passed through; the snapshot's event-derived value wins
+                // when present, and the spawn-time value is the fallback when
+                // the snapshot is absent or carries no type.
+                // PRD #110 followup: seeding mints the card with the
+                // daemon-recorded `agent_id` (carried via
+                // `HydratedPane.agent_id`) so the strict-equality reuse guard
+                // in `apply_event` lets a post-reconnect `SessionStart` from
+                // the same agent remap onto the seeded card instead of a
+                // second card appearing beside the hydrated one.
+                seed_hydrated_card(st, h);
+                let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
+                ui.pane_display_names
+                    .insert(h.pane_id.clone(), display_name.clone());
+                ui.pane_names.insert(h.pane_id.clone(), display_name);
+                if let Some(dir) = h.cwd.clone() {
+                    ui.pane_metadata.insert(
+                        h.pane_id.clone(),
+                        config::SavedPane {
+                            dir,
+                            name: ui
+                                .pane_display_names
+                                .get(&h.pane_id)
+                                .cloned()
+                                .unwrap_or_else(|| h.agent_id.clone()),
+                            command: String::new(),
+                            mode: None,
+                            // PRD #89 M2b.2: schema-only; orchestration
+                            // capture from a warm daemon is handled by
+                            // hydration, not the snapshot, so leave None here.
+                            orchestration: None,
+                        },
+                    );
+                }
+            }
+
+            let PreparedHydration {
+                partition,
+                buckets,
+                ended,
+                learned_from,
+            } = prepared;
+            // Emit deferred diagnostics from the pure partition helper
+            // (M2.12 fixup reviewer #3: partition stays I/O-free; logging
+            // lives at the hydration call site).
+            let mut legacy_mode_names: Vec<&str> = Vec::new();
+            let mut tokenless_orchestration_names: Vec<&str> = Vec::new();
+            for rejection in &partition.rejections {
+                match rejection {
+                    HydrationRejection::LegacyWorkspaceMode {
+                        cwd,
+                        mode_name,
+                        agent_id,
+                        pane_id,
+                    } => {
+                        let (safe_cwd, safe_mode) =
+                            legacy_mode_hydration_log_fields(cwd, mode_name);
+                        tracing::warn!(
+                            cwd = %safe_cwd,
+                            mode = %safe_mode,
+                            agent_id = %agent_id,
+                            pane_id = %pane_id,
+                            "hydration: pane was started as a workspace mode's agent pane; workspace modes were removed (#1199), placing it on the dashboard"
+                        );
+                        if !legacy_mode_names.contains(&mode_name.as_str()) {
+                            legacy_mode_names.push(mode_name);
+                        }
+                    }
+                    HydrationRejection::TokenlessOrchestration {
+                        cwd,
+                        orchestration_name,
+                        agent_id,
+                        pane_id,
+                    } => {
+                        let (safe_cwd, safe_name) =
+                            legacy_mode_hydration_log_fields(cwd, orchestration_name);
+                        tracing::warn!(
+                            cwd = %safe_cwd,
+                            orchestration = %safe_name,
+                            agent_id = %agent_id,
+                            pane_id = %pane_id,
+                            "hydration: orchestration pane carries no orchestration_id (started by a client older than v0.35.0, no longer supported, #463); placing it on the dashboard"
+                        );
+                        if !tokenless_orchestration_names.contains(&orchestration_name.as_str()) {
+                            tokenless_orchestration_names.push(orchestration_name);
+                        }
+                    }
+                }
+            }
+            if let Some(warning) = legacy_mode_hydration_warning(&legacy_mode_names) {
+                ui.session_warnings.push(warning);
+            }
+            if let Some(warning) =
+                tokenless_orchestration_hydration_warning(&tokenless_orchestration_names)
+            {
+                ui.session_warnings.push(warning);
+            }
+
+            // PRD #111: remember the first successfully-rebuilt orchestration
+            // tab so the post-loop active-tab snap-back can land on it
+            // instead of the dashboard for remote reconnects (where the
+            // dashboard would otherwise be the only tab the user sees,
+            // hiding their work).
+            let mut first_orchestration_tab_index: Option<usize> = None;
+            for prepared in buckets {
+                let bucket = &partition.orchestration_buckets[prepared.bucket];
+                let PreparedBucket {
+                    orch_config,
+                    drift_warning,
+                    role_pane_ids,
+                    dead_slot_synthetic_ids,
+                    start_role_index,
+                    mirror_seat,
+                    ..
+                } = prepared;
+                match tab_manager.open_orchestration_tab_with_existing_role_panes_seated(
+                    &orch_config,
+                    &bucket.cwd,
+                    role_pane_ids.clone(),
+                    bucket.display_title.as_deref(),
+                    Some(bucket.orchestration_id.as_str()),
+                    Some(start_role_index),
+                ) {
+                    Ok((tab_index, _)) => {
+                        if first_orchestration_tab_index.is_none() {
+                            first_orchestration_tab_index = Some(tab_index);
+                        }
+                        // Issue #1395 item 1: re-arm this tab from the file
+                        // its coordinator was started with, as a Ctrl+n tab
+                        // does.
+                        if let Some(path) = bucket.context_path.clone() {
+                            tab_manager.set_daemon_recorded_context_path(tab_index, path);
+                        }
+                        if let Some(warning) = drift_warning {
+                            surface_orchestration_config_drift(
+                                &mut ui,
+                                tab_manager.tabs().get(tab_index),
+                                warning,
+                            );
+                        }
+                        // Issue #1965: say which role died and why on its
+                        // dead slot, from the daemon process these panes came
+                        // from.
+                        if !dead_slot_synthetic_ids.is_empty() {
+                            remember_ended_roles(
+                                &mut ui,
+                                &role_pane_ids,
+                                &bucket.orchestration_id,
+                                &ended,
+                                &learned_from,
+                            );
+                        }
+                        // CodeRabbit PR #118 finding #3: seed placeholder
+                        // sessions for dead slots only after the tab has
+                        // been built, so an `Err` from the open never
+                        // orphans placeholder sessions in `AppState`.
+                        for synthetic in &dead_slot_synthetic_ids {
+                            st.insert_placeholder_session(
+                                synthetic.clone(),
+                                Some(bucket.cwd.clone()),
+                                None,
+                                None,
+                            );
+                        }
+                        // Issue #462: `pane_orchestration_map` is deliberately
+                        // not written beside the three maps below — the
+                        // reconnect rebuild runs in the TUI process, which
+                        // never routes. The full reasoning, including the
+                        // `None == None` degeneracy in `delegate_targets` that
+                        // a TUI-side router would silently hit, is on the
+                        // first of these registrations in
+                        // `surface_one_orchestration`.
+                        for (i, role) in orch_config.roles.iter().enumerate() {
+                            if let Some(Some(pane_id)) = role_pane_ids.get(i) {
+                                // Symptom 2 fix: dead-slot synthetics are
+                                // placeholder sessions only — there is no
+                                // daemon-side pane to delegate to, so they
+                                // stay out of `pane_role_map`, which
+                                // `handle_delegate` queries to find a target.
+                                if is_dead_slot_pane_id(pane_id) {
+                                    continue;
+                                }
+                                st.pane_role_map.insert(pane_id.clone(), role.name.clone());
+                                st.pane_cwd_map.insert(pane_id.clone(), bucket.cwd.clone());
+                                if i == start_role_index && mirror_seat {
+                                    st.orchestrator_pane_ids.insert(pane_id.clone());
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            cwd = %bucket.cwd,
+                            orchestration = %bucket.orchestration_name,
+                            error = %e,
+                            "hydration: failed to rebuild orchestration tab; role panes stay on dashboard"
+                        );
+                        // CodeRabbit PR #118 finding #3: nothing to roll
+                        // back. Placeholder sessions for the synthetic ids
+                        // are inserted only in the `Ok` arm above.
+                    }
+                }
+            }
+            // PRD #111: after hydration, decide the landing tab. If at
+            // least one orchestration tab was rebuilt, land on the first
+            // one so a reconnect (especially the remote-config case where
+            // the dashboard would otherwise show nothing relevant) lands
+            // the user back in their work. Otherwise — pure dashboard
+            // session, mode-only session, or every orchestration rebuild
+            // failed — fall back to the dashboard so the user gets the
+            // overview first (pre-PRD-111 behaviour). The chosen index is
+            // also recorded in `preferred_start_tab` so the
+            // snapshot-restore block below doesn't snap back to the
+            // dashboard on startup (CodeRabbit PR #114).
+            preferred_start_tab = first_orchestration_tab_index.unwrap_or(0);
+            tab_manager.switch_to(preferred_start_tab);
+        };
+        let hydrated = commit_startup_hydration(
             &state,
             || embedded.hydrate_from_daemon(),
             |h| {
@@ -16624,410 +17195,13 @@ pub fn run_tui(
                     pane.forget_pane(&h.pane_id);
                 }
             },
+            prepare,
+            commit,
         );
-        hydrated_panes = hydrated.clone();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
-        for h in &hydrated {
-            let mut st = state.blocking_write();
-            st.register_pane(h.pane_id.clone());
-            // Carry the daemon-recorded cwd through to the seeded session
-            // so the session card shows the right directory.
-            //
-            // PRD #162: seed the card from the daemon's live, event-derived
-            // `SessionSnapshot` (`h.live`) when one is attached, so the
-            // reconnected dashboard shows the agent's REAL status / active
-            // tool / tool count / prompt context immediately — not a bare
-            // `Idle` reset until the next event arrives. When `h.live` is
-            // `None` (older daemon, dummy-state attach path, or an agent that
-            // never emitted an event) `seed_hydrated_session` falls back to
-            // the bare `insert_placeholder_session` placeholder — today's
-            // behavior, so no reconnect regresses.
-            //
-            // PRD #76 M2.13: the daemon-recorded spawn-time `agent_type` is
-            // still passed through; the snapshot's event-derived value wins
-            // when present (the "No agent" fix — a snapshot overrides a
-            // `None` spawn-time type with the agent's real label), and the
-            // spawn-time value is the fallback when the snapshot is absent or
-            // carries no type.
-            // PRD #110 followup: seeding mints the card with the
-            // daemon-recorded `agent_id` (carried via `HydratedPane.agent_id`)
-            // so the strict-equality reuse guard in `apply_event` lets a
-            // post-reconnect `SessionStart` from the same agent remap onto
-            // the seeded card. Without this, it would carry `agent_id=None`
-            // and a `SessionStart` with `Some(daemon-id)` would not match → a
-            // second card would appear beside the hydrated one.
-            seed_hydrated_card(&mut st, h);
-            drop(st);
-            let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
-            ui.pane_display_names
-                .insert(h.pane_id.clone(), display_name.clone());
-            ui.pane_names.insert(h.pane_id.clone(), display_name);
-            if let Some(dir) = h.cwd.clone() {
-                ui.pane_metadata.insert(
-                    h.pane_id.clone(),
-                    config::SavedPane {
-                        dir,
-                        name: ui
-                            .pane_display_names
-                            .get(&h.pane_id)
-                            .cloned()
-                            .unwrap_or_else(|| h.agent_id.clone()),
-                        command: String::new(),
-                        mode: None,
-                        // PRD #89 M2b.2: schema-only; orchestration capture
-                        // from a warm daemon is handled by hydration, not the
-                        // snapshot, so leave None here.
-                        orchestration: None,
-                    },
-                );
-            }
-        }
-
-        // Let the synthetic daemon replace the accepted listing's process
-        // after card seeding, before role placement and saved-shell recovery.
-        #[cfg(feature = "e2e")]
-        tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
-            "startup-hydration-after-cards",
-        ));
-
-        // PRD #76 M2.12: partition hydrated panes by tab_membership and
-        // rebuild orchestration tabs from the project config. Panes
-        // claiming an orchestration that the cwd's project config
-        // doesn't know about (config-drift case from design decision 5)
-        // get logged loudly and left on the dashboard rather than getting
-        // a limbo tab.
-        let partition = partition_hydrated_panes(&hydrated);
-        // Emit deferred diagnostics from the pure partition helper
-        // (M2.12 fixup reviewer #3: partition stays I/O-free; logging
-        // lives at the hydration call site).
-        let mut legacy_mode_names: Vec<&str> = Vec::new();
-        let mut tokenless_orchestration_names: Vec<&str> = Vec::new();
-        for rejection in &partition.rejections {
-            match rejection {
-                HydrationRejection::LegacyWorkspaceMode {
-                    cwd,
-                    mode_name,
-                    agent_id,
-                    pane_id,
-                } => {
-                    let (safe_cwd, safe_mode) = legacy_mode_hydration_log_fields(cwd, mode_name);
-                    tracing::warn!(
-                        cwd = %safe_cwd,
-                        mode = %safe_mode,
-                        agent_id = %agent_id,
-                        pane_id = %pane_id,
-                        "hydration: pane was started as a workspace mode's agent pane; workspace modes were removed (#1199), placing it on the dashboard"
-                    );
-                    if !legacy_mode_names.contains(&mode_name.as_str()) {
-                        legacy_mode_names.push(mode_name);
-                    }
-                }
-                HydrationRejection::TokenlessOrchestration {
-                    cwd,
-                    orchestration_name,
-                    agent_id,
-                    pane_id,
-                } => {
-                    let (safe_cwd, safe_name) =
-                        legacy_mode_hydration_log_fields(cwd, orchestration_name);
-                    tracing::warn!(
-                        cwd = %safe_cwd,
-                        orchestration = %safe_name,
-                        agent_id = %agent_id,
-                        pane_id = %pane_id,
-                        "hydration: orchestration pane carries no orchestration_id (started by a client older than v0.35.0, no longer supported, #463); placing it on the dashboard"
-                    );
-                    if !tokenless_orchestration_names.contains(&orchestration_name.as_str()) {
-                        tokenless_orchestration_names.push(orchestration_name);
-                    }
-                }
-            }
-        }
-        if let Some(warning) = legacy_mode_hydration_warning(&legacy_mode_names) {
-            ui.session_warnings.push(warning);
-        }
-        if let Some(warning) =
-            tokenless_orchestration_hydration_warning(&tokenless_orchestration_names)
-        {
-            ui.session_warnings.push(warning);
-        }
-        // Cache cwd → project config so the lookup happens once per
-        // distinct cwd regardless of how many buckets share it. A load error
-        // is kept as `Err` (issue #554, Qodo on PR #1281) so the orchestration
-        // loop can tell it apart from an absent file.
-        type ConfigLookup = Result<Option<crate::project_config::ProjectConfig>, String>;
-        let mut config_cache: std::collections::HashMap<String, ConfigLookup> =
-            std::collections::HashMap::new();
-        let lookup_config = |cache: &mut std::collections::HashMap<String, ConfigLookup>,
-                             cwd: &str|
-         -> ConfigLookup {
-            if let Some(cached) = cache.get(cwd) {
-                return cached.clone();
-            }
-            let loaded = load_project_config(std::path::Path::new(cwd)).map_err(|e| {
-                tracing::error!(
-                    cwd = %cwd,
-                    error = %e,
-                    "hydration: failed to load project config; orchestration tabs rebuild from daemon roles"
-                );
-                e.to_string()
-            });
-            cache.insert(cwd.to_string(), loaded.clone());
-            loaded
-        };
-
-        // PRD #111: remember the first successfully-rebuilt orchestration
-        // tab so the post-loop active-tab snap-back can land on it
-        // instead of the dashboard for remote reconnects (where the
-        // dashboard would otherwise be the only tab the user sees,
-        // hiding their work).
-        let mut first_orchestration_tab_index: Option<usize> = None;
-        for bucket in &partition.orchestration_buckets {
-            let cfg = lookup_config(&mut config_cache, &bucket.cwd);
-            let local_orch_config = cfg.as_ref().ok().and_then(Option::as_ref).and_then(|c| {
-                c.orchestrations
-                    .iter()
-                    .find(|o| o.name == bucket.orchestration_name)
-                    .cloned()
-            });
-            // PRD #111: when the local project config file can't be
-            // resolved (laptop TUI reconnecting to a VM daemon whose
-            // `bucket.cwd` doesn't exist locally) or the local file
-            // doesn't carry an orchestration with this name (drift),
-            // synthesise a minimal `OrchestrationConfig` from the
-            // daemon-supplied bucket metadata. The synthesised config
-            // is structurally correct (same name, same role count,
-            // same role names, same start role) — only display-only
-            // enrichment fields (description, prompt_template) are
-            // missing. Without this fallback, every remote-reconnect
-            // user would see their orchestration panes dumped into the
-            // dashboard.
-            // Issue #554: the file-absent case (legitimate remote reconnect)
-            // stays at `info!` and off the screen; drift against a file that
-            // WAS read is decided by the pure helper and surfaced below, once
-            // the tab exists to carry the marker.
-            if matches!(cfg, Ok(None)) {
-                tracing::info!(
-                    cwd = %bucket.cwd,
-                    orchestration = %bucket.orchestration_name,
-                    role_count = bucket.role_slots.len(),
-                    "hydration: rebuilding orchestration tab from synthesised config (local .dot-agent-deck.toml absent — remote daemon path)"
-                );
-            }
-            let lookup = match &cfg {
-                Err(error) => LocalOrchestrationConfig::Unreadable(error),
-                Ok(None) => LocalOrchestrationConfig::Absent,
-                Ok(Some(_)) => LocalOrchestrationConfig::Loaded(local_orch_config.as_ref()),
-            };
-            let drift_warning = orchestration_config_drift_warning(lookup, bucket);
-            if let Some(warning) = &drift_warning {
-                tracing::warn!(
-                    cwd = %bucket.cwd,
-                    orchestration = %bucket.orchestration_name,
-                    role_count = bucket.role_slots.len(),
-                    local_config_lists_orchestration = local_orch_config.is_some(),
-                    "hydration: {warning}"
-                );
-            }
-            let orch_config = resolve_orch_config_for_hydration(local_orch_config, bucket);
-            // Build a Vec<Option<String>> of length config.roles.len()
-            // from the role-slot entries. Out-of-range indices are
-            // config drift (design decision 5): log loudly and leave
-            // the pane on the dashboard.
-            let mut role_pane_ids: Vec<Option<String>> = vec![None; orch_config.roles.len()];
-            for slot in &bucket.role_slots {
-                let role_index = slot.role_index;
-                let pane_id = &slot.pane_id;
-                if role_index >= orch_config.roles.len() {
-                    tracing::error!(
-                        cwd = %bucket.cwd,
-                        orchestration = %bucket.orchestration_name,
-                        role_index = role_index,
-                        role_count = orch_config.roles.len(),
-                        pane_id = %pane_id,
-                        "hydration: orchestration role_index out of range; dropping pane to dashboard"
-                    );
-                    continue;
-                }
-                if role_pane_ids[role_index].is_some() {
-                    tracing::error!(
-                        cwd = %bucket.cwd,
-                        orchestration = %bucket.orchestration_name,
-                        role_index = role_index,
-                        pane_id = %pane_id,
-                        "hydration: duplicate role_index in orchestration bucket; keeping first, dropping rest to dashboard"
-                    );
-                    continue;
-                }
-                role_pane_ids[role_index] = Some(pane_id.clone());
-            }
-            // M2.12 fixup auditor #2: if every claimed role slot was
-            // rejected above (out-of-range / duplicate), don't rebuild
-            // an empty orchestration tab — the user didn't ask for one,
-            // and it would only show dead frames. Drop the whole
-            // bucket; the rejected panes already routed themselves to
-            // the dashboard via the logs above.
-            if role_pane_ids.iter().all(Option::is_none) {
-                tracing::warn!(
-                    cwd = %bucket.cwd,
-                    orchestration = %bucket.orchestration_name,
-                    role_count = orch_config.roles.len(),
-                    "hydration: skipping orchestration tab rebuild — no role slots survived filtering"
-                );
-                continue;
-            }
-            // Symptom 2 fix (`.dot-agent-deck/agent-card-lifecycle-bugs.md`):
-            // a role whose daemon agent died (most commonly a
-            // `clear = false` role that finishes its workflow and
-            // exits cleanly) is absent from `agent_records()` and
-            // therefore absent from `bucket.role_slots`. Pre-fix the
-            // role just disappeared from the orchestration tab on
-            // reconnect — the user lost the slot entirely. Assign a
-            // synthetic dead-slot pane id to every remaining `None`
-            // slot so every role in the config keeps its card on the
-            // rebuilt tab, even though only the live ones have
-            // backing PTYs on the right.
-            //
-            // CodeRabbit PR #118 finding #3: split assignment from
-            // placeholder-session seeding. Synthetic ids go into
-            // `role_pane_ids` first so they're reflected in the
-            // `role_statuses` the tab-open call computes (dead slots
-            // classify as `Failed`). Placeholder sessions are only
-            // inserted into `AppState` once the tab open succeeds —
-            // see the matching `Ok` branch below. On `Err`, no
-            // placeholder sessions are seeded, so the `Err` arm has
-            // nothing to clean up.
-            // PRD #140 review: namespace the synthetic ids by the bucket's
-            // ROUTING IDENTITY, not `(cwd, name)`. Two same-`(name, cwd)` tabs
-            // are two buckets since M3.0, and a tuple-keyed id would alias a
-            // dead role across them onto one shared placeholder card.
-            let dead_slot_synthetic_ids =
-                assign_synthetic_dead_slot_ids(&mut role_pane_ids, &bucket.identity());
-            // Now register the orchestrator pane mapping for any live
-            // start role so M5 dispatch keeps routing work-done events
-            // back to the right place.
-            //
-            // Issue #523 review: where the DAEMON registered it, read off the
-            // surviving memberships — a restored tab may have been seated on a
-            // saved cursor the config would not pick (PRD #89 F3) — so focus
-            // and this mirror follow the pane that may delegate.
-            let (start_role_index, mirror_seat) =
-                rebuilt_tab_seat(&orch_config, &bucket.role_slots, &role_pane_ids);
-            let orchestrator_pane = role_pane_ids.get(start_role_index).and_then(|s| s.clone());
-            match tab_manager.open_orchestration_tab_with_existing_role_panes_seated(
-                &orch_config,
-                &bucket.cwd,
-                role_pane_ids.clone(),
-                bucket.display_title.as_deref(),
-                Some(bucket.orchestration_id.as_str()),
-                Some(start_role_index),
-            ) {
-                Ok((tab_index, _)) => {
-                    if first_orchestration_tab_index.is_none() {
-                        first_orchestration_tab_index = Some(tab_index);
-                    }
-                    // Issue #1395 item 1: re-arm this tab from the file its
-                    // coordinator was started with, as a Ctrl+n tab does.
-                    if let Some(path) = bucket.context_path.clone() {
-                        tab_manager.set_daemon_recorded_context_path(tab_index, path);
-                    }
-                    if let Some(warning) = drift_warning {
-                        surface_orchestration_config_drift(
-                            &mut ui,
-                            tab_manager.tabs().get(tab_index),
-                            warning,
-                        );
-                    }
-                    // Issue #1965: say which role died and why on its dead
-                    // slot, from the daemon process these panes came from.
-                    if !dead_slot_synthetic_ids.is_empty() {
-                        let learned_from = hydrated
-                            .first()
-                            .map(|h| h.incarnation.clone())
-                            .unwrap_or(crate::daemon_client::Incarnation::UNNAMED);
-                        let ended = embedded.ended_roles(&learned_from);
-                        remember_ended_roles(
-                            &mut ui,
-                            &role_pane_ids,
-                            &bucket.orchestration_id,
-                            &ended,
-                            &learned_from,
-                        );
-                    }
-                    let mut st = state.blocking_write();
-                    // CodeRabbit PR #118 finding #3: seed placeholder
-                    // sessions for dead slots only after the tab has
-                    // been built. If `open_orchestration_tab_*`
-                    // returned `Err`, we'd skip this loop entirely and
-                    // never orphan placeholder sessions in `AppState`.
-                    for synthetic in &dead_slot_synthetic_ids {
-                        st.insert_placeholder_session(
-                            synthetic.clone(),
-                            Some(bucket.cwd.clone()),
-                            None,
-                            None,
-                        );
-                    }
-                    // Issue #462: `pane_orchestration_map` is deliberately not
-                    // written beside the three maps below — the reconnect
-                    // rebuild runs in the TUI process, which never routes. The
-                    // full reasoning, including the `None == None` degeneracy
-                    // in `delegate_targets` that a TUI-side router would
-                    // silently hit, is on the first of these registrations in
-                    // `surface_one_orchestration`.
-                    for (i, role) in orch_config.roles.iter().enumerate() {
-                        if let Some(Some(pane_id)) = role_pane_ids.get(i) {
-                            // Symptom 2 fix
-                            // (`.dot-agent-deck/agent-card-lifecycle-bugs.md`):
-                            // dead-slot synthetics are placeholder
-                            // sessions only — there is no daemon-side
-                            // pane to delegate to, so don't pollute
-                            // `pane_role_map` (which `handle_delegate`
-                            // queries to find a target pane) with
-                            // entries pointing at non-existent panes.
-                            if is_dead_slot_pane_id(pane_id) {
-                                continue;
-                            }
-                            st.pane_role_map.insert(pane_id.clone(), role.name.clone());
-                            st.pane_cwd_map.insert(pane_id.clone(), bucket.cwd.clone());
-                            if i == start_role_index && mirror_seat {
-                                st.orchestrator_pane_ids.insert(pane_id.clone());
-                            }
-                        }
-                    }
-                    drop(st);
-                    if let Some(pane_id) = orchestrator_pane {
-                        let _ = pane_id; // silence "unused" if no further uses below
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(
-                        cwd = %bucket.cwd,
-                        orchestration = %bucket.orchestration_name,
-                        error = %e,
-                        "hydration: failed to rebuild orchestration tab; role panes stay on dashboard"
-                    );
-                    // CodeRabbit PR #118 finding #3: nothing to roll
-                    // back. Placeholder sessions for the synthetic
-                    // ids in `dead_slot_synthetic_ids` were
-                    // deliberately NOT inserted into `AppState`
-                    // (that step lives in the `Ok` arm above), so
-                    // there are no orphaned sessions to clean up.
-                }
-            }
-        }
-        // PRD #111: after hydration, decide the landing tab. If at
-        // least one orchestration tab was rebuilt, land on the first
-        // one so a reconnect (especially the remote-config case where
-        // the dashboard would otherwise show nothing relevant) lands
-        // the user back in their work. Otherwise — pure dashboard
-        // session, mode-only session, or every orchestration rebuild
-        // failed — fall back to the dashboard so the user gets the
-        // overview first (pre-PRD-111 behaviour). The chosen index is
-        // also recorded in `preferred_start_tab` so the
-        // snapshot-restore block below doesn't snap back to the
-        // dashboard on startup (CodeRabbit PR #114).
-        preferred_start_tab = first_orchestration_tab_index.unwrap_or(0);
+        hydrated_panes = hydrated;
+        // A listing dropped whole leaves the landing tab and focus as they
+        // were.
         tab_manager.switch_to(preferred_start_tab);
 
         // PRD #84 M4: the post-hydration resize sweep is gone. The panes were
@@ -17045,7 +17219,13 @@ pub fn run_tui(
     // panes (fresh daemon / crash recovery) do we load and apply the snapshot.
     // The precedence decision lives in the pure `should_apply_snapshot` seam so
     // it stays structural (any hydrated managed_pane_id) rather than flag-driven.
-    let mut apply_snapshot = should_apply_snapshot(&state.blocking_read());
+    // Journal/restore/212: from the panes the stream's daemon process runs now,
+    // when the deck restarted after hydration committed its listing.
+    let mut apply_snapshot =
+        match relisted_running_panes(&state, &hydrated_panes, list_running_agents) {
+            None => should_apply_snapshot(&state.blocking_read()),
+            Some(running) => running.is_empty(),
+        };
     // PRD #1790 §1.5: a daemon whose every agent is one its automatic restore
     // brought back has not taken over the saved workspace; it is applied pane
     // by pane, each agent the restore claimed skipped, so saved shells and
@@ -17096,8 +17276,12 @@ pub fn run_tui(
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
         let mut first_restored_orch_tab: Option<usize> = None;
-        let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells)
-            .then(|| missing_saved_shells(&saved.panes, &hydrated_panes));
+        let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells).then(|| {
+            // Journal/restore/212: decided from the stream's process's view
+            // as it is now, not from a listing of a process it moved past.
+            let relisted = relisted_running_panes(&state, &hydrated_panes, list_running_agents);
+            missing_saved_shells(&saved.panes, relisted.as_deref().unwrap_or(&hydrated_panes))
+        });
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells

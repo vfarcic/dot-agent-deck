@@ -9765,7 +9765,7 @@ impl AppState {
     /// same pane id has not been placed here, and [`Self::card_unseen_agents`]
     /// queues its orchestration's surface only when it reads it as unplaced.
     /// The pane stays registered, for the successor's card.
-    fn forget_replaced_role_placements(&mut self, panes: &[String]) {
+    pub fn forget_replaced_role_placements(&mut self, panes: &[String]) {
         for pane_id in panes {
             self.pane_role_map.remove(pane_id);
             self.pane_cwd_map.remove(pane_id);
