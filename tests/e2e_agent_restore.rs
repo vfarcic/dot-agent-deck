@@ -1104,6 +1104,48 @@ fn journal_restore_198_an_idle_clear_worker_notice_matches_its_forecast() {
     );
 }
 
+/// Scenario: An idle clear-on-delegate Devin worker has no conversation resume support. Forecast Stop and then restart automatically: the worker must not block Stop and both the forecast and returned-worker notice must explain clear-worker.
+#[spec("journal/restore/198")]
+#[test]
+fn journal_restore_198_idle_clear_devin_loses_nothing_at_forecast_and_outcome() {
+    let mut decks = Decks::start();
+    let (_, worker) = decks.start_team(true);
+    let id = string(&worker, "agent");
+    let attempt = string(&decks.attempt(&id), "attempt");
+    cannot_resume(&decks, &attempt);
+    let forecast = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&forecast, 0);
+    let forecast: Value = serde_json::from_slice(&forecast.stdout).unwrap();
+    let comes_back = forecast["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap()["comes_back"]
+        .clone();
+    let parsed: dot_agent_deck::interrupted_work::ComesBack =
+        serde_json::from_value(comes_back.clone()).unwrap();
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let outcome = status["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["attempt"] == attempt)
+        .unwrap();
+    let notice = dot_agent_deck::interrupted_work::auto_restore_notice(
+        &serde_json::from_value(status.clone()).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        parsed.loses_nothing()
+            && comes_back["reason"] == "clear-worker"
+            && outcome["reason"] == "clear-worker"
+            && notice.contains("This worker starts fresh for each task and was between tasks"),
+        "idle clear Devin must not block Stop and must say clear-worker in forecast and outcome; forecast: {comes_back}; outcome: {outcome}; notice: {notice}"
+    );
+}
+
 /// Scenario: Keep an unread worker report for its orchestrator across two daemon restarts. On the second return the waiting note still counts that report, and its body stays readable on demand without being replayed.
 #[spec("journal/restore/200")]
 #[test]
@@ -1163,6 +1205,53 @@ fn journal_restore_203_unit_first_manual_restore_adopts_its_dispatcher() {
     );
 }
 
+/// Scenario: Restore a unit alone and let it finish into recovery, then restore its original dispatcher. Only that dispatcher can close the unit by its original name or id, while the kept report remains readable without being replayed.
+#[spec("journal/restore/203")]
+#[test]
+fn journal_restore_203_reported_orphan_adopts_close_ownership_without_replay() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-reported-203");
+    let (unit, id) = decks.dispatch_from(&dispatcher, "reported-203");
+    let caller_attempt = string(&decks.attempt(&string(&dispatcher, "agent")), "attempt");
+    let unit_attempt = string(&decks.attempt(&string(&unit, "agent")), "attempt");
+    decks.restart();
+    let item = decks.item_for(&unit_attempt);
+    let unit = decks.restore_member(&unit, &unit_attempt);
+    exit(
+        &decks.actor(&unit, &["work-done", "--done", "--task", "KEPT-ADOPT-203"]),
+        0,
+    );
+    let dispatcher = decks.restore_member(&dispatcher, &caller_attempt);
+    let stranger = decks.start_pane("stranger-reported-203");
+    let received = decks.actor(&dispatcher, &["inbox", "fetch"]);
+    assert!(
+        !text(&received).contains("KEPT-ADOPT-203"),
+        "kept report must not replay: {}",
+        text(&received)
+    );
+    let shown = decks.person(&["interrupted", "show", &string(&item, "id")]);
+    assert!(
+        text(&shown).contains("KEPT-ADOPT-203"),
+        "kept report stays readable: {}",
+        text(&shown)
+    );
+    for args in [
+        vec!["close", "reported-203", "--dry-run", "--force"],
+        vec!["close", "--unit-id", &id, "--dry-run", "--force"],
+    ] {
+        assert!(
+            !decks.actor(&stranger, &args).status.success(),
+            "unrelated agent must not close reported orphan"
+        );
+        let closed = decks.actor(&dispatcher, &args);
+        assert!(
+            closed.status.success(),
+            "returned dispatcher must regain reported orphan close ownership: {}",
+            text(&closed)
+        );
+    }
+}
+
 fn assert_returned_dispatch(
     decks: &Decks,
     unit: &Value,
@@ -1192,6 +1281,27 @@ fn assert_returned_dispatch(
         !refused.status.success(),
         "another agent must not close the adopted unit: {}",
         text(&refused)
+    );
+    let opened = journal::lines(&decks.state)
+        .into_iter()
+        .find(|line| line["kind"] == "opened" && line["refs"]["unit_name"] == name)
+        .unwrap();
+    let id = string(&opened["refs"], "unit_id");
+    exit(
+        &decks.actor(
+            dispatcher,
+            &["close", "--unit-id", &id, "--dry-run", "--force"],
+        ),
+        0,
+    );
+    assert!(
+        !decks
+            .actor(
+                stranger,
+                &["close", "--unit-id", &id, "--dry-run", "--force"]
+            )
+            .status
+            .success()
     );
     let closed = decks.actor(dispatcher, &["close", name]);
     assert!(
@@ -1369,11 +1479,84 @@ fn legacy_dispatch_readers(two: bool) {
     }
 }
 
-/// Scenario: Restore a dispatcher from an older journal whose dispatched unit names its caller's work but has no refs.caller. With exactly one live report reader in that work, the unit's later report reaches that reader and it can close the unit by name.
+/// Scenario: A non-start worker dispatches a unit in an older journal without refs.caller. Restore its orchestrator and unit before that worker: the orchestrator receives no report or close authority and the orphan's accepted completion stays in recovery.
 #[spec("journal/restore/205")]
 #[test]
-fn journal_restore_205_legacy_dispatch_uses_the_only_report_reader() {
-    legacy_dispatch_readers(false);
+fn journal_restore_205_legacy_worker_dispatch_stays_orphaned() {
+    legacy_orphan(false);
+}
+
+fn legacy_orphan(partial: bool) {
+    let mut decks = Decks::start();
+    let (orchestrator, worker) = decks.start_team(false);
+    let other = partial.then(|| decks.start_pane("second-reader-208"));
+    let (unit, id) = decks.dispatch_from(&worker, "legacy-worker-unit");
+    let caller = decks.attempt(&string(&worker, "agent"));
+    let orchestrator_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let unit_attempt = string(&decks.attempt(&string(&unit, "agent")), "attempt");
+    let other_attempt = other
+        .as_ref()
+        .map(|other| string(&decks.attempt(&string(other, "agent")), "attempt"));
+    decks.stop_live();
+    if let Some(other_attempt) = other_attempt {
+        move_attempt(&decks.state, &other_attempt, &string(&caller, "work"));
+    }
+    rewrite_stopped_journal(&decks, |line| {
+        if line["kind"] == "opened" && line["refs"]["unit_id"] == id {
+            assert!(
+                line["refs"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("caller")
+                    .is_some()
+            );
+        }
+    });
+    let next = daemon(&decks.state, &decks.path);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator = decks.restore_member(&orchestrator, &orchestrator_attempt);
+    let item = decks.item_for(&unit_attempt);
+    let unit = decks.restore_member(&unit, &unit_attempt);
+    // Collect every observable result before asserting, so a report-routing
+    // failure does not hide the accompanying authority grants.
+    let by_name = decks.actor(
+        &orchestrator,
+        &["close", "legacy-worker-unit", "--dry-run", "--force"],
+    );
+    let by_id = decks.actor(
+        &orchestrator,
+        &["close", "--unit-id", &id, "--dry-run", "--force"],
+    );
+    let all = decks.actor(&orchestrator, &["close", "--all", "--dry-run", "--force"]);
+    let reported = decks.actor(
+        &unit,
+        &["work-done", "--done", "--task", "LEGACY-ORPHAN-REPORT"],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    let shown = decks.person(&["interrupted", "show", &string(&item, "id")]);
+    assert!(
+        reported.status.success()
+            && !text(&received).contains("LEGACY-ORPHAN-REPORT")
+            && !by_name.status.success()
+            && !by_id.status.success()
+            && !text(&all).contains("legacy-worker-unit")
+            && !text(&all).contains(&id)
+            && text(&shown).contains("LEGACY-ORPHAN-REPORT"),
+        "legacy dispatch must stay orphaned (partly restored={partial}); report: {}; received: {}; close name: {}; close id: {}; close all: {}; kept: {}",
+        text(&reported),
+        text(&received),
+        text(&by_name),
+        text(&by_id),
+        text(&all),
+        text(&shown)
+    );
+}
+
+/// Scenario: An older worker dispatch has two potential report readers in its history but only its orchestrator is restored. The unit stays orphaned rather than acquiring that sole live reader as its dispatcher.
+#[spec("journal/restore/208")]
+#[test]
+fn journal_restore_208_partly_restored_legacy_readers_do_not_establish_ownership() {
+    legacy_orphan(true);
 }
 
 /// Scenario: Restore two report-reading agents of one work before restoring its unit from an older journal without refs.caller. Neither reader receives the unit's report or can close it, and the report remains readable in Interrupted work.
@@ -1394,6 +1577,14 @@ struct UnavailableTeamList {
 
 impl UnavailableTeamList {
     fn new(socket: PathBuf, upstream: PathBuf) -> Self {
+        Self::answer(
+            socket,
+            upstream,
+            json!({"ok":false,"error":"fixture: team list unavailable"}),
+        )
+    }
+
+    fn answer(socket: PathBuf, upstream: PathBuf, answer: Value) -> Self {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1411,6 +1602,7 @@ impl UnavailableTeamList {
                 }
                 let upstream = upstream.clone();
                 let refusals = refusals.clone();
+                let answer = answer.clone();
                 std::thread::spawn(move || {
                     let _ = (|| -> std::io::Result<()> {
                         let mut daemon = UnixStream::connect(upstream)?;
@@ -1425,9 +1617,7 @@ impl UnavailableTeamList {
                             let request: Value = serde_json::from_slice(&bytes)?;
                             if request["op"] == "list-interrupted-work" {
                                 refusals.fetch_add(1, Ordering::SeqCst);
-                                let body = serde_json::to_vec(
-                                    &json!({"ok":false,"error":"fixture: team list unavailable"}),
-                                )?;
+                                let body = serde_json::to_vec(&answer)?;
                                 client.write_all(&[dot_agent_deck::daemon_protocol::KIND_RESP])?;
                                 client.write_all(&(body.len() as u32).to_be_bytes())?;
                                 client.write_all(&body)?;
@@ -1489,27 +1679,57 @@ impl Drop for UnavailableTeamList {
     }
 }
 
-/// Scenario: Open a saved team layout through an attach proxy that refuses only the daemon's interrupted-team listing. The TUI leaves the team and its saved prompt unstarted, then renders a warning naming the held team when the person detaches.
+/// Scenario: Open a saved team layout through an attach proxy that refuses only the daemon's interrupted-team listing. The TUI leaves the team and its prompt unstarted and shows a warning naming the team during the running session and again on detach.
 #[spec("journal/restore/207")]
 #[test]
 fn journal_restore_207_unavailable_team_list_warns_without_replaying_saved_work() {
+    held_saved_team(None, true);
+}
+
+fn held_saved_team(mut list: Option<Value>, live_warning: bool) {
+    let unavailable = list.is_none();
     let decks = Decks::start();
+    if let Some(list) = &mut list {
+        for item in list["items"].as_array_mut().unwrap() {
+            if let Some(agents) = item["agents"].as_array_mut() {
+                for agent in agents {
+                    if agent["folder"] == "__SAVED_TEAM_FOLDER__" {
+                        agent["folder"] = json!(decks.repo);
+                    }
+                }
+            }
+        }
+    }
     let title = "Held team 207";
     let snapshot = decks.root.join("held-team-207.toml");
     let sentinel = decks.root.join("saved-team-command-ran-207");
+    let command = format!("touch '{}'; exec sleep 120", sentinel.display());
+    // Make replay executable through the normal saved-team path. A missing
+    // configuration would fail closed for an unrelated reason.
+    std::fs::write(decks.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname = 'held-team-207'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n", serde_json::to_string(&command).unwrap()
+    )).unwrap();
+    decks.live.approve_project_trust(&decks.repo);
     let saved = json!({"panes":[{
         "dir":decks.repo,"name":"saved-orchestrator-207",
-        "command":format!("touch '{}'; exec sleep 120", sentinel.display()),
+        "command":command,
         "orchestration":{"version":1,"config_name":"held-team-207","project_path":decks.repo,
             "roles":["orchestrator"],"start_role_index":0,"started_role_indices":[0],
             "display_title":title,"orchestrator_prompt":"SAVED-PROMPT-MUST-NOT-REPLAY-207"}
     }]});
     let saved: dot_agent_deck::config::SavedSession = serde_json::from_value(saved).unwrap();
     std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
-    let proxy = UnavailableTeamList::new(
-        decks.root.join("held-list.sock"),
-        decks.live.attach_socket.clone(),
-    );
+    let proxy = match list {
+        None => UnavailableTeamList::new(
+            decks.root.join("held-list.sock"),
+            decks.live.attach_socket.clone(),
+        ),
+        Some(list) => UnavailableTeamList::answer(
+            decks.root.join("held-list.sock"),
+            decks.live.attach_socket.clone(),
+            json!({"ok":true,"interrupted_work":list}),
+        ),
+    };
     let mut tui = common::TuiDeck::builder()
         .with_pty_size(180, 45)
         .with_env(
@@ -1524,7 +1744,9 @@ fn journal_restore_207_unavailable_team_list_warns_without_replaying_saved_work(
         .with_env("DOT_AGENT_DECK_SESSION", snapshot.to_string_lossy())
         .without_agent_credentials()
         .launch_with_fixture("minimal");
-    tui.wait_for_in_grid("No active agents");
+    tui.wait_until_grid("saved team startup decision reaches dashboard", |grid| {
+        grid.contains("No active agents") || grid.contains(title)
+    });
     assert!(
         proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
         "fixture must refuse the actual team listing"
@@ -1538,6 +1760,11 @@ fn journal_restore_207_unavailable_team_list_warns_without_replaying_saved_work(
         decks.inbox(None).is_empty(),
         "saved prompt must not be sent"
     );
+    if live_warning {
+        tui.wait_until_grid("running session warns about Held team 207", |grid| {
+            grid.contains(title) && grid.contains("not started again")
+        });
+    }
     tui.send_keys(b"\x03");
     tui.wait_for_in_grid("Quit dot-agent-deck?");
     tui.send_keys(b"\r");
@@ -1548,10 +1775,143 @@ fn journal_restore_207_unavailable_team_list_warns_without_replaying_saved_work(
     tui.wait_for_stream_string(&format!(
         "Warning: orchestration '{title}' was not started again"
     ));
-    tui.wait_for_stream_string("could not ask the daemon");
+    if unavailable {
+        tui.wait_for_stream_string("could not ask the daemon");
+    }
     assert!(
         !sentinel.exists(),
         "saved command must stay unstarted through detach"
+    );
+}
+
+/// Scenario: The daemon answers with an incomplete list that omits a saved team and no team tab is hydrated. The running TUI holds its saved command and prompt back and warns instead of replaying them.
+#[spec("journal/restore/209")]
+#[test]
+fn journal_restore_209_incomplete_answer_holds_saved_team() {
+    held_saved_team(
+        Some(json!({"items":[],"incomplete":true,"omitted":0})),
+        true,
+    );
+}
+
+/// Scenario: The daemon answers with a budget-truncated list that omits a saved team. The running TUI holds its saved command and prompt back and warns instead of replaying them.
+#[spec("journal/restore/209")]
+#[test]
+fn journal_restore_209_omitted_answer_holds_saved_team() {
+    held_saved_team(
+        Some(json!({"items":[],"incomplete":false,"omitted":1})),
+        true,
+    );
+}
+
+/// Scenario: The daemon lists the saved team but cannot supply its member's folder. With no hydrated tab the running TUI must hold its saved command and prompt back and warn instead of treating the missing folder as proof the team is absent.
+#[spec("journal/restore/209")]
+#[test]
+fn journal_restore_209_unreadable_team_folder_holds_saved_team() {
+    held_saved_team(
+        Some(
+            json!({"items":[{"id":"w-abcdefgh-0000000000000001","kind":"orchestration","name":"held-team-207","last_entry":{"kind":"attempt_ended","ts_ms":1},"agents":[{"attempt":"old-run/1","restore":{"kind":"resume"}}]}],"incomplete":false,"omitted":0}),
+        ),
+        true,
+    );
+}
+
+/// Scenario: The daemon lists the saved team with one visible member in another folder and omits another member at its reply budget. With no hydrated tab the running TUI holds its saved command and prompt back, since the omitted member may identify this folder.
+#[spec("journal/restore/209")]
+#[test]
+fn journal_restore_209_omitted_team_agents_hold_saved_team() {
+    held_saved_team(
+        Some(
+            json!({"items":[{"id":"w-abcdefgh-0000000000000001","kind":"orchestration","name":"held-team-207","last_entry":{"kind":"attempt_ended","ts_ms":1},"agents":[{"attempt":"old-run/1","folder":"/other/team","restore":{"kind":"resume"}}],"agents_omitted":1}],"incomplete":false,"omitted":0}),
+        ),
+        true,
+    );
+}
+
+/// Scenario: The daemon lists a team in the saved folder but its name was cut by the reply budget. The running TUI holds the saved command and prompt back and warns, since the shortened name cannot prove this is another team.
+#[spec("journal/restore/209")]
+#[test]
+fn journal_restore_209_cut_team_identity_holds_saved_team() {
+    held_saved_team(
+        Some(
+            json!({"items":[{"id":"w-abcdefgh-0000000000000001","kind":"orchestration","name":"held-team-20","cut":true,"last_entry":{"kind":"attempt_ended","ts_ms":1},"agents":[{"attempt":"old-run/1","folder":"__SAVED_TEAM_FOLDER__","restore":{"kind":"resume"}}]}],"incomplete":false,"omitted":0}),
+        ),
+        true,
+    );
+}
+
+/// Scenario: Pause a restored worker's relink after its old task snapshot, delegate a newer task from its live orchestrator, and resume the relink. Only the new task can be completed, including after another restart; the superseded task is refused both times.
+#[spec("journal/restore/210")]
+#[test]
+fn journal_restore_210_fresh_delegation_supersedes_a_paused_relink() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (first, worker) = decks.delegate_task(&orchestrator, "SNAPSHOT-T1-210");
+    let caller_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.stop_live();
+    let next = daemon_with(
+        &decks.state,
+        &decks.path,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "restore-race")],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator = decks.restore_member(&orchestrator, &caller_attempt);
+    let seams = decks.live.home.join("restore-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("restore-task-snapshot.armed"), b"").unwrap();
+    let (second, worker) = std::thread::scope(|scope| {
+        let restore = scope.spawn(|| decks.restore_member(&worker, &worker_attempt));
+        assert!(
+            common::wait_until(common::child_boot_budget(), || seams
+                .join("restore-task-snapshot.reached")
+                .exists()),
+            "restore must pause after snapshot and before carrying T1"
+        );
+        let (second, _) = decks.delegate_task(&orchestrator, "SNAPSHOT-T2-210");
+        std::fs::write(seams.join("restore-task-snapshot.release"), b"").unwrap();
+        (second, restore.join().unwrap())
+    });
+    assert!(!seams.join("restore-task-snapshot.timed-out").exists());
+    let stale = decks.actor(
+        &worker,
+        &["work-done", "--task-id", &first, "--task", "STALE-T1-210"],
+    );
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let worker = decks.current_relationship_successor(&worker);
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    let stale_again = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "STALE-T1-AGAIN-210",
+        ],
+    );
+    let current = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &second,
+            "--task",
+            "CURRENT-T2-210",
+        ],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    assert!(
+        !stale.status.success()
+            && !stale_again.status.success()
+            && current.status.success()
+            && text(&received).contains("CURRENT-T2-210"),
+        "fresh T2 must be the only owed task across relink and restart; T1 before: {}; T1 after: {}; T2: {}; received: {}",
+        text(&stale),
+        text(&stale_again),
+        text(&current),
+        text(&received)
     );
 }
 

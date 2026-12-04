@@ -398,6 +398,8 @@ mod relinking {
             let Some(instance) = worker_record.orchestration_id.clone() else {
                 continue;
             };
+            #[cfg(feature = "e2e")]
+            registry.pause_point("restore-task-snapshot").await;
             // The orchestrator: the start role of the same orchestration
             // work, brought back too.
             let orchestrator = launches

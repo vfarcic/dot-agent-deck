@@ -1811,8 +1811,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/198 — An idle clear worker's restart notice agrees with its forecast.
 
 - **Layer:** L2 sandbox daemon and client JSON, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic resumable Claude team; no credentials.
-- **Asserts:** the after-restart outcome preserves the clear-worker reason from the forecast, supplying the correct explanation to both clients.
+- **Agent:** synthetic Claude team and non-resumable Devin worker; no credentials.
+- **Asserts:** the after-restart outcome preserves the clear-worker reason from the forecast, supplying the correct explanation to both clients. Devin's idle clear worker also loses nothing at Stop despite having no resume support; desktop reason mapping is covered by `journal/restore/009`.
 - **Does not assert:** client-specific rendering of the shared reason sentence.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1836,8 +1836,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic resumable Claude; no credentials.
-- **Asserts:** manual unit-first restoration reconnects its later completion to the returned dispatcher; another agent receives no report and cannot close it; its dispatcher closes the original dispatch name.
-- **Does not assert:** automatic planning or a report sent before the dispatcher returns.
+- **Asserts:** manual unit-first restoration reconnects its later completion to the returned dispatcher; another agent receives no report and cannot close it by name or id. A second ordering reports into recovery before its dispatcher returns: the report stays readable without replay and only its dispatcher regains name/id close authority.
+- **Does not assert:** automatic planning.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/204 — Automatic unit-first restoration reconnects the dispatcher.
@@ -1848,12 +1848,12 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** concurrent manual restores or live agent instruction fidelity.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/205 — Older dispatch journals use the sole report reader.
+##### journal/restore/205 — Older worker dispatches stay orphaned.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic resumable Claude; no credentials.
-- **Asserts:** an older dispatch opened line with no `refs.caller` reconnects to exactly one live report-reading agent of its parent work; the report arrives and close by original name succeeds.
-- **Does not assert:** ambiguous readers (206) or a report sent before restoration.
+- **Asserts:** a non-start worker dispatches without `refs.caller`; restoring its orchestrator and unit first gives that orchestrator neither the report nor name/id/all close authority. Terminal completion succeeds into readable recovery.
+- **Does not assert:** ambiguous history (206, 208) or a report sent before restoration.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/206 — Older dispatch journals leave ambiguous readers unbound.
@@ -1861,15 +1861,39 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** two synthetic resumable Claude report readers of one persisted work; no credentials.
 - **Asserts:** with two readers back before the unit and no `refs.caller`, neither gets its completion or can close it; its report stays readable in Interrupted work.
-- **Does not assert:** single-reader fallback (205) or live agent behavior.
+- **Does not assert:** partially restored history (208) or live agent behavior.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/207 — An unavailable team listing holds saved work and names it in a warning.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** none; a narrow attach proxy refuses only interrupted-work listings and relays the actual sandbox daemon otherwise.
-- **Asserts:** the TUI reaches the empty dashboard without replaying the saved team command or prompt; detach renders a warning naming its saved display title and explaining the unavailable daemon listing.
-- **Does not assert:** a timeout rather than an explicit listing failure, or warning presentation before detach.
+- **Asserts:** the TUI reaches the empty dashboard without replaying the saved team command or prompt; a warning naming its saved display title appears during the running session and again on detach.
+- **Does not assert:** a timeout rather than an explicit listing failure.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/208 — Partly restored legacy readers establish no dispatcher identity.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** two readers exist in the older worker dispatch's history but only one returns; that reader gains neither report delivery nor name/id/all close authority, while the accepted report remains readable in recovery.
+- **Does not assert:** live agent behavior.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/209 — Partial answered listings hold saved teams back.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), production startup listing and decision via a narrow attach proxy.
+- **Agent:** none; no credentials.
+- **Asserts:** separate incomplete, omitted-item, present-team-with-unreadable-folder, omitted-agent and cut-name answers hold the saved command and prompt back and warn in the running session and at detach.
+- **Does not assert:** transport failure (207) or every possible field cut by the reply budget.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/210 — Fresh delegation wins over a stale relink snapshot.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only pause after snapshot and before old-task carry-over.
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** delegate T2 while the restored worker's T1 relink is paused; T1 completion is refused before and after another restart, while T2 completes to the restored orchestrator.
+- **Does not assert:** live agent instruction fidelity or every possible concurrent ordering.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.
