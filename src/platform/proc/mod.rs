@@ -345,16 +345,27 @@ pub(crate) mod origin_test_table {
 /// `Some(Some(sid))` for a process in `sid`, `Some(None)` for one gone since
 /// it was listed, and `None` for one whose session could not be read; either
 /// of the last two answers `None` for the whole listing.
+///
+/// Round-6 audit: pid 0 is skipped before that rule applies. macOS lists
+/// the kernel task as pid 0, which no session read can answer (`getsid(0)`
+/// asks about the caller), so [`session_of_checked`] answers it "gone"; were
+/// it counted, every macOS listing would answer `None` and an ended pane's
+/// session could never be seen empty. Only pid 0 is skipped: a positive pid
+/// that is gone still answers `None` for the listing.
 pub fn sessions_with_members_in(
     pids: impl IntoIterator<Item = u32>,
     session_of: impl Fn(u32) -> Option<Option<u32>>,
 ) -> Option<std::collections::HashSet<u32>> {
     let mut sessions = std::collections::HashSet::new();
-    for pid in pids {
+    for pid in pids.into_iter().filter(|pid| *pid != KERNEL_TASK_PID) {
         sessions.insert(session_of(pid)??);
     }
     Some(sessions)
 }
+
+/// The pid macOS's process listing gives the kernel task. No user process
+/// can hold it, and it is in no session a pane could own.
+const KERNEL_TASK_PID: u32 = 0;
 
 /// Audit F4b/S3: the one definition of "a process that can still run" that
 /// a stop proof ([`session_members`]) and every later check of a session
@@ -1026,6 +1037,35 @@ mod tests {
         assert_eq!(session_has_members_in(60, [1, 2, 3], table), Some(false));
         assert_eq!(session_has_members_in(60, [1, 4], table), None);
         assert_eq!(session_has_members_in(50, [4, 2], table), Some(true));
+    }
+
+    /// Round-6 audit: a listing that includes pid 0, as macOS's does for the
+    /// kernel task, still answers, while a positive pid gone since the
+    /// listing still makes the whole listing unknown. The second half runs
+    /// the real session read, which answers pid 0 "gone".
+    #[test]
+    fn a_session_listing_skips_the_kernel_task_but_not_a_vanished_process() {
+        let table = |pid: u32| match pid {
+            0 => Some(None),
+            10 => Some(Some(5)),
+            11 => Some(Some(6)),
+            12 => Some(None),
+            _ => None,
+        };
+        assert_eq!(
+            sessions_with_members_in([0, 10, 11], table),
+            Some([5, 6].into_iter().collect())
+        );
+        assert_eq!(sessions_with_members_in([0, 10, 12], table), None);
+        assert_eq!(sessions_with_members_in([0, 10, 13], table), None);
+        #[cfg(unix)]
+        {
+            assert_eq!(session_of_checked(0), Some(None));
+            let own = session_of(std::process::id()).expect("this process's session");
+            let sessions = sessions_with_members_in([0, std::process::id()], session_of_checked)
+                .expect("a listing with pid 0 answers");
+            assert!(sessions.contains(&own));
+        }
     }
 
     /// The real scan: this process's own session has a member, and a session

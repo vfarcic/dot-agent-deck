@@ -1748,9 +1748,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/184 — A classification snapshot predating the pane record cannot admit an orphan.
 
-- **Layer:** L1 real registry spawn and socket peer classification, with test-only pauses before the record and after the classification snapshot (`src/agent_pty.rs`).
+- **Layer:** L1 real registry spawn and socket peer classification, with test-only pauses between the fork and its record and after the classification snapshot (`src/agent_pty.rs`).
 - **Agent:** synthetic Python leader and identity-free same-session worker; no credential.
-- **Asserts:** classification copies the registry before the leader is recorded; after the leader exits, publishes and is reaped, the resumed request still refuses the orphan. A fresh request refuses it and an outside person remains accepted (N1).
+- **Asserts:** the spawn pauses after the fork and before the leader is recorded, and a control asserts the classification's first copy holds no record of the leader; after the leader exits, is recorded, publishes and is reaped, the resumed request still refuses the orphan, which takes the recheck against a later copy. A fresh request refuses it and an outside person remains accepted (N1).
 - **Does not assert:** arbitrary scheduler interleavings beyond the controlled handoff or the person-only verb handlers.
 - **Platform coverage:** Linux; the worker's supervisor is outside the daemon tree.
 

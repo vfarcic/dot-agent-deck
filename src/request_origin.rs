@@ -283,16 +283,20 @@ pub fn of_stream(
     classify_settled(peer, || registry.pane_process_ids(), &PLATFORM)
 }
 
-/// How many snapshots [`classify_settled`] takes before it answers
-/// [`Origin::Unknown`].
+/// How many walks [`classify_settled`] runs before it answers
+/// [`Origin::Unknown`]. It takes at most one snapshot more than this: the
+/// first, then one after each walk that answers [`Origin::Person`].
 const SETTLE_ATTEMPTS: usize = 4;
 
 /// PRD #1790 (round-4 re-audit B): [`classify_with`] against `snapshot()`,
 /// with an [`Origin::Person`] answer kept only when a snapshot taken after
 /// the walk's process-table reads names no pid the one the walk was judged
 /// against did not ([`PaneProcesses::covers`]); otherwise the walk runs
-/// again against the later one, and after [`SETTLE_ATTEMPTS`] snapshots
-/// that each add one the answer is [`Origin::Unknown`].
+/// again against the later one, and after [`SETTLE_ATTEMPTS`] walks, each
+/// followed by a snapshot that adds a pid (so up to `SETTLE_ATTEMPTS + 1`
+/// snapshots in all), the answer is [`Origin::Unknown`]. That bounds the
+/// work and fails closed; it does not promise an answer other than
+/// [`Origin::Unknown`] while new panes keep starting.
 ///
 /// The snapshot is copied from the registry before the walk reads the
 /// process table, so a pane leader forked before the copy and recorded
