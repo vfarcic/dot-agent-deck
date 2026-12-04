@@ -1027,9 +1027,11 @@ pub fn render_mismatch_prompt_forecast(
 
 /// PRD #1790: the restart forecast for `agents`, in their order: this
 /// build's over the local state directory where it names the agent (matched
-/// by label, else id), since this build is the one a restart brings up and
-/// restores them (review R11); else the daemon's (`summary.forecast`) when it
-/// gave one per agent. Empty when neither says anything.
+/// by the agent's id the daemon's summary gives, else by a label only one
+/// agent has; [`merge_restart_forecast_by_id`]), since this build is the one
+/// a restart brings up and restores them (review R11); else the daemon's
+/// (`summary.forecast`) when it gave one per agent. Empty when neither says
+/// anything.
 async fn restart_forecast(
     summary: Option<&RunningAgentsSummary>,
     agents: &[String],
@@ -1040,34 +1042,70 @@ async fn restart_forecast(
             .await
             .ok()
             .flatten();
-    merge_restart_forecast(
+    merge_restart_forecast_by_id(
         summary.map(|summary| summary.forecast.as_slice()),
         agents,
+        summary.map_or(&[], |summary| summary.ids.as_slice()),
         local.as_ref(),
     )
 }
 
-/// [`restart_forecast`]'s choice, given what each side said.
+/// [`restart_forecast`]'s choice, given what each side said, from a daemon
+/// that names no ids.
+#[cfg(test)]
 pub(crate) fn merge_restart_forecast(
     daemon: Option<&[Option<ComesBack>]>,
     agents: &[String],
+    local: Option<&crate::auto_restore::LocalForecast>,
+) -> Vec<Option<ComesBack>> {
+    merge_restart_forecast_by_id(daemon, agents, &[], local)
+}
+
+/// [`restart_forecast`]'s choice, given what each side said. `ids` are the
+/// agents' ids in the order of `agents`, when the daemon named them.
+///
+/// PR #2660 review (Greptile): this build's forecast of an agent is the one
+/// local agent that is that agent: the one with its id, else the one with its
+/// label when no other running agent and no other local agent shares that
+/// label. Two agents with one label are told apart by id or not at all, so
+/// one never gets the other's forecast; each then gets the daemon's own, or
+/// none.
+pub(crate) fn merge_restart_forecast_by_id(
+    daemon: Option<&[Option<ComesBack>]>,
+    agents: &[String],
+    ids: &[String],
     local: Option<&crate::auto_restore::LocalForecast>,
 ) -> Vec<Option<ComesBack>> {
     let daemon = daemon.filter(|forecast| forecast.len() == agents.len());
     if daemon.is_none() && local.is_none() {
         return Vec::new();
     }
+    let ids = (ids.len() == agents.len()).then_some(ids);
+    // The one local agent `matches` picks out, if exactly one does.
+    let only = |matches: &dyn Fn(&crate::auto_restore::LocalForecastAgent) -> bool| {
+        let mut found = local
+            .into_iter()
+            .flat_map(|local| local.agents.iter())
+            .filter(|agent| matches(agent));
+        match (found.next(), found.next()) {
+            (Some(agent), None) => Some(agent.comes_back),
+            _ => None,
+        }
+    };
     agents
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            local
-                .and_then(|local| {
-                    local.agents.iter().find(|agent| {
-                        agent.label.as_deref() == Some(name.as_str()) || agent.id == *name
-                    })
-                })
-                .map(|agent| agent.comes_back)
+            let by_id = ids.and_then(|ids| only(&|agent| agent.id == ids[i]));
+            let by_label = || {
+                if agents.iter().filter(|other| *other == name).count() != 1 {
+                    return None;
+                }
+                only(&|agent| agent.label.as_deref() == Some(name.as_str()))
+                    .or_else(|| only(&|agent| agent.id == *name))
+            };
+            by_id
+                .or_else(|| if ids.is_some() { None } else { by_label() })
                 .or_else(|| daemon.and_then(|forecast| forecast[i]))
         })
         .collect()
@@ -1401,7 +1439,7 @@ mod tests {
                 .with_running_agents(RunningAgentsSummary {
                     count: 1,
                     names: vec!["alpha".into()],
-                    forecast: Vec::new(),
+                    ..RunningAgentsSummary::default()
                 });
                 let _ = write_resp(&mut stream, &resp).await;
             }
@@ -1836,7 +1874,7 @@ mod tests {
         RunningAgentsSummary {
             count,
             names: names.iter().map(|s| s.to_string()).collect(),
-            forecast: Vec::new(),
+            ..RunningAgentsSummary::default()
         }
     }
 
@@ -2006,6 +2044,51 @@ mod tests {
             merge_restart_forecast(None, &agents, Some(&local)),
             vec![Some(back), Some(back)],
             "a label two agents share must not give the first one's forecast to both"
+        );
+    }
+
+    /// Scenario: Two running agents are both labelled `coder`, and the
+    /// daemon's summary names their ids, the second agent first. This build's
+    /// forecast pairs each with its own by id, even with no forecast from the
+    /// daemon, and an id this build does not know falls back to the daemon's
+    /// forecast rather than to the label.
+    #[spec("journal/restore/245")]
+    #[test]
+    fn journal_restore_245_agents_sharing_a_label_are_matched_by_id() {
+        use crate::interrupted_work::RestoreReason;
+        let back = ComesBack::conversation();
+        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
+        let agents = vec!["coder".to_string(), "coder".to_string()];
+        let local = crate::auto_restore::LocalForecast {
+            enabled: true,
+            agents: vec![
+                crate::auto_restore::LocalForecastAgent {
+                    id: "1".into(),
+                    label: Some("coder".into()),
+                    comes_back: back,
+                },
+                crate::auto_restore::LocalForecastAgent {
+                    id: "2".into(),
+                    label: Some("coder".into()),
+                    comes_back: over,
+                },
+            ],
+        };
+        let ids = vec!["2".to_string(), "1".to_string()];
+        assert_eq!(
+            merge_restart_forecast_by_id(None, &agents, &ids, Some(&local)),
+            vec![Some(over), Some(back)]
+        );
+        let unknown = vec!["2".to_string(), "9".to_string()];
+        assert_eq!(
+            merge_restart_forecast_by_id(
+                Some(&[Some(back), Some(over)]),
+                &agents,
+                &unknown,
+                Some(&local)
+            ),
+            vec![Some(over), Some(over)],
+            "an id this build does not know takes the daemon's forecast"
         );
     }
 

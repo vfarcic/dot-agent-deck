@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -1881,6 +1882,12 @@ pub struct DaemonClient {
     /// otherwise ([`ClientError::DaemonRestarted`]) — even on a handle that is
     /// not otherwise gated.
     bound: Option<Incarnation>,
+    /// Qodo finding on PR #2660 (`journal/restore/247`): set by
+    /// [`Self::with_start_sent`]. A `StartAgent` sender stores `true` here just
+    /// before it writes the request, so a caller whose bound ran out can tell a
+    /// start the daemon never received (nothing to wait for) from one it may
+    /// still be carrying out.
+    start_sent: Option<Arc<AtomicBool>>,
 }
 
 /// A client's own verdict on a `Hello` reply that already names this binary's
@@ -1906,6 +1913,7 @@ impl DaemonClient {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         }
     }
 
@@ -1927,6 +1935,7 @@ impl DaemonClient {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         })
     }
 
@@ -1960,6 +1969,7 @@ impl DaemonClient {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         }
     }
 
@@ -1975,6 +1985,17 @@ impl DaemonClient {
     /// ignores the key.
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = Some(client_id.into());
+        self
+    }
+
+    /// Qodo finding on PR #2660 (`journal/restore/247`): a handle whose
+    /// `StartAgent` senders store `true` in `flag` just before the request is
+    /// written. Every clone of the handle, [`Self::bound_to_current`]'s
+    /// included, shares the flag. A flag still `false` when a caller's bound
+    /// runs out means the daemon was never sent the start, so it cannot be
+    /// carrying one out.
+    pub fn with_start_sent(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.start_sent = Some(flag);
         self
     }
 
@@ -2824,6 +2845,9 @@ impl DaemonClient {
             remember_command,
             from_snapshot,
         };
+        if let Some(sent) = &self.start_sent {
+            sent.store(true, Ordering::SeqCst);
+        }
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
             return Err(start_error(resp, "start-agent failed"));
@@ -6745,6 +6769,7 @@ mod tests {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         };
         assert!(
             pipe_client.ensure_socket_exists().is_ok(),
@@ -6761,6 +6786,7 @@ mod tests {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         };
         assert!(
             remote_client.ensure_socket_exists().is_ok(),

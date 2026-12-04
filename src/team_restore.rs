@@ -330,6 +330,7 @@ mod relinking {
     use super::*;
     use crate::agent_restore::Daemon;
     use crate::work_journal::WorkJournal;
+    use std::time::Duration;
 
     /// Where a restored agent runs now.
     #[derive(Debug, Clone)]
@@ -343,6 +344,39 @@ mod relinking {
     /// other's task unbound.
     static RELINKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// How long a relink waits before each further read of the journal and
+    /// the launch records, after a read that failed.
+    const RELINK_READ_RETRIES: [Duration; 4] = [
+        Duration::from_millis(100),
+        Duration::from_millis(400),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    ];
+
+    /// The work journal and the launch records, read off the async runtime;
+    /// `None` when either read fails.
+    async fn read_journal_and_launches(
+        journal: &WorkJournal,
+    ) -> Option<(crate::work_journal::JournalRead, Vec<LaunchRecord>)> {
+        let journal = journal.clone();
+        tokio::task::spawn_blocking(move || {
+            journal.flush();
+            // e2e only: one read that fails, as a transient I/O error does.
+            #[cfg(feature = "e2e")]
+            if crate::task_completion::e2e_seams::fault("restore-relink-read") {
+                return None;
+            }
+            let read = journal.read().ok()?;
+            let launches = journal
+                .state_dir()
+                .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok())?;
+            Some((read, launches.records))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// PRD #1790 Stage 4: join the agents this run brought back to each
     /// other again, from the work journal: bind every task still owed by a
     /// restored worker to it, reporting to its restored orchestrator, and
@@ -353,27 +387,31 @@ mod relinking {
     /// after each restore. Sends nothing.
     pub(crate) async fn relink(daemon: &Daemon<'_>, journal: &WorkJournal) {
         let _one_at_a_time = RELINKING.lock().await;
-        let read = {
-            let journal = journal.clone();
-            tokio::task::spawn_blocking(move || {
-                journal.flush();
-                // e2e only: one read that fails, as a transient I/O error does.
-                #[cfg(feature = "e2e")]
-                if crate::task_completion::e2e_seams::fault("restore-relink-read") {
-                    return None;
-                }
-                let read = journal.read().ok()?;
-                let launches = journal
-                    .state_dir()
-                    .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok())?;
-                Some((read, launches.records))
-            })
-            .await
-            .ok()
-            .flatten()
-        };
+        // PR #2660 review (Greptile): the relink after the last member's
+        // restore is the last one, so a read that fails is tried again
+        // rather than leaving the team's tasks and units unbound.
+        let mut read = None;
+        for (attempt, wait) in std::iter::once(Duration::ZERO)
+            .chain(RELINK_READ_RETRIES.iter().copied())
+            .enumerate()
+        {
+            if !wait.is_zero() {
+                tracing::warn!(
+                    attempt,
+                    "team restore: the journal or launch records could not be read; trying again"
+                );
+                tokio::time::sleep(wait).await;
+            }
+            read = read_journal_and_launches(journal).await;
+            if read.is_some() {
+                break;
+            }
+        }
         let Some((read, launches)) = read else {
-            tracing::warn!("team restore: the journal or launch records could not be read");
+            tracing::warn!(
+                "team restore: the journal or launch records could not be read; the restored \
+                 agents' tasks and units are joined again at the next restore or restart"
+            );
             return;
         };
         let own_run = journal.run().to_string();
@@ -492,6 +530,14 @@ mod relinking {
                 registry
                     .work()
                     .task_carry_over_withdrawn(&task.task_id, &worker.agent);
+                // PR #2660 review (Qodo): refused because the worker's older
+                // tasks were retired in this run, which only this run's
+                // memory says; the journal says so too, so a later restart
+                // does not bind the task to the worker again.
+                if inbox.pane_tasks_retired(&worker.pane) {
+                    registry.work().task_superseded(&task.work);
+                    tracing::info!(task = %task.task_id, "team restore: a task delegated before the restart was retired by a newer delegation or a restart of its worker");
+                }
             }
         }
 

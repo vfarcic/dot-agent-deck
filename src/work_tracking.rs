@@ -1629,6 +1629,22 @@ impl WorkTracker {
         }
     }
 
+    /// PRD #1790 Stage 4 (PR #2660 review): the delegated task whose work is
+    /// `work`, from before a restart, could not be carried over because its
+    /// worker's pane had its older tasks retired in this run. The retirement
+    /// is journalled as the task's close ([`CloseHow::Superseded`]), so a
+    /// later restart does not find the task still owed by the worker the
+    /// relink wrote under it ([`crate::team_restore::owed_tasks`]).
+    pub fn task_superseded(&self, work: &WorkId) {
+        let Some(journal) = self.journal() else {
+            return;
+        };
+        journal.record(Event::Closed {
+            work: work.clone(),
+            how: CloseHow::Superseded,
+        });
+    }
+
     /// PRD #1790 Stage 4: task `task_id`, carried over while its
     /// orchestrator had not come back, now reports to its orchestration's
     /// work in this run, once that work is known.

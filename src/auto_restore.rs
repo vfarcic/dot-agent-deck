@@ -161,6 +161,17 @@ pub struct RunFile {
     /// by every later start, so it outlives the files that first set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_through_ms: Option<u64>,
+    /// PR #2660 review (Qodo): the attempts this start claimed and had not
+    /// started, nor begun to start, when a graceful stop was recorded. The
+    /// start that decides this run brings them back in its place
+    /// ([`Self::carried_from`]). An older build ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unstarted: Vec<String>,
+    /// PR #2660 review (Qodo): the stopped runs whose `unstarted` attempts
+    /// this start took over, so no later start takes them again. An older
+    /// build ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_from: Vec<String>,
 }
 
 /// A graceful stop of a run.
@@ -277,6 +288,9 @@ struct Inner {
     /// ([`Admission`]), by admission.
     admitting: HashMap<u64, Admitting>,
     next_admission: u64,
+    /// PR #2660 review (Qodo): the claimed attempts whose start is under way
+    /// ([`AutoRestore::begin_starts`]).
+    in_flight: HashSet<String>,
 }
 
 /// PR #2646 review: a client's start [`AutoRestore::admit`] let through. Held
@@ -324,6 +338,36 @@ fn restoring(inner: &Inner) -> bool {
     )
 }
 
+/// PR #2660 review (Qodo): the attempts the plan in `inner` claimed that have
+/// no outcome yet and whose start has not begun: what a stop now leaves for
+/// the next start. Empty once the plan settled, and when it planned nothing.
+fn unstarted_claims(inner: &Inner) -> Vec<String> {
+    let Some(file) = inner.file.as_ref() else {
+        return Vec::new();
+    };
+    if file.phase != AutoRestorePhase::Running {
+        return Vec::new();
+    }
+    let handled: HashSet<&str> = inner
+        .status
+        .as_ref()
+        .map(|status| {
+            status
+                .outcomes
+                .iter()
+                .map(|outcome| outcome.attempt.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    file.claimed
+        .iter()
+        .filter(|attempt| {
+            !handled.contains(attempt.as_str()) && !inner.in_flight.contains(attempt.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
 /// The daemon's automatic restore: its status, the run file it keeps, the
 /// targets it guards and the saved tasks it holds. Held by the registry
 /// ([`AgentPtyRegistry::auto_restore`]).
@@ -367,8 +411,14 @@ impl AutoRestore {
         {
             let mut inner = self.lock();
             inner.stopped = true;
+            // PR #2660 review (Qodo): a stop before the plan's starts are
+            // all handled leaves the ones not begun to the next start.
+            let unstarted = unstarted_claims(&inner);
             match inner.file.as_mut() {
-                Some(file) => file.stopped = Some(stopped),
+                Some(file) => {
+                    file.stopped = Some(stopped);
+                    file.unstarted = unstarted;
+                }
                 None => return true,
             }
         }
@@ -427,6 +477,8 @@ impl AutoRestore {
                     how: "stop".into(),
                     ms: crate::launch_records::now_ms(),
                 });
+                // Nothing of this plan will start: the stop came first.
+                file.unstarted = file.claimed.clone();
             }
             let before = inner.file.replace(file.clone());
             (inner.store.clone(), before)
@@ -649,6 +701,26 @@ impl AutoRestore {
     async fn brought_back(&self, agent_id: &str, agent: &Planned) {
         if let Some(target) = agent.guarded().await {
             self.lock().successors.push((agent_id.to_string(), target));
+        }
+    }
+
+    /// PR #2660 review (Qodo): the automatic restore is about to start the
+    /// claimed `attempts`. `false`, marking nothing, once a graceful stop was
+    /// recorded: those are left to the next start ([`RunFile::unstarted`]).
+    fn begin_starts(&self, attempts: &[String]) -> bool {
+        let mut inner = self.lock();
+        if inner.stopped {
+            return false;
+        }
+        inner.in_flight.extend(attempts.iter().cloned());
+        true
+    }
+
+    /// The starts [`Self::begin_starts`] marked are over.
+    fn end_starts(&self, attempts: &[String]) {
+        let mut inner = self.lock();
+        for attempt in attempts {
+            inner.in_flight.remove(attempt);
         }
     }
 
@@ -1030,9 +1102,12 @@ fn read_run_file(dir: &TrustedDir, name: &str, bytes: &mut u64) -> std::io::Resu
     }
     if run.decided_runs.len() > MAX_DECIDED_RUNS
         || run.claimed.len() > MAX_AUTO_RESTORE
+        || run.unstarted.len() > MAX_AUTO_RESTORE
+        || run.carried_from.len() > MAX_DECIDED_RUNS
         || !run
             .decided_runs
             .iter()
+            .chain(&run.carried_from)
             .all(|decided| valid_component(decided))
     {
         return Err(invalid("the run file's lists are out of bounds"));
@@ -1505,6 +1580,8 @@ fn plan(
         held: None,
         stopped: None,
         adopted_through_ms: None,
+        unstarted: Vec::new(),
+        carried_from: Vec::new(),
     };
     let mut status = AutoRestoreStatus {
         process: process.to_string(),
@@ -1570,6 +1647,41 @@ fn plan(
     // it goes on to do with those runs.
     status.decided_runs = Some(file.decided_runs.clone());
     let files: HashMap<&str, &RunFile> = store.iter().map(|f| (f.run.as_str(), f)).collect();
+    // PR #2660 review (Qodo): a run stopped gracefully before it started
+    // every agent it claimed leaves those to this start, once: the runs it
+    // decided are not decided again, so its claims are taken over instead,
+    // and named here so no later start takes them again. A hold or the
+    // switch being off leaves them for a person, as it does the runs this
+    // start decides; one from before this boot does not come back
+    // (decision D1).
+    let carried_over: HashSet<&str> = store
+        .iter()
+        .flat_map(|f| f.carried_from.iter().map(String::as_str))
+        .collect();
+    let mut carried: HashSet<&str> = HashSet::new();
+    let mut carried_rebooted: HashSet<&str> = HashSet::new();
+    for stopped in store.iter().filter(|f| {
+        f.stopped.is_some()
+            && !f.unstarted.is_empty()
+            && !live(&f.run)
+            && !carried_over.contains(f.run.as_str())
+    }) {
+        if file.carried_from.len() >= MAX_DECIDED_RUNS {
+            break;
+        }
+        file.carried_from.push(stopped.run.clone());
+        let into = if from_before_boot(
+            stopped.boot.as_deref(),
+            boot.as_deref(),
+            stopped.started_ms,
+            boot_time,
+        ) {
+            &mut carried_rebooted
+        } else {
+            &mut carried
+        };
+        into.extend(stopped.unstarted.iter().map(String::as_str));
+    }
     let undecided_runs: Vec<&str> = undecided.iter().map(|(run, _)| *run).collect();
     if let Some((code, of_run, reason)) =
         hold_reason(&files, store_read.complete, &undecided_runs, switch)
@@ -1622,7 +1734,7 @@ fn plan(
         let mut agents = Vec::new();
         for agent in &item.agents {
             let run = agent.attempt.run();
-            if rebooted.contains(run) {
+            if rebooted.contains(run) || carried_rebooted.contains(agent.attempt.as_str()) {
                 if automatic_action(agent.restore, agent.agent_type.as_ref()).is_some() {
                     status.outcomes.push(left_out(
                         agent,
@@ -1632,7 +1744,7 @@ fn plan(
                 }
                 continue;
             }
-            if !candidates.contains(run) {
+            if !candidates.contains(run) && !carried.contains(agent.attempt.as_str()) {
                 continue;
             }
             let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
@@ -1876,6 +1988,10 @@ async fn run(
         item.agents = ready;
         let resume: Vec<&Planned> = item.agents.iter().filter(|a| a.resume).collect();
         if !resume.is_empty() {
+            let attempts: Vec<String> = resume.iter().map(|a| a.attempt.to_string()).collect();
+            if !auto.begin_starts(&attempts) {
+                break;
+            }
             let outcome = with_busy_retry(|| {
                 crate::agent_restore::restore_automatically(
                     crate::agent_restore::Daemon {
@@ -1905,8 +2021,15 @@ async fn run(
                 }
             }
             auto.update_status(|status| status.outcomes.extend(outcomes));
+            auto.end_starts(&attempts);
         }
+        let mut stopping = false;
         for agent in item.agents.iter().filter(|a| !a.resume) {
+            let attempts = [agent.attempt.to_string()];
+            if !auto.begin_starts(&attempts) {
+                stopping = true;
+                break;
+            }
             let outcome = with_busy_retry_over(|| {
                 crate::agent_restore::start_over_automatically(
                     crate::agent_restore::Daemon {
@@ -1949,6 +2072,10 @@ async fn run(
                 None => not_restored(agent, outcome.refused.map(|r| r.reason)),
             };
             auto.update_status(|status| status.outcomes.push(result));
+            auto.end_starts(&attempts);
+        }
+        if stopping {
+            break;
         }
     }
     let settled = crate::launch_records::now_ms();
@@ -2697,6 +2824,8 @@ mod tests {
             held: None,
             stopped: None,
             adopted_through_ms: None,
+            unstarted: Vec::new(),
+            carried_from: Vec::new(),
         }
     }
 

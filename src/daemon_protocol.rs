@@ -4301,6 +4301,12 @@ pub struct RunningAgentsSummary {
     /// older wording. Additive and optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
+    /// PR #2660 review (Greptile): each agent's id, in the order of `names`,
+    /// so a client can tell apart agents that share a label (two `coder`s)
+    /// when it pairs them with what it knows of each. Empty from an older
+    /// daemon. Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
 }
 
 impl RunningAgentsSummary {
@@ -4316,6 +4322,7 @@ impl RunningAgentsSummary {
             count: records.len(),
             names,
             forecast: Vec::new(),
+            ids: records.iter().map(|r| r.id.clone()).collect(),
         }
     }
 }

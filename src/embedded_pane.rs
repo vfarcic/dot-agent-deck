@@ -2057,6 +2057,11 @@ impl EmbeddedPaneController {
         // and bounded by `CREATE_PANE_STOP_TIMEOUT`; the original attach
         // error (or synthesized timeout error) is what propagates.
         let start_bound = create_pane_start_timeout();
+        // `journal/restore/247`: one bound covers the `Hello` that binds the
+        // handle and the start itself, so whether the start request was
+        // written decides what running out of it means.
+        let start_sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client = client.with_start_sent(start_sent.clone());
         let (agent_id, conn) = runtime
             .block_on(async move {
                 // PRD #1666 part 2 (G-fix4): the start, the attach and the
@@ -2090,6 +2095,22 @@ impl EmbeddedPaneController {
                         return Err(CreateFailure::MayHaveStarted(e));
                     }
                     Ok(Err(e)) => return Err(CreateFailure::NotStarted(e)),
+                    // `journal/restore/247`: the bound ran out before the
+                    // start was written (the binding `Hello` or the start's
+                    // own connect never answered), so the daemon has nothing
+                    // to finish and the start did not happen.
+                    Err(_) if !start_sent.load(std::sync::atomic::Ordering::SeqCst) => {
+                        return Err(CreateFailure::NotStarted(ClientError::Io(
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                format!(
+                                    "the daemon did not answer within {}s, before the start \
+                                     was sent; the agent was not started",
+                                    CREATE_PANE_START_TIMEOUT.as_secs()
+                                ),
+                            ),
+                        )));
+                    }
                     Err(_) => {
                         return Err(CreateFailure::MayHaveStarted(ClientError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,

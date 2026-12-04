@@ -1178,6 +1178,13 @@ impl InboxHub {
         }
     }
 
+    /// PRD #1790 Stage 4 (PR #2660 review): whether a delegation to
+    /// `pane_id`, or its agent restarting, retired the pane's older tasks in
+    /// this run ([`HubState::mark_tasks_retired`]).
+    pub fn pane_tasks_retired(&self, pane_id: &str) -> bool {
+        self.lock().tasks_retired_on.contains(pane_id)
+    }
+
     /// PRD #1790 Stage 4: whether task `task_id` is already known to this
     /// run's ledger, open or settled; `true` when the report state is torn,
     /// so nothing is bound over it.

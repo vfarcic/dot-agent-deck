@@ -520,6 +520,15 @@ pub enum CloseHow {
     /// launch-record pruning, nor make its list incomplete); after a
     /// downgrade it reads the unit as closed, so lists it no more.
     Reopened,
+    /// PRD #1790 Stage 4 (PR #2660 review): a delegated task from before a
+    /// restart that a restore could not carry over to its restored worker,
+    /// because a delegation to that worker's pane, or its restart, had
+    /// retired the pane's older tasks in this run. It settles the task, so a
+    /// later restart does not bind it to the worker again. An older daemon
+    /// cannot decode this value and skips the line as unparsable (it does not
+    /// stop launch-record pruning, nor make its list incomplete); after a
+    /// downgrade it reads the task as still owed.
+    Superseded,
 }
 
 /// PRD #1790 stage 3: how an [`Event::AttemptRestored`] brought an attempt

@@ -4082,7 +4082,7 @@ fn current_startup_hydration(
     list: impl FnMut() -> Vec<HydratedPane>,
     forget: impl FnMut(&HydratedPane),
 ) -> Vec<HydratedPane> {
-    commit_startup_hydration(state, list, forget, |_| (), |_, _, ()| ())
+    commit_startup_hydration(state, list, forget, |_| (), |_, _, ()| ()).unwrap_or_default()
 }
 
 /// Journal/restore/211, 212: [`current_startup_hydration`] as one transaction.
@@ -4096,13 +4096,17 @@ fn current_startup_hydration(
 /// with nothing of it written, or after, and the restart's own cleanup removes
 /// what `commit` wrote: the cards, and with them the role placements on their
 /// panes. `commit` must take no lock on the state itself.
+///
+/// `None` when every listing was dropped (PR #2660 review, Greptile,
+/// journal/restore/244): nothing was hydrated, and what runs is not known,
+/// which is not the same as nothing running.
 fn commit_startup_hydration<P>(
     state: &crate::state::SharedState,
     mut list: impl FnMut() -> Vec<HydratedPane>,
     mut forget: impl FnMut(&HydratedPane),
     mut prepare: impl FnMut(&[HydratedPane]) -> P,
     mut commit: impl FnMut(&mut crate::state::AppState, &[HydratedPane], P),
-) -> Vec<HydratedPane> {
+) -> Option<Vec<HydratedPane>> {
     let superseded = |st: &crate::state::AppState, hydrated: &[HydratedPane]| {
         hydrated.iter().any(|h| hydrated_listing_superseded(st, h))
     };
@@ -4113,7 +4117,7 @@ fn commit_startup_hydration<P>(
             let mut st = state.blocking_write();
             if !superseded(&st, &hydrated) {
                 commit(&mut st, &hydrated, prepared);
-                return hydrated;
+                return Some(hydrated);
             }
         }
         tracing::info!(
@@ -4122,7 +4126,7 @@ fn commit_startup_hydration<P>(
         );
         hydrated.iter().for_each(&mut forget);
     }
-    Vec::new()
+    None
 }
 
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
@@ -14944,7 +14948,9 @@ enum RunningRelist {
 /// Journal/restore/212: the panes the daemon runs now, for a saved-workspace
 /// decision made after startup hydration committed `hydrated`.
 /// [`RunningRelist::Hydrated`] while that listing is still the event stream's
-/// process's view. Once the stream has moved to another process
+/// process's view; never when `listings_dropped` says startup hydration
+/// dropped every listing it read (journal/restore/244), since an empty
+/// `hydrated` then says nothing about what runs. Once the stream has moved to another process
 /// ([`hydrated_listing_superseded`]), what that listing says ran describes no
 /// pane of the process the saved workspace would be restored onto, so `list`
 /// reads the daemon again and a listing from the stream's process is the view;
@@ -14955,6 +14961,7 @@ enum RunningRelist {
 fn relisted_running_panes(
     state: &SharedState,
     hydrated: &[HydratedPane],
+    listings_dropped: bool,
     mut list: impl FnMut() -> Option<(
         Vec<crate::agent_pty::AgentRecord>,
         crate::daemon_client::Incarnation,
@@ -14964,7 +14971,7 @@ fn relisted_running_panes(
         let st = state.blocking_read();
         listing.iter().any(|h| hydrated_listing_superseded(&st, h))
     };
-    if !superseded(hydrated) {
+    if !listings_dropped && !superseded(hydrated) {
         return RunningRelist::Hydrated;
     }
     for _ in 0..STARTUP_HYDRATION_LISTINGS {
@@ -17611,6 +17618,10 @@ pub fn run_tui(
     let mut daemon_pane_ids: HashSet<String> = HashSet::new();
     // PRD #1790 review F4: what the daemon ran then, for `missing_saved_shells`.
     let mut hydrated_panes: Vec<crate::embedded_pane::HydratedPane> = Vec::new();
+    // PR #2660 review (Greptile): every startup listing came from a daemon
+    // process the event stream had moved past, so `hydrated_panes` being
+    // empty says nothing about what runs.
+    let mut startup_listings_dropped = false;
 
     // PRD #76 M2.x / M2.11: in external-daemon mode the daemon may already
     // own live agents from a previous TUI session (the user ssh-disconnected
@@ -18100,6 +18111,8 @@ pub fn run_tui(
             prepare,
             commit,
         );
+        startup_listings_dropped = hydrated.is_none();
+        let hydrated = hydrated.unwrap_or_default();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
         // Let startup-recovery tests change the subscriber's process after
@@ -18131,7 +18144,14 @@ pub fn run_tui(
     // when the deck restarted after hydration committed its listing.
     // Journal/restore/223: a re-list that could not be read leaves what runs
     // unknown, so nothing of the saved workspace is replayed on it.
-    let relist = relisted_running_panes(&state, &hydrated_panes, list_running_agents);
+    // Journal/restore/244: so does startup hydration that dropped every
+    // listing it read, unless a re-list of the stream's process can be had.
+    let relist = relisted_running_panes(
+        &state,
+        &hydrated_panes,
+        startup_listings_dropped,
+        list_running_agents,
+    );
     let mut apply_snapshot = match &relist {
         RunningRelist::Hydrated => should_apply_snapshot(&state.blocking_read()),
         RunningRelist::Listed(running) => running.is_empty(),
@@ -18194,7 +18214,12 @@ pub fn run_tui(
             // Journal/restore/212: decided from the stream's process's view
             // as it is now, not from a listing of a process it moved past.
             Some(
-                match relisted_running_panes(&state, &hydrated_panes, list_running_agents) {
+                match relisted_running_panes(
+                    &state,
+                    &hydrated_panes,
+                    startup_listings_dropped,
+                    list_running_agents,
+                ) {
                     RunningRelist::Hydrated => missing_saved_shells(&saved.panes, &hydrated_panes),
                     RunningRelist::Listed(running) => missing_saved_shells(&saved.panes, &running),
                     // Journal/restore/223: unknown is not "none runs".
