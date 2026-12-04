@@ -2395,8 +2395,10 @@ impl EmbeddedPaneController {
     /// current screen on first paint.
     ///
     /// Errors are absorbed rather than propagated:
-    /// - `list_agents` failure (transient daemon hiccup): logged at debug,
-    ///   treated as empty. The user can retry by reconnecting.
+    /// - `list_agents` failure or timeout: logged at debug, and answered
+    ///   `None`, never as an empty listing: what the daemon runs is then not
+    ///   known, which is not the same as nothing running (PR #2660 review,
+    ///   journal/restore/252). The user can retry by reconnecting.
     /// - Per-agent `attach` failure (race: the agent terminated between
     ///   list and attach): logged at debug, that agent is skipped, others
     ///   continue.
@@ -2407,14 +2409,14 @@ impl EmbeddedPaneController {
     /// maps from `HydratedPane::display_name` (falling back to `agent_id`
     /// when the daemon has no recorded label — M2.11 added persistence,
     /// older daemons or unlabelled agents still come back as `None`).
-    pub fn hydrate_from_daemon(&self) -> Vec<HydratedPane> {
+    pub fn hydrate_from_daemon(&self) -> Option<Vec<HydratedPane>> {
         let client = self.client.clone();
         let runtime = self.runtime.clone();
 
         // Bounded list_agents call: a parked or hostile same-user daemon
         // could otherwise hang TUI startup on the blocking `block_on`. On
-        // timeout we treat the result as empty (the user can reconnect)
-        // and emit a debug line so the cause is observable.
+        // timeout the listing is reported as failed (the user can reconnect)
+        // and a debug line makes the cause observable.
         let list_client = client.clone();
         let (records, incarnation) = match runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
@@ -2423,16 +2425,16 @@ impl EmbeddedPaneController {
             Ok(Err(e)) => {
                 tracing::debug!(
                     error = %e,
-                    "hydrate_from_daemon: list_agents failed, treating as empty"
+                    "hydrate_from_daemon: list_agents failed; what the daemon runs is not known"
                 );
-                return Vec::new();
+                return None;
             }
             Err(_) => {
                 tracing::debug!(
                     timeout_ms = HYDRATE_LIST_TIMEOUT.as_millis() as u64,
-                    "hydrate_from_daemon: list_agents timed out, treating as empty"
+                    "hydrate_from_daemon: list_agents timed out; what the daemon runs is not known"
                 );
-                return Vec::new();
+                return None;
             }
         };
 
@@ -2614,7 +2616,7 @@ impl EmbeddedPaneController {
                 restore_warning: record.restore_warning.clone(),
             });
         }
-        hydrated
+        Some(hydrated)
     }
 
     /// PRD #127 finding #2: wire a SINGLE daemon-side agent's pane on demand,
@@ -7774,7 +7776,7 @@ mod tests {
             let tui = controller.client_id().expect("identity").to_string();
 
             assert_eq!(
-                controller.hydrate_from_daemon().len(),
+                controller.hydrate_from_daemon().expect("listed").len(),
                 1,
                 "hydration attach"
             );
@@ -7820,7 +7822,7 @@ mod tests {
             }
 
             let other = EmbeddedPaneController::new(path, runtime.handle().clone());
-            assert_eq!(other.hydrate_from_daemon().len(), 3);
+            assert_eq!(other.hydrate_from_daemon().expect("listed").len(), 3);
             let other_id = other.client_id().expect("identity").to_string();
             assert_ne!(other_id, tui, "a second TUI is a second client");
             let by_other = all_viewer_clients(&registry)
@@ -7911,7 +7913,7 @@ mod protocol_gate_tests {
             created.is_err(),
             "a new pane on another protocol: {created:?}"
         );
-        assert!(controller.hydrate_from_daemon().is_empty());
+        assert!(controller.hydrate_from_daemon().is_none());
         assert!(!controller.hydrate_pane(&BoundPane::held_by_controller("pane")));
         assert_eq!(
             daemon.recorded(),
@@ -8102,7 +8104,7 @@ mod incarnation_binding_tests {
             let controller =
                 EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                     .with_protocol_gate();
-            let hydrated = controller.hydrate_from_daemon();
+            let hydrated = controller.hydrate_from_daemon().expect("listed");
             assert_eq!(hydrated.len(), 1);
             controller
                 .detach_pane("pane-1")
@@ -8145,7 +8147,11 @@ mod incarnation_binding_tests {
                 let controller =
                     EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                         .with_protocol_gate();
-                assert_eq!(controller.hydrate_from_daemon().len(), 1, "{case}");
+                assert_eq!(
+                    controller.hydrate_from_daemon().expect("listed").len(),
+                    1,
+                    "{case}"
+                );
                 if detached {
                     controller.detach_pane("pane-1").unwrap();
                 }
@@ -8200,7 +8206,7 @@ mod incarnation_binding_tests {
             let controller =
                 EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                     .with_protocol_gate();
-            assert_eq!(controller.hydrate_from_daemon().len(), 1);
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 1);
             controller.detach_pane("pane-1").unwrap();
             if restarted {
                 daemon.restart_as("b");
@@ -8435,7 +8441,11 @@ mod incarnation_binding_tests {
         daemon.restart_after("list-agents", "b");
         let controller = EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
             .with_protocol_gate();
-        assert!(controller.hydrate_from_daemon().is_empty());
+        assert!(
+            controller
+                .hydrate_from_daemon()
+                .is_some_and(|h| h.is_empty())
+        );
         assert!(daemon.hellos("b") > 0, "precondition: the attach asked b");
         assert_eq!(daemon.received_by("b"), Vec::<String>::new());
 
@@ -8443,7 +8453,11 @@ mod incarnation_binding_tests {
         let controller =
             EmbeddedPaneController::new(control.path.clone(), runtime.handle().clone())
                 .with_protocol_gate();
-        assert_eq!(controller.hydrate_from_daemon().len(), 1, "control");
+        assert_eq!(
+            controller.hydrate_from_daemon().expect("listed").len(),
+            1,
+            "control"
+        );
         drop(controller);
         drop(runtime);
     }
@@ -8577,7 +8591,7 @@ mod incarnation_binding_tests {
             let controller =
                 EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                     .with_protocol_gate();
-            assert_eq!(controller.hydrate_from_daemon().len(), 1);
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 1);
             controller.detach_pane("pane-1").unwrap();
             if restarted {
                 daemon.restart_as("b");
@@ -8793,7 +8807,11 @@ mod incarnation_binding_tests {
                 let controller =
                     EmbeddedPaneController::new(startup.path.clone(), runtime.handle().clone())
                         .with_protocol_gate();
-                assert!(controller.hydrate_from_daemon().is_empty());
+                assert!(
+                    controller
+                        .hydrate_from_daemon()
+                        .is_some_and(|h| h.is_empty())
+                );
                 assert_eq!(controller.take_close_warnings(), gone, "startup hydration");
             } else {
                 assert!(hydrated, "control");

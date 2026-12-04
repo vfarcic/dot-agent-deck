@@ -289,7 +289,8 @@ struct Inner {
     admitting: HashMap<u64, Admitting>,
     next_admission: u64,
     /// PR #2660 review (Qodo): the claimed attempts whose start is under way
-    /// ([`AutoRestore::begin_starts`]).
+    /// ([`AutoRestore::begin_starts`]), each from when its own start began:
+    /// a team's agents are begun one at a time.
     in_flight: HashSet<String>,
 }
 
@@ -339,8 +340,9 @@ fn restoring(inner: &Inner) -> bool {
 }
 
 /// PR #2660 review (Qodo): the attempts the plan in `inner` claimed that have
-/// no outcome yet and whose start has not begun: what a stop now leaves for
-/// the next start. Empty once the plan settled, and when it planned nothing.
+/// no outcome yet and whose own start has not begun: what a stop now leaves
+/// for the next start, the agents of a team not begun yet included. Empty
+/// once the plan settled, and when it planned nothing.
 fn unstarted_claims(inner: &Inner) -> Vec<String> {
     let Some(file) = inner.file.as_ref() else {
         return Vec::new();
@@ -707,7 +709,11 @@ impl AutoRestore {
     /// PR #2660 review (Qodo): the automatic restore is about to start the
     /// claimed `attempts`. `false`, marking nothing, once a graceful stop was
     /// recorded: those are left to the next start ([`RunFile::unstarted`]).
-    fn begin_starts(&self, attempts: &[String]) -> bool {
+    /// The check and the mark are one step under the lock [`Self::record_stopped`]
+    /// takes, so each attempt is either begun or left, never both. A restore
+    /// of an item marks each of its agents as that agent's start begins
+    /// ([`crate::agent_restore::restore_automatically`]).
+    pub(crate) fn begin_starts(&self, attempts: &[String]) -> bool {
         let mut inner = self.lock();
         if inner.stopped {
             return false;
@@ -722,6 +728,20 @@ impl AutoRestore {
         for attempt in attempts {
             inner.in_flight.remove(attempt);
         }
+    }
+
+    /// Whether a graceful stop was recorded: the restore begins nothing more.
+    fn stopping(&self) -> bool {
+        self.lock().stopped
+    }
+
+    /// Whether `attempt` was left to the next start by a recorded stop
+    /// ([`RunFile::unstarted`]).
+    fn left_to_next_start(&self, attempt: &str) -> bool {
+        self.lock()
+            .file
+            .as_ref()
+            .is_some_and(|file| file.unstarted.iter().any(|a| a == attempt))
     }
 
     /// Review N4: the automatic restore is about to start an agent in
@@ -1988,10 +2008,13 @@ async fn run(
         item.agents = ready;
         let resume: Vec<&Planned> = item.agents.iter().filter(|a| a.resume).collect();
         if !resume.is_empty() {
-            let attempts: Vec<String> = resume.iter().map(|a| a.attempt.to_string()).collect();
-            if !auto.begin_starts(&attempts) {
+            // PR #2660 review (Qodo): the restore marks each agent's start as
+            // under way as it begins it, so a stop between two agents of a
+            // team leaves the ones not begun to the next start.
+            if auto.stopping() {
                 break;
             }
+            let attempts: Vec<String> = resume.iter().map(|a| a.attempt.to_string()).collect();
             let outcome = with_busy_retry(|| {
                 crate::agent_restore::restore_automatically(
                     crate::agent_restore::Daemon {
@@ -2005,6 +2028,7 @@ async fn run(
             })
             .await;
             let mut outcomes = Vec::new();
+            let mut left = false;
             for agent in &resume {
                 if let Some(back) = outcome.restored.iter().find(|r| r.attempt == agent.attempt) {
                     started += 1;
@@ -2017,11 +2041,21 @@ async fn run(
                         .find(|r| r.attempt.as_ref() == Some(&agent.attempt))
                         .or_else(|| outcome.refused.iter().find(|r| r.attempt.is_none()))
                         .map(|r| r.reason);
+                    // Not begun when the stop was recorded, whatever a retry
+                    // after it answered: the next start brings it back, so
+                    // this run names no outcome for it.
+                    if auto.left_to_next_start(agent.attempt.as_str()) {
+                        left = true;
+                        continue;
+                    }
                     outcomes.push(not_restored(agent, refusal));
                 }
             }
             auto.update_status(|status| status.outcomes.extend(outcomes));
             auto.end_starts(&attempts);
+            if left {
+                break;
+            }
         }
         let mut stopping = false;
         for agent in item.agents.iter().filter(|a| !a.resume) {

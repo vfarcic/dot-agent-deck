@@ -32,6 +32,9 @@ struct StartupScript {
     /// The deck restarts again, B to C, while B's startup listing attaches:
     /// both startup listings are then from a process the stream moved past.
     double_restart: bool,
+    /// The next `ListAgents` is refused, as a listing that fails or times
+    /// out is: once, then the flag clears.
+    fail_startup_list: AtomicBool,
     relist_ready: AtomicBool,
     switched: AtomicBool,
     switched_notice: tokio::sync::Notify,
@@ -170,6 +173,7 @@ impl StartupDaemon {
             after_commit,
             fail_relist,
             double_restart,
+            fail_startup_list: AtomicBool::new(false),
             relist_ready: AtomicBool::new(false),
             switched: AtomicBool::new(false),
             switched_notice: tokio::sync::Notify::new(),
@@ -384,6 +388,10 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
         }
         AttachRequest::ListAgents => {
             script.note(format!("list:{}", process_name(p)));
+            if script.fail_startup_list.swap(false, Ordering::SeqCst) {
+                script.note(format!("list:{}:failed", process_name(p)));
+                return;
+            }
             if b && script.fail_relist && script.relist_ready.load(Ordering::SeqCst) {
                 // Refuse only the re-list RPC. Hello, the subscriber and
                 // StartAgent remain reachable on B, so this is not an outage.
@@ -770,5 +778,38 @@ fn journal_restore_244_exhausted_startup_listings_cannot_replay_the_saved_worksp
         daemon.script.records.lock().unwrap().len(),
         1,
         "C must still own exactly its original shell"
+    );
+}
+
+/// Scenario: Start the real TUI with a saved shell against a deck that already runs the matching shell, and refuse the TUI's startup listing of that deck. Startup must not take the failed listing for an empty deck: no shell is started, and the status line says the saved workspace was not restored because the deck's agents could not be listed.
+#[spec("journal/restore/252")]
+#[test]
+fn journal_restore_252_a_failed_startup_listing_cannot_replay_the_saved_workspace() {
+    let daemon = StartupDaemon::new(false, false);
+    daemon
+        .script
+        .fail_startup_list
+        .store(true, Ordering::SeqCst);
+    let deck = daemon.launch(true);
+    deck.wait_until_grid("startup decided about the saved workspace", |grid| {
+        grid.contains("Saved workspace not restored")
+            || daemon.trace().iter().any(|line| line.starts_with("start:"))
+    });
+    let trace = daemon.trace();
+    assert!(
+        trace.iter().any(|line| line == "list:A:failed"),
+        "fixture: the startup listing must be refused; trace: {trace:?}"
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !trace.iter().any(|line| line.starts_with("start:"))
+            && grid.contains("Saved workspace not restored"),
+        "a startup listing that failed means what runs is not known, not an empty deck: \
+         start no saved shell and say why; trace: {trace:?}\n{grid}"
+    );
+    assert_eq!(
+        daemon.script.records.lock().unwrap().len(),
+        1,
+        "the deck must still own exactly its original shell"
     );
 }

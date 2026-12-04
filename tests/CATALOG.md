@@ -2120,6 +2120,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which of the agents the next start would bring back (the forecast names none once the limit is passed), the planner itself, or the stop that reads the forecast.
 - **Platform coverage:** mac+linux.
 
+##### journal/restore/251 — A stop between a team's starts leaves the members not begun for the next start.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-member-started` pause between one agent of an automatic restore's batch coming back and the next being begun.
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** the next start's plan claims the worker and brings the orchestrator back first; a graceful stop then, and another start, bring the worker back once in its conversation with one restart note, beside the orchestrator in the team's orchestration, neither refused `directory-in-use` although they return from two runs; the worker's report of its task from before the first stop reaches the orchestrator; the new start is not held.
+- **Does not assert:** a stop while one agent's start is under way (that agent is not carried), a crash in the same window (`journal/restore/101`), the restart forecast (`journal/restore/250`), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/252 — A failed startup listing does not replay the saved workspace.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), protocol-faithful synthetic daemon that refuses the TUI's startup `ListAgents`.
+- **Agent:** none (synthetic shell records).
+- **Asserts:** with the deck already running the saved shell and the startup listing refused, no shell is started and the status line says the saved workspace was not restored because the deck's agents could not be listed.
+- **Does not assert:** the timeout variant (the same failure to the TUI, reached through its listing bound), the exit warning (`ui::tests::saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit`), or the desktop app, which replays no saved workspace.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.

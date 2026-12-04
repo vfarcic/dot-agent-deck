@@ -886,8 +886,9 @@ struct Sessions<'a> {
     fences: Vec<(&'a AttemptId, &'a [String], bool)>,
     /// PRD #1790 (§1.4): each restored agent (`attempt_restored`'s `to`) and
     /// the attempt it took the place of (`from`), so an agent brought back
-    /// beside its sibling of the same run does not count as newer work in
-    /// that folder ([`Sessions::folder_in_use`]).
+    /// beside its sibling of the same run, or of the same first run
+    /// ([`Sessions::origin`]), does not count as newer work in that folder
+    /// ([`Sessions::folder_in_use`]).
     restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
 }
 
@@ -1047,6 +1048,20 @@ impl<'a> Sessions<'a> {
     /// that folder before the restart, so bringing back the second is not
     /// running beside newer work. Anything else live in the folder still
     /// does.
+    /// The attempt `attempt` was first restored from, following
+    /// `restored_from` back (at most [`MAX_RESTORE_CHAIN`] steps): itself
+    /// when it was not restored from another.
+    fn origin<'b>(&'b self, attempt: &'b AttemptId) -> &'b AttemptId {
+        let mut at = attempt;
+        for _ in 0..MAX_RESTORE_CHAIN {
+            match self.restored_from.get(at) {
+                Some(from) => at = from,
+                None => break,
+            }
+        }
+        at
+    }
+
     fn folder_in_use(
         &self,
         attempt: &AttemptId,
@@ -1055,10 +1070,17 @@ impl<'a> Sessions<'a> {
         live: &dyn Fn(&str) -> bool,
     ) -> bool {
         let target = DirKey::of(Path::new(cwd));
+        // PR #2660 review (Qodo): or of the same team by where each came
+        // from first. A stop between a team's starts leaves the members not
+        // begun to the next start, which brings them back from the run they
+        // first ran in beside the ones the stopped run brought back from it.
+        let own = self.origin(attempt);
         let sibling = |other: &AttemptId| {
-            self.restored_from
-                .get(other)
-                .is_some_and(|from| from.run() == attempt.run() && *from != attempt)
+            self.restored_from.get(other).is_some_and(|from| {
+                let first = self.origin(from);
+                (from.run() == attempt.run() && *from != attempt)
+                    || (first.run() == own.run() && first != own)
+            })
         };
         launches.iter().any(|other| {
             if other.attempt == *attempt
@@ -1086,6 +1108,9 @@ impl<'a> Sessions<'a> {
         })
     }
 }
+
+/// How far [`Sessions::origin`] follows an agent's restores back.
+const MAX_RESTORE_CHAIN: usize = 256;
 
 /// Audit S1/F7: what a directory is, for telling whether two spellings name
 /// one: its canonical path and, on Unix, its device and inode.
@@ -1867,6 +1892,19 @@ async fn restore_as(
                 .push(RestoreRefused::new(Some(target.attempt), reason));
             continue;
         }
+        // PR #2660 review (Qodo): the daemon's own restore marks each agent's
+        // start under way as it begins, not the batch's, and begins none once
+        // a graceful stop was recorded: this agent and the ones after it are
+        // then left to the next start ([`crate::auto_restore::RunFile::unstarted`]),
+        // with no outcome here.
+        if auto
+            && !daemon
+                .registry
+                .auto_restore()
+                .begin_starts(std::slice::from_ref(&target.attempt.to_string()))
+        {
+            break;
+        }
         match start(
             &daemon,
             &journal,
@@ -1881,6 +1919,11 @@ async fn restore_as(
             Started::Would(attempt) => outcome.would_restore.push(attempt),
             Started::Done(agent, done) => {
                 outcome.restored.push(agent);
+                // e2e only: one agent of the batch is back, the next not begun.
+                #[cfg(feature = "e2e")]
+                if auto {
+                    crate::task_completion::e2e_seams::pause("auto-restore-member-started").await;
+                }
                 closing = Some(match closing {
                     None => done,
                     Some(mut both) => {

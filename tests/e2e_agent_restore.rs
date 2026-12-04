@@ -3526,6 +3526,97 @@ fn journal_restore_246_a_stop_before_the_planned_starts_leaves_them_for_the_next
     );
 }
 
+/// Scenario: Delegate a task to a synthetic team's worker and stop the deck. On the next start, pause the automatic restore just after it brought the orchestrator back and before it began the worker, then stop that daemon gracefully and start another. The worker comes back once, in its conversation, beside the orchestrator in the team's tab, and its report of the task from before the first stop reaches the orchestrator; the stop is not taken for a crash after a restore.
+#[spec("journal/restore/251")]
+#[test]
+fn journal_restore_251_a_stop_between_a_teams_starts_leaves_the_rest_for_the_next_start() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (task, worker) = decks.delegate_task(&orchestrator, "PARTIAL-TEAM-T1-251");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.stop_live();
+    let next = automatic_daemon(
+        &decks.state,
+        &decks.path,
+        &[
+            ("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "auto-race"),
+            // Time to arm the pause before the plan is read.
+            ("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "5000"),
+        ],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let seams = decks.live.home.join("auto-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("auto-restore-member-started.armed"), b"").unwrap();
+    wait_restore_marker(&seams, "auto-restore-member-started.reached");
+    let running = decks.auto_status("running");
+    assert!(
+        running["claimed"]
+            .as_array()
+            .is_some_and(|claimed| claimed.iter().any(|a| a == worker_attempt.as_str())),
+        "fixture: the plan must claim the worker: {running}"
+    );
+    let starts = decks.starts();
+    assert!(
+        starts.len() == 3
+            && starts
+                .iter()
+                .filter(|s| s["session"] == worker["session"])
+                .count()
+                == 1,
+        "fixture: the orchestrator is back and the worker not begun: {starts:?}"
+    );
+    decks.stop_live();
+    let next = automatic_daemon(&decks.state, &decks.path, &[]);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let settled = decks.auto_status("settled");
+    assert!(
+        settled["held"].is_null(),
+        "a graceful stop between a team's starts must not hold the next start: {settled}"
+    );
+    let workers: Vec<Value> = decks
+        .starts()
+        .into_iter()
+        .filter(|s| s["session"] == worker["session"] && s["pane"] != worker["pane"])
+        .collect();
+    assert_eq!(
+        workers.len(),
+        1,
+        "the worker the stopped restore had not begun comes back once, on the next start: {workers:?}; interrupted: {}",
+        decks.list()
+    );
+    let next_worker = decks.wait_start(&string(&workers[0], "pane"));
+    let next_orchestrator = decks.current_relationship_successor(&orchestrator);
+    decks.only_restart_note(&next_worker);
+    let roles = decks.person(&["roles", "--json"]);
+    exit(&roles, 0);
+    let listed = String::from_utf8_lossy(&roles.stdout);
+    assert!(
+        listed.contains("restore-team")
+            && listed.contains("coder")
+            && listed.contains("orchestrator"),
+        "both members must be back in the team: {listed}"
+    );
+    let done = decks.actor(
+        &next_worker,
+        &[
+            "work-done",
+            "--task-id",
+            &task,
+            "--task",
+            "PARTIAL-TEAM-DONE-251",
+        ],
+    );
+    let received = decks.actor(&next_orchestrator, &["inbox", "fetch"]);
+    assert!(
+        done.status.success() && text(&received).contains("PARTIAL-TEAM-DONE-251"),
+        "the carried worker's report of its task from before the stops must reach the \
+         orchestrator; work-done: {}; received: {}",
+        text(&done),
+        text(&received)
+    );
+}
+
 /// The agent of `role` the daemon runs now, as its stand-in reported it.
 fn current_role(decks: &Decks, role: &str) -> Value {
     let pane = RefCell::new(String::new());
