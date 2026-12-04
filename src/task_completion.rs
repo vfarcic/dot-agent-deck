@@ -104,6 +104,7 @@ pub(crate) mod e2e_seams {
         if !name.starts_with("work-done-")
             && name != crate::spawn::PAUSE_DISPATCH_SEED
             && name != "startup-hydration-after-cards"
+            && name != "startup-hydration-committed"
         {
             return None;
         }

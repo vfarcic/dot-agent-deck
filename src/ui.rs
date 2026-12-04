@@ -17200,6 +17200,12 @@ pub fn run_tui(
         );
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
+        // Let startup-recovery tests change the subscriber's process after
+        // hydration commits, before the saved-workspace decision re-lists it.
+        #[cfg(feature = "e2e")]
+        tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
+            "startup-hydration-committed",
+        ));
         // A listing dropped whole leaves the landing tab and focus as they
         // were.
         tab_manager.switch_to(preferred_start_tab);
