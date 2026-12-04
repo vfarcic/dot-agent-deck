@@ -5212,12 +5212,19 @@ pub fn daemon_instance_id() -> &'static str {
 /// placed ([`crate::request_origin`]). An absent claim alone no longer proves
 /// a person: an agent can remove its pane's variables from its environment,
 /// but not its place in the process table.
-fn from_agent_or_pane(
+///
+/// PR #2646 review (Qodo item 3): the process-table walk runs off the async
+/// worker ([`crate::request_origin::of_stream_off_worker`]), so a slow read
+/// of one sender's ancestry does not stall the daemon's other clients.
+async fn from_agent_or_pane(
     caller: Option<&CallerClaim>,
     stream: &IpcStream,
-    registry: &AgentPtyRegistry,
+    registry: &Arc<AgentPtyRegistry>,
 ) -> bool {
-    caller.is_some() || !crate::request_origin::of_stream(stream, registry).is_person()
+    caller.is_some()
+        || !crate::request_origin::of_stream_off_worker(stream, registry)
+            .await
+            .is_person()
 }
 
 /// PRD #1790 decision D4: why [`AttachRequest::SendSavedTask`] is refused
@@ -8934,7 +8941,7 @@ async fn handle_connection(
         } => {
             // Every refusal, an agent caller's included, is a report on an
             // `ok` response, as `CloseAgents`' are.
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome =
                 crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, from_agent).await;
             let resp = AttachResponse {
@@ -8944,7 +8951,7 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::DismissInterrupted { ids, all, caller } => {
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome =
                 crate::interrupted_work_daemon::dismiss(&registry, ids, all, from_agent).await;
             let resp = AttachResponse {
@@ -8962,7 +8969,7 @@ async fn handle_connection(
         } => {
             // PRD #1790 stage 3: every check again, then start, confirm and
             // deliver, or stop and refuse — see `crate::agent_restore`.
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::restore(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -8988,7 +8995,7 @@ async fn handle_connection(
             dry_run,
             caller,
         } => {
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::start_over(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -9015,7 +9022,7 @@ async fn handle_connection(
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
             let resp = if let Some(refused) = send_saved_task_refusal(
-                from_agent_or_pane(caller.as_ref(), &stream, &registry),
+                from_agent_or_pane(caller.as_ref(), &stream, &registry).await,
                 instance.as_deref(),
                 try_daemon_instance_id().ok(),
             ) {

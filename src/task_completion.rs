@@ -88,8 +88,9 @@ pub(crate) const FAULT_AFTER_HANDOVER: &str = "work-done-after-handover";
 /// the doorbell's is, holds markers: `<seam>.armed` makes the next pass of
 /// that pause point write `<seam>.reached` and wait for `<seam>.release`, and
 /// `<seam>.fault` makes the next pass of that fault point fail. Only the
-/// `work-done-*` seams, team relinking's `restore-task-*` seams, and the
-/// spawn's `dispatch-seed` pause ([`crate::spawn::PAUSE_DISPATCH_SEED`]) read them. Built only with the
+/// `work-done-*` seams, team relinking's `restore-task-*` seams, startup's
+/// `startup-hydration-after-cards`, and the spawn's `dispatch-seed` pause
+/// ([`crate::spawn::PAUSE_DISPATCH_SEED`]) read them. Built only with the
 /// `e2e` feature.
 #[cfg(feature = "e2e")]
 pub(crate) mod e2e_seams {
@@ -106,6 +107,7 @@ pub(crate) mod e2e_seams {
             && name != "restore-task-snapshot"
             && name != "restore-task-ledger"
             && name != "restore-task-clear-retired"
+            && name != "startup-hydration-after-cards"
         {
             return None;
         }

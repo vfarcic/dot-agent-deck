@@ -1298,6 +1298,91 @@ describe("TauriDeckBridge", () => {
     expect(mapDesktopSnapshot(nulled, first).agents[0]?.restoreWarning).toBeUndefined();
   });
 
+  /// Scenario: A refresh has already read A's coordinator and warning while waiting for host metrics; the watcher reconnects to B and publishes B's ordinary agent first. When the held A snapshot arrives, the fleet shown to the dashboard must keep B's card without A's badge or warning; an ordered same-process update is the no-restart control.
+  it("journal/restore/213 keeps B's cards when A's held refresh snapshot arrives late", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const old = structuredClone(snapshot);
+    old.connection.incarnation = "process-a";
+    old.agents[0].incarnation = "process-a";
+    old.agents[0].displayName = "Old coordinator A";
+    old.agents[0].tab = { kind: "orchestration", name: "old-team", roleIndex: 0, roleName: "coordinator", isStartRole: true };
+    old.agents[0].restoreWarning = "it was started outside the deck's launcher.";
+    invoke.mockImplementation(async (command: string) => command === "desktop_bootstrap" ? old : { ok: true });
+    const bridge = new TauriDeckBridge();
+    const updates = vi.fn();
+    await bridge.subscribe(updates, vi.fn());
+    try {
+      const [initial] = await bridge.connect();
+      expect(initial.agents[0]).toMatchObject({ displayName: "Old coordinator A", isStartRole: true, restoreWarning: old.agents[0].restoreWarning });
+      const emit = (payload: DesktopSnapshotDto) => listeners.get("desktop://snapshot")?.({ payload });
+      const visible = () => (updates.mock.calls.at(-1)?.[0] as DeckFleet)[0].agents;
+
+      // Control: a later record from the same process changes the visible card.
+      const control = structuredClone(old);
+      control.agents[0].displayName = "Current coordinator A";
+      emit(control);
+      expect(visible()[0].displayName).toBe("Current coordinator A");
+
+      const successor = structuredClone(old);
+      successor.connection.incarnation = "process-b";
+      successor.agents[0].incarnation = "process-b";
+      successor.agents[0].displayName = "Ordinary B";
+      successor.agents[0].tab = { kind: "dashboard" };
+      delete successor.agents[0].restoreWarning;
+      emit(successor);
+      const expected = [{ displayName: "Ordinary B", incarnation: "process-b", isStartRole: false }];
+      expect(visible()).toMatchObject(expected);
+      expect(visible()[0].restoreWarning).toBeUndefined();
+
+      // This is the refresh's old ListAgents result, emitted only after its
+      // host-metrics join finishes. Neither event channel carries a revision.
+      emit(old);
+      expect(visible(), "late A refresh must not replace B's ordinary card with A's coordinator, badge and warning").toMatchObject(expected);
+      expect(visible()[0].restoreWarning).toBeUndefined();
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
+  /// Scenario: The same daemon reports a warned launch, then a later launcher decision clears the warning while an older refresh is still waiting for host metrics. Snapshots carry their read-time sequence, so the old refresh arriving last must leave the dashboard card's warning cleared. A still newer snapshot reporting another unshimmed launch must show its warning again.
+  it("journal/restore/214 keeps the newer same-process warning decision after a late snapshot", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const warned = structuredClone(snapshot);
+    warned.snapshotSeq = 1;
+    warned.connection.incarnation = "same-process";
+    warned.agents[0].incarnation = "same-process";
+    warned.agents[0].restoreWarning = "it was started outside the deck's launcher.";
+    invoke.mockImplementation(async (command: string) => command === "desktop_bootstrap" ? warned : { ok: true });
+    const bridge = new TauriDeckBridge();
+    const updates = vi.fn();
+    await bridge.subscribe(updates, vi.fn());
+    try {
+      const [initial] = await bridge.connect();
+      expect(initial.agents[0].restoreWarning).toBe(warned.agents[0].restoreWarning);
+      const emit = (payload: DesktopSnapshotDto) => listeners.get("desktop://snapshot")?.({ payload });
+      const visible = () => (updates.mock.calls.at(-1)?.[0] as DeckFleet)[0].agents[0];
+      const lateRefresh = structuredClone(warned);
+      lateRefresh.snapshotSeq = 2;
+      const cleared = structuredClone(warned);
+      cleared.snapshotSeq = 3;
+      delete cleared.agents[0].restoreWarning;
+      emit(cleared);
+      // No-restart control: a fresh authoritative decision clears the warning.
+      expect(visible().restoreWarning).toBeUndefined();
+      expect(visible().incarnation).toBe("same-process");
+      emit(lateRefresh);
+      expect(visible().restoreWarning, "late same-process refresh must not resurrect the older launch warning").toBeUndefined();
+
+      // A newer unshimmed launch in the same process is a genuine new warning.
+      const warnedAgain = structuredClone(warned);
+      warnedAgain.snapshotSeq = 4;
+      emit(warnedAgain);
+      expect(visible().restoreWarning, "a newer same-process snapshot must show a genuine new launch warning").toBe(warnedAgain.agents[0].restoreWarning);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   /**
    * Issue #714 (review). The run graph built from the same snapshot must agree
    * with the tile: a blocked agent is a `blocked` node, never `queued`, and it

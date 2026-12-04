@@ -197,6 +197,15 @@ export interface DesktopSnapshotDto {
   protocolVersion: number;
   source: "daemon";
   /**
+   * PRD #1790 PR C (journal/restore/213, 214): this snapshot's place among
+   * every snapshot the crate builds, drawn when its agent list was read. A
+   * refresh can wait on host metrics after reading its list, so snapshots can
+   * arrive out of read order; {@link TauriDeckBridge.foldSnapshot} folds none
+   * older than the newest it folded for the deck. Absent from a payload that
+   * carries none, which is folded as it arrives.
+   */
+  snapshotSeq?: number;
+  /**
    * Every deck the crate is observing, by `connection.deckId`, in observed
    * order with the SELECTED deck first (PRD #742 M5).
    *
@@ -5121,6 +5130,8 @@ class FixtureDeckBridge implements DeckBridge {
  * nine (PRD #745 M7).
  */
 export const MAX_WARM_TERMINALS = 3;
+/** PRD #1790 PR C: how many replaced daemon processes per deck the snapshot fold remembers. */
+const MAX_DISPLACED_INCARNATIONS = 16;
 
 /**
  * PRD #1487 M5 — a fresh id for one `desktop_upgrade_daemon` call, unique
@@ -5287,6 +5298,13 @@ export class TauriDeckBridge implements DeckBridge {
    * compared with itself across one call.
    */
   private foldsOf = new Map<string, number>();
+  /**
+   * PRD #1790 PR C (journal/restore/213, 214): per deck, what decides whether
+   * an arriving snapshot is newer than what is shown — the newest
+   * `snapshotSeq` folded, the daemon process the last folded snapshot came
+   * from, and the processes it has since been replaced by another one.
+   */
+  private snapshotOrder = new Map<string, { seq?: number; incarnation?: string; displaced: string[] }>();
   private terminalListener?: TerminalListener;
   /**
    * The fold every `desktop://snapshot` lands in (PRD #742 M4): one entry per
@@ -6140,6 +6158,9 @@ export class TauriDeckBridge implements DeckBridge {
     */
     this.selectedDeckId = dto.fleet?.[0] ?? dto.connection.deckId;
     this.adoptEvidenceDeck(this.selectedDeckId);
+    // PRD #1790 PR C: the user's fresh statement of the world is shown as
+    // read, and is the deck's newest word for the snapshots that follow it.
+    this.staleSnapshot(dto);
     const selected = dto.connection.deckId === this.selectedDeckId;
     const snapshot = mapDesktopSnapshot(
       dto,
@@ -6203,6 +6224,30 @@ export class TauriDeckBridge implements DeckBridge {
   }
 
   /**
+   * PRD #1790 PR C: whether `dto` is older than what {@link foldSnapshot} has
+   * folded for its deck, and if not, record it as the newest. Older is read
+   * before the newest folded snapshot (`snapshotSeq`), or from a daemon process
+   * the deck has been seen replaced by another one since: a process is not
+   * replaced by one it replaced. A payload that names neither is not older.
+   */
+  private staleSnapshot(dto: DesktopSnapshotDto): boolean {
+    const deckId = dto.connection.deckId;
+    const order = this.snapshotOrder.get(deckId) ?? { displaced: [] };
+    const seq = typeof dto.snapshotSeq === "number" && Number.isSafeInteger(dto.snapshotSeq) ? dto.snapshotSeq : undefined;
+    const incarnation = dto.connection.incarnation || undefined;
+    if (seq !== undefined && order.seq !== undefined && seq < order.seq) return true;
+    if (incarnation !== undefined && order.displaced.includes(incarnation)) return true;
+    if (incarnation !== undefined && order.incarnation !== undefined && incarnation !== order.incarnation) {
+      // Bounded: a deck restarted this often has its oldest processes forgotten.
+      order.displaced = [...order.displaced, order.incarnation].slice(-MAX_DISPLACED_INCARNATIONS);
+    }
+    if (incarnation !== undefined) order.incarnation = incarnation;
+    if (seq !== undefined) order.seq = seq;
+    this.snapshotOrder.set(deckId, order);
+    return false;
+  }
+
+  /**
    * Fold one deck's snapshot into the fleet and answer the new whole.
    *
    * The previous snapshot passed to `mapDesktopSnapshot` is THIS DECK'S, never
@@ -6213,6 +6258,15 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private foldSnapshot(dto: DesktopSnapshotDto): DeckFleet {
     const deckId = dto.connection.deckId;
+    /*
+      PRD #1790 PR C (journal/restore/213, 214): a snapshot read before one
+      already folded for this deck, or read from a daemon process this deck has
+      since been seen replaced, says nothing newer than what is shown. Folding
+      it would put back the replaced process's coordinator, badge and warning
+      over its successor's agents, or an older launch warning over a newer
+      decision, so it is dropped whole and the fleet stands.
+    */
+    if (this.staleSnapshot(dto)) return this.fleetView();
     this.foldsOf.set(deckId, (this.foldsOf.get(deckId) ?? 0) + 1);
     /*
       PRD #742 M5: the selection comes off the wire now, and it is read BEFORE

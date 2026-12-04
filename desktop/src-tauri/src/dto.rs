@@ -160,6 +160,24 @@ pub struct DesktopSnapshot {
     /// them, and on every path that issued no `ListAgents`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ended_roles: Vec<DesktopEndedRole>,
+    /// PRD #1790 PR C (journal/restore/213, 214): this snapshot's place among
+    /// every snapshot this app builds, taken when its agent list was read
+    /// ([`next_snapshot_seq`]). A refresh can wait on a host-metrics answer
+    /// after reading its list, so snapshots reach the webview out of the order
+    /// they were read in; the webview folds none older than the newest it has
+    /// folded for the deck, so a late one cannot put back records, a badge or a
+    /// warning a newer one replaced.
+    pub snapshot_seq: u64,
+}
+
+/// PRD #1790 PR C: the counter [`DesktopSnapshot::snapshot_seq`] is drawn from.
+static SNAPSHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next [`DesktopSnapshot::snapshot_seq`], one more than any drawn before
+/// in this app. Drawn at the moment the snapshot's state was read: when its
+/// `ListAgents` reply arrived, or when it was built from state already held.
+pub(crate) fn next_snapshot_seq() -> u64 {
+    SNAPSHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 
 /// Issue #1965: one orchestration role whose agent exited, as the overview
@@ -4411,6 +4429,7 @@ pub(crate) fn disconnected_snapshot(
         // Nothing answered, so nothing was asked.
         host_metrics: None,
         ended_roles: Vec::new(),
+        snapshot_seq: next_snapshot_seq(),
     }
 }
 
