@@ -187,6 +187,26 @@ describe("the restart notice of several decks", () => {
     expect(toasts()).toHaveLength(0);
   });
 
+  /** Scenario: a failed automatic plan reports an excluded agent but withdraws its coverage of the old run because the resumable beta never started. Beta stays named as stopped beside that outcome and after the person dismisses the automatic notice. */
+  it("journal/restore/215 an unpersisted plan with no decided runs preserves the stopped conversation", async () => {
+    const processB = deckOf("deck-b", "process-b", "never-started-215");
+    const view = render(<DeckShell runtime={runtimeOf([processB])} initialView={{ kind: "overview" }} />);
+    const replacement = deckOf("deck-b", "process-c", "unused");
+    replacement.agents = [];
+    // Contract control for the daemon regression: a failed plan can clear
+    // decided_runs so the outcome of an excluded agent cannot hide beta.
+    const runtime = runtimeOf([replacement], { deckId: "deck-b", instance: "process-c", name: "excluded-task-215", decided: [] });
+    const auto = runtime.interruptedWork!.decks["deck-b"].list!.auto_restore!;
+    auto.outcomes = [{ attempt: "process-b/2", name: "excluded-task-215", outcome: "not_restored", reason: "command-prompt" }];
+    await act(async () => { view.rerender(<DeckShell runtime={runtime} />); });
+    const stopped = `${AGENTS_STOPPED_BY_RESTART}: never-started-215.`;
+    expect(toasts().join("\n")).toContain("excluded-task-215");
+    expect(toasts().join("\n")).toContain(stopped);
+    dismiss("excluded-task-215");
+    await act(async () => { view.rerender(<DeckShell runtime={runtime} />); });
+    expect(toasts().join("\n")).toContain(stopped);
+  });
+
   /** Scenario: a replacement daemon reports a newer restart outcome for deck B before the person dismisses its previous result. Both process results remain independently dismissible, and dismissing either result never resurrects the stopped-agent notice those results superseded. */
   it.each(["older", "newer"] as const)("journal/restore/111 keeps both processes' outcomes when dismissing the %s first", async (first) => {
     const view = await restarted();

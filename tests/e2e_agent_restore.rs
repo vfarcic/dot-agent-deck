@@ -313,6 +313,118 @@ fn journal_restore_181_each_automatic_status_names_the_process_it_decided() {
     );
 }
 
+/// Scenario: Restart a daemon with a resumable conversation and an agent excluded because its command carries a task, first with a writable plan store and then with a readable but unwritable store. A failed plan leaves the conversation in Interrupted work and named in the TUI restart notice; the successful control brings it back and names its returned conversation instead.
+#[spec("journal/restore/215")]
+#[test]
+fn journal_restore_215_a_failed_plan_write_keeps_the_never_started_agent_visible() {
+    use dot_agent_deck::interrupted_work::InterruptedList;
+    use dot_agent_deck::ui::{
+        INTERRUPTED_SEAM_FIRST_DAEMON, INTERRUPTED_SEAM_REPLACED_DAEMON, UiMode,
+        render_interrupted_work_to_buffers,
+    };
+
+    // Restore the directory's permissions even when an assertion unwinds, so
+    // fixture teardown can remove its contents without leaking a test root.
+    struct WritableOnDrop(PathBuf);
+    impl Drop for WritableOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    const RESUMABLE: &str = "never-started-215";
+    const EXCLUDED: &str = "excluded-task-215";
+    for refuse_write in [false, true] {
+        let mut decks = Decks::start();
+        let original = decks.start_pane(RESUMABLE);
+        let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+        decks.start_pane_with(
+            EXCLUDED,
+            &decks.folder(EXCLUDED),
+            &format!("{} 'do not replay this task'", decks.command()),
+        );
+        decks.stop_live();
+        let store = decks.state.join("auto-restore");
+        let _permissions = WritableOnDrop(store.clone());
+        if refuse_write {
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let probe = store.join("write-probe-215");
+            let error = std::fs::write(&probe, "").expect_err("fixture must refuse plan writes");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        let next = automatic_daemon(&decks.state, &decks.path, &[]);
+        decks.gone.push(std::mem::replace(&mut decks.live, next));
+        let status = decks.auto_status("settled");
+        assert!(
+            status["outcomes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|outcome| {
+                    outcome["name"] == EXCLUDED && outcome["reason"] == "command-prompt"
+                }),
+            "control: the excluded agent raises an automatic notice: {status}"
+        );
+        if refuse_write {
+            assert_eq!(decks.item_for(&attempt)["name"], RESUMABLE);
+            assert_eq!(
+                decks.starts().len(),
+                2,
+                "a failed plan must start neither agent"
+            );
+        } else {
+            decks.auto_successor(&original);
+            assert!(
+                status["outcomes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|outcome| {
+                        outcome["name"] == RESUMABLE && outcome["outcome"] == "restored"
+                    }),
+                "control: a writable plan brings the conversation back: {status}"
+            );
+        }
+
+        // Feed the real daemon listing to the production TUI renderer. Only
+        // incarnation names are translated to the L1 seam's fixed names; its
+        // stopped cards represent the two agents observed before this restart.
+        let mut wire = decks.list();
+        wire["auto_restore"]["process"] = json!(INTERRUPTED_SEAM_FIRST_DAEMON);
+        if let Some(runs) = wire["auto_restore"]["decided_runs"].as_array_mut() {
+            for run in runs {
+                *run = json!(INTERRUPTED_SEAM_REPLACED_DAEMON);
+            }
+        }
+        let list: InterruptedList = serde_json::from_value(wire).unwrap();
+        let frames = render_interrupted_work_to_buffers(
+            &list,
+            &[RESUMABLE, EXCLUDED],
+            UiMode::RestartNotice,
+            &[],
+            140,
+            40,
+        );
+        let frame = &frames[0];
+        let grid = (0..frame.area.height)
+            .map(|y| {
+                (0..frame.area.width)
+                    .map(|x| frame[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            grid.contains(EXCLUDED),
+            "control: the excluded agent is visible:\n{grid}"
+        );
+        assert!(
+            grid.contains(RESUMABLE),
+            "the never-started resumable agent must stay named in the TUI restart notice when plan_write_failed={refuse_write}; daemon status: {status}\n{grid}"
+        );
+    }
+}
+
 /// Scenario: Kill a daemon soon after it automatically restores an agent. Its replacement holds the restore and lists the work; a further clean restart still leaves that held work for a person.
 #[spec("journal/restore/101")]
 #[test]
