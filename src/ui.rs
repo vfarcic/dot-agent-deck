@@ -4027,6 +4027,44 @@ fn hydrated_listing_superseded(st: &crate::state::AppState, h: &HydratedPane) ->
             && !h.incarnation.same_process(&st.stream_incarnation))
 }
 
+/// How many listings [`current_startup_hydration`] reads before it gives up on
+/// one the stream's process has not moved past.
+const STARTUP_HYDRATION_LISTINGS: usize = 2;
+
+/// Journal/restore/201, 202: startup hydration's listing, decided once, as a
+/// whole, at the point it is applied: `list` reads one and wires a local
+/// attachment for each of its panes. A listing any of whose panes was learned
+/// from a process the stream has moved past ([`hydrated_listing_superseded`])
+/// describes no pane this client shows, and every consumer of it — the card
+/// seed, the pane names, the rebuilt tabs and their role and orchestrator maps,
+/// the pane ids a saved focus keeps, the saved shells it counts as running —
+/// would key what it says by a pane id the successor reuses. So such a listing
+/// reaches none of them: `forget` drops each attachment it wired, and the
+/// process the stream is on now is listed in its place. Should that one be
+/// superseded too, nothing is hydrated, and the stream's own cards stand.
+fn current_startup_hydration(
+    state: &crate::state::SharedState,
+    mut list: impl FnMut() -> Vec<HydratedPane>,
+    mut forget: impl FnMut(&HydratedPane),
+) -> Vec<HydratedPane> {
+    for _ in 0..STARTUP_HYDRATION_LISTINGS {
+        let hydrated = list();
+        let superseded = {
+            let st = state.blocking_read();
+            hydrated.iter().any(|h| hydrated_listing_superseded(&st, h))
+        };
+        if !superseded {
+            return hydrated;
+        }
+        tracing::info!(
+            panes = hydrated.len(),
+            "hydration: the listing came from a daemon process the event stream has moved past; dropping it"
+        );
+        hydrated.iter().for_each(&mut forget);
+    }
+    Vec::new()
+}
+
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
 /// orchestration buckets based on each agent's recorded
 /// `tab_membership`. Pure function for testability.
@@ -16835,7 +16873,21 @@ pub fn run_tui(
     // and their working directories reappear with their organizational
     // metadata intact — no separate persistence file is required.
     if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-        let hydrated = embedded.hydrate_from_daemon();
+        // Journal/restore/201, 202: decided once, here, before anything below
+        // reads the listing — a listing from a process the stream has moved
+        // past is dropped whole, with the attachments it wired.
+        let hydrated = current_startup_hydration(
+            &state,
+            || embedded.hydrate_from_daemon(),
+            |h| {
+                if pane
+                    .pane_incarnation(&h.pane_id)
+                    .is_some_and(|process| process.same_process(&h.incarnation))
+                {
+                    pane.forget_pane(&h.pane_id);
+                }
+            },
+        );
         hydrated_panes = hydrated.clone();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         for h in &hydrated {
@@ -16868,14 +16920,7 @@ pub fn run_tui(
             // and a `SessionStart` with `Some(daemon-id)` would not match → a
             // second card would appear beside the hydrated one.
             seed_hydrated_card(&mut st, h);
-            // Journal/restore/189: the pane's name and directory are keyed by
-            // pane id alone, which a replacement daemon reuses; a listing from
-            // a process the stream has moved past names neither.
-            let stale_listing = hydrated_listing_superseded(&st, h);
             drop(st);
-            if stale_listing {
-                continue;
-            }
             let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
             ui.pane_display_names
                 .insert(h.pane_id.clone(), display_name.clone());
@@ -36115,6 +36160,82 @@ mod tests {
         assert!(superseded(&st, named("daemon-A")));
         assert!(!superseded(&st, named("daemon-B")));
         assert!(!superseded(&st, Incarnation::UNNAMED));
+    }
+
+    /// Journal/restore/201 and 202's seam: startup hydration applies a listing
+    /// read before any named stream opened, or from the stream's own process,
+    /// as read. One from a process the stream has moved past is dropped whole,
+    /// its attachments forgotten, and the stream's process listed in its place;
+    /// a second superseded listing leaves nothing hydrated.
+    #[test]
+    fn current_startup_hydration_drops_a_superseded_listing_whole() {
+        use crate::daemon_client::Incarnation;
+
+        let named = |id: &str| Incarnation::from(Some(id.to_string()));
+        let listing = |process: &str, panes: &[&str]| -> Vec<HydratedPane> {
+            panes
+                .iter()
+                .map(|pane| {
+                    let mut h = hydrated(pane, &format!("{process}-{pane}"), Some("/repo"), None);
+                    h.incarnation = named(process);
+                    h
+                })
+                .collect()
+        };
+        let run = |state: &SharedState, reads: Vec<Vec<HydratedPane>>| {
+            let mut reads = reads.into_iter();
+            let mut listed = 0;
+            let mut forgotten = Vec::new();
+            let kept = current_startup_hydration(
+                state,
+                || {
+                    listed += 1;
+                    reads.next().unwrap_or_default()
+                },
+                |h| forgotten.push(h.agent_id.clone()),
+            );
+            let kept: Vec<_> = kept.into_iter().map(|h| h.agent_id).collect();
+            (kept, listed, forgotten)
+        };
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+
+        let as_read = (vec!["daemon-A-1".to_string()], 1, Vec::new());
+        assert_eq!(run(&state, vec![listing("daemon-A", &["1"])]), as_read);
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("daemon-A"));
+        assert_eq!(run(&state, vec![listing("daemon-A", &["1"])]), as_read);
+
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("daemon-B"));
+        assert_eq!(
+            run(
+                &state,
+                vec![
+                    listing("daemon-A", &["1", "2"]),
+                    listing("daemon-B", &["1"])
+                ]
+            ),
+            (
+                vec!["daemon-B-1".to_string()],
+                2,
+                vec!["daemon-A-1".to_string(), "daemon-A-2".to_string()]
+            ),
+            "A's listing is dropped whole and B's applied in its place"
+        );
+        assert_eq!(
+            run(
+                &state,
+                vec![listing("daemon-A", &["1"]), listing("daemon-C", &["1"])]
+            ),
+            (
+                Vec::new(),
+                STARTUP_HYDRATION_LISTINGS,
+                vec!["daemon-A-1".to_string(), "daemon-C-1".to_string()]
+            ),
+            "a second superseded listing hydrates nothing"
+        );
     }
 
     /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.

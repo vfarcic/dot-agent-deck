@@ -1252,6 +1252,8 @@ fn child_cwd(pid: u32) -> Option<String> {
 
 #[cfg(test)]
 type PtyHandleHook = Box<dyn FnOnce() -> Result<(), AgentPtyError>>;
+#[cfg(test)]
+type OriginSnapshotHook = Box<dyn FnOnce(&[u32])>;
 
 #[cfg(test)]
 thread_local! {
@@ -1263,8 +1265,12 @@ thread_local! {
     // immediately before the fallible writer/reader operations.
     static BEFORE_PTY_HANDLES: std::cell::RefCell<Option<PtyHandleHook>> =
         const { std::cell::RefCell::new(None) };
-    // Classification has copied the registry but has not read the process table.
-    static AFTER_ORIGIN_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    // Classification has copied the registry but has not read the process
+    // table; given the leader pids the copy of `PaneForks` holds.
+    static AFTER_ORIGIN_SNAPSHOT: std::cell::RefCell<Option<OriginSnapshotHook>> =
+        const { std::cell::RefCell::new(None) };
+    // One-shot pause after the fork returned and before `PaneForks::record`.
+    static BEFORE_FORK_RECORD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -2410,6 +2416,10 @@ fn spawn_with_dir(
         .slave
         .spawn_command(cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_FORK_RECORD.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
     // PRD #1790 (round-4 re-audit A): the pane's session is recorded from
     // here on, on every path out of this function, an error below included:
     // a failure after this point reaps the child through `ChildGuard`, and a
@@ -20335,7 +20345,7 @@ impl AgentPtyRegistry {
         let (scan, forked) = forked;
         #[cfg(test)]
         if let Some(hook) = AFTER_ORIGIN_SNAPSHOT.with(|hook| hook.borrow_mut().take()) {
-            hook();
+            hook(&forked.iter().map(|(pid, _)| *pid).collect::<Vec<_>>());
         }
         let mut panes = crate::request_origin::PaneProcesses {
             daemon: Some(std::process::id()),
@@ -31688,6 +31698,7 @@ mod spawn_tests {
             &tick_config(Duration::from_secs(60)),
             &selected,
             admission,
+            false,
         );
         (check, crate::inbox::MessageId::parse(&selected).unwrap())
     }
@@ -38974,7 +38985,7 @@ while time.monotonic() < deadline:
         );
     }
 
-    /// Scenario: A worker connects before the spawning thread records its pane leader, and classification pauses after copying the empty registry. The leader then exits, is published and reaped; resuming that in-flight request must refuse the worker and keep an outside person accepted.
+    /// Scenario: A worker connects while the spawning thread is paused after the fork and before it records the pane leader, and classification pauses after copying a registry that holds no record of it. The leader then exits, is recorded, published and reaped; resuming that in-flight request must refuse the worker and keep an outside person accepted.
     #[spec("journal/restore/184")]
     #[cfg(target_os = "linux")]
     #[test]
@@ -38990,11 +39001,10 @@ while time.monotonic() < deadline:
         let spawning = std::thread::spawn({
             let registry = registry.clone();
             move || {
-                BEFORE_PTY_HANDLES.with(|hook| {
+                BEFORE_FORK_RECORD.with(|hook| {
                     *hook.borrow_mut() = Some(Box::new(move || {
                         forked_tx.send(()).unwrap();
                         publish_rx.recv_timeout(Duration::from_secs(30)).unwrap();
-                        Ok(())
                     }));
                 });
                 registry.spawn_agent(SpawnOptions {
@@ -39015,14 +39025,18 @@ while time.monotonic() < deadline:
         let origin = std::thread::scope(|scope| {
             let classifying = scope.spawn(|| {
                 AFTER_ORIGIN_SNAPSHOT.with(|hook| {
-                    *hook.borrow_mut() = Some(Box::new(move || {
-                        copied_tx.send(()).unwrap();
+                    *hook.borrow_mut() = Some(Box::new(move |first_copy: &[u32]| {
+                        copied_tx.send(first_copy.to_vec()).unwrap();
                         resume_rx.recv_timeout(Duration::from_secs(30)).unwrap();
                     }));
                 });
                 probe.origin(&registry)
             });
-            copied.recv_timeout(Duration::from_secs(30)).unwrap();
+            let first_copy = copied.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(
+                !first_copy.contains(&probe.leader),
+                "control: the first copy predates the leader's fork record; it held {first_copy:?}"
+            );
             probe.orphan();
             publish.send(()).unwrap();
             let id = spawning.join().unwrap().unwrap();
