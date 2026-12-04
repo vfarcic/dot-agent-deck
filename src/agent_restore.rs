@@ -1070,7 +1070,9 @@ impl<'a> Sessions<'a> {
     /// brought back from another attempt of the run `attempt` was first
     /// restored from ([`Sessions::origin`]), when both launch records name
     /// the same team ([`team_of`]): one daemon run can start several teams,
-    /// so a shared first run alone is no evidence of one (audit fix14). An
+    /// so a shared first run alone is no evidence of one (audit fix14), and
+    /// when the live launch's record names the folder in the same string as
+    /// `attempt`'s (audit fix16), the same mitigation as fix15's. An
     /// agent's own live successor, a first run that cannot be told, and
     /// anything else live in the folder still count.
     fn folder_in_use(
@@ -1116,8 +1118,14 @@ impl<'a> Sessions<'a> {
                     // no first run, and so grants nothing.
                     _ => false,
                 };
+                // Audit fix16: the team rule also needs the live member's own
+                // record to name the folder in the same string as this
+                // attempt's, for the reason fix15 gives the same-run rule.
+                // The live record, not the first run's, which a prune can
+                // remove.
+                let same_string = || own_cwd.is_some() && other.cwd.as_deref() == own_cwd;
                 (from.run() == attempt.run() && *from != attempt && same_folder(from))
-                    || (first_run() && same_team())
+                    || (first_run() && same_team() && same_string())
             })
         };
         launches.iter().any(|other| {
@@ -5795,6 +5803,93 @@ mod tests {
                 &live
             ),
             "a predecessor with two launch records proves no shared folder"
+        );
+    }
+
+    /// Scenario: Two members of one team start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's record spells its folder differently from A's, although both first ran in that run as members of one team; a member that recorded the same string is still a sibling, whether it shares A's run or only its first run, and a target record without a folder grants nothing.
+    #[cfg(unix)]
+    #[spec("journal/restore/256")]
+    #[test]
+    fn journal_restore_256_a_team_sibling_must_have_recorded_the_same_folder() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name).to_str().unwrap().to_string();
+        std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
+        std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let member =
+            |attempt: &AttemptId, cwd: &str| team_record(attempt, cwd, "orch-a", "/work/a");
+        assert!(
+            !DirKey::of(Path::new(&a_cwd))
+                .unwrap()
+                .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
+            "premise: B's folder was another before the retarget"
+        );
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        let live = |run: &str| run == "r-two";
+
+        // The auditor's case: A = r-one/1 (target) and B = r-one/2 of one
+        // team started in one run; B came back as r-two/1, live.
+        let (target, b, b1) = (attempt("r-one/1"), attempt("r-one/2"), attempt("r-two/1"));
+        let read = restored(&[("r-two/1", "r-one/2")]);
+        let sessions = Sessions::of(&read);
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    member(&target, &a_cwd),
+                    member(&b, &b_cwd),
+                    member(&b1, &b_cwd)
+                ],
+                &live
+            ),
+            "a member of the same team and first run that recorded another spelling is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    member(&target, &a_cwd),
+                    member(&b, &a_cwd),
+                    member(&b1, &a_cwd)
+                ],
+                &live
+            ),
+            "a member of the same team and first run that recorded the same string is a sibling"
+        );
+
+        // Only the team rule applies: A1 = r-one/1 came back from r-zero/1,
+        // B1 = r-two/1 from r-zero/2, and the first run's records are pruned.
+        let read = restored(&[("r-one/1", "r-zero/1"), ("r-two/1", "r-zero/2")]);
+        let sessions = Sessions::of(&read);
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[member(&target, &a_cwd), member(&b1, &b_cwd)],
+                &live
+            ),
+            "a carried team member that recorded another spelling is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[member(&target, &a_cwd), member(&b1, &a_cwd)],
+                &live
+            ),
+            "a carried team member that recorded the same string is a sibling"
+        );
+        let mut untold = member(&target, &a_cwd);
+        untold.cwd = None;
+        assert!(
+            sessions.folder_in_use(&target, &a_cwd, &[untold, member(&b1, &a_cwd)], &live),
+            "a target whose record names no folder proves no shared folder"
         );
     }
 

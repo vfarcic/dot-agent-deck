@@ -2160,6 +2160,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the team rule's cases (`journal/restore/253`, `254`), or a restore end to end (`journal/restore/039`).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/256 — A team sibling must have recorded the same folder string.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent symlink, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records of one orchestration instance and team folder).
+- **Asserts:** with team members A started in `a/repo` and B through `alias/repo` in one run, `alias` then retargeted from `b` to `a` and B brought back, restoring A is refused `directory-in-use` beside live B although both first ran in that run as one team; a member that recorded the same folder string is still a sibling, both in that run and when only the first run is shared and the first run's records are gone; a target record with no folder grants nothing.
+- **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the same-run rule's cases (`journal/restore/255`), or a restore end to end (`journal/restore/251`).
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.
