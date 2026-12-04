@@ -1062,7 +1062,11 @@ impl<'a> Sessions<'a> {
     /// the same run as `attempt` (an `attempt_restored` whose `from` ran
     /// beside it) does not count: the two agents worked side by side in
     /// that folder before the restart, so bringing back the second is not
-    /// running beside newer work. Nor, since PR #2660's review, does one
+    /// running beside newer work. Only when that `from` has exactly one
+    /// launch record and it names the folder in the same string as
+    /// `attempt`'s own one record (audit fix15): a mitigation against a
+    /// symlink retargeted since, not proof that the two shared a directory.
+    /// Nor, since PR #2660's review, does one
     /// brought back from another attempt of the run `attempt` was first
     /// restored from ([`Sessions::origin`]), when both launch records name
     /// the same team ([`team_of`]): one daemon run can start several teams,
@@ -1082,10 +1086,26 @@ impl<'a> Sessions<'a> {
         // begun to the next start, which brings them back from the run they
         // first ran in beside the ones the stopped run brought back from it.
         let own = self.origin(attempt);
-        let mut records = launches.iter().filter(|r| r.attempt == *attempt);
-        let own_team = match (records.next(), records.next()) {
-            (Some(record), None) => team_of(record),
-            _ => None,
+        let only_record = |of: &AttemptId| {
+            let mut records = launches.iter().filter(|r| r.attempt == *of);
+            match (records.next(), records.next()) {
+                (Some(record), None) => Some(record),
+                _ => None,
+            }
+        };
+        let own_record = only_record(attempt);
+        let own_team = own_record.and_then(team_of);
+        // PR #2660 audit fix15: the same run grants the exemption only when
+        // the predecessor's one launch record names its folder in the same
+        // string as this attempt's. A retargeted symlink can make two
+        // spellings that named two folders in that run name one now, and
+        // the predecessor then never worked beside this attempt. This is a
+        // mitigation, not proof: one string can still have named another
+        // directory at another time.
+        let own_cwd = own_record.and_then(|record| record.cwd.as_deref());
+        let same_folder = |from: &AttemptId| {
+            own_cwd.is_some()
+                && only_record(from).and_then(|record| record.cwd.as_deref()) == own_cwd
         };
         let sibling = |other: &LaunchRecord| {
             self.restored_from.get(&other.attempt).is_some_and(|from| {
@@ -1096,7 +1116,8 @@ impl<'a> Sessions<'a> {
                     // no first run, and so grants nothing.
                     _ => false,
                 };
-                (from.run() == attempt.run() && *from != attempt) || (first_run() && same_team())
+                (from.run() == attempt.run() && *from != attempt && same_folder(from))
+                    || (first_run() && same_team())
             })
         };
         launches.iter().any(|other| {
@@ -5688,6 +5709,92 @@ mod tests {
             !Sessions::of(&chain(MAX_RESTORE_CHAIN - 56))
                 .folder_in_use(&target, &w, &launches, &live),
             "a chain within the bound still finds the sibling of the same first run"
+        );
+    }
+
+    /// Scenario: Two plain agents start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's predecessor recorded its folder in another spelling; one that recorded the same string is still a sibling, and one without exactly one launch record is not.
+    #[cfg(unix)]
+    #[spec("journal/restore/255")]
+    #[test]
+    fn journal_restore_255_a_same_run_sibling_must_have_recorded_the_same_folder() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name).to_str().unwrap().to_string();
+        std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
+        std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let plain = |attempt: &AttemptId, cwd: &str| {
+            let mut record = team_record(attempt, cwd, "unused", "unused");
+            record.role = None;
+            record.orchestration = None;
+            record.orchestration_id = None;
+            record.seat = None;
+            record
+        };
+        // A = r-one/1 (target) and B = r-one/2 started in one run; B came
+        // back as r-two/1, live, after `alias` was retargeted to `a`.
+        let (target, b, b1) = (attempt("r-one/1"), attempt("r-one/2"), attempt("r-two/1"));
+        assert!(
+            !DirKey::of(Path::new(&a_cwd))
+                .unwrap()
+                .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
+            "premise: B's folder was another before the retarget"
+        );
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        let read = restored(&[("r-two/1", "r-one/2")]);
+        let sessions = Sessions::of(&read);
+        let live = |run: &str| run == "r-two";
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    plain(&target, &a_cwd),
+                    plain(&b, &b_cwd),
+                    plain(&b1, &b_cwd)
+                ],
+                &live
+            ),
+            "a predecessor of the same run that recorded another spelling is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    plain(&target, &a_cwd),
+                    plain(&b, &a_cwd),
+                    plain(&b1, &a_cwd)
+                ],
+                &live
+            ),
+            "a predecessor of the same run that recorded the same folder string is a sibling"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[plain(&target, &a_cwd), plain(&b1, &a_cwd)],
+                &live
+            ),
+            "a predecessor with no launch record proves no shared folder"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    plain(&target, &a_cwd),
+                    plain(&b, &a_cwd),
+                    plain(&b, &a_cwd),
+                    plain(&b1, &a_cwd)
+                ],
+                &live
+            ),
+            "a predecessor with two launch records proves no shared folder"
         );
     }
 
