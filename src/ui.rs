@@ -1916,14 +1916,15 @@ struct PendingTrustRestore {
 /// forgotten with the tab without its author doing anything.
 #[derive(Debug, Default)]
 struct OrchestrationTabUi {
-    /// PRD #1790 Stage 4: the saved-team snapshots this tab's role panes have
-    /// carried ([`remember_orchestration_tab_teams`]), kept for as long as the
-    /// tab lives. Only the start role carries a snapshot, so once that role
-    /// has stopped — on its own, or in a close that stopped it but not the
-    /// rest — this is what still says which team the tab is, and a later
-    /// clean close consumes a held saved team of it
-    /// ([`consume_saved_teams_of_closed_tab`]).
-    teams: Vec<config::OrchestrationSnapshot>,
+    /// PRD #1790 Stage 4: which saved team this tab is
+    /// ([`SavedTeamIdentity`]), recorded when the tab is opened, restored or
+    /// rebuilt from the daemon ([`remember_tab_team`]) and kept for as long
+    /// as the tab lives. Only the start role's pane carries a saved snapshot,
+    /// and a snapshot flush prunes it as soon as that role has stopped, so
+    /// this, not the pane metadata, is what a later clean close reads to
+    /// consume a held saved team of it ([`consume_saved_teams_of_closed_tab`],
+    /// `journal/restore/231`).
+    teams: Vec<SavedTeamIdentity>,
     /// The start-role prompt in the tab's `orchestrator_prompt` has been
     /// handed to the start role's inbox (`finalize_orchestrator_prompt`); a
     /// re-arm clears it so the prompt it puts back is posted.
@@ -6104,6 +6105,9 @@ fn surface_one_orchestration(
         Some(orch_idx),
     ) {
         Ok((tab_index, _)) => {
+            // PRD #1790 Stage 4: the tab records which team it is, from what
+            // the daemon recorded for its roles.
+            remember_tab_team(ui, tab_manager, tab_index);
             // Issue #1395 item 1: re-arm this tab from the file its coordinator
             // was started with, as a hydrated or `Ctrl+n` tab does.
             adopt_surfaced_context_path(tab_manager, tab_index, &bucket);
@@ -12389,7 +12393,7 @@ fn close_tab_by_index(
     // consumed by the person's close — also by a clean retry after an earlier
     // close stopped the start role, which alone carries the snapshot.
     remember_orchestration_tab_teams(ui, tab_manager);
-    let closing_teams: Vec<config::OrchestrationSnapshot> = match tab_manager.tabs().get(idx) {
+    let closing_teams: Vec<SavedTeamIdentity> = match tab_manager.tabs().get(idx) {
         Some(Tab::Orchestration { id, .. }) => ui
             .orchestration_tabs
             .get(id)
@@ -13591,6 +13595,10 @@ fn dispatch_action(
                                     }),
                                 },
                             );
+                            // PRD #1790 Stage 4: the tab records which team
+                            // it is now, while its start role carries the
+                            // snapshot (`journal/restore/231`).
+                            remember_tab_team(ui, tab_manager, tab_idx);
                             // PRD #89 M1.2 — opening an orchestration tab is a
                             // meaningful state change; keep the snapshot fresh.
                             ui.mark_session_dirty();
@@ -14280,6 +14288,12 @@ fn dispatch_action(
                 }
             };
             if !proceed {
+                // PRD #1790 Stage 4: the approval could not be recorded, so a
+                // held saved team the prompt was shown for is kept for a
+                // later start, rather than lost with the prompt.
+                if let TrustPromptPurpose::Restore(pending) = prompt.purpose {
+                    ui.held_saved_team_restores.push(pending.saved_pane);
+                }
                 return Flow::Continue;
             }
             match prompt.purpose {
@@ -14496,6 +14510,54 @@ fn saved_team_identity(snap: &config::OrchestrationSnapshot) -> (&str, &str, &st
     (snap.project_path.as_str(), snap.config_name.as_str(), title)
 }
 
+/// PRD #1790 Stage 4: [`saved_team_identity`], owned, so an orchestration
+/// tab keeps it ([`OrchestrationTabUi::teams`]) after the pane metadata it
+/// came from is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavedTeamIdentity {
+    project: String,
+    config_name: String,
+    title: String,
+}
+
+impl SavedTeamIdentity {
+    fn of(snap: &config::OrchestrationSnapshot) -> Self {
+        let (project, config_name, title) = saved_team_identity(snap);
+        Self {
+            project: project.to_owned(),
+            config_name: config_name.to_owned(),
+            title: title.to_owned(),
+        }
+    }
+
+    /// The identity an orchestration tab shows by itself: its folder, its
+    /// configuration's name and its title. For a tab opened from the
+    /// New agent form or restored from the saved session these are what its
+    /// start role's snapshot records; for one rebuilt from the daemon they
+    /// are what the daemon recorded when the team was started.
+    fn of_tab(tab: &Tab) -> Option<Self> {
+        match tab {
+            Tab::Orchestration {
+                name, cwd, config, ..
+            } => Some(Self {
+                project: cwd.clone(),
+                config_name: config.name.clone(),
+                title: name.clone(),
+            }),
+            Tab::Dashboard { .. } => None,
+        }
+    }
+
+    fn is(&self, snap: &config::OrchestrationSnapshot) -> bool {
+        saved_team_identity(snap)
+            == (
+                self.project.as_str(),
+                self.config_name.as_str(),
+                self.title.as_str(),
+            )
+    }
+}
+
 /// PRD #1790 Stage 4: the saved orchestrations of `saved` this run carries
 /// forward ([`UiState::held_saved_team_restores`]): each one but those at an
 /// index in `decided` (started again, handed to the trust prompt, left to
@@ -14508,7 +14570,7 @@ fn saved_team_identity(snap: &config::OrchestrationSnapshot) -> (&str, &str, &st
 fn carried_saved_teams<'a>(
     saved: &[config::SavedPane],
     decided: &HashSet<usize>,
-    tabs: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>> + Clone,
 ) -> Vec<config::SavedPane> {
     saved
         .iter()
@@ -14523,65 +14585,86 @@ fn carried_saved_teams<'a>(
         .collect()
 }
 
-/// The open orchestration tabs' titles and folders, as
-/// [`saved_orchestration_rebuilt`] reads them.
-fn open_orchestration_tabs(tab_manager: &TabManager) -> impl Iterator<Item = (&str, &str)> + Clone {
+/// PRD #1790 Stage 4: an open orchestration tab as
+/// [`saved_orchestration_rebuilt`] reads it: its title, its folder and its
+/// configuration's name.
+type OpenTeamTab<'a> = (&'a str, &'a str, &'a str);
+
+/// The open orchestration tabs' titles, folders and configuration names, as
+/// [`saved_orchestration_rebuilt`] reads them. A tab rebuilt from the daemon
+/// carries the configuration name the daemon recorded for its roles
+/// (`resolve_orch_config_for_hydration` keeps it when it synthesises the
+/// config), so it has one even when this machine has no copy of the
+/// project's configuration.
+fn open_orchestration_tabs(
+    tab_manager: &TabManager,
+) -> impl Iterator<Item = OpenTeamTab<'_>> + Clone {
     tab_manager.tabs().iter().filter_map(|tab| match tab {
-        Tab::Orchestration { name, cwd, .. } => Some((name.as_str(), cwd.as_str())),
+        Tab::Orchestration {
+            name, cwd, config, ..
+        } => Some((name.as_str(), cwd.as_str(), config.name.as_str())),
         Tab::Dashboard { .. } => None,
     })
 }
 
-/// PRD #1790 Stage 4: record, on each open orchestration tab, the saved-team
-/// snapshot its role panes carry now ([`OrchestrationTabUi::teams`]), so the
-/// tab still knows which team it is after the start role, the only pane that
-/// carries one, has stopped. Called before a role pane's metadata can go: a
-/// close the person asked for ([`close_tab_by_index`]) and a pane the daemon
-/// reported gone ([`apply_pane_closure`]).
-fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) {
-    for tab in tab_manager.tabs() {
-        let Tab::Orchestration {
-            id, role_pane_ids, ..
-        } = tab
-        else {
-            continue;
-        };
-        for pane_id in role_pane_ids {
-            let Some(snap) = ui
-                .pane_metadata
-                .get(pane_id)
-                .and_then(|meta| meta.orchestration.as_ref())
-            else {
-                continue;
-            };
-            let known = ui.orchestration_tabs.get(id).is_some_and(|tab| {
-                tab.teams
-                    .iter()
-                    .any(|team| saved_team_identity(team) == saved_team_identity(snap))
-            });
-            if !known {
-                let snap = snap.clone();
-                ui.orch_tab(*id).teams.push(snap);
-            }
+/// PRD #1790 Stage 4: record on the orchestration tab at `tab_index` which
+/// saved team it is ([`OrchestrationTabUi::teams`]): the identity the tab
+/// shows ([`SavedTeamIdentity::of_tab`]) and that of each saved snapshot its
+/// role panes carry now. Called when the tab is opened, restored from the
+/// saved session or rebuilt from the daemon, so no ordering of a later pane
+/// closure against a snapshot flush, which prunes a stopped start role's
+/// metadata, can lose it (`journal/restore/231`).
+fn remember_tab_team(ui: &mut UiState, tab_manager: &TabManager, tab_index: usize) {
+    let Some(tab) = tab_manager.tabs().get(tab_index) else {
+        return;
+    };
+    let Tab::Orchestration {
+        id, role_pane_ids, ..
+    } = tab
+    else {
+        return;
+    };
+    let identities: Vec<SavedTeamIdentity> = SavedTeamIdentity::of_tab(tab)
+        .into_iter()
+        .chain(role_pane_ids.iter().filter_map(|pane_id| {
+            ui.pane_metadata
+                .get(pane_id)?
+                .orchestration
+                .as_ref()
+                .map(SavedTeamIdentity::of)
+        }))
+        .collect();
+    let teams = &mut ui.orch_tab(*id).teams;
+    for identity in identities {
+        if !teams.contains(&identity) {
+            teams.push(identity);
         }
     }
 }
 
-/// PRD #1790 Stage 4: the person closed an orchestration tab whose saved
-/// snapshots are `closed`; a carried saved orchestration of the same team
+/// PRD #1790 Stage 4: [`remember_tab_team`] for every open orchestration
+/// tab. Each tab already recorded its team when it opened; this also picks
+/// up a snapshot whose title changed since, before a role pane's metadata
+/// can go: a close the person asked for ([`close_tab_by_index`]) and a pane
+/// the daemon reported gone ([`apply_pane_closure`]).
+fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) {
+    for tab_index in 0..tab_manager.tabs().len() {
+        remember_tab_team(ui, tab_manager, tab_index);
+    }
+}
+
+/// PRD #1790 Stage 4: the person closed an orchestration tab that was the
+/// saved teams `closed`; a carried saved orchestration of the same team
 /// ([`saved_team_identity`]) goes with it, so a later start does not start
 /// again what the person closed.
-fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[config::OrchestrationSnapshot]) {
+fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[SavedTeamIdentity]) {
     if closed.is_empty() {
         return;
     }
     ui.held_saved_team_restores.retain(|held| {
-        held.orchestration.as_ref().is_none_or(|snap| {
-            let identity = saved_team_identity(snap);
-            !closed
-                .iter()
-                .any(|live| saved_team_identity(live) == identity)
-        })
+        held.orchestration
+            .as_ref()
+            .is_none_or(|snap| !closed.iter().any(|live| live.is(snap)))
     });
 }
 
@@ -15194,22 +15277,20 @@ fn daemon_listed_teams() -> TeamListing {
 }
 
 /// PRD #1790 Stage 4: whether one of `tabs`, the open orchestration tabs'
-/// titles and folders, is the saved orchestration tab `snap`, saved from
-/// `dir`, rebuilt from the daemon's panes. A tab is matched by its title, as
-/// the saved tab is (`display_title`, else its configuration's name), so
-/// two instances of one configuration in one folder, titled apart, are told
-/// apart.
+/// titles, folders and configuration names ([`open_orchestration_tabs`]), is
+/// the saved orchestration tab `snap`, saved from `dir`, rebuilt from the
+/// daemon's panes. A tab is matched by its folder, its configuration's name
+/// and its title, as the saved tab is (`display_title`, else its
+/// configuration's name), so two instances of one configuration in one
+/// folder, titled apart, are told apart, and so is another configuration
+/// in that folder under the same title (`journal/restore/232`).
 fn saved_orchestration_rebuilt<'a>(
     snap: &config::OrchestrationSnapshot,
     dir: &str,
-    mut tabs: impl Iterator<Item = (&'a str, &'a str)>,
+    mut tabs: impl Iterator<Item = OpenTeamTab<'a>>,
 ) -> bool {
-    let title = snap
-        .display_title
-        .as_deref()
-        .filter(|title| !title.is_empty())
-        .unwrap_or(snap.config_name.as_str());
-    tabs.any(|(name, cwd)| name == title && cwd == dir)
+    let (_, config_name, title) = saved_team_identity(snap);
+    tabs.any(|(name, cwd, config)| name == title && cwd == dir && config == config_name)
 }
 
 /// PRD #1790 Stage 4: what a daemon that restores teams says of one saved
@@ -15246,7 +15327,7 @@ enum SavedTeamVerdict {
 fn saved_team_verdict<'a>(
     snap: &config::OrchestrationSnapshot,
     dir: &str,
-    tabs: impl Iterator<Item = (&'a str, &'a str)>,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
 ) -> SavedTeamVerdict {
     use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
@@ -15314,7 +15395,7 @@ fn saved_team_verdict<'a>(
 fn saved_orchestration_left_to_daemon<'a>(
     snap: &config::OrchestrationSnapshot,
     dir: &str,
-    tabs: impl Iterator<Item = (&'a str, &'a str)>,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
 ) -> bool {
     saved_team_verdict(snap, dir, tabs, listed) != SavedTeamVerdict::Absent
@@ -15390,7 +15471,7 @@ mod saved_restore_tests {
             saved_orchestration_left_to_daemon(
                 &snap,
                 "/work/team",
-                [("Release review", "/work/team")].into_iter(),
+                [("Release review", "/work/team", "team")].into_iter(),
                 Some(&crate::interrupted_work::InterruptedList::default()),
             ),
             "the hydrated tab's display title must identify the already restored team"
@@ -15482,13 +15563,17 @@ mod saved_restore_tests {
         assert!(saved_orchestration_left_to_daemon(
             &snap,
             "/work/team",
-            [("team", "/work/team")].into_iter(),
+            [("team", "/work/team", "team")].into_iter(),
             Some(&empty)
         ));
         assert!(!saved_orchestration_left_to_daemon(
             &snap,
             "/work/team",
-            [("team", "/work/other"), ("other", "/work/team")].into_iter(),
+            [
+                ("team", "/work/other", "team"),
+                ("other", "/work/team", "team")
+            ]
+            .into_iter(),
             Some(&empty)
         ));
         let listed = listed_team(None);
@@ -15528,7 +15613,7 @@ mod saved_restore_tests {
             snap
         };
         let empty = crate::interrupted_work::InterruptedList::default();
-        let tabs = || [("First", "/work/team")].into_iter();
+        let tabs = || [("First", "/work/team", "team")].into_iter();
         assert!(saved_orchestration_left_to_daemon(
             &titled("First"),
             "/work/team",
@@ -15550,8 +15635,114 @@ mod saved_restore_tests {
         assert!(saved_orchestration_rebuilt(
             &team_snapshot(),
             "/work/team",
-            [("team", "/work/team")].into_iter()
+            [("team", "/work/team", "team")].into_iter()
         ));
+    }
+
+    /// Scenario: a daemon tab of another configuration in the same folder,
+    /// under the saved tab's title, is not the saved team; one of the saved
+    /// configuration is.
+    #[test]
+    fn a_same_titled_tab_of_another_configuration_is_not_the_saved_team() {
+        let mut snap = team_snapshot();
+        snap.display_title = Some("Work".into());
+        assert!(!saved_orchestration_rebuilt(
+            &snap,
+            "/work/team",
+            [("Work", "/work/team", "other")].into_iter()
+        ));
+        assert!(saved_orchestration_rebuilt(
+            &snap,
+            "/work/team",
+            [("Work", "/work/team", "team")].into_iter()
+        ));
+    }
+
+    /// Scenario: resolving a saved orchestration against its project fails
+    /// in each way it can. A folder that cannot be resolved and a
+    /// configuration file that is missing or cannot be read or parsed keep
+    /// the team for a later start; a configuration that was read and no
+    /// longer has the team, changed roles, and folders that disagree drop it.
+    #[test]
+    fn restore_resolve_errors_carry_only_what_may_go_away() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let path = project.path().to_str().unwrap().to_owned();
+        let config = project.path().join(crate::project_config::CONFIG_FILE_NAME);
+        let snap = config::OrchestrationSnapshot {
+            version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+            roles: vec!["orchestrator".into()],
+            start_role_index: 0,
+            orchestrator_prompt: String::new(),
+            config_name: "team".into(),
+            project_path: path.clone(),
+            started_role_indices: vec![0],
+            display_title: None,
+        };
+        let resolve = |snap: &config::OrchestrationSnapshot, dir: &str| {
+            resolve_orchestration_for_restore(snap, dir).map(|_| ())
+        };
+        let team = |role: &str| {
+            format!(
+                "[[orchestrations]]\nname = 'team'\n[[orchestrations.roles]]\nname = '{role}'\n\
+                 command = 'echo'\n"
+            )
+        };
+
+        let missing = resolve(&snap, &path).unwrap_err();
+        assert!(matches!(missing, RestoreResolveError::ConfigMissing(_)) && missing.carries());
+
+        std::fs::write(&config, "[[orchestrations]\ninvalid = [\n").unwrap();
+        let unparsed = resolve(&snap, &path).unwrap_err();
+        assert!(
+            matches!(
+                &unparsed,
+                RestoreResolveError::ConfigUnreadable { error, .. }
+                    if matches!(**error, crate::project_config::ProjectConfigError::Parse { .. })
+            ) && unparsed.carries(),
+            "{unparsed}"
+        );
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        let unread = resolve(&snap, &path).unwrap_err();
+        assert!(
+            matches!(
+                &unread,
+                RestoreResolveError::ConfigUnreadable { error, .. }
+                    if matches!(**error, crate::project_config::ProjectConfigError::Io { .. })
+            ) && unread.carries(),
+            "{unread}"
+        );
+        std::fs::remove_dir(&config).unwrap();
+
+        let mut gone = snap.clone();
+        gone.project_path = project.path().join("gone").to_str().unwrap().to_owned();
+        let unresolvable = resolve(&gone, &gone.project_path.clone()).unwrap_err();
+        assert!(matches!(unresolvable, RestoreResolveError::Unresolvable(_)));
+        assert!(unresolvable.carries());
+
+        std::fs::write(&config, "# the team was removed\n").unwrap();
+        assert!(!resolve(&snap, &path).unwrap_err().carries(), "removed");
+        std::fs::write(&config, team("coder")).unwrap();
+        assert!(
+            !resolve(&snap, &path).unwrap_err().carries(),
+            "roles changed"
+        );
+        std::fs::write(&config, team("orchestrator")).unwrap();
+        assert!(resolve(&snap, &path).is_ok());
+        let elsewhere = other.path().to_str().unwrap();
+        assert!(
+            !resolve(&snap, elsewhere).unwrap_err().carries(),
+            "folders disagree"
+        );
+        let mut past_end = snap.clone();
+        past_end.start_role_index = 1;
+        past_end.roles = vec!["orchestrator".into()];
+        assert!(
+            !resolve(&past_end, &path).unwrap_err().carries(),
+            "start index"
+        );
     }
 
     fn status(phase: &str, starting: &[&str]) -> SavedRestore {
@@ -15816,6 +16007,27 @@ pub fn saved_restore_deferral_from(
     Ok(Some((list, launches)))
 }
 
+/// PRD #1790 Stage 4: why [`restore_orchestration_tab`] did not rebuild a
+/// saved orchestration's tab, and whether any of its roles had started first
+/// (their commands ran, although their panes were closed again).
+#[derive(Debug)]
+struct RebuildFailure {
+    message: String,
+    started_any: bool,
+}
+
+/// PRD #1790 Stage 4: the warning for a saved team whose rebuild failed
+/// after part of it had started, which drops it from the saved session so a
+/// later start does not run that part again (`journal/restore/233`).
+fn partly_started_rebuild_warning(team: &str, failure: &RebuildFailure) -> String {
+    crate::untrusted_text::escape_control_and_bidi(&format!(
+        "Warning: orchestration '{team}' was not restored, and was removed from your saved \
+         session: part of it had started before its rebuild failed ({}). Start it again \
+         yourself if you still need it.",
+        failure.message
+    ))
+}
+
 /// PRD #89 M2b.3 — rebuild one saved orchestration tab on the daemon-empty
 /// restore path: the orchestrator and role panes in saved order, the saved
 /// prompt replayed to the start role, the start cursor. Answers the tab's
@@ -15837,7 +16049,7 @@ fn restore_orchestration_tab(
     orch_snap: &config::OrchestrationSnapshot,
     orch_config: &OrchestrationConfig,
     saved_start_idx: usize,
-) -> Result<usize, String> {
+) -> Result<usize, RebuildFailure> {
     // All roles share spawn dims: the whole pane column (PRD #312).
     // Mirrors the live new-pane path.
     let spawn_dims = orchestration_role_pane_dims(
@@ -15880,7 +16092,10 @@ fn restore_orchestration_tab(
             // the snapshot was saved; an old snapshot, every role.
             &orch_snap.roles_to_start_on_restore(orch_config.roles.len()),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| RebuildFailure {
+            started_any: e.started_any(),
+            message: e.to_string(),
+        })?;
     // Snapshot each role pane's daemon agent_id before
     // the placeholder insert so the strict-equality
     // reuse guard accepts each role agent's first
@@ -15968,6 +16183,9 @@ fn restore_orchestration_tab(
     // cursor on the same pane that carries the block.
     ui.pane_metadata
         .insert(role_pane_ids[saved_start_idx].clone(), saved_pane.clone());
+    // PRD #1790 Stage 4: the tab records which team it is now
+    // (`journal/restore/231`).
+    remember_tab_team(ui, tab_manager, tab_idx);
     Ok(tab_idx)
 }
 
@@ -16140,10 +16358,19 @@ fn restore_held_orchestration(
             std::time::Instant::now(),
         ));
     };
+    // PRD #1790 Stage 4: a refusal that may go away by itself keeps the
+    // saved team in the saved session, as the startup restore does; nothing
+    // of it was started.
+    let carry = |ui: &mut UiState| ui.held_saved_team_restores.push(saved_pane.clone());
     let (orch_config, saved_start_idx) =
         match resolve_orchestration_for_restore(orch_snap, &saved_pane.dir) {
             Ok(resolved) => resolved,
-            Err(reason) => return not_restored(ui, reason),
+            Err(reason) => {
+                if reason.carries() {
+                    carry(ui);
+                }
+                return not_restored(ui, reason.to_string());
+            }
         };
     match restore_trust_gate(pane, saved_pane, orch_snap, &orch_config) {
         crate::trust_prompt::Gate::Open(config) => match restore_orchestration_tab(
@@ -16160,12 +16387,20 @@ fn restore_held_orchestration(
             Ok(tab_idx) => {
                 tab_manager.switch_to(tab_idx);
             }
-            Err(e) => {
-                // PRD #1790 Stage 4: a start that failed may succeed later,
-                // so the saved team stays in the saved session, as one whose
-                // rebuild failed during the startup restore does.
-                ui.held_saved_team_restores.push(saved_pane.clone());
-                not_restored(ui, e);
+            Err(failure) if failure.started_any => {
+                // PRD #1790 Stage 4: part of it had started and ran its
+                // commands, so it is dropped rather than started again.
+                let warning = partly_started_rebuild_warning(&orch_snap.config_name, &failure);
+                ui.session_warnings.push(warning.clone());
+                ui.status_message = Some((warning, std::time::Instant::now()));
+            }
+            Err(failure) => {
+                // PRD #1790 Stage 4: a start that failed before anything of
+                // it started may succeed later, so the saved team stays in
+                // the saved session, as one whose rebuild failed during the
+                // startup restore does.
+                carry(ui);
+                not_restored(ui, failure.message);
             }
         },
         crate::trust_prompt::Gate::Prompt(view) => {
@@ -16175,7 +16410,10 @@ fn restore_held_orchestration(
             };
             open_trust_prompt(ui, view, TrustPromptPurpose::Restore(held));
         }
-        crate::trust_prompt::Gate::Refuse(why) => not_restored(ui, why),
+        crate::trust_prompt::Gate::Refuse(why) => {
+            carry(ui);
+            not_restored(ui, why);
+        }
     }
 }
 
@@ -16319,6 +16557,56 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
 /// not recorded, before a request's review is tried again.
 const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// PRD #1790 Stage 4: why [`resolve_orchestration_for_restore`] could not
+/// resolve a saved orchestration, sorted by whether a later start may
+/// succeed ([`Self::carries`]).
+#[derive(Debug)]
+enum RestoreResolveError {
+    /// `project_path` or the saved folder cannot be canonicalized now.
+    Unresolvable(String),
+    /// The project has no configuration file now.
+    ConfigMissing(String),
+    /// The configuration file could not be read or parsed.
+    ConfigUnreadable {
+        orchestration: String,
+        project: String,
+        error: Box<crate::project_config::ProjectConfigError>,
+    },
+    /// A configuration that was read no longer has the team as it was saved
+    /// (renamed or removed, its roles changed, or no role at the saved start
+    /// index), or the saved folders resolve to two different places.
+    Drift(String),
+}
+
+impl RestoreResolveError {
+    /// Whether the refusal may go away by itself, so a held saved team is
+    /// kept for a later start: a folder or configuration file that is
+    /// missing or unreadable now. A configuration that was read and no
+    /// longer has the team, and two folders that disagree, are final.
+    fn carries(&self) -> bool {
+        !matches!(self, Self::Drift(_))
+    }
+}
+
+impl std::fmt::Display for RestoreResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unresolvable(reason) | Self::ConfigMissing(reason) | Self::Drift(reason) => {
+                f.write_str(reason)
+            }
+            Self::ConfigUnreadable {
+                orchestration,
+                project,
+                error,
+            } => write!(
+                f,
+                "orchestration '{orchestration}' could not be resolved — failed to load project \
+                 config from {project}: {error}"
+            ),
+        }
+    }
+}
+
 /// PRD #89 M2b.3 — re-resolve the `OrchestrationConfig` for a snapshot's
 /// orchestration metadata on the daemon-empty restore path.
 ///
@@ -16334,6 +16622,9 @@ const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from
 /// On `Err`, the caller surfaces the reason via `session_warnings` and leaves
 /// the orchestration unrestored (never a half-broken orchestration tab, and,
 /// since PRD #1885, never a plain pane running its saved command unchecked).
+/// PRD #1790 Stage 4: the error says whether the refusal may go away by
+/// itself ([`RestoreResolveError::carries`]), so a held saved team is kept
+/// for a later start or dropped.
 ///
 /// On `Ok`, returns the resolved config AND the validated start-role index to
 /// honor (the SAVED cursor, bounds-checked — PRD #89 review-fix F2/F3), so the
@@ -16342,7 +16633,7 @@ const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from
 fn resolve_orchestration_for_restore(
     snap: &config::OrchestrationSnapshot,
     saved_dir: &str,
-) -> Result<(OrchestrationConfig, usize), String> {
+) -> Result<(OrchestrationConfig, usize), RestoreResolveError> {
     // PRD #89 review-fix F1 (security): the snapshot's `project_path` and the
     // saved pane's `dir` are written EQUAL on capture; a divergence only happens
     // via a tampered `session.toml`. Re-resolving — and auto-running — the
@@ -16352,41 +16643,46 @@ fn resolve_orchestration_for_restore(
     // longer resolves) is treated as drift -> left unrestored, so the
     // planted config is never executed.
     let project_dir = std::path::Path::new(&snap.project_path);
+    // PRD #1790 Stage 4: a folder that cannot be resolved now may be back
+    // later (an unmounted drive, a moved checkout).
     let canon_project = project_dir.canonicalize().map_err(|e| {
-        format!(
+        RestoreResolveError::Unresolvable(format!(
             "orchestration '{}' project_path {} could not be resolved: {e}",
             snap.config_name, snap.project_path
-        )
+        ))
     })?;
     let canon_saved = std::path::Path::new(saved_dir)
         .canonicalize()
         .map_err(|e| {
-            format!(
+            RestoreResolveError::Unresolvable(format!(
                 "orchestration '{}' saved dir {saved_dir} could not be resolved: {e}",
                 snap.config_name
-            )
+            ))
         })?;
+    // Two folders that both resolve and differ are never retried: a later
+    // start would face the same planted config.
     if canon_project != canon_saved {
-        return Err(format!(
+        return Err(RestoreResolveError::Drift(format!(
             "orchestration '{}' project_path {} does not match saved pane dir {saved_dir} — \
              refusing to re-resolve a divergent config",
             snap.config_name, snap.project_path
-        ));
+        )));
     }
 
     let cfg = match load_project_config(&canon_project) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {
-            return Err(format!(
+            return Err(RestoreResolveError::ConfigMissing(format!(
                 "orchestration '{}' not found — no project config in {}",
                 snap.config_name, snap.project_path
-            ));
+            )));
         }
-        Err(e) => {
-            return Err(format!(
-                "orchestration '{}' could not be resolved — failed to load project config from {}: {e}",
-                snap.config_name, snap.project_path
-            ));
+        Err(error) => {
+            return Err(RestoreResolveError::ConfigUnreadable {
+                orchestration: snap.config_name.clone(),
+                project: snap.project_path.clone(),
+                error: Box::new(error),
+            });
         }
     };
     let orch = cfg
@@ -16394,10 +16690,10 @@ fn resolve_orchestration_for_restore(
         .into_iter()
         .find(|o| o.name == snap.config_name)
         .ok_or_else(|| {
-            format!(
+            RestoreResolveError::Drift(format!(
                 "orchestration '{}' not found in {} (renamed or removed)",
                 snap.config_name, snap.project_path
-            )
+            ))
         })?;
     // Drift guard: the saved role set must still match the resolved config's
     // roles (same names, same order). A renamed/removed/reordered/added role
@@ -16406,12 +16702,12 @@ fn resolve_orchestration_for_restore(
     let current_roles: Vec<&str> = orch.roles.iter().map(|r| r.name.as_str()).collect();
     let saved_roles: Vec<&str> = snap.roles.iter().map(String::as_str).collect();
     if current_roles != saved_roles {
-        return Err(format!(
+        return Err(RestoreResolveError::Drift(format!(
             "orchestration '{}' role set changed (saved [{}], now [{}])",
             snap.config_name,
             saved_roles.join(", "),
             current_roles.join(", "),
-        ));
+        )));
     }
     // PRD #89 review-fix F2 (robustness): bounds-check the SAVED start cursor
     // against the re-resolved role set. `load_project_config` runs no
@@ -16422,12 +16718,12 @@ fn resolve_orchestration_for_restore(
     // every index of an empty role set — as drift, so the caller leaves it
     // unrestored instead of panicking.
     if snap.start_role_index >= orch.roles.len() {
-        return Err(format!(
+        return Err(RestoreResolveError::Drift(format!(
             "orchestration '{}' has no role at saved start index {} (role count {})",
             snap.config_name,
             snap.start_role_index,
             orch.roles.len()
-        ));
+        )));
     }
     // PRD #89 review-fix F3: honor the SAVED start cursor (now validated in
     // range) instead of recomputing it from the live config's `start` flags, so
@@ -17693,6 +17989,9 @@ pub fn run_tui(
                         if first_orchestration_tab_index.is_none() {
                             first_orchestration_tab_index = Some(tab_index);
                         }
+                        // PRD #1790 Stage 4: the tab records which team it
+                        // is, from what the daemon recorded for its roles.
+                        remember_tab_team(&mut ui, &tab_manager, tab_index);
                         // Issue #1395 item 1: re-arm this tab from the file
                         // its coordinator was started with, as a Ctrl+n tab
                         // does.
@@ -17923,13 +18222,13 @@ pub fn run_tui(
         // alone prove it holds a saved team. A tab this loop opens proves only
         // that its own saved entry (by index, in `decided_saved_teams`) was
         // started again, not that another entry under the same title was.
-        let daemon_tabs: Vec<(String, String)> = open_orchestration_tabs(&tab_manager)
-            .map(|(name, cwd)| (name.to_owned(), cwd.to_owned()))
+        let daemon_tabs: Vec<(String, String, String)> = open_orchestration_tabs(&tab_manager)
+            .map(|(name, cwd, config)| (name.to_owned(), cwd.to_owned(), config.to_owned()))
             .collect();
         let daemon_tabs = || {
             daemon_tabs
                 .iter()
-                .map(|(name, cwd)| (name.as_str(), cwd.as_str()))
+                .map(|(name, cwd, config)| (name.as_str(), cwd.as_str(), config.as_str()))
         };
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
@@ -18035,6 +18334,14 @@ pub fn run_tui(
                                             orch_snap.config_name
                                         )),
                                     );
+                                    // PRD #1790 Stage 4: every refusal here
+                                    // may go away by itself — the config
+                                    // changed while it was read, an older
+                                    // daemon has no matching approval yet,
+                                    // the approval store or the daemon's
+                                    // answer could not be read — and nothing
+                                    // was started, so the team is carried.
+                                    decided_saved_teams.remove(&index);
                                     continue;
                                 }
                             };
@@ -18055,19 +18362,29 @@ pub fn run_tui(
                                 }
                                 continue;
                             }
-                            Err(e) => {
+                            Err(failure) if failure.started_any => {
+                                // Part of the team had started, and its
+                                // commands ran: it stays decided, and is
+                                // dropped, so a later start does not run
+                                // them again (`journal/restore/233`).
+                                ui.session_warnings.push(partly_started_rebuild_warning(
+                                    &orch_snap.config_name,
+                                    &failure,
+                                ));
+                                continue;
+                            }
+                            Err(failure) => {
                                 ui.session_warnings.push(
                                     crate::untrusted_text::escape_control_and_bidi(&format!(
-                                        "Warning: failed to rebuild orchestration '{}': {e}; \
+                                        "Warning: failed to rebuild orchestration '{}': {}; \
                                          it was not restored",
-                                        orch_snap.config_name
+                                        orch_snap.config_name, failure.message
                                     )),
                                 );
-                                // A start that failed may succeed later: the
-                                // team is carried, so a later start decides
-                                // about it again. A trust refusal and a
-                                // configuration that no longer resolves stay
-                                // decided, and drop it with their warning.
+                                // A start that failed before anything of it
+                                // started may succeed later: the team is
+                                // carried, so a later start decides about it
+                                // again (`journal/restore/230`).
                                 decided_saved_teams.remove(&index);
                                 continue;
                             }
@@ -18083,6 +18400,15 @@ pub fn run_tui(
                                 "Warning: {reason}; orchestration '{}' was not restored",
                                 orch_snap.config_name
                             )));
+                        // PRD #1790 Stage 4: a folder or configuration file
+                        // that is missing or unreadable now may be back
+                        // later, so the team is carried; a configuration
+                        // that was read and no longer has it as saved, or
+                        // folders that disagree, drop it
+                        // (`journal/restore/234`, `235`, `237`).
+                        if reason.carries() {
+                            decided_saved_teams.remove(&index);
+                        }
                         continue;
                     }
                 }
@@ -42578,6 +42904,55 @@ mod tests {
         }
     }
 
+    /// Scenario: a held saved team is open in a tab that recorded which team
+    /// it is when it opened; its start role's saved snapshot is then pruned
+    /// before anything else saw it, as a snapshot flush does once that role
+    /// has stopped. Closing the tab still consumes the held team, and one
+    /// titled apart stays.
+    #[test]
+    fn a_tab_remembers_its_team_from_when_it_opened() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let (tab_idx, _) = tab_manager
+            .open_orchestration_tab(
+                &orch_config_local("team"),
+                "/p",
+                None,
+                Some("Live"),
+                (24, 80),
+            )
+            .expect("open the team's tab");
+        let held = |title: &str| config::SavedPane {
+            dir: "/p".into(),
+            name: "orchestrator".into(),
+            command: "echo orch".into(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                roles: vec!["orchestrator".into(), "coder".into()],
+                start_role_index: 0,
+                orchestrator_prompt: String::new(),
+                config_name: "team".into(),
+                project_path: "/p".into(),
+                started_role_indices: vec![0, 1],
+                display_title: Some(title.into()),
+            }),
+        };
+        let mut ui = default_ui();
+        remember_tab_team(&mut ui, &tab_manager, tab_idx);
+        ui.held_saved_team_restores = vec![held("Live"), held("Other")];
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        let titles: Vec<_> = ui
+            .held_saved_team_restores
+            .iter()
+            .filter_map(|pane| pane.orchestration.as_ref()?.display_title.clone())
+            .collect();
+        assert_eq!(titles, vec!["Other".to_string()]);
+    }
+
     /// Scenario: a held saved team is open in a live tab whose start role,
     /// the only pane carrying its saved snapshot, stops on its own; the
     /// person then closes the rest of the tab, and the held team goes with it
@@ -50159,7 +50534,7 @@ mod tests {
             titled_saved_team("/p", "team", Some("Undecided")),
         ];
         let decided: HashSet<usize> = [0].into_iter().collect();
-        let carried = carried_saved_teams(&saved, &decided, [("Open", "/p")].into_iter());
+        let carried = carried_saved_teams(&saved, &decided, [("Open", "/p", "team")].into_iter());
         let titles: Vec<&str> = carried
             .iter()
             .map(|pane| {
@@ -50187,7 +50562,7 @@ mod tests {
         let closed = titled_saved_team("/p", "team", Some("First"))
             .orchestration
             .unwrap();
-        consume_saved_teams_of_closed_tab(&mut ui, &[closed]);
+        consume_saved_teams_of_closed_tab(&mut ui, &[SavedTeamIdentity::of(&closed)]);
         assert_eq!(
             serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
             serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Second"))]).unwrap()

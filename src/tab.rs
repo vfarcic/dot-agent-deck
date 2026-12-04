@@ -48,6 +48,20 @@ pub enum TabError {
     /// this in-process append at all.
     #[error("cannot grow orchestration tab past the maximum of {max} roles")]
     RoleIndexCapExceeded { max: usize },
+    /// PRD #1790 Stage 4: a role's pane could not be created after `started`
+    /// of the tab's other roles had been. Those were closed again, but their
+    /// commands had already run, so a caller that would retry the whole tab
+    /// later (a held saved team) must not: it would run them a second time.
+    #[error("Pane error after {started} of its roles had started: {source}")]
+    PartlyStarted { started: usize, source: PaneError },
+}
+
+impl TabError {
+    /// PRD #1790 Stage 4: whether any role of the tab had started before this
+    /// error ([`TabError::PartlyStarted`]).
+    pub fn started_any(&self) -> bool {
+        matches!(self, TabError::PartlyStarted { .. })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -789,13 +803,21 @@ impl TabManager {
                 Err(e) => {
                     // Clean up any panes already created (a dead slot has
                     // none).
+                    let mut started = 0;
                     for id in role_pane_ids
                         .iter()
                         .filter(|id| !crate::ui::is_dead_slot_pane_id(id))
                     {
+                        started += 1;
                         let _ = self.pane_controller.close_pane(id);
                     }
-                    return Err(TabError::Pane(e));
+                    // PRD #1790 Stage 4: say whether any role had started,
+                    // since its command ran even though its pane is closed.
+                    return Err(if started == 0 {
+                        TabError::Pane(e)
+                    } else {
+                        TabError::PartlyStarted { started, source: e }
+                    });
                 }
             };
             role_pane_ids.push(pane_id);
@@ -1688,6 +1710,9 @@ mod tests {
         memberships: Mutex<Vec<Option<crate::agent_pty::TabMembership>>>,
         /// The Pi native seed each `create_pane_with_options` call carried.
         seeds: Mutex<Vec<Option<String>>>,
+        /// When set, the `create_pane_with_options` call with this index (in
+        /// call order, from 0) and every later one fails.
+        fail_from: Mutex<Option<usize>>,
     }
 
     impl MockPaneController {
@@ -1698,6 +1723,7 @@ mod tests {
                 focus_calls: Mutex::new(Vec::new()),
                 memberships: Mutex::new(Vec::new()),
                 seeds: Mutex::new(Vec::new()),
+                fail_from: Mutex::new(None),
             }
         }
 
@@ -1727,10 +1753,21 @@ mod tests {
             cwd: Option<&str>,
             opts: AgentSpawnOptions<'_>,
         ) -> Result<(String, String), PaneError> {
-            self.memberships
+            let call = {
+                let mut memberships = self.memberships.lock().unwrap();
+                memberships.push(opts.tab_membership.clone());
+                memberships.len() - 1
+            };
+            if self
+                .fail_from
                 .lock()
                 .unwrap()
-                .push(opts.tab_membership.clone());
+                .is_some_and(|from| call >= from)
+            {
+                return Err(PaneError::CommandFailed(format!(
+                    "mock: create {call} refused"
+                )));
+            }
             self.seeds.lock().unwrap().push(opts.seed.clone());
             let resolved = crate::agent_pty::resolve_display_name(opts.display_name, command);
             Ok((self.create_pane(command, cwd)?, resolved))
@@ -1978,6 +2015,28 @@ mod tests {
                 "a natively seeded prompt is not also injected"
             ),
             _ => panic!("expected an orchestration tab"),
+        }
+    }
+
+    /// Scenario: an orchestration tab whose second role's pane cannot be
+    /// created after the first role started reports that part of it had
+    /// started; one whose first role fails reports that nothing had. Neither
+    /// opens a tab.
+    #[test]
+    fn a_role_that_fails_after_another_started_reports_a_partial_start() {
+        for (fail_from, partly) in [(0, false), (1, true)] {
+            let pc = Arc::new(MockPaneController::new());
+            *pc.fail_from.lock().unwrap() = Some(fail_from);
+            let mut tm = TabManager::new(pc);
+            let err = tm
+                .open_orchestration_tab(&orch_config("team"), "/work", None, None, (24, 80))
+                .unwrap_err();
+            assert_eq!(
+                err.started_any(),
+                partly,
+                "create {fail_from} refused: {err}"
+            );
+            assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
         }
     }
 
