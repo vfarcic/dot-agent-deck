@@ -197,6 +197,15 @@ export interface DesktopSnapshotDto {
   protocolVersion: number;
   source: "daemon";
   /**
+   * PRD #1790 PR C (journal/restore/213, 214): this snapshot's place among
+   * every snapshot the crate builds, drawn when its agent list was read. A
+   * refresh can wait on host metrics after reading its list, so snapshots can
+   * arrive out of read order; {@link TauriDeckBridge.foldSnapshot} folds none
+   * older than the newest it folded for the deck. Absent from a payload that
+   * carries none, which is folded as it arrives.
+   */
+  snapshotSeq?: number;
+  /**
    * Every deck the crate is observing, by `connection.deckId`, in observed
    * order with the SELECTED deck first (PRD #742 M5).
    *
@@ -484,6 +493,12 @@ export interface DesktopAgentDto {
    * when the daemon did not say.
    */
   projectConfigExists?: boolean | null;
+  /**
+   * PRD #1790 PR C — why this running agent will not come back after a
+   * restart, the reason alone (`AgentRecord.restore_warning`), made safe to
+   * show by the desktop crate. Absent or null when the daemon did not say.
+   */
+  restoreWarning?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2955,9 +2970,11 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
   /* An orchestration's roles do not come back on their own yet. */
   if (agent.inOrchestration || agent.tab.kind === "orchestration") return { kind: "none", reason: "orchestration-later" };
+  /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
+  if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
   const agentType = agent.agentType;
   if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
   if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };
@@ -3385,6 +3402,11 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(pullRequest ? { pullRequest } : {}),
     // PRD #2119 — only a boolean the daemon sent; anything else is unknown.
     ...(typeof agent.projectConfigExists === "boolean" ? { projectConfigExists: agent.projectConfigExists } : {}),
+    // PRD #1790 PR C — the daemon's reason, bounded like the other daemon text
+    // a tile shows; a blank or non-string value is no warning.
+    ...(typeof agent.restoreWarning === "string" && agent.restoreWarning.trim() !== ""
+      ? { restoreWarning: displayText(agent.restoreWarning, DISPLAY_LIMITS.prompt) }
+      : {}),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -5109,6 +5131,8 @@ class FixtureDeckBridge implements DeckBridge {
  * nine (PRD #745 M7).
  */
 export const MAX_WARM_TERMINALS = 3;
+/** PRD #1790 PR C: how many replaced daemon processes per deck the snapshot fold remembers. */
+const MAX_DISPLACED_INCARNATIONS = 16;
 
 /**
  * PRD #1487 M5 — a fresh id for one `desktop_upgrade_daemon` call, unique
@@ -5275,6 +5299,13 @@ export class TauriDeckBridge implements DeckBridge {
    * compared with itself across one call.
    */
   private foldsOf = new Map<string, number>();
+  /**
+   * PRD #1790 PR C (journal/restore/213, 214): per deck, what decides whether
+   * an arriving snapshot is newer than what is shown — the newest
+   * `snapshotSeq` folded, the daemon process the last folded snapshot came
+   * from, and the processes it has since been replaced by another one.
+   */
+  private snapshotOrder = new Map<string, { seq?: number; incarnation?: string; displaced: string[] }>();
   private terminalListener?: TerminalListener;
   /**
    * The fold every `desktop://snapshot` lands in (PRD #742 M4): one entry per
@@ -6115,6 +6146,21 @@ export class TauriDeckBridge implements DeckBridge {
     this.clearAttachSuppression();
     const invoke = await this.getInvoke();
     const dto = await invoke<DesktopSnapshotDto>("desktop_bootstrap", { options: { startIfMissing: false } });
+    /*
+      PRD #1790 PR C (journal/restore/221, 222): the bootstrap is ordered by the
+      same rule as every watcher snapshot ({@link orderedSnapshot}). A Refresh
+      whose answer was read before a snapshot already folded for its deck —
+      a newer one from the same process, or one from the process that replaced
+      it — returns the fleet as it stands: that fleet already says the deck is
+      connected, and replacing it would put back the older coordinator or a
+      cleared warning. Nothing below runs for it, because everything below is
+      that older answer's statement of the world.
+    */
+    return this.orderedSnapshot(dto, () => this.adoptBootstrap(dto));
+  }
+
+  /** The body of {@link connect} for a bootstrap that is not older than what is shown. */
+  private adoptBootstrap(dto: DesktopSnapshotDto): void {
     // PRD #745 M7: connecting attaches NOTHING. It used to attach every agent
     // the daemon owns, so a nine-agent fleet cost nine sockets and nine
     // scrollback replays before a single terminal was on screen. The UI states
@@ -6154,7 +6200,6 @@ export class TauriDeckBridge implements DeckBridge {
     this.fleet.set(dto.connection.deckId, snapshot);
     this.adoptUnconfigured(dto);
     this.adoptObserved(dto);
-    return this.fleetView();
   }
 
   async reconnectDeck(deckId: string): Promise<DeckFleet> {
@@ -6191,6 +6236,43 @@ export class TauriDeckBridge implements DeckBridge {
   }
 
   /**
+   * PRD #1790 PR C: the one ordering rule for everything that shows a deck's
+   * snapshot — {@link foldSnapshot} for the watchers and {@link connect} for a
+   * Refresh's bootstrap — so the two cannot drift apart (journal/restore/221,
+   * 222). `apply` runs only for a snapshot that is not older than what is shown;
+   * either way the answer is the fleet as it then stands.
+   */
+  private orderedSnapshot(dto: DesktopSnapshotDto, apply: () => void): DeckFleet {
+    if (!this.staleSnapshot(dto)) apply();
+    return this.fleetView();
+  }
+
+  /**
+   * PRD #1790 PR C: whether `dto` is older than what {@link foldSnapshot} has
+   * folded for its deck, and if not, record it as the newest. Call it only
+   * through {@link orderedSnapshot}, whose callers cannot discard its answer. Older is read
+   * before the newest folded snapshot (`snapshotSeq`), or from a daemon process
+   * the deck has been seen replaced by another one since: a process is not
+   * replaced by one it replaced. A payload that names neither is not older.
+   */
+  private staleSnapshot(dto: DesktopSnapshotDto): boolean {
+    const deckId = dto.connection.deckId;
+    const order = this.snapshotOrder.get(deckId) ?? { displaced: [] };
+    const seq = typeof dto.snapshotSeq === "number" && Number.isSafeInteger(dto.snapshotSeq) ? dto.snapshotSeq : undefined;
+    const incarnation = dto.connection.incarnation || undefined;
+    if (seq !== undefined && order.seq !== undefined && seq < order.seq) return true;
+    if (incarnation !== undefined && order.displaced.includes(incarnation)) return true;
+    if (incarnation !== undefined && order.incarnation !== undefined && incarnation !== order.incarnation) {
+      // Bounded: a deck restarted this often has its oldest processes forgotten.
+      order.displaced = [...order.displaced, order.incarnation].slice(-MAX_DISPLACED_INCARNATIONS);
+    }
+    if (incarnation !== undefined) order.incarnation = incarnation;
+    if (seq !== undefined) order.seq = seq;
+    this.snapshotOrder.set(deckId, order);
+    return false;
+  }
+
+  /**
    * Fold one deck's snapshot into the fleet and answer the new whole.
    *
    * The previous snapshot passed to `mapDesktopSnapshot` is THIS DECK'S, never
@@ -6200,6 +6282,19 @@ export class TauriDeckBridge implements DeckBridge {
    * another machine's agent of the same id.
    */
   private foldSnapshot(dto: DesktopSnapshotDto): DeckFleet {
+    /*
+      PRD #1790 PR C (journal/restore/213, 214): a snapshot read before one
+      already folded for this deck, or read from a daemon process this deck has
+      since been seen replaced, says nothing newer than what is shown. Folding
+      it would put back the replaced process's coordinator, badge and warning
+      over its successor's agents, or an older launch warning over a newer
+      decision, so it is dropped whole and the fleet stands.
+    */
+    return this.orderedSnapshot(dto, () => this.applyFold(dto));
+  }
+
+  /** The body of {@link foldSnapshot} for a snapshot that is not older than what is shown. */
+  private applyFold(dto: DesktopSnapshotDto): void {
     const deckId = dto.connection.deckId;
     this.foldsOf.set(deckId, (this.foldsOf.get(deckId) ?? 0) + 1);
     /*
@@ -6253,7 +6348,6 @@ export class TauriDeckBridge implements DeckBridge {
     // would let a colliding agent id resolve an event to the wrong machine's
     // agent, which is the same mislabel the composite key exists to stop.
     if (selected) this.agentIndex = mapped.agents;
-    return this.fleetView();
   }
 
   async subscribe(onFleet: FleetListener, onTerminal: TerminalListener, onWorktreeKept?: WorktreeKeptListener): Promise<Unsubscribe> {

@@ -14831,6 +14831,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
         };
         let json = serde_json::to_string(&rec).unwrap();
         let back: AgentRecord = serde_json::from_str(&json).unwrap();
@@ -14859,6 +14860,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
         };
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
@@ -14974,6 +14976,7 @@ mod tests {
             SessionStatus::Error,
         ] {
             let snap = SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: status.clone(),
@@ -15019,6 +15022,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "9".into(),
             pane_id_env: Some("pane-9".into()),
             display_name: None,
@@ -15028,6 +15032,7 @@ mod tests {
             rows: 0,
             cols: 0,
             live: Some(SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,
@@ -15110,6 +15115,7 @@ mod tests {
         // anyone ever "helpfully" stamped this at snapshot time.
         let quiet_since = chrono::Utc::now() - chrono::Duration::hours(1);
         let session = SessionState {
+            reporting_agent: None,
             session_id: "sess-745".into(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -15429,6 +15435,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
         };
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&rec).expect("serializes"))

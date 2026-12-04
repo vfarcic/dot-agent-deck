@@ -160,6 +160,24 @@ pub struct DesktopSnapshot {
     /// them, and on every path that issued no `ListAgents`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ended_roles: Vec<DesktopEndedRole>,
+    /// PRD #1790 PR C (journal/restore/213, 214): this snapshot's place among
+    /// every snapshot this app builds, taken when its agent list was read
+    /// ([`next_snapshot_seq`]). A refresh can wait on a host-metrics answer
+    /// after reading its list, so snapshots reach the webview out of the order
+    /// they were read in; the webview folds none older than the newest it has
+    /// folded for the deck, so a late one cannot put back records, a badge or a
+    /// warning a newer one replaced.
+    pub snapshot_seq: u64,
+}
+
+/// PRD #1790 PR C: the counter [`DesktopSnapshot::snapshot_seq`] is drawn from.
+static SNAPSHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next [`DesktopSnapshot::snapshot_seq`], one more than any drawn before
+/// in this app. Drawn at the moment the snapshot's state was read: when its
+/// `ListAgents` reply arrived, or when it was built from state already held.
+pub(crate) fn next_snapshot_seq() -> u64 {
+    SNAPSHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 
 /// Issue #1965: one orchestration role whose agent exited, as the overview
@@ -947,6 +965,13 @@ pub struct DesktopAgent {
     /// then keeps the Generate wording. Copied through; never computed here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_config_exists: Option<bool>,
+    /// PRD #1790 PR C: why this running agent will not come back after a
+    /// restart, the reason alone ([`AgentRecord::restore_warning`]), made safe
+    /// to show. The tile puts the same lead in front of it as the TUI card
+    /// does. Absent when the daemon did not say so, and from a daemon
+    /// predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_warning: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2770,6 +2795,13 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         answer_settlements,
         pull_request,
         project_config_exists: record.project_config_exists,
+        // PRD #1790 PR C (journal/restore/138, 166): none while an agent the
+        // deck cannot resume reports in the pane, as the TUI's card.
+        restore_warning: dot_agent_deck::launch_mark::card_warning(
+            live.and_then(|snapshot| snapshot.reporting_agent_type.as_ref()),
+            record.restore_warning.as_deref(),
+        )
+        .and_then(dot_agent_deck::launch_mark::display_reason),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -4397,6 +4429,7 @@ pub(crate) fn disconnected_snapshot(
         // Nothing answered, so nothing was asked.
         host_metrics: None,
         ended_roles: Vec::new(),
+        snapshot_seq: next_snapshot_seq(),
     }
 }
 
@@ -5411,6 +5444,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "agent-7".into(),
             pane_id_env: Some("pane-7".into()),
             display_name: Some("builder".into()),
@@ -5422,6 +5456,7 @@ mod tests {
             rows: 32,
             cols: 120,
             live: Some(SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,

@@ -3988,6 +3988,15 @@ pub struct HydrationPartition {
 /// that accepted its attach
 /// ([`crate::state::AppState::seed_hydrated_session_learned`]).
 fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
+    // PRD #1790 PR C (journal/restore/159): the listing can be older than
+    // another agent its daemon has since started in the pane, which stands.
+    if st.hydrated_agent_replaced(&h.pane_id, &h.agent_id, &h.incarnation) {
+        return;
+    }
+    // PRD #1790 PR C (journal/restore/167): or newer than one the stream drew
+    // there, whose successor's start has not been applied; the listed agent
+    // replaces that card.
+    st.retire_cards_replaced_by_listing(&h.pane_id, &h.agent_id, &h.incarnation);
     st.seed_hydrated_session_learned(
         h.pane_id.clone(),
         h.cwd.clone(),
@@ -3996,6 +4005,99 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.live.as_ref(),
         h.incarnation.clone(),
     );
+    // PRD #1790 PR C: the listing can be older than a decision the stream
+    // already delivered, which stands.
+    st.seed_hydrated_restore_warning(
+        &h.pane_id,
+        &h.agent_id,
+        h.restore_warning.as_deref(),
+        &h.incarnation,
+    );
+}
+
+/// Journal/restore/189: whether startup hydration's listing `h` comes from a
+/// daemon process other than the one the event stream is on now — one the deck
+/// replaced, or a named process beside the stream's named one. Pane and agent
+/// ids are daemon-local, so such a listing describes no pane this client
+/// shows, and what it says per pane id is not the current agent's.
+fn hydrated_listing_superseded(st: &crate::state::AppState, h: &HydratedPane) -> bool {
+    incarnation_superseded(st, &h.incarnation)
+}
+
+/// [`hydrated_listing_superseded`] for anything learned from `process`.
+fn incarnation_superseded(
+    st: &crate::state::AppState,
+    process: &crate::daemon_client::Incarnation,
+) -> bool {
+    st.process_replaced(process)
+        || (!process.is_unnamed()
+            && !st.stream_incarnation.is_unnamed()
+            && !process.same_process(&st.stream_incarnation))
+}
+
+/// How many listings [`current_startup_hydration`] reads before it gives up on
+/// one the stream's process has not moved past.
+const STARTUP_HYDRATION_LISTINGS: usize = 2;
+
+/// Journal/restore/201, 202: startup hydration's listing, decided once, as a
+/// whole: `list` reads one and wires a local attachment for each of its panes.
+/// A listing any of whose panes was learned from a process the stream has
+/// moved past ([`hydrated_listing_superseded`]) describes no pane this client
+/// shows, and every consumer of it — the card seed, the pane names, the rebuilt
+/// tabs and their role and orchestrator maps, the pane ids a saved focus keeps,
+/// the saved shells it counts as running — would key what it says by a pane id
+/// the successor reuses. So such a listing reaches none of them: `forget` drops
+/// each attachment it wired, and the process the stream is on now is listed in
+/// its place. Should that one be superseded too, nothing is hydrated, and the
+/// stream's own cards stand. [`commit_startup_hydration`] with nothing to
+/// prepare or write.
+#[cfg(test)]
+fn current_startup_hydration(
+    state: &crate::state::SharedState,
+    list: impl FnMut() -> Vec<HydratedPane>,
+    forget: impl FnMut(&HydratedPane),
+) -> Vec<HydratedPane> {
+    commit_startup_hydration(state, list, forget, |_| (), |_, _, ()| ())
+}
+
+/// Journal/restore/211, 212: [`current_startup_hydration`] as one transaction.
+/// Everything that waits — reading project configs, asking the daemon — is
+/// `prepare`'s, before the commit point. At the commit point the state's write
+/// lock is taken, the one [`crate::state::AppState::learn_stream_incarnation`]
+/// takes when the event stream reaches another daemon process, the listing is
+/// checked against the stream again, and `commit` writes everything the listing
+/// says while that lock is held, with nothing awaited in between. So a restart
+/// the subscriber learns either comes first, and the listing is dropped whole
+/// with nothing of it written, or after, and the restart's own cleanup removes
+/// what `commit` wrote: the cards, and with them the role placements on their
+/// panes. `commit` must take no lock on the state itself.
+fn commit_startup_hydration<P>(
+    state: &crate::state::SharedState,
+    mut list: impl FnMut() -> Vec<HydratedPane>,
+    mut forget: impl FnMut(&HydratedPane),
+    mut prepare: impl FnMut(&[HydratedPane]) -> P,
+    mut commit: impl FnMut(&mut crate::state::AppState, &[HydratedPane], P),
+) -> Vec<HydratedPane> {
+    let superseded = |st: &crate::state::AppState, hydrated: &[HydratedPane]| {
+        hydrated.iter().any(|h| hydrated_listing_superseded(st, h))
+    };
+    for _ in 0..STARTUP_HYDRATION_LISTINGS {
+        let hydrated = list();
+        if !superseded(&state.blocking_read(), &hydrated) {
+            let prepared = prepare(&hydrated);
+            let mut st = state.blocking_write();
+            if !superseded(&st, &hydrated) {
+                commit(&mut st, &hydrated, prepared);
+                return hydrated;
+            }
+        }
+        tracing::info!(
+            panes = hydrated.len(),
+            "hydration: the listing came from a daemon process the event stream has moved past; dropping it"
+        );
+        hydrated.iter().for_each(&mut forget);
+    }
+    Vec::new()
 }
 
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
@@ -5303,13 +5405,18 @@ fn process_restart_drops(
         state.blocking_write().retire_held_placeholders(pane_id);
         if let Some(outcome) = tab_manager.forget_externally_closed_pane(pane_id) {
             left_active_tab |= outcome.tab_removed && outcome.was_active;
+            let mut st = state.blocking_write();
             if outcome.tab_removed {
                 ui.forget_closed_orchestration_tabs(tab_manager);
-                let mut st = state.blocking_write();
                 for dead in &outcome.dead_slot_pane_ids {
                     st.remove_sessions_for_pane(dead);
                 }
             }
+            // Journal/restore/211: the role, directory and orchestrator seat
+            // this pane held in that tab were the replaced process's agent's,
+            // even where the restarted deck's agent already has a card under
+            // the pane id, which keeps the pane registered below.
+            st.forget_replaced_role_placements(std::slice::from_ref(pane_id));
         }
         let mut st = state.blocking_write();
         if !st
@@ -14583,6 +14690,126 @@ fn missing_saved_shells(
     missing.into_iter().collect()
 }
 
+/// Journal/restore/212, 223: what [`relisted_running_panes`] learnt of the
+/// panes the daemon runs now.
+#[derive(Debug)]
+enum RunningRelist {
+    /// Startup hydration's listing is still the event stream's process's view,
+    /// and the decision reads it.
+    Hydrated,
+    /// A listing of the stream's process, read after hydration committed.
+    Listed(Vec<HydratedPane>),
+    /// No listing of the stream's process could be read: the list failed,
+    /// timed out, or each one came from a process the stream had moved past.
+    /// What runs is not known, which is not the same as nothing running
+    /// (journal/restore/223), so nothing of the saved workspace starts on it.
+    Unknown,
+}
+
+/// Journal/restore/212: the panes the daemon runs now, for a saved-workspace
+/// decision made after startup hydration committed `hydrated`.
+/// [`RunningRelist::Hydrated`] while that listing is still the event stream's
+/// process's view. Once the stream has moved to another process
+/// ([`hydrated_listing_superseded`]), what that listing says ran describes no
+/// pane of the process the saved workspace would be restored onto, so `list`
+/// reads the daemon again and a listing from the stream's process is the view;
+/// one from a process the stream has also moved past is read again, at most
+/// [`STARTUP_HYDRATION_LISTINGS`] times, and the answer is
+/// [`RunningRelist::Unknown`] when no listing of the stream's process can be
+/// had (journal/restore/223).
+fn relisted_running_panes(
+    state: &SharedState,
+    hydrated: &[HydratedPane],
+    mut list: impl FnMut() -> Option<(
+        Vec<crate::agent_pty::AgentRecord>,
+        crate::daemon_client::Incarnation,
+    )>,
+) -> RunningRelist {
+    let superseded = |listing: &[HydratedPane]| {
+        let st = state.blocking_read();
+        listing.iter().any(|h| hydrated_listing_superseded(&st, h))
+    };
+    if !superseded(hydrated) {
+        return RunningRelist::Hydrated;
+    }
+    for _ in 0..STARTUP_HYDRATION_LISTINGS {
+        let Some((records, incarnation)) = list() else {
+            break;
+        };
+        if incarnation_superseded(&state.blocking_read(), &incarnation) {
+            continue;
+        }
+        let listing: Vec<HydratedPane> = records
+            .into_iter()
+            .map(|record| HydratedPane {
+                pane_id: record
+                    .pane_id_env
+                    .clone()
+                    .unwrap_or_else(|| record.id.clone()),
+                agent_id: record.id,
+                display_name: record.display_name,
+                cwd: record.cwd,
+                tab_membership: record.tab_membership,
+                agent_type: record.agent_type,
+                live: None,
+                orchestrator_context_path: None,
+                incarnation: incarnation.clone(),
+                restore_warning: record.restore_warning,
+            })
+            .collect();
+        if !superseded(&listing) {
+            return RunningRelist::Listed(listing);
+        }
+    }
+    tracing::warn!(
+        "saved workspace: no listing of the event stream's daemon process could be read; starting none of it"
+    );
+    RunningRelist::Unknown
+}
+
+/// Journal/restore/223: the status line for a saved workspace held back
+/// because what the restarted daemon runs could not be listed.
+const SAVED_WORKSPACE_UNKNOWN_STATUS: &str = "Saved workspace not restored: the daemon's agents could not be listed \u{2014} details on exit";
+
+/// Journal/restore/223: tell the user that the saved workspace was held back
+/// because the daemon's running agents could not be listed, the way the other
+/// startup hold-backs do: the status line as the dashboard appears, and the
+/// full text in `session_warnings`, printed on exit, because the status line
+/// expires after [`STATUS_MESSAGE_TTL`]. Said once however many decisions
+/// held it back.
+fn surface_saved_workspace_unknown(ui: &mut UiState) {
+    let warning = "Warning: the saved workspace was not restored: the deck restarted during \
+                   startup and its running agents could not be listed, so nothing was \
+                   started rather than risk a second copy of a pane that already runs. Start \
+                   any pane that is missing from the dashboard yourself.";
+    if ui.session_warnings.iter().any(|shown| shown == warning) {
+        return;
+    }
+    ui.status_message = Some((
+        SAVED_WORKSPACE_UNKNOWN_STATUS.to_string(),
+        std::time::Instant::now(),
+    ));
+    ui.session_warnings.push(warning.to_string());
+}
+
+/// [`relisted_running_panes`]'s read of the daemon the deck attaches to now.
+fn list_running_agents() -> Option<(
+    Vec<crate::agent_pty::AgentRecord>,
+    crate::daemon_client::Incarnation,
+)> {
+    let client = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    );
+    let listing = tokio::runtime::Handle::try_current()
+        .ok()?
+        .block_on(async {
+            tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents_detailed()).await
+        })
+        .ok()?
+        .ok()?;
+    Some((listing.records, listing.incarnation.unwrap_or_default()))
+}
+
 /// [`SavedRestore`] for a list or launch records that could not be read:
 /// whether the daemon restores on its own (`None`: it did not say). One that
 /// answered and does not, an older daemon, has its saved panes started as
@@ -14949,6 +15176,7 @@ mod saved_restore_tests {
             live: None,
             orchestrator_context_path: None,
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
+            restore_warning: None,
         }
     }
 
@@ -16542,403 +16770,486 @@ pub fn run_tui(
     // and their working directories reappear with their organizational
     // metadata intact — no separate persistence file is required.
     if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-        let hydrated = embedded.hydrate_from_daemon();
-        hydrated_panes = hydrated.clone();
-        daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
-        for h in &hydrated {
-            let mut st = state.blocking_write();
-            st.register_pane(h.pane_id.clone());
-            // Carry the daemon-recorded cwd through to the seeded session
-            // so the session card shows the right directory.
-            //
-            // PRD #162: seed the card from the daemon's live, event-derived
-            // `SessionSnapshot` (`h.live`) when one is attached, so the
-            // reconnected dashboard shows the agent's REAL status / active
-            // tool / tool count / prompt context immediately — not a bare
-            // `Idle` reset until the next event arrives. When `h.live` is
-            // `None` (older daemon, dummy-state attach path, or an agent that
-            // never emitted an event) `seed_hydrated_session` falls back to
-            // the bare `insert_placeholder_session` placeholder — today's
-            // behavior, so no reconnect regresses.
-            //
-            // PRD #76 M2.13: the daemon-recorded spawn-time `agent_type` is
-            // still passed through; the snapshot's event-derived value wins
-            // when present (the "No agent" fix — a snapshot overrides a
-            // `None` spawn-time type with the agent's real label), and the
-            // spawn-time value is the fallback when the snapshot is absent or
-            // carries no type.
-            // PRD #110 followup: seeding mints the card with the
-            // daemon-recorded `agent_id` (carried via `HydratedPane.agent_id`)
-            // so the strict-equality reuse guard in `apply_event` lets a
-            // post-reconnect `SessionStart` from the same agent remap onto
-            // the seeded card. Without this, it would carry `agent_id=None`
-            // and a `SessionStart` with `Some(daemon-id)` would not match → a
-            // second card would appear beside the hydrated one.
-            seed_hydrated_card(&mut st, h);
-            drop(st);
-            let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
-            ui.pane_display_names
-                .insert(h.pane_id.clone(), display_name.clone());
-            ui.pane_names.insert(h.pane_id.clone(), display_name);
-            if let Some(dir) = h.cwd.clone() {
-                ui.pane_metadata.insert(
-                    h.pane_id.clone(),
-                    config::SavedPane {
-                        dir,
-                        name: ui
-                            .pane_display_names
-                            .get(&h.pane_id)
-                            .cloned()
-                            .unwrap_or_else(|| h.agent_id.clone()),
-                        command: String::new(),
-                        mode: None,
-                        // PRD #89 M2b.2: schema-only; orchestration capture
-                        // from a warm daemon is handled by hydration, not the
-                        // snapshot, so leave None here.
-                        orchestration: None,
-                    },
-                );
-            }
+        // Journal/restore/201, 202: decided once, here, before anything below
+        // reads the listing — a listing from a process the stream has moved
+        // past is dropped whole, with the attachments it wired.
+        //
+        // Journal/restore/211: and as one transaction
+        // ([`commit_startup_hydration`]). `prepare` does everything that waits
+        // — the project-config reads and the daemon's ended roles — and
+        // `commit` writes everything the listing says — the cards, names and
+        // metadata, the rebuilt tabs with their role, cwd and orchestrator
+        // maps, and the landing tab — under the state's write lock, after the
+        // listing is checked against the stream once more.
+        struct PreparedBucket {
+            bucket: usize,
+            orch_config: OrchestrationConfig,
+            drift_warning: Option<String>,
+            role_pane_ids: Vec<Option<String>>,
+            dead_slot_synthetic_ids: Vec<String>,
+            start_role_index: usize,
+            mirror_seat: bool,
         }
-
-        // PRD #76 M2.12: partition hydrated panes by tab_membership and
-        // rebuild orchestration tabs from the project config. Panes
-        // claiming an orchestration that the cwd's project config
-        // doesn't know about (config-drift case from design decision 5)
-        // get logged loudly and left on the dashboard rather than getting
-        // a limbo tab.
-        let partition = partition_hydrated_panes(&hydrated);
-        // Emit deferred diagnostics from the pure partition helper
-        // (M2.12 fixup reviewer #3: partition stays I/O-free; logging
-        // lives at the hydration call site).
-        let mut legacy_mode_names: Vec<&str> = Vec::new();
-        let mut tokenless_orchestration_names: Vec<&str> = Vec::new();
-        for rejection in &partition.rejections {
-            match rejection {
-                HydrationRejection::LegacyWorkspaceMode {
-                    cwd,
-                    mode_name,
-                    agent_id,
-                    pane_id,
-                } => {
-                    let (safe_cwd, safe_mode) = legacy_mode_hydration_log_fields(cwd, mode_name);
-                    tracing::warn!(
-                        cwd = %safe_cwd,
-                        mode = %safe_mode,
-                        agent_id = %agent_id,
-                        pane_id = %pane_id,
-                        "hydration: pane was started as a workspace mode's agent pane; workspace modes were removed (#1199), placing it on the dashboard"
-                    );
-                    if !legacy_mode_names.contains(&mode_name.as_str()) {
-                        legacy_mode_names.push(mode_name);
-                    }
+        struct PreparedHydration {
+            partition: HydrationPartition,
+            buckets: Vec<PreparedBucket>,
+            ended: Vec<crate::ended_role::EndedRole>,
+            learned_from: crate::daemon_client::Incarnation,
+        }
+        let prepare = |hydrated: &[HydratedPane]| -> PreparedHydration {
+            // PRD #76 M2.12: partition hydrated panes by tab_membership and
+            // rebuild orchestration tabs from the project config. Panes
+            // claiming an orchestration that the cwd's project config
+            // doesn't know about (config-drift case from design decision 5)
+            // get logged loudly and left on the dashboard rather than getting
+            // a limbo tab.
+            let partition = partition_hydrated_panes(hydrated);
+            // Cache cwd → project config so the lookup happens once per
+            // distinct cwd regardless of how many buckets share it. A load
+            // error is kept as `Err` (issue #554, Qodo on PR #1281) so the
+            // orchestration loop can tell it apart from an absent file.
+            type ConfigLookup = Result<Option<crate::project_config::ProjectConfig>, String>;
+            let mut config_cache: std::collections::HashMap<String, ConfigLookup> =
+                std::collections::HashMap::new();
+            let lookup_config = |cache: &mut std::collections::HashMap<String, ConfigLookup>,
+                                 cwd: &str|
+             -> ConfigLookup {
+                if let Some(cached) = cache.get(cwd) {
+                    return cached.clone();
                 }
-                HydrationRejection::TokenlessOrchestration {
-                    cwd,
-                    orchestration_name,
-                    agent_id,
-                    pane_id,
-                } => {
-                    let (safe_cwd, safe_name) =
-                        legacy_mode_hydration_log_fields(cwd, orchestration_name);
-                    tracing::warn!(
-                        cwd = %safe_cwd,
-                        orchestration = %safe_name,
-                        agent_id = %agent_id,
-                        pane_id = %pane_id,
-                        "hydration: orchestration pane carries no orchestration_id (started by a client older than v0.35.0, no longer supported, #463); placing it on the dashboard"
+                let loaded = load_project_config(std::path::Path::new(cwd)).map_err(|e| {
+                    tracing::error!(
+                        cwd = %cwd,
+                        error = %e,
+                        "hydration: failed to load project config; orchestration tabs rebuild from daemon roles"
                     );
-                    if !tokenless_orchestration_names.contains(&orchestration_name.as_str()) {
-                        tokenless_orchestration_names.push(orchestration_name);
-                    }
-                }
-            }
-        }
-        if let Some(warning) = legacy_mode_hydration_warning(&legacy_mode_names) {
-            ui.session_warnings.push(warning);
-        }
-        if let Some(warning) =
-            tokenless_orchestration_hydration_warning(&tokenless_orchestration_names)
-        {
-            ui.session_warnings.push(warning);
-        }
-        // Cache cwd → project config so the lookup happens once per
-        // distinct cwd regardless of how many buckets share it. A load error
-        // is kept as `Err` (issue #554, Qodo on PR #1281) so the orchestration
-        // loop can tell it apart from an absent file.
-        type ConfigLookup = Result<Option<crate::project_config::ProjectConfig>, String>;
-        let mut config_cache: std::collections::HashMap<String, ConfigLookup> =
-            std::collections::HashMap::new();
-        let lookup_config = |cache: &mut std::collections::HashMap<String, ConfigLookup>,
-                             cwd: &str|
-         -> ConfigLookup {
-            if let Some(cached) = cache.get(cwd) {
-                return cached.clone();
-            }
-            let loaded = load_project_config(std::path::Path::new(cwd)).map_err(|e| {
-                tracing::error!(
-                    cwd = %cwd,
-                    error = %e,
-                    "hydration: failed to load project config; orchestration tabs rebuild from daemon roles"
-                );
-                e.to_string()
-            });
-            cache.insert(cwd.to_string(), loaded.clone());
-            loaded
-        };
-
-        // PRD #111: remember the first successfully-rebuilt orchestration
-        // tab so the post-loop active-tab snap-back can land on it
-        // instead of the dashboard for remote reconnects (where the
-        // dashboard would otherwise be the only tab the user sees,
-        // hiding their work).
-        let mut first_orchestration_tab_index: Option<usize> = None;
-        for bucket in &partition.orchestration_buckets {
-            let cfg = lookup_config(&mut config_cache, &bucket.cwd);
-            let local_orch_config = cfg.as_ref().ok().and_then(Option::as_ref).and_then(|c| {
-                c.orchestrations
-                    .iter()
-                    .find(|o| o.name == bucket.orchestration_name)
-                    .cloned()
-            });
-            // PRD #111: when the local project config file can't be
-            // resolved (laptop TUI reconnecting to a VM daemon whose
-            // `bucket.cwd` doesn't exist locally) or the local file
-            // doesn't carry an orchestration with this name (drift),
-            // synthesise a minimal `OrchestrationConfig` from the
-            // daemon-supplied bucket metadata. The synthesised config
-            // is structurally correct (same name, same role count,
-            // same role names, same start role) — only display-only
-            // enrichment fields (description, prompt_template) are
-            // missing. Without this fallback, every remote-reconnect
-            // user would see their orchestration panes dumped into the
-            // dashboard.
-            // Issue #554: the file-absent case (legitimate remote reconnect)
-            // stays at `info!` and off the screen; drift against a file that
-            // WAS read is decided by the pure helper and surfaced below, once
-            // the tab exists to carry the marker.
-            if matches!(cfg, Ok(None)) {
-                tracing::info!(
-                    cwd = %bucket.cwd,
-                    orchestration = %bucket.orchestration_name,
-                    role_count = bucket.role_slots.len(),
-                    "hydration: rebuilding orchestration tab from synthesised config (local .dot-agent-deck.toml absent — remote daemon path)"
-                );
-            }
-            let lookup = match &cfg {
-                Err(error) => LocalOrchestrationConfig::Unreadable(error),
-                Ok(None) => LocalOrchestrationConfig::Absent,
-                Ok(Some(_)) => LocalOrchestrationConfig::Loaded(local_orch_config.as_ref()),
+                    e.to_string()
+                });
+                cache.insert(cwd.to_string(), loaded.clone());
+                loaded
             };
-            let drift_warning = orchestration_config_drift_warning(lookup, bucket);
-            if let Some(warning) = &drift_warning {
-                tracing::warn!(
-                    cwd = %bucket.cwd,
-                    orchestration = %bucket.orchestration_name,
-                    role_count = bucket.role_slots.len(),
-                    local_config_lists_orchestration = local_orch_config.is_some(),
-                    "hydration: {warning}"
-                );
-            }
-            let orch_config = resolve_orch_config_for_hydration(local_orch_config, bucket);
-            // Build a Vec<Option<String>> of length config.roles.len()
-            // from the role-slot entries. Out-of-range indices are
-            // config drift (design decision 5): log loudly and leave
-            // the pane on the dashboard.
-            let mut role_pane_ids: Vec<Option<String>> = vec![None; orch_config.roles.len()];
-            for slot in &bucket.role_slots {
-                let role_index = slot.role_index;
-                let pane_id = &slot.pane_id;
-                if role_index >= orch_config.roles.len() {
-                    tracing::error!(
+            let mut buckets = Vec::new();
+            for (index, bucket) in partition.orchestration_buckets.iter().enumerate() {
+                let cfg = lookup_config(&mut config_cache, &bucket.cwd);
+                let local_orch_config = cfg.as_ref().ok().and_then(Option::as_ref).and_then(|c| {
+                    c.orchestrations
+                        .iter()
+                        .find(|o| o.name == bucket.orchestration_name)
+                        .cloned()
+                });
+                // PRD #111: when the local project config file can't be
+                // resolved (laptop TUI reconnecting to a VM daemon whose
+                // `bucket.cwd` doesn't exist locally) or the local file
+                // doesn't carry an orchestration with this name (drift),
+                // synthesise a minimal `OrchestrationConfig` from the
+                // daemon-supplied bucket metadata. The synthesised config
+                // is structurally correct (same name, same role count,
+                // same role names, same start role) — only display-only
+                // enrichment fields (description, prompt_template) are
+                // missing. Without this fallback, every remote-reconnect
+                // user would see their orchestration panes dumped into the
+                // dashboard.
+                // Issue #554: the file-absent case (legitimate remote
+                // reconnect) stays at `info!` and off the screen; drift
+                // against a file that WAS read is decided by the pure helper
+                // and surfaced in `commit`, once the tab exists to carry the
+                // marker.
+                if matches!(cfg, Ok(None)) {
+                    tracing::info!(
                         cwd = %bucket.cwd,
                         orchestration = %bucket.orchestration_name,
-                        role_index = role_index,
+                        role_count = bucket.role_slots.len(),
+                        "hydration: rebuilding orchestration tab from synthesised config (local .dot-agent-deck.toml absent — remote daemon path)"
+                    );
+                }
+                let lookup = match &cfg {
+                    Err(error) => LocalOrchestrationConfig::Unreadable(error),
+                    Ok(None) => LocalOrchestrationConfig::Absent,
+                    Ok(Some(_)) => LocalOrchestrationConfig::Loaded(local_orch_config.as_ref()),
+                };
+                let drift_warning = orchestration_config_drift_warning(lookup, bucket);
+                if let Some(warning) = &drift_warning {
+                    tracing::warn!(
+                        cwd = %bucket.cwd,
+                        orchestration = %bucket.orchestration_name,
+                        role_count = bucket.role_slots.len(),
+                        local_config_lists_orchestration = local_orch_config.is_some(),
+                        "hydration: {warning}"
+                    );
+                }
+                let orch_config = resolve_orch_config_for_hydration(local_orch_config, bucket);
+                // Build a Vec<Option<String>> of length config.roles.len()
+                // from the role-slot entries. Out-of-range indices are
+                // config drift (design decision 5): log loudly and leave
+                // the pane on the dashboard.
+                let mut role_pane_ids: Vec<Option<String>> = vec![None; orch_config.roles.len()];
+                for slot in &bucket.role_slots {
+                    let role_index = slot.role_index;
+                    let pane_id = &slot.pane_id;
+                    if role_index >= orch_config.roles.len() {
+                        tracing::error!(
+                            cwd = %bucket.cwd,
+                            orchestration = %bucket.orchestration_name,
+                            role_index = role_index,
+                            role_count = orch_config.roles.len(),
+                            pane_id = %pane_id,
+                            "hydration: orchestration role_index out of range; dropping pane to dashboard"
+                        );
+                        continue;
+                    }
+                    if role_pane_ids[role_index].is_some() {
+                        tracing::error!(
+                            cwd = %bucket.cwd,
+                            orchestration = %bucket.orchestration_name,
+                            role_index = role_index,
+                            pane_id = %pane_id,
+                            "hydration: duplicate role_index in orchestration bucket; keeping first, dropping rest to dashboard"
+                        );
+                        continue;
+                    }
+                    role_pane_ids[role_index] = Some(pane_id.clone());
+                }
+                // M2.12 fixup auditor #2: if every claimed role slot was
+                // rejected above (out-of-range / duplicate), don't rebuild
+                // an empty orchestration tab — the user didn't ask for one,
+                // and it would only show dead frames. Drop the whole
+                // bucket; the rejected panes already routed themselves to
+                // the dashboard via the logs above.
+                if role_pane_ids.iter().all(Option::is_none) {
+                    tracing::warn!(
+                        cwd = %bucket.cwd,
+                        orchestration = %bucket.orchestration_name,
                         role_count = orch_config.roles.len(),
-                        pane_id = %pane_id,
-                        "hydration: orchestration role_index out of range; dropping pane to dashboard"
+                        "hydration: skipping orchestration tab rebuild — no role slots survived filtering"
                     );
                     continue;
                 }
-                if role_pane_ids[role_index].is_some() {
-                    tracing::error!(
-                        cwd = %bucket.cwd,
-                        orchestration = %bucket.orchestration_name,
-                        role_index = role_index,
-                        pane_id = %pane_id,
-                        "hydration: duplicate role_index in orchestration bucket; keeping first, dropping rest to dashboard"
+                // Symptom 2 fix (`.dot-agent-deck/agent-card-lifecycle-bugs.md`):
+                // a role whose daemon agent died (most commonly a
+                // `clear = false` role that finishes its workflow and
+                // exits cleanly) is absent from `agent_records()` and
+                // therefore absent from `bucket.role_slots`. Assign a
+                // synthetic dead-slot pane id to every remaining `None`
+                // slot so every role in the config keeps its card on the
+                // rebuilt tab, even though only the live ones have
+                // backing PTYs on the right.
+                //
+                // CodeRabbit PR #118 finding #3: split assignment from
+                // placeholder-session seeding. Synthetic ids go into
+                // `role_pane_ids` first so they're reflected in the
+                // `role_statuses` the tab-open call computes (dead slots
+                // classify as `Failed`). Placeholder sessions are only
+                // inserted into `AppState` once the tab open succeeds.
+                // PRD #140 review: namespace the synthetic ids by the bucket's
+                // ROUTING IDENTITY, not `(cwd, name)`. Two same-`(name, cwd)`
+                // tabs are two buckets since M3.0, and a tuple-keyed id would
+                // alias a dead role across them onto one shared placeholder
+                // card.
+                let dead_slot_synthetic_ids =
+                    assign_synthetic_dead_slot_ids(&mut role_pane_ids, &bucket.identity());
+                // Issue #523 review: where the DAEMON registered the
+                // orchestrator, read off the surviving memberships — a
+                // restored tab may have been seated on a saved cursor the
+                // config would not pick (PRD #89 F3) — so focus and the
+                // orchestrator mirror follow the pane that may delegate.
+                let (start_role_index, mirror_seat) =
+                    rebuilt_tab_seat(&orch_config, &bucket.role_slots, &role_pane_ids);
+                buckets.push(PreparedBucket {
+                    bucket: index,
+                    orch_config,
+                    drift_warning,
+                    role_pane_ids,
+                    dead_slot_synthetic_ids,
+                    start_role_index,
+                    mirror_seat,
+                });
+            }
+            // Issue #1965: which role died and why, for the dead slots, from
+            // the daemon process these panes came from. A daemon request, so
+            // asked here rather than at the commit point.
+            let learned_from = hydrated
+                .first()
+                .map(|h| h.incarnation.clone())
+                .unwrap_or(crate::daemon_client::Incarnation::UNNAMED);
+            let ended = if buckets
+                .iter()
+                .any(|b| !b.dead_slot_synthetic_ids.is_empty())
+            {
+                embedded.ended_roles(&learned_from)
+            } else {
+                Vec::new()
+            };
+            // Let the synthetic daemon replace the accepted listing's process
+            // after the gate accepted it, before the commit point.
+            #[cfg(feature = "e2e")]
+            tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
+                "startup-hydration-after-cards",
+            ));
+            PreparedHydration {
+                partition,
+                buckets,
+                ended,
+                learned_from,
+            }
+        };
+        let commit = |st: &mut crate::state::AppState,
+                      hydrated: &[HydratedPane],
+                      prepared: PreparedHydration| {
+            for h in hydrated {
+                st.register_pane(h.pane_id.clone());
+                // Carry the daemon-recorded cwd through to the seeded session
+                // so the session card shows the right directory.
+                //
+                // PRD #162: seed the card from the daemon's live, event-derived
+                // `SessionSnapshot` (`h.live`) when one is attached, so the
+                // reconnected dashboard shows the agent's REAL status / active
+                // tool / tool count / prompt context immediately — not a bare
+                // `Idle` reset until the next event arrives. When `h.live` is
+                // `None` (older daemon, dummy-state attach path, or an agent
+                // that never emitted an event) `seed_hydrated_session` falls
+                // back to the bare `insert_placeholder_session` placeholder.
+                //
+                // PRD #76 M2.13: the daemon-recorded spawn-time `agent_type` is
+                // still passed through; the snapshot's event-derived value wins
+                // when present, and the spawn-time value is the fallback when
+                // the snapshot is absent or carries no type.
+                // PRD #110 followup: seeding mints the card with the
+                // daemon-recorded `agent_id` (carried via
+                // `HydratedPane.agent_id`) so the strict-equality reuse guard
+                // in `apply_event` lets a post-reconnect `SessionStart` from
+                // the same agent remap onto the seeded card instead of a
+                // second card appearing beside the hydrated one.
+                seed_hydrated_card(st, h);
+                let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
+                ui.pane_display_names
+                    .insert(h.pane_id.clone(), display_name.clone());
+                ui.pane_names.insert(h.pane_id.clone(), display_name);
+                if let Some(dir) = h.cwd.clone() {
+                    ui.pane_metadata.insert(
+                        h.pane_id.clone(),
+                        config::SavedPane {
+                            dir,
+                            name: ui
+                                .pane_display_names
+                                .get(&h.pane_id)
+                                .cloned()
+                                .unwrap_or_else(|| h.agent_id.clone()),
+                            command: String::new(),
+                            mode: None,
+                            // PRD #89 M2b.2: schema-only; orchestration
+                            // capture from a warm daemon is handled by
+                            // hydration, not the snapshot, so leave None here.
+                            orchestration: None,
+                        },
                     );
-                    continue;
                 }
-                role_pane_ids[role_index] = Some(pane_id.clone());
             }
-            // M2.12 fixup auditor #2: if every claimed role slot was
-            // rejected above (out-of-range / duplicate), don't rebuild
-            // an empty orchestration tab — the user didn't ask for one,
-            // and it would only show dead frames. Drop the whole
-            // bucket; the rejected panes already routed themselves to
-            // the dashboard via the logs above.
-            if role_pane_ids.iter().all(Option::is_none) {
-                tracing::warn!(
-                    cwd = %bucket.cwd,
-                    orchestration = %bucket.orchestration_name,
-                    role_count = orch_config.roles.len(),
-                    "hydration: skipping orchestration tab rebuild — no role slots survived filtering"
-                );
-                continue;
+
+            let PreparedHydration {
+                partition,
+                buckets,
+                ended,
+                learned_from,
+            } = prepared;
+            // Emit deferred diagnostics from the pure partition helper
+            // (M2.12 fixup reviewer #3: partition stays I/O-free; logging
+            // lives at the hydration call site).
+            let mut legacy_mode_names: Vec<&str> = Vec::new();
+            let mut tokenless_orchestration_names: Vec<&str> = Vec::new();
+            for rejection in &partition.rejections {
+                match rejection {
+                    HydrationRejection::LegacyWorkspaceMode {
+                        cwd,
+                        mode_name,
+                        agent_id,
+                        pane_id,
+                    } => {
+                        let (safe_cwd, safe_mode) =
+                            legacy_mode_hydration_log_fields(cwd, mode_name);
+                        tracing::warn!(
+                            cwd = %safe_cwd,
+                            mode = %safe_mode,
+                            agent_id = %agent_id,
+                            pane_id = %pane_id,
+                            "hydration: pane was started as a workspace mode's agent pane; workspace modes were removed (#1199), placing it on the dashboard"
+                        );
+                        if !legacy_mode_names.contains(&mode_name.as_str()) {
+                            legacy_mode_names.push(mode_name);
+                        }
+                    }
+                    HydrationRejection::TokenlessOrchestration {
+                        cwd,
+                        orchestration_name,
+                        agent_id,
+                        pane_id,
+                    } => {
+                        let (safe_cwd, safe_name) =
+                            legacy_mode_hydration_log_fields(cwd, orchestration_name);
+                        tracing::warn!(
+                            cwd = %safe_cwd,
+                            orchestration = %safe_name,
+                            agent_id = %agent_id,
+                            pane_id = %pane_id,
+                            "hydration: orchestration pane carries no orchestration_id (started by a client older than v0.35.0, no longer supported, #463); placing it on the dashboard"
+                        );
+                        if !tokenless_orchestration_names.contains(&orchestration_name.as_str()) {
+                            tokenless_orchestration_names.push(orchestration_name);
+                        }
+                    }
+                }
             }
-            // Symptom 2 fix (`.dot-agent-deck/agent-card-lifecycle-bugs.md`):
-            // a role whose daemon agent died (most commonly a
-            // `clear = false` role that finishes its workflow and
-            // exits cleanly) is absent from `agent_records()` and
-            // therefore absent from `bucket.role_slots`. Pre-fix the
-            // role just disappeared from the orchestration tab on
-            // reconnect — the user lost the slot entirely. Assign a
-            // synthetic dead-slot pane id to every remaining `None`
-            // slot so every role in the config keeps its card on the
-            // rebuilt tab, even though only the live ones have
-            // backing PTYs on the right.
-            //
-            // CodeRabbit PR #118 finding #3: split assignment from
-            // placeholder-session seeding. Synthetic ids go into
-            // `role_pane_ids` first so they're reflected in the
-            // `role_statuses` the tab-open call computes (dead slots
-            // classify as `Failed`). Placeholder sessions are only
-            // inserted into `AppState` once the tab open succeeds —
-            // see the matching `Ok` branch below. On `Err`, no
-            // placeholder sessions are seeded, so the `Err` arm has
-            // nothing to clean up.
-            // PRD #140 review: namespace the synthetic ids by the bucket's
-            // ROUTING IDENTITY, not `(cwd, name)`. Two same-`(name, cwd)` tabs
-            // are two buckets since M3.0, and a tuple-keyed id would alias a
-            // dead role across them onto one shared placeholder card.
-            let dead_slot_synthetic_ids =
-                assign_synthetic_dead_slot_ids(&mut role_pane_ids, &bucket.identity());
-            // Now register the orchestrator pane mapping for any live
-            // start role so M5 dispatch keeps routing work-done events
-            // back to the right place.
-            //
-            // Issue #523 review: where the DAEMON registered it, read off the
-            // surviving memberships — a restored tab may have been seated on a
-            // saved cursor the config would not pick (PRD #89 F3) — so focus
-            // and this mirror follow the pane that may delegate.
-            let (start_role_index, mirror_seat) =
-                rebuilt_tab_seat(&orch_config, &bucket.role_slots, &role_pane_ids);
-            let orchestrator_pane = role_pane_ids.get(start_role_index).and_then(|s| s.clone());
-            match tab_manager.open_orchestration_tab_with_existing_role_panes_seated(
-                &orch_config,
-                &bucket.cwd,
-                role_pane_ids.clone(),
-                bucket.display_title.as_deref(),
-                Some(bucket.orchestration_id.as_str()),
-                Some(start_role_index),
-            ) {
-                Ok((tab_index, _)) => {
-                    if first_orchestration_tab_index.is_none() {
-                        first_orchestration_tab_index = Some(tab_index);
-                    }
-                    // Issue #1395 item 1: re-arm this tab from the file its
-                    // coordinator was started with, as a Ctrl+n tab does.
-                    if let Some(path) = bucket.context_path.clone() {
-                        tab_manager.set_daemon_recorded_context_path(tab_index, path);
-                    }
-                    if let Some(warning) = drift_warning {
-                        surface_orchestration_config_drift(
-                            &mut ui,
-                            tab_manager.tabs().get(tab_index),
-                            warning,
-                        );
-                    }
-                    // Issue #1965: say which role died and why on its dead
-                    // slot, from the daemon process these panes came from.
-                    if !dead_slot_synthetic_ids.is_empty() {
-                        let learned_from = hydrated
-                            .first()
-                            .map(|h| h.incarnation.clone())
-                            .unwrap_or(crate::daemon_client::Incarnation::UNNAMED);
-                        let ended = embedded.ended_roles(&learned_from);
-                        remember_ended_roles(
-                            &mut ui,
-                            &role_pane_ids,
-                            &bucket.orchestration_id,
-                            &ended,
-                            &learned_from,
-                        );
-                    }
-                    let mut st = state.blocking_write();
-                    // CodeRabbit PR #118 finding #3: seed placeholder
-                    // sessions for dead slots only after the tab has
-                    // been built. If `open_orchestration_tab_*`
-                    // returned `Err`, we'd skip this loop entirely and
-                    // never orphan placeholder sessions in `AppState`.
-                    for synthetic in &dead_slot_synthetic_ids {
-                        st.insert_placeholder_session(
-                            synthetic.clone(),
-                            Some(bucket.cwd.clone()),
-                            None,
-                            None,
-                        );
-                    }
-                    // Issue #462: `pane_orchestration_map` is deliberately not
-                    // written beside the three maps below — the reconnect
-                    // rebuild runs in the TUI process, which never routes. The
-                    // full reasoning, including the `None == None` degeneracy
-                    // in `delegate_targets` that a TUI-side router would
-                    // silently hit, is on the first of these registrations in
-                    // `surface_one_orchestration`.
-                    for (i, role) in orch_config.roles.iter().enumerate() {
-                        if let Some(Some(pane_id)) = role_pane_ids.get(i) {
-                            // Symptom 2 fix
-                            // (`.dot-agent-deck/agent-card-lifecycle-bugs.md`):
-                            // dead-slot synthetics are placeholder
-                            // sessions only — there is no daemon-side
-                            // pane to delegate to, so don't pollute
-                            // `pane_role_map` (which `handle_delegate`
-                            // queries to find a target pane) with
-                            // entries pointing at non-existent panes.
-                            if is_dead_slot_pane_id(pane_id) {
-                                continue;
-                            }
-                            st.pane_role_map.insert(pane_id.clone(), role.name.clone());
-                            st.pane_cwd_map.insert(pane_id.clone(), bucket.cwd.clone());
-                            if i == start_role_index && mirror_seat {
-                                st.orchestrator_pane_ids.insert(pane_id.clone());
+            if let Some(warning) = legacy_mode_hydration_warning(&legacy_mode_names) {
+                ui.session_warnings.push(warning);
+            }
+            if let Some(warning) =
+                tokenless_orchestration_hydration_warning(&tokenless_orchestration_names)
+            {
+                ui.session_warnings.push(warning);
+            }
+
+            // PRD #111: remember the first successfully-rebuilt orchestration
+            // tab so the post-loop active-tab snap-back can land on it
+            // instead of the dashboard for remote reconnects (where the
+            // dashboard would otherwise be the only tab the user sees,
+            // hiding their work).
+            let mut first_orchestration_tab_index: Option<usize> = None;
+            for prepared in buckets {
+                let bucket = &partition.orchestration_buckets[prepared.bucket];
+                let PreparedBucket {
+                    orch_config,
+                    drift_warning,
+                    role_pane_ids,
+                    dead_slot_synthetic_ids,
+                    start_role_index,
+                    mirror_seat,
+                    ..
+                } = prepared;
+                match tab_manager.open_orchestration_tab_with_existing_role_panes_seated(
+                    &orch_config,
+                    &bucket.cwd,
+                    role_pane_ids.clone(),
+                    bucket.display_title.as_deref(),
+                    Some(bucket.orchestration_id.as_str()),
+                    Some(start_role_index),
+                ) {
+                    Ok((tab_index, _)) => {
+                        if first_orchestration_tab_index.is_none() {
+                            first_orchestration_tab_index = Some(tab_index);
+                        }
+                        // Issue #1395 item 1: re-arm this tab from the file
+                        // its coordinator was started with, as a Ctrl+n tab
+                        // does.
+                        if let Some(path) = bucket.context_path.clone() {
+                            tab_manager.set_daemon_recorded_context_path(tab_index, path);
+                        }
+                        if let Some(warning) = drift_warning {
+                            surface_orchestration_config_drift(
+                                &mut ui,
+                                tab_manager.tabs().get(tab_index),
+                                warning,
+                            );
+                        }
+                        // Issue #1965: say which role died and why on its
+                        // dead slot, from the daemon process these panes came
+                        // from.
+                        if !dead_slot_synthetic_ids.is_empty() {
+                            remember_ended_roles(
+                                &mut ui,
+                                &role_pane_ids,
+                                &bucket.orchestration_id,
+                                &ended,
+                                &learned_from,
+                            );
+                        }
+                        // CodeRabbit PR #118 finding #3: seed placeholder
+                        // sessions for dead slots only after the tab has
+                        // been built, so an `Err` from the open never
+                        // orphans placeholder sessions in `AppState`.
+                        for synthetic in &dead_slot_synthetic_ids {
+                            st.insert_placeholder_session(
+                                synthetic.clone(),
+                                Some(bucket.cwd.clone()),
+                                None,
+                                None,
+                            );
+                        }
+                        // Issue #462: `pane_orchestration_map` is deliberately
+                        // not written beside the three maps below — the
+                        // reconnect rebuild runs in the TUI process, which
+                        // never routes. The full reasoning, including the
+                        // `None == None` degeneracy in `delegate_targets` that
+                        // a TUI-side router would silently hit, is on the
+                        // first of these registrations in
+                        // `surface_one_orchestration`.
+                        for (i, role) in orch_config.roles.iter().enumerate() {
+                            if let Some(Some(pane_id)) = role_pane_ids.get(i) {
+                                // Symptom 2 fix: dead-slot synthetics are
+                                // placeholder sessions only — there is no
+                                // daemon-side pane to delegate to, so they
+                                // stay out of `pane_role_map`, which
+                                // `handle_delegate` queries to find a target.
+                                if is_dead_slot_pane_id(pane_id) {
+                                    continue;
+                                }
+                                st.pane_role_map.insert(pane_id.clone(), role.name.clone());
+                                st.pane_cwd_map.insert(pane_id.clone(), bucket.cwd.clone());
+                                if i == start_role_index && mirror_seat {
+                                    st.orchestrator_pane_ids.insert(pane_id.clone());
+                                }
                             }
                         }
                     }
-                    drop(st);
-                    if let Some(pane_id) = orchestrator_pane {
-                        let _ = pane_id; // silence "unused" if no further uses below
+                    Err(e) => {
+                        tracing::error!(
+                            cwd = %bucket.cwd,
+                            orchestration = %bucket.orchestration_name,
+                            error = %e,
+                            "hydration: failed to rebuild orchestration tab; role panes stay on dashboard"
+                        );
+                        // CodeRabbit PR #118 finding #3: nothing to roll
+                        // back. Placeholder sessions for the synthetic ids
+                        // are inserted only in the `Ok` arm above.
                     }
                 }
-                Err(e) => {
-                    tracing::error!(
-                        cwd = %bucket.cwd,
-                        orchestration = %bucket.orchestration_name,
-                        error = %e,
-                        "hydration: failed to rebuild orchestration tab; role panes stay on dashboard"
-                    );
-                    // CodeRabbit PR #118 finding #3: nothing to roll
-                    // back. Placeholder sessions for the synthetic
-                    // ids in `dead_slot_synthetic_ids` were
-                    // deliberately NOT inserted into `AppState`
-                    // (that step lives in the `Ok` arm above), so
-                    // there are no orphaned sessions to clean up.
-                }
             }
-        }
-        // PRD #111: after hydration, decide the landing tab. If at
-        // least one orchestration tab was rebuilt, land on the first
-        // one so a reconnect (especially the remote-config case where
-        // the dashboard would otherwise show nothing relevant) lands
-        // the user back in their work. Otherwise — pure dashboard
-        // session, mode-only session, or every orchestration rebuild
-        // failed — fall back to the dashboard so the user gets the
-        // overview first (pre-PRD-111 behaviour). The chosen index is
-        // also recorded in `preferred_start_tab` so the
-        // snapshot-restore block below doesn't snap back to the
-        // dashboard on startup (CodeRabbit PR #114).
-        preferred_start_tab = first_orchestration_tab_index.unwrap_or(0);
+            // PRD #111: after hydration, decide the landing tab. If at
+            // least one orchestration tab was rebuilt, land on the first
+            // one so a reconnect (especially the remote-config case where
+            // the dashboard would otherwise show nothing relevant) lands
+            // the user back in their work. Otherwise — pure dashboard
+            // session, mode-only session, or every orchestration rebuild
+            // failed — fall back to the dashboard so the user gets the
+            // overview first (pre-PRD-111 behaviour). The chosen index is
+            // also recorded in `preferred_start_tab` so the
+            // snapshot-restore block below doesn't snap back to the
+            // dashboard on startup (CodeRabbit PR #114).
+            preferred_start_tab = first_orchestration_tab_index.unwrap_or(0);
+            tab_manager.switch_to(preferred_start_tab);
+        };
+        let hydrated = commit_startup_hydration(
+            &state,
+            || embedded.hydrate_from_daemon(),
+            |h| {
+                if pane
+                    .pane_incarnation(&h.pane_id)
+                    .is_some_and(|process| process.same_process(&h.incarnation))
+                {
+                    pane.forget_pane(&h.pane_id);
+                }
+            },
+            prepare,
+            commit,
+        );
+        daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
+        hydrated_panes = hydrated;
+        // Let startup-recovery tests change the subscriber's process after
+        // hydration commits, before the saved-workspace decision re-lists it.
+        #[cfg(feature = "e2e")]
+        tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
+            "startup-hydration-committed",
+        ));
+        // A listing dropped whole leaves the landing tab and focus as they
+        // were.
         tab_manager.switch_to(preferred_start_tab);
 
         // PRD #84 M4: the post-hydration resize sweep is gone. The panes were
@@ -16956,13 +17267,25 @@ pub fn run_tui(
     // panes (fresh daemon / crash recovery) do we load and apply the snapshot.
     // The precedence decision lives in the pure `should_apply_snapshot` seam so
     // it stays structural (any hydrated managed_pane_id) rather than flag-driven.
-    let mut apply_snapshot = should_apply_snapshot(&state.blocking_read());
+    // Journal/restore/212: from the panes the stream's daemon process runs now,
+    // when the deck restarted after hydration committed its listing.
+    // Journal/restore/223: a re-list that could not be read leaves what runs
+    // unknown, so nothing of the saved workspace is replayed on it.
+    let relist = relisted_running_panes(&state, &hydrated_panes, list_running_agents);
+    let mut apply_snapshot = match &relist {
+        RunningRelist::Hydrated => should_apply_snapshot(&state.blocking_read()),
+        RunningRelist::Listed(running) => running.is_empty(),
+        RunningRelist::Unknown => {
+            surface_saved_workspace_unknown(&mut ui);
+            false
+        }
+    };
     // PRD #1790 §1.5: a daemon whose every agent is one its automatic restore
     // brought back has not taken over the saved workspace; it is applied pane
     // by pane, each agent the restore claimed skipped, so saved shells and
     // other panes come back too.
     let mut preread: Option<(config::SavedSession, SavedRestore)> = None;
-    if !apply_snapshot {
+    if !apply_snapshot && !matches!(relist, RunningRelist::Unknown) {
         let saved = config::SavedSession::load();
         if let Some(deferral) = saved_restore_beside_agents(&saved, ask_saved_restore, || {
             let client = crate::daemon_client::DaemonClient::new(
@@ -17007,8 +17330,23 @@ pub fn run_tui(
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
         let mut first_restored_orch_tab: Option<usize> = None;
-        let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells)
-            .then(|| missing_saved_shells(&saved.panes, &hydrated_panes));
+        let missing_shells = if matches!(restore_deferral, SavedRestore::MissingShells) {
+            // Journal/restore/212: decided from the stream's process's view
+            // as it is now, not from a listing of a process it moved past.
+            Some(
+                match relisted_running_panes(&state, &hydrated_panes, list_running_agents) {
+                    RunningRelist::Hydrated => missing_saved_shells(&saved.panes, &hydrated_panes),
+                    RunningRelist::Listed(running) => missing_saved_shells(&saved.panes, &running),
+                    // Journal/restore/223: unknown is not "none runs".
+                    RunningRelist::Unknown => {
+                        surface_saved_workspace_unknown(&mut ui);
+                        HashSet::new()
+                    }
+                },
+            )
+        } else {
+            None
+        };
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -27511,6 +27849,21 @@ fn render_session_card(
         ));
     }
 
+    // PRD #1790 PR C: the deck saw this agent start outside its launcher, so
+    // a restart will not bring it back. The desktop tile shows the same
+    // sentence (CLAUDE.md rule 22); it wraps like the agent notice, as it is
+    // longer than a card in a two-column grid is wide.
+    let mut wrapped_warning: Option<usize> = None;
+    // A card where an agent the deck cannot resume reports now shows none
+    // (journal/restore/138, 166).
+    if !is_placeholder && let Some(reason) = session.shown_restore_warning() {
+        wrapped_warning = Some(attention.len());
+        attention.push((
+            crate::launch_mark::restore_warning_text(&reason),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
     // Issue #1678: background work the agent left running after its turn
     // ended, under the status rows and above the prompt. `fit_card_rows`
     // sheds the separator, prompts and `Dir:` before a status row, but it
@@ -27533,15 +27886,19 @@ fn render_session_card(
     // The rows the wrapped notice may take: what the card has left after its
     // tools and every other status row, between one and
     // [`CARD_AGENT_NOTICE_ROWS`].
-    let other_rows = attention.len().saturating_sub(1)
+    // PRD #1790 PR C: the restore warning wraps too, sharing those rows with
+    // the notice when the card has both.
+    let wraps = usize::from(wrapped_notice.is_some()) + usize::from(wrapped_warning.is_some());
+    let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
         + usize::from(question_row);
-    let notice_rows = (inner.height as usize)
-        .saturating_sub(density.max_tools() + other_rows)
-        .clamp(1, CARD_AGENT_NOTICE_ROWS);
+    let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
+        / wraps.max(1))
+    .clamp(1, CARD_AGENT_NOTICE_ROWS);
     let wrapped = |index: usize, (text, style): (String, Style)| -> Vec<Line<'static>> {
-        if wrapped_notice != Some(index) || (shares_row && index == 0) || notice_rows == 1 {
+        let wraps_here = wrapped_notice == Some(index) || wrapped_warning == Some(index);
+        if !wraps_here || (shares_row && index == 0) || notice_rows == 1 {
             return vec![plain((text, style))];
         }
         card_wrapped_rows(&text, w, notice_rows)
@@ -29146,6 +29503,7 @@ pub fn render_orchestration_frame_to_buffer(
         state.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -29902,6 +30260,7 @@ impl CopyModeSeam {
     pub fn with_card(mut self) -> Self {
         let now = Utc::now();
         let session = SessionState {
+            reporting_agent: None,
             session_id: "copy-card".to_string(),
             agent_type: crate::event::AgentType::ClaudeCode,
             cwd: None,
@@ -30588,6 +30947,7 @@ pub fn observe_dashboard_geometry(width: u16, height: u16, card_count: usize) ->
         state.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -33609,6 +33969,7 @@ mod tests {
         state.sessions.insert(
             session_id.to_string(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.to_string(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -35156,6 +35517,833 @@ mod tests {
             live: None,
             orchestrator_context_path: None,
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
+            restore_warning: None,
+        }
+    }
+
+    /// Scenario: A startup listing is captured before a streamed warning update, but seeds the card afterward, either with or without a card already present. The card keeps the newer streamed warning, including a cleared warning, even after another pane cycles through many agents, and shows no listed warning once another agent replaced the listed one in its pane; a fresh attach still reads the listing's warning.
+    #[spec("journal/restore/135")]
+    #[test]
+    fn journal_restore_135_delayed_hydration_keeps_the_newer_streamed_restore_warning() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::{AppState, MAX_RESTORE_WARNING_DECISIONS, SessionState};
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for listed_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+            let mut h = hydrated("1", "a-1", None, None);
+            h.restore_warning = listed_warning.map(str::to_string);
+            let warnings = |st: &AppState| {
+                st.sessions
+                    .values()
+                    .filter(|card| card.pane_id.as_deref() == Some("1"))
+                    .map(SessionState::restore_warning)
+                    .collect::<Vec<_>>()
+            };
+            let mut fresh = AppState::default();
+            fresh.register_pane("1".into());
+            seed_hydrated_card(&mut fresh, &h);
+            assert_eq!(
+                warnings(&fresh),
+                vec![listed_warning.map(str::to_string)],
+                "control: a fresh attach takes the listing's warning"
+            );
+
+            for card_present in [true, false] {
+                for other_launches in [0, MAX_RESTORE_WARNING_DECISIONS] {
+                    // The subscriber can surface this card before startup hydration has
+                    // seeded it. A clear notice counts even when no warning had yet
+                    // been shown on this subscriber-created card.
+                    let mut streamed = AppState::default();
+                    streamed.register_pane("1".into());
+                    if card_present {
+                        streamed.apply_event(
+                            serde_json::from_value(serde_json::json!({
+                                "session_id": "streamed-conversation", "agent_type": "claude_code",
+                                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                                "pane_id": "1", "agent_id": "a-1",
+                            }))
+                            .unwrap(),
+                        );
+                    }
+                    let newer_warning = if listed_warning.is_some() {
+                        None
+                    } else {
+                        Some(OUTSIDE_LAUNCHER_REASON)
+                    };
+                    streamed.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "a-1".into(),
+                        restore_warning: newer_warning.map(str::to_string),
+                        revision: 0,
+                    });
+                    assert_eq!(
+                        warnings(&streamed),
+                        if card_present {
+                            vec![newer_warning.map(str::to_string)]
+                        } else {
+                            vec![]
+                        },
+                        "premise: the stream applied the newer warning"
+                    );
+
+                    // Each new launch replaces Q's card, leaving one live agent there.
+                    // P is still waiting for the listing captured before its notice.
+                    streamed.register_pane("q".into());
+                    for generation in 0..other_launches {
+                        let agent_id = format!("q-agent-{generation}");
+                        seed_hydrated_card(&mut streamed, &hydrated("q", &agent_id, None, None));
+                        streamed.apply_restore_warning(&RestoreWarningNotice {
+                            pane_id: "q".into(),
+                            agent_id,
+                            restore_warning: None,
+                            revision: 0,
+                        });
+                    }
+                    assert_eq!(
+                        streamed
+                            .sessions
+                            .values()
+                            .filter(|card| card.pane_id.as_deref() == Some("q"))
+                            .count(),
+                        usize::from(other_launches > 0),
+                        "premise: retired Q generations leave only the current card"
+                    );
+                    seed_hydrated_card(&mut streamed, &h);
+                    let case = format!(
+                        "listed={listed_warning:?}, card_present={card_present}, other_launches={other_launches}"
+                    );
+                    outcomes.push((case.clone(), warnings(&streamed)));
+                    expected.push((case, vec![newer_warning.map(str::to_string)]));
+                }
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "startup hydration must neither erase a newer streamed warning nor resurrect a cleared one"
+        );
+
+        // The listing's agent was replaced in its pane on the same daemon
+        // before the listing seeded: the stream cleared A's warning, then B
+        // started on pane 1 with its own clean decision. A's older listing
+        // must not bring A's cleared warning back.
+        let mut st = AppState::default();
+        st.register_pane("1".into());
+        let mut h = hydrated("1", "a-1", None, None);
+        h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.to_string());
+        let start = |agent_id: &str, session_id: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": session_id, "agent_type": "claude_code",
+                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                "pane_id": "1", "agent_id": agent_id,
+            }))
+            .unwrap()
+        };
+        st.apply_event(start("a-1", "a-conversation"));
+        st.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "a-1".into(),
+            restore_warning: None,
+            revision: 0,
+        });
+        st.apply_event(start("b-1", "b-conversation"));
+        st.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "b-1".into(),
+            restore_warning: None,
+            revision: 0,
+        });
+        seed_hydrated_card(&mut st, &h);
+        let mut replaced = st
+            .sessions
+            .values()
+            .filter(|card| card.pane_id.as_deref() == Some("1"))
+            .map(|card| (card.agent_id.clone(), card.restore_warning()))
+            .collect::<Vec<_>>();
+        replaced.sort();
+        assert!(
+            replaced.iter().all(|(_, warning)| warning.is_none()),
+            "a replaced agent's older listing must not resurrect its cleared warning: {replaced:?}"
+        );
+    }
+
+    /// Scenario: A startup listing names agent A, warned, on pane 1, but before it seeds the dashboard the same daemon streams agent B starting in that pane, with B's own launch decision. The pane then shows B's card alone, with B's warning or none, and no card for the replaced agent A comes back from the older listing.
+    #[spec("journal/restore/159")]
+    #[test]
+    fn journal_restore_159_delayed_hydration_brings_back_no_card_for_a_replaced_agent() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let start = |agent_id: &str, session_id: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": session_id, "agent_type": "claude_code",
+                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                "pane_id": "1", "agent_id": agent_id,
+            }))
+            .unwrap()
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for a_streamed in [false, true] {
+            for b_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.register_pane("1".into());
+                let mut h = hydrated("1", "a-1", None, None);
+                h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.to_string());
+                if a_streamed {
+                    st.apply_event(start("a-1", "a-conversation"));
+                    st.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "a-1".into(),
+                        restore_warning: Some(OUTSIDE_LAUNCHER_REASON.to_string()),
+                        revision: 0,
+                    });
+                }
+                st.apply_event(start("b-1", "b-conversation"));
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: "b-1".into(),
+                    restore_warning: b_warning.map(str::to_string),
+                    revision: 0,
+                });
+                seed_hydrated_card(&mut st, &h);
+                let mut cards = st
+                    .sessions
+                    .values()
+                    .filter(|card| card.pane_id.as_deref() == Some("1"))
+                    .map(|card| (card.agent_id.clone(), card.restore_warning()))
+                    .collect::<Vec<_>>();
+                cards.sort();
+                let case = format!("a_streamed={a_streamed}, b_warning={b_warning:?}");
+                outcomes.push((case.clone(), cards));
+                expected.push((
+                    case,
+                    vec![(Some("b-1".to_string()), b_warning.map(str::to_string))],
+                ));
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "an older listing must not bring back the replaced agent's card or its warning"
+        );
+    }
+
+    /// Scenario: The stream draws agent A on pane 1 before startup hydration lists its live replacement B from the same daemon. Hydration must show only B with B's own warning decision immediately, including when B's start never arrives and the client later resyncs; a delayed B start is the control.
+    #[spec("journal/restore/167")]
+    #[test]
+    fn journal_restore_167_hydration_shows_the_live_replacement_without_its_start() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let start = |agent_id: &str, cwd: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": format!("{agent_id}-conversation"),
+                "agent_type": "claude_code", "event_type": "session_start",
+                "timestamp": Utc::now(), "pane_id": "1", "agent_id": agent_id,
+                "cwd": cwd,
+            }))
+            .unwrap()
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for start_arrives in [false, true] {
+            for b_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.register_pane("1".into());
+                let incarnation = Incarnation::from(Some("same-daemon".to_string()));
+                st.learn_stream_incarnation(incarnation.clone());
+                st.apply_event(start("a-1", "/fixture/old-a"));
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: "a-1".into(),
+                    restore_warning: b_warning.is_none().then(|| OUTSIDE_LAUNCHER_REASON.into()),
+                    revision: 0,
+                });
+                let records: Vec<crate::agent_pty::AgentRecord> =
+                    serde_json::from_value(serde_json::json!([{
+                        "id": "b-1", "pane_id_env": "1", "cwd": "/fixture/live-b",
+                        "agent_type": "claude_code", "restore_warning": b_warning,
+                        "live": { "status": "WaitingForInput", "tool_count": 0 },
+                    }]))
+                    .unwrap();
+                let mut h = hydrated("1", "b-1", Some("/fixture/live-b"), None);
+                h.agent_type = records[0].agent_type.clone();
+                h.live = records[0].live.clone();
+                h.incarnation = incarnation;
+                h.restore_warning = b_warning.map(str::to_string);
+                seed_hydrated_card(&mut st, &h);
+                for phase in ["after hydration", "after stream recovery"] {
+                    if phase == "after stream recovery" {
+                        if start_arrives {
+                            st.apply_event(start("b-1", "/fixture/live-b"));
+                            st.apply_restore_warning(&RestoreWarningNotice {
+                                pane_id: "1".into(),
+                                agent_id: "b-1".into(),
+                                restore_warning: b_warning.map(str::to_string),
+                                revision: 0,
+                            });
+                        } else {
+                            // No B event ever arrives. Exercise the normal gap
+                            // recovery with the listing that still names B.
+                            st.resync_after_event_gap(&records);
+                            st.card_unseen_agents(&records);
+                        }
+                    }
+                    let frame =
+                        glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                    let case =
+                        format!("start_arrives={start_arrives}, b_warning={b_warning:?}, {phase}");
+                    outcomes.push((
+                        case.clone(),
+                        frame.contains("live-b"),
+                        frame.contains("old-a"),
+                        frame.contains("Won't come back"),
+                    ));
+                    expected.push((case.clone(), true, false, b_warning.is_some()));
+                    frames.push(format!("{case}:\n{frame}"));
+                }
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "the dashboard must show B alone with B's warning, even without B's start; tuple fields are (case, B visible, A visible, warning visible)\n{}",
+            frames[0]
+        );
+    }
+
+    /// Scenario: A warned Pi is followed by Devin in the same launcher pane, then sixty shell activity reports arrive with no agent type. The warning stays hidden if Devin last reported; if a TUI hydrated while Devin reported and Pi then returned, the warning stays shown through the same shell activity.
+    #[spec("journal/restore/174")]
+    #[test]
+    fn journal_restore_174_shell_activity_keeps_the_latest_reporters_warning_visibility() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let report = |agent: &str, kind: &str, secs: i64| -> crate::event::AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "launcher-pane", "agent_type": agent, "event_type": kind,
+                "timestamp": Utc::now() + chrono::TimeDelta::seconds(secs),
+                "pane_id": "1", "agent_id": "7", "cwd": "/fixture/launcher",
+            }))
+            .unwrap()
+        };
+        let frame =
+            |st: &AppState| glossary_frame_rows_at_width(st, &mut default_ui(), 240).join("\n");
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for pinned in [false, true] {
+            let mut view = AppState::default();
+            view.register_pane("1".into());
+            view.apply_event(report("pi", "idle", 1));
+            view.apply_restore_warning(&RestoreWarningNotice {
+                pane_id: "1".into(),
+                agent_id: "7".into(),
+                restore_warning: Some(OUTSIDE_LAUNCHER_REASON.into()),
+                revision: 0,
+            });
+            assert!(
+                frame(&view).contains("Won't come back"),
+                "control: Pi is warned"
+            );
+            view.apply_event(report("devin", "idle", 2));
+            assert!(
+                !frame(&view).contains("Won't come back"),
+                "control: Devin hides it"
+            );
+            if pinned {
+                let live = view.live_session_for("7", Some("1")).unwrap();
+                let live = serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap();
+                view = AppState::default();
+                view.register_pane("1".into());
+                let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+                h.live = Some(live);
+                h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.into());
+                seed_hydrated_card(&mut view, &h);
+                assert!(
+                    !frame(&view).contains("Won't come back"),
+                    "control: hydrated Devin hides it"
+                );
+                view.apply_event(report("pi", "idle", 3));
+            }
+            assert_eq!(
+                frame(&view).contains("Won't come back"),
+                pinned,
+                "before churn"
+            );
+            for n in 0..60 {
+                // Match the monitor's agent-less synthetic activity events.
+                view.apply_event(report(
+                    "none",
+                    if n % 2 == 0 {
+                        "shell_busy"
+                    } else {
+                        "shell_idle"
+                    },
+                    4 + n,
+                ));
+            }
+            let rendered = frame(&view);
+            assert!(
+                rendered.contains("launcher"),
+                "control: the card remains visible"
+            );
+            outcomes.push((pinned, rendered.contains("Won't come back")));
+            expected.push((pinned, pinned));
+            frames.push(format!("pinned={pinned}:\n{rendered}"));
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "shell activity must preserve warning visibility for the latest real reporter; (pinned, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: Startup captures an untyped launcher pane while Devin reports, then reconnect cards the same agent before a newer Pi report makes its launch warning visible. Applying the delayed startup snapshot must keep Pi's warning on the dashboard; leaving that snapshot unapplied is the control.
+    #[spec("journal/restore/182")]
+    #[test]
+    fn journal_restore_182_delayed_hydration_preserves_the_newer_reporters_warning() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        use crate::state::AppState;
+
+        let captured_at = Utc::now();
+        let records: Vec<crate::agent_pty::AgentRecord> =
+            serde_json::from_value(serde_json::json!([{
+                "id": "7", "pane_id_env": "1", "cwd": "/fixture/launcher",
+                "restore_warning": OUTSIDE_LAUNCHER_REASON,
+                "live": {
+                    "status": "Idle", "tool_count": 0,
+                    "reporting_agent_type": "devin",
+                    "last_activity_ms": captured_at.timestamp_millis(),
+                },
+            }]))
+            .unwrap();
+        let incarnation = Incarnation::from(Some("same-daemon".to_string()));
+        let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+        h.live = records[0].live.clone();
+        h.restore_warning = records[0].restore_warning.clone();
+        h.incarnation = incarnation.clone();
+        let frame =
+            |st: &AppState| glossary_frame_rows_at_width(st, &mut default_ui(), 240).join("\n");
+        let mut outcomes = Vec::new();
+        let mut frames = Vec::new();
+        for delayed_hydration in [false, true] {
+            let mut view = AppState::default();
+            view.learn_stream_incarnation(incarnation.clone());
+            view.card_unseen_agents(&records);
+            let before = frame(&view);
+            assert!(
+                before.contains("launcher"),
+                "reconnect cards the pane:\n{before}"
+            );
+            assert!(
+                !before.contains("Won't come back"),
+                "control: the captured Devin reporter hides the stored warning:\n{before}"
+            );
+            view.apply_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "launcher-pane", "agent_type": "pi",
+                    "event_type": "idle", "pane_id": "1", "agent_id": "7",
+                    "cwd": "/fixture/launcher",
+                    "timestamp": captured_at + chrono::TimeDelta::seconds(1),
+                }))
+                .unwrap(),
+            );
+            let before = frame(&view);
+            assert!(
+                before.contains("Won't come back"),
+                "control: the newer Pi report shows the warning before delayed hydration:\n{before}"
+            );
+            if delayed_hydration {
+                seed_hydrated_card(&mut view, &h);
+            }
+            let after = frame(&view);
+            assert!(
+                after.contains("launcher"),
+                "the card remains visible:\n{after}"
+            );
+            outcomes.push((delayed_hydration, after.contains("Won't come back")));
+            frames.push(format!("delayed_hydration={delayed_hydration}:\n{after}"));
+        }
+        assert_eq!(
+            outcomes,
+            vec![(false, true), (true, true)],
+            "delayed startup hydration must keep the newer Pi reporter's warning; (delayed hydration, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: Startup captures daemon A's agent 7 on pane 1, then reconnect draws daemon B's agent with the same ids and the opposite warning decision. Applying A's delayed hydration must keep B's own warning visible or hidden on its card, whether reconnect kept the placeholder key or a streamed conversation key; omitting delayed hydration is the control.
+    #[spec("journal/restore/189")]
+    #[test]
+    fn journal_restore_189_delayed_hydration_keeps_the_successor_daemons_warning() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::{AppState, placeholder_session_id};
+
+        let captured_at = Utc::now();
+        let listed = |cwd: &str, warning: Option<&str>| {
+            serde_json::from_value::<Vec<crate::agent_pty::AgentRecord>>(serde_json::json!([{
+                "id": "7", "pane_id_env": "1", "cwd": cwd,
+                "agent_type": "claude_code", "restore_warning": warning,
+                "live": {
+                    "status": "WaitingForInput", "tool_count": 0,
+                    "agent_type": "claude_code",
+                    "last_activity_ms": captured_at.timestamp_millis(),
+                },
+            }]))
+            .unwrap()
+        };
+        let frame = |st: &AppState| {
+            glossary_frame_rows_at_width(st, &mut default_ui(), 240)
+                .iter()
+                .map(|row| row.trim_end())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for conversation_key in [false, true] {
+            for b_warning in [Some(OUTSIDE_LAUNCHER_REASON), None] {
+                for delayed_hydration in [false, true] {
+                    let a_warning = b_warning.is_none().then_some(OUTSIDE_LAUNCHER_REASON);
+                    let a_records = listed("/fixture/old-a", a_warning);
+                    let mut h = hydrated("1", "7", Some("/fixture/old-a"), None);
+                    h.agent_type = a_records[0].agent_type.clone();
+                    h.live = a_records[0].live.clone();
+                    h.restore_warning = a_records[0].restore_warning.clone();
+                    h.incarnation = Incarnation::from(Some("daemon-A".to_string()));
+
+                    let mut view = AppState::default();
+                    view.register_pane("1".into());
+                    view.learn_stream_incarnation(h.incarnation.clone());
+                    view.learn_stream_incarnation(Incarnation::from(Some("daemon-B".to_string())));
+                    if conversation_key {
+                        view.apply_event(
+                            serde_json::from_value(serde_json::json!({
+                                "session_id": "b-conversation", "agent_type": "claude_code",
+                                "event_type": "session_start", "pane_id": "1", "agent_id": "7",
+                                "cwd": "/fixture/live-b", "timestamp": captured_at,
+                            }))
+                            .unwrap(),
+                        );
+                    }
+                    view.card_unseen_agents(&listed("/fixture/live-b", b_warning));
+                    view.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "7".into(),
+                        restore_warning: b_warning.map(str::to_string),
+                        revision: 0,
+                    });
+                    let key = if conversation_key {
+                        "b-conversation".to_string()
+                    } else {
+                        placeholder_session_id("1")
+                    };
+                    assert!(
+                        view.sessions.contains_key(&key),
+                        "setup: B's card uses {key}"
+                    );
+                    let before = frame(&view);
+                    assert!(
+                        before.contains("live-b"),
+                        "control: B is visible:\n{before}"
+                    );
+                    assert_eq!(
+                        before.contains("Won't come back"),
+                        b_warning.is_some(),
+                        "control: B shows its own warning before delayed hydration:\n{before}"
+                    );
+                    if delayed_hydration {
+                        seed_hydrated_card(&mut view, &h);
+                    }
+                    let after = frame(&view);
+                    let case = format!(
+                        "conversation_key={conversation_key}, B_warned={}, delayed_hydration={delayed_hydration}",
+                        b_warning.is_some()
+                    );
+                    outcomes.push((
+                        case.clone(),
+                        after.contains("live-b"),
+                        after.contains("old-a"),
+                        after.contains("Won't come back"),
+                    ));
+                    expected.push((case.clone(), true, false, b_warning.is_some()));
+                    if delayed_hydration {
+                        frames.push(format!("{case}:\n{after}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "delayed startup hydration from A must preserve B's own warning when pane and agent ids are reused; (case, B visible, A visible, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Journal/restore/189's pane-keyed half: startup hydration names a pane
+    /// and its directory only from a listing of the process the stream is on,
+    /// or before any named stream has opened.
+    #[test]
+    fn hydrated_listing_superseded_only_for_another_process() {
+        use crate::daemon_client::Incarnation;
+        use crate::state::AppState;
+
+        let named = |id: &str| Incarnation::from(Some(id.to_string()));
+        let superseded = |st: &AppState, process: Incarnation| {
+            let mut h = hydrated("1", "7", Some("/fixture/old-a"), None);
+            h.incarnation = process;
+            hydrated_listing_superseded(st, &h)
+        };
+        let mut st = AppState::default();
+        assert!(!superseded(&st, named("daemon-A")));
+        assert!(!superseded(&st, Incarnation::UNNAMED));
+        st.learn_stream_incarnation(named("daemon-A"));
+        assert!(!superseded(&st, named("daemon-A")));
+        assert!(superseded(&st, named("daemon-C")));
+        st.learn_stream_incarnation(named("daemon-B"));
+        assert!(superseded(&st, named("daemon-A")));
+        assert!(!superseded(&st, named("daemon-B")));
+        assert!(!superseded(&st, Incarnation::UNNAMED));
+    }
+
+    /// Journal/restore/201 and 202's seam: startup hydration applies a listing
+    /// read before any named stream opened, or from the stream's own process,
+    /// as read. One from a process the stream has moved past is dropped whole,
+    /// its attachments forgotten, and the stream's process listed in its place;
+    /// a second superseded listing leaves nothing hydrated.
+    #[test]
+    fn current_startup_hydration_drops_a_superseded_listing_whole() {
+        use crate::daemon_client::Incarnation;
+
+        let named = |id: &str| Incarnation::from(Some(id.to_string()));
+        let listing = |process: &str, panes: &[&str]| -> Vec<HydratedPane> {
+            panes
+                .iter()
+                .map(|pane| {
+                    let mut h = hydrated(pane, &format!("{process}-{pane}"), Some("/repo"), None);
+                    h.incarnation = named(process);
+                    h
+                })
+                .collect()
+        };
+        let run = |state: &SharedState, reads: Vec<Vec<HydratedPane>>| {
+            let mut reads = reads.into_iter();
+            let mut listed = 0;
+            let mut forgotten = Vec::new();
+            let kept = current_startup_hydration(
+                state,
+                || {
+                    listed += 1;
+                    reads.next().unwrap_or_default()
+                },
+                |h| forgotten.push(h.agent_id.clone()),
+            );
+            let kept: Vec<_> = kept.into_iter().map(|h| h.agent_id).collect();
+            (kept, listed, forgotten)
+        };
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+
+        let as_read = (vec!["daemon-A-1".to_string()], 1, Vec::new());
+        assert_eq!(run(&state, vec![listing("daemon-A", &["1"])]), as_read);
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("daemon-A"));
+        assert_eq!(run(&state, vec![listing("daemon-A", &["1"])]), as_read);
+
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("daemon-B"));
+        assert_eq!(
+            run(
+                &state,
+                vec![
+                    listing("daemon-A", &["1", "2"]),
+                    listing("daemon-B", &["1"])
+                ]
+            ),
+            (
+                vec!["daemon-B-1".to_string()],
+                2,
+                vec!["daemon-A-1".to_string(), "daemon-A-2".to_string()]
+            ),
+            "A's listing is dropped whole and B's applied in its place"
+        );
+        assert_eq!(
+            run(
+                &state,
+                vec![listing("daemon-A", &["1"]), listing("daemon-C", &["1"])]
+            ),
+            (
+                Vec::new(),
+                STARTUP_HYDRATION_LISTINGS,
+                vec!["daemon-A-1".to_string(), "daemon-C-1".to_string()]
+            ),
+            "a second superseded listing hydrates nothing"
+        );
+    }
+
+    /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.
+    #[spec("journal/restore/175")]
+    #[test]
+    fn journal_restore_175_reconnect_lists_the_registry_agent_over_an_unattested_card() {
+        use crate::daemon_client::Incarnation;
+        use crate::hook_provenance::{self, Policy, Provenance};
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let registry = crate::agent_pty::AgentPtyRegistry::new();
+        let incarnation = Incarnation::from(Some("named-daemon-D".to_string()));
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for outside_id in ["50", "zzzz"] {
+            for warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.learn_stream_incarnation(incarnation.clone());
+                let mut outside: crate::event::AgentEvent =
+                    serde_json::from_value(serde_json::json!({
+                        "session_id": "outside-conversation", "agent_type": "claude_code",
+                        "event_type": "session_start", "timestamp": Utc::now(),
+                        "pane_id": "1", "agent_id": outside_id, "cwd": "/fixture/outside-card",
+                    }))
+                    .unwrap();
+                let provenance = hook_provenance::classify_event(
+                    outside.pane_id.as_deref(),
+                    outside.agent_id.as_deref(),
+                    None,
+                    &registry,
+                );
+                assert_eq!(provenance, Provenance::Unattested);
+                assert!(hook_provenance::admits(&provenance, Policy::Enforce).is_ok());
+                // The daemon relays this admission marker to the TUI.
+                outside.metadata.insert(
+                    crate::event::UNPROVEN_METADATA_KEY.into(),
+                    crate::event::UNPROVEN_METADATA_VALUE.into(),
+                );
+                outside.metadata.insert(
+                    crate::event::DAEMON_NO_LIVE_AGENT_METADATA_KEY.into(),
+                    crate::event::UNPROVEN_METADATA_VALUE.into(),
+                );
+                st.apply_event(outside);
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: outside_id.into(),
+                    restore_warning: warning.is_none().then(|| OUTSIDE_LAUNCHER_REASON.into()),
+                    revision: 0,
+                });
+                let before = glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                assert!(
+                    before.contains("outside-card"),
+                    "control: outside report was admitted"
+                );
+                assert!(
+                    st.sessions
+                        .values()
+                        .next()
+                        .unwrap()
+                        .incarnation
+                        .same_process(&incarnation),
+                    "control: the card learned the relaying stream's incarnation"
+                );
+                let records: Vec<crate::agent_pty::AgentRecord> =
+                    serde_json::from_value(serde_json::json!([{
+                        "id": "1", "pane_id_env": "1", "cwd": "/fixture/registry-agent",
+                        "agent_type": "claude_code", "restore_warning": warning,
+                        "live": { "status": "WaitingForInput", "tool_count": 0 },
+                    }]))
+                    .unwrap();
+                st.learn_stream_incarnation(incarnation.clone());
+                st.resync_after_event_gap(&records);
+                st.card_unseen_agents(&records);
+                let frame = glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                let case = format!("outside_id={outside_id}, registry_warning={warning:?}");
+                outcomes.push((
+                    case.clone(),
+                    frame.contains("registry-agent"),
+                    frame.contains("outside-card"),
+                    frame.contains("Won't come back"),
+                ));
+                expected.push((case.clone(), true, false, warning.is_some()));
+                frames.push(format!("{case}:\n{frame}"));
+            }
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "an unattested id must not obstruct the listed registry agent; (case, registry visible, outside visible, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: An untyped launcher pane runs Pi, which the daemon decided was started outside the deck's launcher, so its card shows the warning. Devin then reports in the same pane: the card shows no warning while Devin is the latest reporter, a TUI hydrating from the daemon's listing then shows none either, and the warning is back as soon as Pi reports again.
+    #[spec("journal/restore/166")]
+    #[test]
+    fn journal_restore_166_a_non_resumable_reporter_hides_the_launch_warning_on_the_card() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let report = |agent: &str, secs: i64| -> crate::event::AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "launcher-pane", "agent_type": agent,
+                "event_type": "idle",
+                "timestamp": chrono::DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(secs),
+                "pane_id": "1", "agent_id": "7", "cwd": "/fixture/launcher",
+            }))
+            .unwrap()
+        };
+        let shows = |st: &AppState| {
+            glossary_frame_rows_at_width(st, &mut default_ui(), 240)
+                .join("\n")
+                .contains("Won't come back")
+        };
+        let mut daemon_view = AppState::default();
+        daemon_view.register_pane("1".into());
+        daemon_view.apply_event(report("pi", 1));
+        daemon_view.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "7".into(),
+            restore_warning: Some(OUTSIDE_LAUNCHER_REASON.into()),
+            revision: 0,
+        });
+        assert!(
+            shows(&daemon_view),
+            "control: the warned Pi's card shows it"
+        );
+
+        daemon_view.apply_event(report("devin", 2));
+        let card = daemon_view.sessions.values().next().unwrap();
+        assert_eq!(
+            card.restore_warning().as_deref(),
+            Some(OUTSIDE_LAUNCHER_REASON),
+            "the launch's decision is kept"
+        );
+        assert!(
+            !shows(&daemon_view),
+            "Devin cannot be resumed, so its card shows no launcher warning"
+        );
+
+        // A TUI that hydrates now, from the record the daemon lists.
+        let live = daemon_view.live_session_for("7", Some("1")).unwrap();
+        let live: crate::state::SessionSnapshot =
+            serde_json::from_value(serde_json::to_value(&live).unwrap()).unwrap();
+        assert_eq!(live.reporting_agent_type, Some(AgentType::Devin));
+        let mut hydrated_view = AppState::default();
+        hydrated_view.register_pane("1".into());
+        let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+        h.live = Some(live);
+        h.incarnation = Incarnation::UNNAMED;
+        h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.into());
+        seed_hydrated_card(&mut hydrated_view, &h);
+        assert!(
+            !shows(&hydrated_view),
+            "a hydrated card of a pane where Devin reports shows no warning"
+        );
+
+        for view in [&mut daemon_view, &mut hydrated_view] {
+            view.apply_event(report("pi", 3));
+            assert!(shows(view), "the warning is back once Pi reports again");
         }
     }
 
@@ -37142,6 +38330,7 @@ mod tests {
         }
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -40637,6 +41826,7 @@ mod tests {
 
         let now = chrono::Utc::now();
         let make = |sid: &str, pane: &str| SessionState {
+            reporting_agent: None,
             session_id: sid.to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: Some("/home/dev/x".to_string()),
@@ -41435,6 +42625,7 @@ mod tests {
 
     pub(super) fn make_session(status: SessionStatus) -> SessionState {
         SessionState {
+            reporting_agent: None,
             session_id: String::new(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -42795,6 +43986,7 @@ mod tests {
         }
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -42840,6 +44032,7 @@ mod tests {
 
         // No prompt events in recent_events, but last_user_prompt is set
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -42876,6 +44069,7 @@ mod tests {
         use std::collections::VecDeque;
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -44304,6 +45498,7 @@ mod tests {
         };
         let mut sessions: HashMap<String, SessionState> = HashMap::new();
         let mut real = SessionState {
+            reporting_agent: None,
             pane_id: Some("orch-pane".to_string()),
             agent_type: AgentType::OpenCode,
             ..make_session(SessionStatus::Thinking)
@@ -44318,6 +45513,7 @@ mod tests {
             .push_back(event(EventType::Compacting, 30, true));
         sessions.insert("real".into(), real);
         let mut placeholder = SessionState {
+            reporting_agent: None,
             pane_id: Some("orch-pane".to_string()),
             agent_type: AgentType::None,
             ..make_session(SessionStatus::Thinking)
@@ -44357,6 +45553,7 @@ mod tests {
         sessions.insert(
             "placeholder".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::None,
                 ..make_session(SessionStatus::Compacting)
@@ -44372,6 +45569,7 @@ mod tests {
         sessions.insert(
             "other-pane-session".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("other-pane".to_string()),
                 agent_type: AgentType::Codex,
                 ..make_session(SessionStatus::Compacting)
@@ -44389,6 +45587,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::Codex,
                 ..make_session(SessionStatus::Compacting)
@@ -44457,6 +45656,7 @@ mod tests {
         sessions.insert(
             "placeholder".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::None,
                 recent_events: placeholder_events,
@@ -44476,6 +45676,7 @@ mod tests {
         sessions.insert(
             "other-pane-session".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("other-pane".to_string()),
                 agent_type: AgentType::Codex,
                 recent_events: other_pane_events,
@@ -44498,6 +45699,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::Codex,
                 recent_events: real_events.clone(),
@@ -44617,6 +45819,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real-2".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::ClaudeCode,
                 recent_events: second_events,
@@ -49258,6 +50461,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: agent_id.to_string(),
             pane_id_env: Some(pane_id.to_string()),
             display_name: Some(name.to_string()),
@@ -49466,6 +50670,26 @@ mod tests {
             Some("No pane linked to agent s0")
         );
         insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  No pane linked to agent s0");
+    }
+
+    /// Journal/restore/223: a saved workspace held back because the restarted
+    /// daemon's agents could not be listed is said on the status line and kept
+    /// for the exit report, once however many startup decisions held it back.
+    #[test]
+    fn saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit() {
+        let mut ui = default_ui();
+        surface_saved_workspace_unknown(&mut ui);
+        surface_saved_workspace_unknown(&mut ui);
+        assert_eq!(
+            ui.status_message.as_ref().map(|(text, _)| text.as_str()),
+            Some(SAVED_WORKSPACE_UNKNOWN_STATUS)
+        );
+        assert_eq!(ui.session_warnings.len(), 1, "{:?}", ui.session_warnings);
+        assert!(
+            ui.session_warnings[0].contains("saved workspace was not restored"),
+            "{:?}",
+            ui.session_warnings
+        );
     }
 
     /// Scenario: Start the dashboard after a startup hook install that changed

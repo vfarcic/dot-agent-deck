@@ -2377,6 +2377,9 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .agent-card-gone { margin: 0; padding: 14px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); text-align: center; }
 /* Issue #2454 — the daemon's Needs you as a name-cell badge, shaped like `.overview-lease` and the ORCHESTRATOR badge beside it. */
 .overview-needs-you { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 1px 4px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-size: var(--text-xs); font-weight: 800; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+/* PRD #1790 PR C: the cell wraps for the warning alone, which takes a line of its own under the name, so the name keeps its width and the sentence is read whole. */
+.overview-agent-name:has(.overview-restore-warning) { flex-wrap: wrap; }
+.overview-restore-warning { order: 1; flex: 1 0 100%; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
 .overview-card-menu { position: relative; flex: 0 0 auto; }
 .overview-card-menu-button { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; color: var(--faint); background: transparent; cursor: pointer; }
 .overview-card-menu-button:hover, .overview-card-menu-button:focus-visible, .overview-card-menu-button[aria-expanded="true"] { color: var(--teal); border-color: var(--teal-focus); background: var(--teal-soft); }

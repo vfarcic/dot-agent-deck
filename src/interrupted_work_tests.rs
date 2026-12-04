@@ -608,6 +608,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         pid: None,
         pid_start: None,
         launch_nonce: None,
+        outside_launcher: false,
     }
 }
 

@@ -38,6 +38,7 @@ fn buffer_to_text(buffer: &ratatui::buffer::Buffer) -> String {
 fn session(agent: &str) -> SessionState {
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: format!("sess-{agent}"),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/api-svc".to_string()),

@@ -276,6 +276,11 @@ pub enum RestoreReason {
     FolderUnsafe,
     /// PR #2646 review: another agent is, or may be, in its conversation.
     SessionInUse,
+    /// PRD #1790 PR C: the agent running now was started outside the deck's
+    /// launcher, so a restart cannot bring it back with its conversation
+    /// ([`crate::launch_mark`]). A forecast reason only. Additive: an older
+    /// client reads it as [`Self::Unknown`].
+    OutsideLauncher,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1344,6 +1349,7 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::FolderMissing => FORECAST_FOLDER_MISSING,
         RestoreReason::FolderUnsafe => FORECAST_FOLDER_UNSAFE,
         RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
+        RestoreReason::OutsideLauncher => FORECAST_OUTSIDE_LAUNCHER,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1961,6 +1967,10 @@ pub const FORECAST_FOLDER_UNSAFE: &str =
 /// A forecast for an agent another agent shares its conversation with.
 pub const FORECAST_SESSION_IN_USE: &str =
     "Another agent is, or may be, in the agent's conversation.";
+/// PRD #1790 PR C: a forecast for an agent started outside the deck's
+/// launcher: the reason its card gives ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]),
+/// as a sentence.
+pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck's launcher.";
 /// Audit A4: the outcome code of an agent the automatic restore did not
 /// start over because it could not prove the old process gone.
 pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";
@@ -3290,12 +3300,11 @@ impl<'a> Index<'a> {
             .sessions
             .get(attempt)
             .map(|report| (report.session, report.agent, report.own));
-        let agent_type = record
-            .and_then(|r| r.agent_type.clone())
-            .or_else(|| session.map(|(_, agent, _)| agent.clone()))
-            .or_else(|| {
-                record.and_then(|r| crate::event::AgentType::from_command(r.command.as_deref()))
-            });
+        let reported = session.map(|(_, agent, _)| agent);
+        let agent_type = match record {
+            Some(record) => record.restore_agent_type(reported),
+            None => reported.cloned(),
+        };
         let none = |reason| RestoreVerdict::NotRestorable { reason };
         let start_over = |reason| RestoreVerdict::StartOver { reason };
         let interrupted = matches!(
@@ -3325,9 +3334,10 @@ impl<'a> Index<'a> {
                 } else {
                     RestoreReason::FolderUnknown
                 })
-            } else if record.command.is_none()
-                && matches!(agent_type, None | Some(crate::event::AgentType::None))
+            } else if matches!(agent_type, None | Some(crate::event::AgentType::None))
+                && crate::auto_restore::plain_shell(record.command.as_deref())
             {
+                // As the forecast reads it ([`LaunchRecord::restore_agent_type`]).
                 start_over(RestoreReason::DefaultShell)
             } else if let Some(resume) = resume {
                 match session {

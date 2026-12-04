@@ -1933,6 +1933,15 @@ impl AutoRestoreScene {
     /// a dispatched unit, `user-path-verification`, recorded as a Devin
     /// agent so the deck can only start it over.
     fn start() -> Self {
+        let scene = Self::without_agents();
+        scene.start_claude("plan", "Plan / architecture");
+        scene.start_claude("review", "Contract review");
+        scene.dispatch_unit("user-path-verification");
+        scene
+    }
+
+    /// The scene's daemon, project and stand-ins, running no agent yet.
+    fn without_agents() -> Self {
         let scratch = common::harness_tempdir().expect("the scene's scratch dir");
         let root = scratch.path().join("sentinels");
         let bin = scratch.path().join("bin");
@@ -1961,7 +1970,7 @@ impl AutoRestoreScene {
             "/.dot-agent-deck/\n.test-capability-*\n.route-*\n",
         )
         .unwrap();
-        let scene = Self {
+        Self {
             live,
             gone: Vec::new(),
             state,
@@ -1969,11 +1978,7 @@ impl AutoRestoreScene {
             root,
             path,
             _scratch: scratch,
-        };
-        scene.start_claude("plan", "Plan / architecture");
-        scene.start_claude("review", "Contract review");
-        scene.dispatch_unit("user-path-verification");
-        scene
+        }
     }
 
     fn command(&self) -> String {
@@ -1981,10 +1986,24 @@ impl AutoRestoreScene {
     }
 
     fn start_claude(&self, pane: &str, name: &str) {
+        self.start_claude_with(pane, name, &self.command());
+    }
+
+    /// The stand-in Claude Code started by its full path, past the deck's
+    /// launcher, as a command such as `/usr/local/bin/claude` starts it.
+    fn bypassed_command(&self) -> String {
+        let bin = Path::new(self.path.split(':').next().unwrap()).join("claude");
+        common::capability_export_command(&format!(
+            "exec {} --model docs-synthetic",
+            shell_word(&bin)
+        ))
+    }
+
+    fn start_claude_with(&self, pane: &str, name: &str, command: &str) {
         let reply = inbox::attach(
             &self.live,
             serde_json::json!({
-                "op":"start-agent", "command":self.command(), "cwd":self.repo,
+                "op":"start-agent", "command":command, "cwd":self.repo,
                 "display_name":name, "agent_type":"claude_code", "rows":40, "cols":140,
                 "env":[["DOT_AGENT_DECK_PANE_ID", pane]]
             }),
@@ -2237,6 +2256,45 @@ fn docs_screenshot_auto_restore_held() {
     });
 }
 
+/// What a card says of an agent a restart will not bring back (PRD #1790 PR C).
+const LAUNCHER_WARNING: &str =
+    "Won't come back after a restart: it was started outside the deck's launcher.";
+
+/// Scenario: Start two stand-in Claude Code agents, `Plan / architecture` by
+/// its name and `Contract review` by its full path, then attach the TUI: the
+/// `Contract review` card says it won't come back after a restart because it
+/// was started outside the deck's launcher, the other card says nothing of
+/// the kind, and that frame is written as `launcher-warning-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_launcher_warning() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude_with("review", "Contract review", &scene.bypassed_command());
+    let deck = scene.attach_tui();
+    capture(&deck, "launcher-warning", |grid| {
+        // The card grid's narrow column wraps the sentence, so read the
+        // columns left of the open pane only, where the cards are.
+        let Some(edge) = ["Plan / architecture", "Contract review"]
+            .iter()
+            .find_map(|name| common::role_pane_left_edge(grid, name))
+        else {
+            return false;
+        };
+        let cards: String = grid
+            .lines()
+            .flat_map(|line| line.chars().take(edge))
+            .collect();
+        common::label_in_box_top_border(grid, "Plan / architecture")
+            && common::label_in_box_top_border(grid, "Contract review")
+            && common::search_key(&cards)
+                .matches(&common::search_key(LAUNCHER_WARNING))
+                .count()
+                == 1
+    });
+}
+
 /// Select the card titled `name` the way a user finds one card among many:
 /// filter the cards by its name (`/`, the name, `Enter`), which keeps the
 /// filter and selects the one card left.
@@ -2314,6 +2372,34 @@ fn docs_screenshot_restart_forecast() {
     });
 }
 
+/// Scenario: Start one stand-in Claude Code by its name and one by its full
+/// path, attach the TUI and wait for the second card's launcher warning, then
+/// press `Ctrl+C`: the quit dialog's forecast says the first comes back with
+/// its conversation and the second will not come back because it was started
+/// outside the deck's launcher; that frame is written as
+/// `restart-forecast-launcher-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restart_forecast_launcher() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude_with("review", "Contract review", &scene.bypassed_command());
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the launcher warning is on its card", |grid| {
+        common::search_key(grid).contains(&common::search_key(LAUNCHER_WARNING))
+    });
+    deck.send_keys(b"\x03");
+    capture(&deck, "restart-forecast-launcher", |grid| {
+        let key = common::search_key(grid);
+        grid.contains("When the deck starts again after Stop:")
+            && grid.contains("back with its conversation")
+            && key.contains(&common::search_key(
+                "will not come back. It was started outside the deck's launcher.",
+            ))
+    });
+}
+
 /// Scenario: After the restart brought the agents back, attach the TUI,
 /// press `Ctrl+C`, choose Stop and confirm it: the daemon refuses, because the
 /// started-over unit would start over again, and the `Stop refused` dialog
@@ -2343,6 +2429,43 @@ fn docs_screenshot_stop_refusal() {
     capture(&deck, "stop-refusal", |grid| {
         grid.contains("Stop refused")
             && grid.contains("user-path-verification")
+            && grid.contains("daemon stop --force")
+    });
+}
+
+/// Scenario: Start one stand-in Claude Code by its name and one,
+/// `Contract review`, by its full path, attach the TUI and wait for that
+/// card's launcher warning, then press `Ctrl+C`, choose Stop and confirm it:
+/// the daemon refuses, because `Contract review` would not come back, and the
+/// `Stop refused` dialog lists it as `will not come back`, started outside the
+/// deck's launcher, with `dot-agent-deck daemon stop --force`; that frame is
+/// written as `stop-refusal-launcher-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_stop_refusal_launcher() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude_with("review", "Contract review", &scene.bypassed_command());
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the launcher warning is on its card", |grid| {
+        common::search_key(grid).contains(&common::search_key(LAUNCHER_WARNING))
+    });
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\x1b[B");
+    deck.wait_until_grid("Quit selects Stop", |grid| grid.contains("> Stop"));
+    deck.send_keys(b"\r");
+    deck.wait_until_grid("the Stop confirmation is drawn", |grid| {
+        grid.contains("will be terminated")
+    });
+    deck.send_keys(b"y");
+    capture(&deck, "stop-refusal-launcher", |grid| {
+        let key = common::search_key(grid);
+        grid.contains("Stop refused")
+            && key.contains(&common::search_key(
+                "Contract review — will not come back. It was started outside the deck's launcher.",
+            ))
             && grid.contains("daemon stop --force")
     });
 }

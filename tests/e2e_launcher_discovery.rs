@@ -81,7 +81,7 @@ use serde_json::{Value, json};
 use spec::spec;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
@@ -527,6 +527,18 @@ fn negative(kind: &'static str, route: Route, change: Change) {
     denied(&f, !matches!(change, Change::Exit), reason);
 }
 
+/// The first `name` on `spawn_path` that `found` accepts, passing over the
+/// deck's launch shims: the deck puts its shim directory first on every
+/// spawn's `PATH` (PRD #1790 PR C), and the shim runs the program found past
+/// it, which is also what discovery pins (`pin_program` skips a shim).
+fn past_shim(spawn_path: &str, name: &str, found: fn(&Path) -> bool) -> Option<PathBuf> {
+    std::env::split_paths(spawn_path).find_map(|dir| {
+        let candidate = dir.join(name);
+        (found(&candidate) && !dot_agent_deck::telemetry::shim::is_shim_file(&candidate))
+            .then_some(candidate)
+    })
+}
+
 fn lookalike(kind: &'static str, route: Route) {
     let f = fixture(kind, route, "spawn", true, false);
     pending(&f, route);
@@ -569,10 +581,7 @@ fn missing_pin(kind: &'static str, route: Route, pins: NativePins, assert_refusa
     let wrapper = live::read_json(&f.path("launcher-ready"));
     let spawn_path = wrapper["spawn_path"].as_str().unwrap();
     for name in ["claude", "codex"] {
-        let resolved = std::env::split_paths(spawn_path).find_map(|dir| {
-            let candidate = dir.join(name);
-            candidate.is_file().then_some(candidate)
-        });
+        let resolved = past_shim(spawn_path, name, Path::is_file);
         if name != kind && matches!(pins, NativePins::OtherOnly) {
             assert_eq!(
                 executable_identity(resolved.expect("the unclaimed agent's pin exists")),
@@ -1253,10 +1262,7 @@ fn hosted_shape(f: &Fixture, ready: &Value, hosted: Hosted) {
     );
     let package = f.native_executable().parent().unwrap().join("npm");
     let spawn_path = entry["spawn_path"].as_str().unwrap();
-    let resolved = std::env::split_paths(spawn_path).find_map(|dir| {
-        let candidate = dir.join(f.kind);
-        candidate.exists().then_some(candidate)
-    });
+    let resolved = past_shim(spawn_path, f.kind, Path::exists);
     assert_eq!(
         resolved,
         Some(package.join("bin").join(f.kind)),

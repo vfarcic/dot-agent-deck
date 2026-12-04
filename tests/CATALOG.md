@@ -1576,6 +1576,110 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real `agy` (`081`), or a log that confirms nothing until the bound (`084`).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/134 — A running agent warns when its launch bypassed the shim.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude, using the existing restore fixture.
+- **Asserts:** an absolute program path, replaced PATH, or real program directory ahead of the shim shows `Won't come back after a restart: it was started outside the deck's launcher.` on the running card; the bare-name control has no warning, including with telemetry off.
+- **Does not assert:** wrappers dropping arguments or changing HOME/config, agents without a hook, Windows, or a subsequent restart.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/135 — The running TUI card renders the daemon's launch warning.
+
+- **Layer:** L1 widget (`tests/render_dashboard.rs`), state-level startup hydration (`src/ui.rs`) and event ingestion (`src/state.rs`).
+- **Agent:** synthetic Claude snapshot.
+- **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta. A delayed startup listing cannot erase a newer streamed warning or resurrect a warning cleared by the stream, including after another pane cycles through 1024 agent generations and when the target pane has no card yet; a fresh attach still takes the listing's warning. A generic producer event forwarded by an older daemon cannot author a card warning; a dedicated notice can, with bounded sanitized wording. Retained decisions bound warning and identifier bytes, both per notice and across many distinct-ID notices, including notices matching no card.
+- **Does not assert:** detection of a bypass or a real process launch.
+- **Platform coverage:** all.
+
+##### journal/restore/137 — Real Haiku's running card warns for an absolute-path launch.
+
+- **Layer:** L2 PTY-attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), developer machine only.
+- **Agent:** real interactive Claude on Haiku, isolated HOME and worktree.
+- **Asserts:** after the real agent writes a uniquely named sentinel requested with an absolute file path, its running TUI card shows the exact shared launcher warning.
+- **Does not assert:** a subsequent restore, other agents, wrappers changing HOME/config, or Windows.
+- **Platform coverage:** mac+linux (Unix), with Claude credentials.
+
+##### journal/restore/138 — Each agent launch in a persistent shell gets its own warning decision.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), plus fast-tier launch reducer (`tests/restore_warning.rs`).
+- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes with an intervening non-resumable Devin report in the reducer.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that the card of Devin's intervening report shows no warning (`launch_mark::card_warning`), without needing a Pi SessionEnd.
+- **Does not assert:** real-agent exit behavior or old-generation hook rejection.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/139 — A conversation reset in one process keeps its launch warning.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude reporting SessionEnd with reason clear, then SessionStart in the same process.
+- **Asserts:** a changed conversation with the same pid keeps the launcher warning on the attached card, the fresh-client record and a fresh TUI, including while the fixture holds the next start after the daemon has broadcast the clear end.
+- **Does not assert:** real Claude's `/clear` implementation or the desktop's event reducer.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/140 — A stale telemetry-off shim passes ordinary launches through and refuses restores.
+
+- **Layer:** binary integration, fast tier (`tests/telemetry_shim.rs`), using the real installed shell script.
+- **Agent:** synthetic Codex printing arguments and returning status 23.
+- **Asserts:** removing the recorded deck executable after shim installation still lets an ordinary launch execute the real program with unchanged arguments, no launch mark and its original exit status, including when a trailing empty PATH entry finds it in the current directory; a restore request through that same stale shim executes nothing and fails closed.
+- **Does not assert:** live daemon detection of the missing launch mark, telemetry-on fallback or real agent execution.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/141 — The restart forecast agrees with a running card's launcher warning.
+
+- **Layer:** L2 local forecast CLI and PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation.
+- **Asserts:** a card warned about the launcher forecasts no return with reason `outside-launcher`, and the Quit forecast explains that its conversation will not come back with the launcher reason.
+- **Does not assert:** a subsequent restore attempt or the desktop's forecast view.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/142 — A delayed wrapper start keeps the native launch's warning.
+
+- **Layer:** fast-tier launch reducer (`tests/restore_warning.rs`).
+- **Agent:** synthetic Claude native hook and fork, interface-ready and interface-settled wrapper reports.
+- **Asserts:** an unstamped wrapper start after a native unshimmed report preserves the launch warning; a genuine subsequent shimmed launch still clears it.
+- **Does not assert:** wrapper process scheduling or rendered card layout.
+- **Platform coverage:** all.
+
+##### journal/restore/143 — A first attested hook before spawn publication retains its warning.
+
+- **Layer:** fast-tier registry unit with a real synthetic PTY child (`src/agent_pty.rs`).
+- **Agent:** cat stand-in with a manually delivered Claude launch report.
+- **Asserts:** a deterministic after-fork pause admits the pending spawn's token, then the first unshimmed report survives publication in the fresh-client agent record without another hook; a shimmed control has no warning.
+- **Does not assert:** native agent hook execution or client rendering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/144 — A failed launcher-warning write still blocks a non-forced stop.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** `/bin/cat` shell-pane stand-in with a synthetic journalled Claude conversation and launch evidence.
+- **Asserts:** after a permission-denied launch-record rewrite, the registry forecast and stop guard still report `outside-launcher`, including after directory access recovers without another launch decision. An ordinary saved conversation is the positive control.
+- **Does not assert:** the attached card's rendering, daemon broadcast ordering or recovery after a daemon crash while the decision is unwritten.
+- **Platform coverage:** mac+linux (Unix), running as an unprivileged user.
+
+##### journal/restore/145 — A delayed previous-launch clear cannot overwrite a new launch's warning.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** `/bin/cat` shell-pane stand-in with synthetic Claude launch decisions for successive agents in one surviving shell.
+- **Asserts:** after capturing an old launch's clear and a new launch's warning, completing persistence in reverse order leaves the forecast consistent with the new launch's warning. A normally persisted warning is the positive control.
+- **Does not assert:** thread scheduling, hook attestation or attached-client event ordering; it orders the two persistence calls deterministically.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/146 — A launcher's warning and forecast agree on startup slot use.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** 65 synthetic journalled standalone candidates, with Claude conversations and a non-resumable Devin variant; no process spawned.
+- **Asserts:** once the first of 65 Claude startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return. For a Devin carrying a previous launch's warning, its individual forecast determines whether the other 64 conversations fit: a promised start over consumes a slot, while a refusal leaves room. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
+- **Does not assert:** which agents startup actually restores (`journal/restore/156` does).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/147 — A captured launch clear cannot hide a newer warning on disk.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** `/bin/cat` shell-pane stand-in with synthetic Claude launch decisions for successive agents in one surviving shell.
+- **Asserts:** the held launch decisions captured before a newer launch's warning is written cannot clear that warning in the forecast: `forecast_agents` with the captured clear reports `outside-launcher`, so the stop guard refuses a non-forced stop. The same captured clear over its own cleared record forecasting a conversation return is the positive control.
+- **Does not assert:** thread scheduling inside `StopDaemon`; it orders the capture, the newer write and the forecast deterministically.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/148 — A non-resumable agent with unknown old process identity still consumes a startup slot.
 
 - **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
@@ -1591,6 +1695,78 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** with one resumable agent of an earlier, undecided run listed and 64 of the running deck forecast, the forecast that counts what the next start counts says `auto-too-many` for all 64, while counting only the 64 says they come back; an earlier run named in a run file's `decided_runs`, or one that stays live through the restart, is not counted.
 - **Does not assert:** which agents automatic startup selects or actually restores; the reboot rule; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/156 — Automatic restore agrees with the launch-warning forecast.
+
+- **Layer:** L2 headless `daemon serve` with the local forecast CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation; synthetic Claude executable with Devin launch records for the non-resumable variant.
+- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`. A non-resumable agent carrying a previous launch's `outside_launcher` bit is claimed and started over exactly when its forecast promises a start over; an unwarned Devin is the control.
+- **Does not assert:** a person's manual Restore of the listed agent, the clients' rendering of the outcome or native Pi-to-Devin hook delivery; the stale persisted record is planted explicitly, while `journal/restore/138` covers the launch transition.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/157 — An agent run in a plain shell pane is not warned.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude run by absolute path or by name from the startup file of a pane started as `sh` with no agent type.
+- **Asserts:** the agent reports its conversation, yet the attached card shows no launcher warning and the fresh-client agent record carries no `restore_warning`; the forecast says `default-shell`, non-forced Stop refuses, and automatic restart leaves the work listed without claiming a restore slot.
+- **Does not assert:** the desktop's rendering or a person's manual restart of the shell.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/159 — Delayed startup hydration brings back no card for a replaced agent.
+
+- **Layer:** L1 state-level startup hydration, fast tier (`src/ui.rs`, `src/state.rs`).
+- **Agent:** synthetic Claude Code session starts and launch-warning notices; no process spawned.
+- **Asserts:** a startup listing naming a warned agent A on a pane, seeded after the same daemon streamed agent B starting there with B's own launch decision, leaves B's card alone on the pane with B's warning or none, and draws no card for A, whether or not the stream had shown A before B.
+- **Does not assert:** the desktop's fleet view, a reattach's resync path, or a listing from another daemon process.
+- **Platform coverage:** all.
+
+##### journal/restore/166 — A nested non-resumable agent preserves its running parent's warning.
+
+- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`), plus L1 state and TestBackend dashboard rendering (`src/ui.rs`).
+- **Agent:** synthetic Pi or Claude reports followed by Devin in the same untyped launcher pane; no process spawned.
+- **Asserts:** an ordinary Devin Idle report or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` decision. Both map to the same reducer inputs as test 138's sequential Devin report, so the decision is kept for both and the card hides it instead: while Devin is the pane's latest reporter the dashboard card shows no launcher warning, including on a TUI hydrated from the daemon's listing (whose snapshot names Devin as the reporter), and the warning is back once Pi reports again.
+- **Does not assert:** real nested-agent hook delivery, the desktop tile (covered by `agent_view::tests::a_non_resumable_reporter_hides_the_launch_warning_on_the_tile`), or a way to attribute a nested agent's report to its parent, which the deck does not have.
+- **Platform coverage:** all.
+
+##### journal/restore/167 — Startup hydration shows the live replacement even without its streamed start.
+
+- **Layer:** L1 startup hydration and TestBackend dashboard rendering, fast tier (`src/ui.rs`).
+- **Agent:** synthetic Claude session starts, launch-warning notices and a listed replacement; no process spawned.
+- **Asserts:** after streamed A is replaced by listed B on the same daemon and pane, the dashboard immediately shows B's directory alone with B's own warning or none, opposite to A's decision. B remains visible when its start never arrives and gap recovery lists it again; eventual B delivery is the control.
+- **Does not assert:** daemon/listing/subscriber scheduling, actual frame loss, real agents or desktop rendering; test 159 covers listed A followed by streamed B.
+- **Platform coverage:** all.
+
+##### journal/restore/174 — Shell activity preserves the latest real reporter's warning visibility.
+
+- **Layer:** L1 TestBackend dashboard rendering (`src/ui.rs`) and desktop tile DTO (`desktop/src-tauri/src/agent_view.rs`), fast tier.
+- **Agent:** synthetic Pi and Devin reports followed by sixty agent-less ShellBusy/ShellIdle events; no process spawned.
+- **Asserts:** a warned Pi followed by Devin stays unwarned after journal churn without a pinned reporter; a TUI hydrated or desktop fetched while Devin last reported, followed by Pi, stays warned after the same churn. Pre-churn rendered/DTO controls pin the expected visibility.
+- **Does not assert:** live shell monitoring, actual nested-agent hook delivery or desktop webview rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/175 — An unattested card cannot obstruct the reconnect listing's registry agent.
+
+- **Layer:** L1 provenance classification, stream admission and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic outside Claude Code report with id `50` or `zzzz`, admitted as Unattested against an empty registry, and listed registry agent `1`; no process spawned.
+- **Asserts:** after the outside card learns the named relaying stream's incarnation, same-process gap recovery lists agent `1` without delivering its start and draws its directory alone with its own warning or none, opposite to the outside card's decision.
+- **Does not assert:** hook-socket transport, actual disconnected delivery, registry process spawning or desktop rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/182 — Delayed startup hydration preserves a newer reporter's warning.
+
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic Devin snapshot and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
+- **Asserts:** reconnect creates the card from the captured Devin snapshot with its stored Pi-launch warning hidden, a newer Pi report makes the warning visible, and applying the delayed startup snapshot keeps that warning visible. The same sequence without the delayed snapshot is the control, and the launcher card remains visible in both cases.
+- **Does not assert:** live subscriber/startup scheduling, hook transport, a different daemon incarnation or desktop webview rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/189 — Delayed startup hydration preserves a successor daemon's warning with reused ids.
+
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic Claude Code listing and launch-warning notice from named daemon B after startup captured named daemon A; both use registry agent `7` and pane `1`; no process spawned.
+- **Asserts:** B's card keeps its own visible warning or lack of warning after delayed A hydration carrying the opposite decision, both under the placeholder key and under a streamed conversation key. B's directory remains visible and A's remains absent; the same cases without delayed hydration are controls.
+- **Does not assert:** live subscriber/startup scheduling, daemon transport, real agents or desktop rendering.
+- **Platform coverage:** all.
 
 ##### journal/restore/160 — A pane cannot dismiss interrupted work by stripping its identity.
 
@@ -1809,6 +1985,46 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** after waitid observes exit with WNOWAIT, parent_pid_of and process_start_of still return the live child's original parent and start time, then the fixture reaps it.
 - **Does not assert:** a full orphan socket request or Linux behavior.
 - **Platform coverage:** macOS only; Linux cannot execute this test.
+
+##### journal/restore/201 — Superseded startup hydration cannot badge the successor as an orchestrator.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent process or credential.
+- **Asserts:** B's ordinary agent on reused pane 1 is applied by the subscriber before A's accepted coordinator attach returns; after production restart cleanup, the Dashboard has no ORCHESTRATOR badge or A orchestration tab. The same startup without the superseding restart retains A's coordinator badge and tab.
+- **Does not assert:** direct contents of the TUI process's private role/cwd/orchestrator maps, real daemon process termination, real agents or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/202 — Superseded startup hydration cannot suppress a saved shell.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent process or credential.
+- **Asserts:** a delayed accepted attach for A's saved shell returns after B's ordinary agent is carded, B's automatic restore status is read, and the saved shell is started on B and appears on the Dashboard. No-restart controls keep A's existing shell without a duplicate and restore the shell when A lacks it.
+- **Does not assert:** real shell PTY execution, a direct inspection of the private SavedRestore enum, real daemon process termination, real agents or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/211 — A restart after the startup gate cannot badge the successor as an orchestrator.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
+- **Asserts:** A's listing passes the gate and seeds its coordinator card before the e2e pause; B's ordinary reused-pane agent is carded during that pause; after startup resumes and restart cleanup removes A's tab, B has no ORCHESTRATOR badge. The no-restart flow keeps A's coordinator badge and tab.
+- **Does not assert:** private role maps, process termination, real agents or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/212 — A restart after the startup gate cannot suppress a saved shell.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
+- **Asserts:** A's matching saved shell passes the gate and seeds its card; B, which lacks the shell, replaces A while startup is paused before automatic-restore status is queried; resuming startup restores the saved shell visibly on B. No-restart controls keep an existing shell without duplication and restore one when it is missing.
+- **Does not assert:** shell command execution, private saved-restore state, real agent or daemon process termination, or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/223 — A failed decision-time re-list cannot duplicate the successor's saved shell.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
+- **Asserts:** A's non-empty hydration commits before B's already-running matching shell is carded during an e2e pause; after startup resumes, a refused B decision-time listing leaves exactly one visible shell card and sends no shell start. The same schedule with a successful B listing is the control, and B's other RPCs remain reachable during list refusal.
+- **Does not assert:** the timeout variant, real shell execution, private saved-restore state, real daemon process termination, or desktop rendering. 223 asserts no duplicate start and no duplicate card; the status-line and exit warning is covered by `ui::tests::saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit`, not by 223.
+- **Platform coverage:** mac+linux.
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.
@@ -17494,6 +17710,40 @@ PRD #1666 part 3, round 5: where the deck keeps a worker's report, or a dispatch
 
 ## Desktop agent cards (webview)
 
+##### journal/restore/213 — A late snapshot of a displaced daemon cannot replace its successor's cards.
+
+- **Test:** vitest `journal/restore/213 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with snapshot arrival order supplied through the production listener.
+- **Asserts:** chronological same-process snapshots update the card; after a reconnect snapshot of B's ordinary agent, the old A refresh arriving last cannot replace it with A's coordinator card, start-role badge or launcher warning.
+- **Does not assert:** the Rust producer's host-metrics delay or emission ordering, actual DOM painting, a real daemon restart, or freshness metadata absent from the current DTO.
+- **Platform coverage:** frontend, platform-independent.
+
+##### journal/restore/214 — A late same-process snapshot cannot resurrect a cleared launcher warning.
+
+- **Test:** vitest `journal/restore/214 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with snapshot arrival order supplied through the production listener.
+- **Asserts:** snapshots carry read-time `snapshotSeq` values: bootstrap 1 warns, refresh 2 is held, and snapshot 3 clears the warning. Delivering 1, 3, then 2 leaves the visible warning cleared; a newer snapshot 4 reporting another unshimmed launch shows its warning again in the same process.
+- **Does not assert:** the Rust producer's sequence stamping, host-metrics delay or emission ordering, actual DOM painting, or a real unshimmed launch.
+- **Platform coverage:** frontend, platform-independent.
+
+##### journal/restore/221 — A stale bootstrap return cannot replace its successor's fleet.
+
+- **Test:** vitest `journal/restore/221 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with an unresolved `desktop_bootstrap` invocation held across a newer watcher event.
+- **Agent:** none.
+- **Asserts:** an ordered bootstrap updates the card and records connected status; while another bootstrap is held, B's ordinary agent replaces A's warned coordinator. Releasing the stale bootstrap and adopting its returned fleet, as Refresh does, keeps B's card without A's role badge or launcher warning and keeps the connection connected.
+- **Does not assert:** Rust sequence stamping or host-metrics collection, actual DOM painting, or a real daemon restart.
+- **Platform coverage:** frontend, platform-independent.
+
+##### journal/restore/222 — A stale same-process bootstrap cannot resurrect a cleared warning.
+
+- **Test:** vitest `journal/restore/222 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with an unresolved `desktop_bootstrap` invocation held across a newer watcher event.
+- **Agent:** none.
+- **Asserts:** an ordered bootstrap updates the card and records connected status; the watcher clears the warning while a warned bootstrap from the same process is held. Adopting the stale bootstrap return leaves the warning cleared and the connection connected.
+- **Does not assert:** Rust sequence stamping, actual DOM painting, or a real unshimmed launch.
+- **Platform coverage:** frontend, platform-independent.
+
 The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. These are Vitest + Testing Library tests in the webview (`cd desktop && pnpm test`), outside the Rust `#[spec]` scanner, so they are named here by test title (`desktop/agent-cards/0NN: …`), as in `question/desktop`. 001–007 are in `desktop/src/components/AgentCardsContract.test.tsx` and render the real `AgentOverview`; 008 and 018 are in `desktop/src/components/AgentCardsVoice.test.tsx` and render the real `DeckShell` with only the microphone and the resolved voice answer synthetic; 009–017 and 020–023 are in `desktop/src/components/AgentCardsTree.test.tsx` and render the real `AgentOverview` (023 calls the issue-address check directly); 019 is the Playwright spec `desktop/e2e/agent-cards-tree.spec.ts` (`cd desktop && pnpm test:browser agent-cards-tree`). The fixtures contradict what a client would compute (a `working` agent the daemon marks needs-you with reason `done`, a `waiting_for_input` one it does not mark, a prompt action disabled `agent_stopped` on a running agent, a primary that is not the first action, entries in neither alphabetical nor needs-you-first order, a roll-up that changes while the entries under it do not, a checked state that differs from the agent's claim), so a view that recomputed status, needs-you, enablement, order, the tree, a roll-up or a reference fails. **Agent:** none. **Platform coverage:** jsdom on Node; CI runs them in `desktop-web`'s vitest; 019 runs in Chromium and WebKit in the desktop browser job.
 
 ##### desktop/agent-cards/001 — A daemon list without the tree draws every card as a root, in the daemon's order, with the daemon's counts.
@@ -18419,6 +18669,14 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Layer:** desktop component (jsdom), `AgentOverview` with a stubbed card bridge; the Rust half drives `agent_card_invoke_on` against a fake deck that takes the request and never answers (paused clock), or closes the connection after reading it.
 - **Asserts:** issue #2490: a press whose bound (`card_action_reply_timeout`, a one-entry batch's) runs out answers outcome `unknown` with code `no_answer` and a sentence saying the deck may still deliver it, after waiting the bound and no longer, and the request is sent once; a press whose connection closes after the request was read answers `unknown` with `connection_lost`, sent once; a deck that answers is served its answer (control); a press whose text is too large for one frame is an error saying nothing was sent, and the deck reads no request. The CLI's `card act` whose answer is lost exits with `[unconfirmed]`, saying the action may have been carried out, and one too large to frame says nothing was sent. After Send in the single-action review, either answer reads "No answer: …" with that sentence, never "Not sent" or "Nothing was sent", and the review offers only Close.
 - **Does not assert:** a bound on the CLI's `card act`, whose wait has none of its own.
+
+##### journal/restore/136 — The desktop tile uses the same launch warning sentence.
+- **Test:** vitest `journal/restore/136: …` in `desktop/src/components/AgentTileRestoreWarning.test.tsx`. Kept in this webview section, outside the Rust `#[spec]` scanner, under the number PRD #1790's launch warning entries (`journal/restore/134`–`143`) share.
+- **Layer:** desktop component (jsdom).
+- **Agent:** fixture agent record.
+- **Asserts:** a tile with `AgentSession.restoreWarning` (the desktop projection of `restore_warning`) shows the same sentence as the TUI; absent/removed warnings show no sentence.
+- **Does not assert:** wire-to-desktop state conversion, bypass detection, or native rendering.
+- **Platform coverage:** jsdom on Node.
 
 ## Desktop native driver scenarios
 

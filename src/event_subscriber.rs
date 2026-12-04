@@ -259,6 +259,11 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                         let from = st.stream_incarnation.clone();
                         st.queue_ended_role(role, from);
                     }
+                    // PRD #1790 PR C: the daemon decided from an agent's first
+                    // report whether it will come back after a restart.
+                    Ok(Some(BroadcastMsg::RestoreWarning(notice))) => {
+                        state.write().await.apply_restore_warning(&notice);
+                    }
                     // PRD #741 M8 (issue #801 item 3): a `kind` tag this
                     // build does not know, from a newer daemon. Ignored
                     // rather than escalated — there is no payload to act

@@ -28,8 +28,13 @@
 //! PRD #1790 stage 3: the shim is also how a restored agent is resumed into
 //! its conversation, so the daemon installs it whether or not telemetry is
 //! on (Unix), and Claude Code goes through it too, unchanged unless a resume
-//! is asked for. With telemetry off its directory goes on no ordinary
-//! spawn's `PATH`, only on a restore spawn's. A restore spawn carries a
+//! is asked for. PRD #1790 PR C: its directory goes first on every spawn's
+//! `PATH` whatever telemetry says; on a spawn the daemon prepared no
+//! telemetry run for (telemetry off) the shim adds nothing
+//! ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]). On a call that starts a
+//! conversation it leaves a launch mark ([`crate::launch_mark`]), by which
+//! the agent's hooks tell the deck that this launch came through it. A
+//! restore spawn carries a
 //! one-shot request in its environment ([`RESUME_AGENT_ENV`],
 //! [`RESUME_SESSION_ENV`], [`RESUME_TOKEN_ENV`]). When this program is the
 //! one it names, the shim removes the request from the program's environment,
@@ -277,14 +282,50 @@ pub fn installed_dir() -> Option<PathBuf> {
 
 /// The shim script for `name`: run the deck at `deck` as the shim in `dir`,
 /// with every argument passed on as it came.
+///
+/// PRD #1790 PR C (audit S2): when `deck` is no longer an executable file —
+/// a removed development build or worktree whose daemon still runs — an
+/// ordinary launch runs the real `name` on its own, found on `PATH` past
+/// `dir`, past the script itself and past any deck's shim script (told by its
+/// second line, read with the shell's own `read`, as the fallback cannot count
+/// on any program but the shell), so it can never come back to a shim. `PATH`
+/// is split with a colon appended (held in a variable, as only an expansion is
+/// split), since field splitting drops a final empty entry, which names the
+/// current directory as a leading one does; it
+/// carries no launch mark, so the deck warns that the agent will not come
+/// back. A restore's or a Start over's request ([`RESUME_ENV_KEYS`],
+/// [`FRESH_ENV_KEYS`]) fails closed instead, as it would run the agent without
+/// what it asked for.
 fn script(deck: &str, dir: &str, name: &str) -> String {
+    /// The start of every shim script's second line, this build's and the
+    /// earlier ones'.
+    const MARKER: &str = "# Written by dot-agent-deck:";
     let quote = super::launch::shell_quote;
+    let requested: String = RESUME_ENV_KEYS
+        .iter()
+        .chain(FRESH_ENV_KEYS.iter())
+        .map(|key| format!("${{{key}-}}"))
+        .collect();
+    let (deck, dir) = (quote(deck), quote(dir));
     format!(
         "#!/bin/sh\n\
-         # Written by dot-agent-deck: applies the deck's launch additions (telemetry, a restore), then runs the agent.\n\
-         exec {} {SUBCOMMAND} {name} {} -- \"$@\"\n",
-        quote(deck),
-        quote(dir),
+         {MARKER} applies the deck's launch additions (telemetry, a restore), then runs the agent.\n\
+         if [ ! -f {deck} ] || [ ! -x {deck} ]; then\n\
+         \x20 # The deck that wrote this is gone: an ordinary launch runs the real program as it is; a restore or a start over cannot.\n\
+         \x20 case \"{requested}\" in ?*)\n\
+         \x20   printf 'dot-agent-deck: %s: the deck executable %s is gone, so this restore cannot run\\n' {name} {deck} >&2; exit 127;;\n\
+         \x20 esac\n\
+         \x20 set -f; IFS=:; p=\"$PATH:\"\n\
+         \x20 for d in $p; do\n\
+         \x20   d=${{d:-.}}; c=\"$d/{name}\"\n\
+         \x20   [ \"$d\" != {dir} ] && [ -f \"$c\" ] && [ -x \"$c\" ] && ! [ \"$c\" -ef \"$0\" ] || continue\n\
+         \x20   l1=; l2=; {{ IFS= read -r l1 && [ \"$l1\" = '#!/bin/sh' ] && IFS= read -r l2; }} < \"$c\" 2>/dev/null\n\
+         \x20   case \"$l2\" in '{MARKER}'*) continue;; esac\n\
+         \x20   unset IFS; set +f; exec \"$c\" \"$@\"\n\
+         \x20 done\n\
+         \x20 printf '%s: command not found\\n' {name} >&2; exit 127\n\
+         fi\n\
+         exec {deck} {SUBCOMMAND} {name} {dir} -- \"$@\"\n",
     )
 }
 
@@ -368,6 +409,16 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
     // whole environment exactly: its own values are plain ASCII.
     let resume = ResumeRequest::from_env(&env);
     let fresh = ResumeRequest::fresh_from_env(&env);
+    // PRD #1790 PR C: this launch's mark, read from the program's own
+    // arguments before the plan adds to them.
+    let mark = crate::launch_mark::shim_mark(
+        name,
+        &args,
+        crate::hook_provenance::token_from_env().as_deref(),
+        std::env::var(crate::launch_mark::LAUNCH_MARK_ENV)
+            .ok()
+            .as_deref(),
+    );
     let plan = match plan_with(
         name,
         dir,
@@ -406,6 +457,9 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
         .env(GUARD_ENV, guarded(guard.as_deref(), name));
     for key in &plan.remove_env {
         command.env_remove(key);
+    }
+    if let Some(mark) = mark {
+        command.env(crate::launch_mark::LAUNCH_MARK_ENV, mark);
     }
     let e = command.exec();
     eprintln!("{name}: {e}");
@@ -532,8 +586,14 @@ fn plan_with(
         remove_env.extend(FRESH_ENV_KEYS.iter().map(OsString::from));
         remove_env.push(RESUME_AUTOMATIC_ENV.into());
     }
+    // PRD #1790 PR C: a spawn the daemon prepared no telemetry run for gets
+    // nothing added ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]).
     let added = match env {
-        Some(env) if !shimmed.contains(&name) && launcher_is_certain(name, &program) => {
+        Some(env)
+            if !shimmed.contains(&name)
+                && !is_passthrough(env)
+                && launcher_is_certain(name, &program) =>
+        {
             additions(name, dir, &args, env, pid)
         }
         _ => Vec::new(),
@@ -560,6 +620,15 @@ fn plan_with(
             .collect(),
         remove_env,
     })
+}
+
+/// PRD #1790 PR C: whether the spawn this program runs in asked the shim to
+/// add nothing ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]): with telemetry
+/// off the shim is on its `PATH` only to resume a restore and to leave its
+/// launch mark.
+fn is_passthrough(env: &EnvMap) -> bool {
+    env.get(crate::launch_mark::SHIM_PASSTHROUGH_ENV)
+        .is_some_and(|v| v == "1")
 }
 
 /// What a refused `request` makes of the program: run unchanged for a
@@ -2913,6 +2982,50 @@ mod tests {
         assert_eq!(args[4..], ["exec", "--model", "m"]);
     }
 
+    /// Scenario: with telemetry off the daemon puts the shim on the spawn's PATH as a pass-through; Codex, with an OTLP endpoint in its environment, runs with its own arguments unchanged, while a blank pass-through value still gets the exporters.
+    #[test]
+    fn a_passthrough_spawn_gets_nothing_added() {
+        let f = fixture();
+        let passthrough = f.env(&[(crate::launch_mark::SHIM_PASSTHROUGH_ENV, "1")]);
+        let plan = f
+            .plan("codex", &["exec", "--model", "m"], &passthrough)
+            .unwrap();
+        assert_eq!(plan.program, f.real.join("codex"));
+        assert_eq!(plan.args, os(&["exec", "--model", "m"]));
+        let blank = f.env(&[(crate::launch_mark::SHIM_PASSTHROUGH_ENV, "")]);
+        let plan = f.plan("codex", &["exec"], &blank).unwrap();
+        assert!(
+            plan.args
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("otel.trace_exporter=")),
+            "{:?}",
+            plan.args
+        );
+    }
+
+    /// Scenario: with telemetry off and no restore or Start over asked for, every agent's inspections and managing commands (`opencode --help`, `pi list`, `codex --version`, `claude mcp list`) and an ordinary launch run the real program with their arguments unchanged and nothing removed from the environment: the shim withholds nothing.
+    #[test]
+    fn a_passthrough_spawn_without_a_request_runs_every_shape_unchanged() {
+        let f = fixture();
+        let env = f.env(&[(crate::launch_mark::SHIM_PASSTHROUGH_ENV, "1")]);
+        for (name, args) in [
+            ("opencode", &["--help"][..]),
+            ("opencode", &["session", "list"]),
+            ("pi", &["list"]),
+            ("pi", &["--help"]),
+            ("codex", &["--version"]),
+            ("codex", &["exec", "do the task"]),
+            ("claude", &["mcp", "list"]),
+            ("claude", &["--help"]),
+            ("claude", &["--model", "m"]),
+        ] {
+            let plan = f.plan(name, args, &env).unwrap();
+            assert_eq!(plan.program, f.real.join(name), "{name} {args:?}");
+            assert_eq!(plan.args, os(args), "{name} {args:?}");
+            assert!(plan.remove_env.is_empty(), "{name} {args:?}");
+        }
+    }
+
     /// Issue #2002: the wrapper's embedded-mode pair stays in front of the
     /// exporters; the same arguments anywhere else get no such treatment.
     #[test]
@@ -3077,6 +3190,45 @@ mod tests {
         );
         assert!(is_shim_script(script("/d", "/x", "devin").as_bytes()));
         assert!(!is_shim_script(b"#!/bin/sh\nexec codex \"$@\"\n"));
+    }
+
+    /// Scenario: two installations whose deck executables are both gone are on PATH ahead of the real Codex, with a copy of one shim in a third folder; a launch through the first runs the real Codex with its arguments unchanged instead of passing between the shims, and a restore request through it runs nothing.
+    #[test]
+    fn a_stale_shim_falls_through_to_the_real_program_and_never_to_a_shim() {
+        let f = fixture();
+        let root = f.telemetry.parent().unwrap();
+        let first = install(&root.join("stale-a"), "/gone/deck-a").unwrap();
+        let second = install(&root.join("stale-b"), "/gone/deck-b").unwrap();
+        let copied = root.join("copied-stale");
+        std::fs::create_dir(&copied).unwrap();
+        std::fs::copy(first.join("codex"), copied.join("codex")).unwrap();
+        crate::test_isolation::write_script(
+            f.real.join("codex"),
+            b"#!/bin/sh\nprintf '%s\\n' real \"$@\"\nexit 23\n",
+        )
+        .unwrap();
+        let run = |extra: &[(&str, &str)]| {
+            let mut cmd = std::process::Command::new(first.join("codex"));
+            cmd.args(["a b", "--model", "x"])
+                .env_clear()
+                .envs(crate::test_isolation::unreachable_endpoints())
+                .env("PATH", path_of(&[&first, &copied, &second, &f.real]));
+            for (k, v) in extra {
+                cmd.env(k, v);
+            }
+            cmd.output().unwrap()
+        };
+        let out = run(&[]);
+        assert_eq!(out.status.code(), Some(23), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "real\na b\n--model\nx\n"
+        );
+        for key in RESUME_ENV_KEYS.iter().chain(FRESH_ENV_KEYS.iter()) {
+            let out = run(&[(key, "requested")]);
+            assert_eq!(out.status.code(), Some(127), "{key}: {out:?}");
+            assert!(out.stdout.is_empty(), "{key}: {out:?}");
+        }
     }
 
     /// A process tree that keeps coming back to the shim is refused once it

@@ -3394,6 +3394,9 @@ fn notify_orchestrator_of_quota_block(
 ///   scrubbed ([`normalize_quota_blocked_metadata`]);
 /// * every other event type loses every `quota_blocked_*` key, so a reason can
 ///   only ever travel with the status it explains;
+/// * `restore_warning_card` (PRD #1790 PR C), the entry a client keeps for a
+///   card's restore warning, is stripped from every producer frame: the
+///   warning comes from the daemon's launch decision alone;
 /// * `pull_request` (PRD #1401), the daemon's report of a card's pull request,
 ///   is stripped from every producer frame, and the hook loop drops a
 ///   producer's `pull_request` event outright;
@@ -3476,6 +3479,11 @@ fn admit_producer_event(event: &mut AgentEvent) {
             }
         }
     }
+    // PRD #1790 PR C: a card's restore warning is the client's own entry,
+    // set from the daemon's launch decision; no producer sends it.
+    event
+        .metadata
+        .remove(crate::launch_mark::RESTORE_WARNING_METADATA_KEY);
     // PRD #1401: the pull request a card's badge opens is the daemon's alone.
     event
         .metadata
@@ -9821,6 +9829,27 @@ async fn run_hook_loop_with_limits(
                             let stamped =
                                 observe_hook_sender(&state, &event_tx, &event.agent_type, &line)
                                     .await;
+                            // PRD #1790 PR C: what this line says of its
+                            // agent's launch, read off the line like the
+                            // stamp, and only from a report attested to its
+                            // generation. Each agent process in the pane is
+                            // its own launch: its start decides afresh and
+                            // its exit clears the decision, while `/clear`
+                            // is neither. Decided before the event is
+                            // applied, so a client that lists the agents in
+                            // answer to it sees the decision on the record.
+                            let launch_notice = if unproven {
+                                None
+                            } else {
+                                attested_agent.as_deref().and_then(|owner| {
+                                    pty_registry.note_launch_evidence(
+                                        owner,
+                                        &event.agent_type,
+                                        crate::launch_mark::launch_from_line(&line),
+                                        crate::launch_mark::LaunchBoundary::of(&event),
+                                    )
+                                })
+                            };
                             // PRD #1666 part 3 (R-3): Claude Code's and
                             // Codex's hooks from before the deck's messages
                             // never ask for them, and their lines carry no
@@ -9850,6 +9879,34 @@ async fn run_hook_loop_with_limits(
                                 line_read_at,
                             )
                             .await;
+                            // After the event, so an attached client already
+                            // holds the card the notice is for; under the
+                            // state's write guard, so a
+                            // `SubscribeEventsWithSnapshot` reply holds the
+                            // decision or its stream does.
+                            //
+                            // The decision goes on the launch record first
+                            // (file I/O, off this task), so a client that
+                            // sees the warning reads a restart forecast that
+                            // agrees with it.
+                            if let Some(notice) = launch_notice {
+                                let registry = pty_registry.clone();
+                                let (agent_id, revision, outside_launcher) = (
+                                    notice.agent_id.clone(),
+                                    notice.revision,
+                                    notice.restore_warning.is_some(),
+                                );
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    registry.work().launch_decided(
+                                        &agent_id,
+                                        revision,
+                                        outside_launcher,
+                                    )
+                                })
+                                .await;
+                                let _guard = state.write().await;
+                                let _ = event_tx.send(BroadcastMsg::RestoreWarning(notice));
+                            }
                             drop(hook_receipt);
                         } else {
                             // PRD #1666 part 3 (Q87): on a registered composer
@@ -10172,6 +10229,24 @@ mod quota_admission_tests {
                 "{at} not in {before}..={after}"
             );
         }
+    }
+
+    /// Scenario: a producer's frame carries the key a client keeps a card's restore warning under, with a reason of its own; admission strips it, so no producer can set or word the warning.
+    #[test]
+    fn admission_strips_a_producer_restore_warning() {
+        let mut forged = quota_frame(crate::event::EventType::Unknown);
+        forged.metadata.insert(
+            crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
+            "forged reason".to_string(),
+        );
+        admit_producer_event(&mut forged);
+        assert!(
+            !forged
+                .metadata
+                .contains_key(crate::launch_mark::RESTORE_WARNING_METADATA_KEY),
+            "{:?}",
+            forged.metadata
+        );
     }
 
     /// Scenario: Post a `quota_blocked` event on the hook socket as a producer

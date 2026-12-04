@@ -2497,6 +2497,7 @@ mod tests {
                                 input_held: None,
                                 input_discarded: None,
                                 project_config_exists: None,
+                                restore_warning: None,
                                 id: "a1".into(),
                                 pane_id_env: Some("7".into()),
                                 display_name: Some("coder".into()),

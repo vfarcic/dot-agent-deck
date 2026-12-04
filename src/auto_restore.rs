@@ -1655,13 +1655,8 @@ fn plan(
                     .push(left_for(agent, RestoreReason::NoLaunchRecord));
                 continue;
             };
-            // Review N3/K1: the same check the forecast makes.
-            if let Some(agent_type) = agent.agent_type.as_ref()
-                && crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
-            {
-                status
-                    .outcomes
-                    .push(left_for(agent, RestoreReason::CommandPrompt));
+            if let Some(reason) = left_out_of_plan(agent, record) {
+                status.outcomes.push(left_for(agent, reason));
                 continue;
             }
             // The forecast counts slots by the same checks
@@ -2090,11 +2085,7 @@ pub fn forecast(
         });
     }
     let session = crate::work_journal::latest_sessions(&read.lines).remove(attempt);
-    let agent_type = record
-        .agent_type
-        .clone()
-        .or_else(|| session.map(|report| report.agent.clone()))
-        .or_else(|| AgentType::from_command(record.command.as_deref()));
+    let agent_type = record.restore_agent_type(session.map(|report| report.agent));
     let known = agent_type
         .as_ref()
         .filter(|agent| **agent != AgentType::None);
@@ -2118,6 +2109,9 @@ pub fn forecast(
             Some(_) if record.pid.is_none() || record.pid_start.is_none() => {
                 ComesBack::none(RestoreReason::OldProcessUnknown)
             }
+            // PRD #1790 PR C: the agent running now was started outside the
+            // deck's launcher, which a restore needs: what its card says.
+            Some(_) if record.outside_launcher => ComesBack::none(RestoreReason::OutsideLauncher),
             Some(_) => ComesBack::conversation(),
         },
         // Audit A4: nor is one started over on its own without it.
@@ -2318,8 +2312,9 @@ pub fn forecast_batch_planned(
         )
     };
     // The limit counts what the plan counts: an agent the plan takes a slot
-    // for but whose restore then refuses (an unknown old process, say) still
-    // pushes later ones past the limit.
+    // for but whose restore then refuses (an unknown old process, which the
+    // plan does not read) still pushes later ones past the limit. One started
+    // outside the launcher takes none: the plan leaves it out.
     let given = forecasts
         .iter()
         .zip(attempts)
@@ -2362,20 +2357,64 @@ fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[Launc
     let Some(record) = launches.iter().find(|r| r.attempt == agent.attempt) else {
         return false;
     };
-    !agent.agent_type.as_ref().is_some_and(|agent_type| {
+    left_out_of_plan(agent, record).is_none()
+}
+
+/// Why the plan leaves out `agent`, whose launch record is `record`, once it
+/// would otherwise restore it, or `None`:
+/// - review N3/K1: its command gives it a task, the same check the forecast
+///   makes;
+/// - PRD #1790 PR C (decisions S4, D3): it was started outside the deck's
+///   launcher, so its recorded command would run past the shim and start it
+///   blank rather than in its conversation. It stays listed, as its card and
+///   the forecast say. Only for a resume, as the forecast reads it: an agent
+///   started over has no conversation the launcher could have kept, and the
+///   shim marks no launch of one, so the bit on its record is a previous
+///   launch's in the same pane (journal/restore/156).
+fn left_out_of_plan(
+    agent: &crate::interrupted_work::ItemAgent,
+    record: &LaunchRecord,
+) -> Option<RestoreReason> {
+    if agent.agent_type.as_ref().is_some_and(|agent_type| {
         crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
-    })
+    }) {
+        return Some(RestoreReason::CommandPrompt);
+    }
+    (record.outside_launcher && agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
+        .then_some(RestoreReason::OutsideLauncher)
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
+///
+/// `decided` is the launch decision the daemon holds for each running agent
+/// ([`crate::work_tracking::WorkTracker::launch_decisions`]), which its
+/// launch record should carry. It can only add a warning the record lacks,
+/// so a warning whose rewrite failed is still what the forecast says; it
+/// never clears one the record shows. The caller takes `decided` before this
+/// reads the records, so a held clear can be older than a warning a newer
+/// launch in the same PTY has since written. A clear whose rewrite failed
+/// leaves the record's warning in force here until a later decision
+/// rewrites it, which is what a restore reading that record would do too.
 pub fn forecast_agents(
     journal: &crate::work_journal::WorkJournal,
     ids: &[String],
+    decided: &HashMap<String, bool>,
 ) -> HashMap<String, ComesBack> {
     journal.flush();
     let read = journal.read().ok();
     let state_dir = journal.state_dir();
-    let launches = state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    let mut launches =
+        state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    if let Some(launches) = launches.as_mut() {
+        for (id, outside) in decided {
+            let Some(attempt) = id.parse().ok().and_then(|agent| journal.attempt_id(agent)) else {
+                continue;
+            };
+            for record in launches.records.iter_mut().filter(|r| r.attempt == attempt) {
+                record.outside_launcher |= *outside;
+            }
+        }
+    }
     let store = state_dir.map(read_store);
     let store_complete = store.as_ref().is_some_and(|store| store.complete);
     let basis = ForecastBasis {
@@ -2451,7 +2490,7 @@ pub fn forecast_registry(
     ids: &[String],
 ) -> HashMap<String, ComesBack> {
     match registry.work().journal().cloned() {
-        Some(journal) => forecast_agents(&journal, ids),
+        Some(journal) => forecast_agents(&journal, ids, &registry.work().launch_decisions(ids)),
         None => HashMap::new(),
     }
 }
@@ -2474,7 +2513,7 @@ pub fn not_coming_back_forecast(
     let Some(journal) = registry.work().journal().cloned() else {
         return (ids.to_vec(), Vec::new());
     };
-    let forecasts = forecast_agents(&journal, ids);
+    let forecasts = forecast_agents(&journal, ids, &registry.work().launch_decisions(ids));
     ids.iter()
         .filter(|id| {
             forecasts.get(*id).map(|f| f.kind)
@@ -3071,6 +3110,7 @@ mod tests {
                     pid: Some(1),
                     pid_start: Some(1),
                     launch_nonce: None,
+                    outside_launcher: false,
                 })
                 .collect(),
             ..LaunchRead::default()
@@ -3189,6 +3229,66 @@ mod tests {
         };
         let forecasts = forecast_batch(&basis, &[attempt(1), attempt(2)]);
         assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
+    }
+
+    /// Scenario: the automatic plan leaves out an agent whose launch record says it was started outside the deck's launcher, for that reason, and counts no startup slot for it, as the forecast says; an unwarned agent is planned and takes a slot, and a command prompt is still left out for its own reason first.
+    #[test]
+    fn a_launcher_warned_agent_is_left_out_of_the_plan_and_takes_no_slot() {
+        let mut launches = launches_of(1..=2).records;
+        launches[0].outside_launcher = true;
+        let agent = |n: u64| crate::interrupted_work::ItemAgent {
+            attempt: attempt(n),
+            name: None,
+            agent_type: Some(AgentType::ClaudeCode),
+            role: None,
+            folder: Some("/w".into()),
+            restore: RestoreVerdict::Resume,
+        };
+        assert_eq!(
+            left_out_of_plan(&agent(1), &launches[0]),
+            Some(RestoreReason::OutsideLauncher)
+        );
+        assert!(!takes_plan_slot(&agent(1), &launches));
+        assert_eq!(left_out_of_plan(&agent(2), &launches[1]), None);
+        assert!(takes_plan_slot(&agent(2), &launches));
+        launches[0].command = Some("claude 'do the task'".into());
+        assert_eq!(
+            left_out_of_plan(&agent(1), &launches[0]),
+            Some(RestoreReason::CommandPrompt)
+        );
+    }
+
+    /// Scenario: an agent whose launch record says it was started outside the deck's launcher is forecast not to come back, for that reason, as its card says; another agent's record changes nothing, and an older client reads the new reason as unknown.
+    #[test]
+    fn a_launcher_warned_agent_is_forecast_not_to_come_back() {
+        let read = journal_of(1..=2);
+        let mut launches = launches_of(1..=2).records;
+        launches[0].outside_launcher = true;
+        assert_eq!(
+            forecast(&read, &launches, &attempt(1), true),
+            ComesBack::none(RestoreReason::OutsideLauncher)
+        );
+        assert_eq!(
+            forecast(&read, &launches, &attempt(2), true),
+            ComesBack::conversation()
+        );
+        let json = serde_json::to_value(ComesBack::none(RestoreReason::OutsideLauncher)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "none", "reason": "outside-launcher"})
+        );
+        // An older client, which has no such reason, reads it as Unknown.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(rename_all = "kebab-case")]
+        enum OlderReason {
+            SessionInUse,
+            #[serde(other)]
+            Unknown,
+        }
+        assert_eq!(
+            serde_json::from_value::<OlderReason>(json["reason"].clone()).unwrap(),
+            OlderReason::Unknown
+        );
     }
 
     /// Review R3 / audit A6: one malformed launch record makes the next

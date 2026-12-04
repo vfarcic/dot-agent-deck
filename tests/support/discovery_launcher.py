@@ -13,9 +13,35 @@ base = Path(os.environ['DAD_LIVE_SEGMENTS_BASE'])
 # absolute path beside this wrapper, without adding it to the spawn PATH.
 # Neither route supplies the daemon with executable authority.
 kind = os.environ['DAD_LIVE_SEGMENTS_KIND']
+
+
+def deck_shim(path):
+    """Whether `path` is one of the deck's launch shims, which the deck puts
+    first on every spawn's PATH and which runs the real program found past
+    it: a `#!` script with an `exec … __telemetry-shim …` line."""
+    try:
+        with open(path, 'rb') as file:
+            head = file.read(16 * 1024)
+    except OSError:
+        return False
+    return head.startswith(b'#!') and any(
+        line.startswith(b'exec ') and b' __telemetry-shim ' in line
+        for line in head.split(b'\n'))
+
+
+def which_past_shim(name):
+    """`name` on PATH as the deck's launch shim would run it: the first
+    executable that is not a deck shim."""
+    for folder in os.environ['PATH'].split(os.pathsep):
+        found = shutil.which(name, path=folder or '.')
+        if found and not deck_shim(found):
+            return found
+    raise RuntimeError(kind + ' is on no PATH entry past the deck shim')
+
+
 native = (Path(__file__).resolve().parent / kind
           if os.environ['DAD_DISCOVERY_ABSOLUTE'] == '1'
-          else Path(shutil.which(kind)))
+          else Path(which_past_shim(kind)))
 mode = os.environ['DAD_DISCOVERY_LAUNCH']
 
 

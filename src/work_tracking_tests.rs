@@ -1781,6 +1781,52 @@ async fn a_spawn_records_how_it_was_launched() {
     registry.shutdown_all();
 }
 
+/// PRD #1790 PR C (S4): the daemon's launch decision for a live generation is
+/// written onto its launch record, which the restart forecast reads, and a
+/// later decision (a new launch through the launcher, or the warned launch
+/// ending) writes it back; nothing else on the record changes.
+#[tokio::test]
+async fn a_launch_decision_is_written_onto_the_launch_record() {
+    let state = crate::test_temp::tempdir().unwrap();
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.work().install(journal(state.path(), "run1"));
+    let agent = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("cat"),
+            display_name: Some("Decided pane"),
+            env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), "ld-pane".to_string())],
+            agent_type: Some(AgentType::ClaudeCode),
+            ..SpawnOptions::default()
+        })
+        .expect("spawn");
+    let read = || {
+        let records = crate::launch_records::read_all(state.path()).unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        records.into_iter().next().unwrap()
+    };
+    let spawned = read();
+    assert!(!spawned.outside_launcher, "undecided at spawn");
+    registry.work().launch_decided(&agent, 1, true);
+    let warned = read();
+    assert!(warned.outside_launcher, "the decision is on the record");
+    assert_eq!(
+        (&warned.work, &warned.attempt, &warned.command, &warned.name),
+        (
+            &spawned.work,
+            &spawned.attempt,
+            &spawned.command,
+            &spawned.name
+        ),
+        "only the decision changed"
+    );
+    registry.work().launch_decided(&agent, 2, false);
+    assert!(
+        !read().outside_launcher,
+        "a cleared warning is written back"
+    );
+    registry.shutdown_all();
+}
+
 /// PRD #1790 (R5): a journal read that skipped a line of a kind this build
 /// does not know cannot show that a work is gone, since that line may be the
 /// one naming it, so no launch record is pruned on it; with the line gone,
@@ -1808,6 +1854,7 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
         pid: None,
         pid_start: None,
         launch_nonce: None,
+        outside_launcher: false,
     };
     crate::launch_records::write(state.path(), &record).unwrap();
     let planted = state
@@ -2534,6 +2581,7 @@ fn pending_cleanup_reads_real_held_free_and_missing_run_locks() {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            outside_launcher: false,
         },
     )
     .unwrap();

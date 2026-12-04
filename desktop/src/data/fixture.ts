@@ -755,6 +755,26 @@ function autoRestoredDocsAgents(): AgentSession[] {
   });
 }
 
+/**
+ * PRD #1790 PR C — two of the `docs` agents as the `launcher-warning` scene
+ * runs them (`launcher=bypassed`): Plan / architecture started by its name,
+ * and Contract review started by its full path, which its daemon saw, so a
+ * restart would not bring it back. The TUI image runs the same two.
+ */
+function launcherBypassedDocsAgents(): AgentSession[] {
+  return docsAgents
+    .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
+    .map((agent) => ({
+      ...agent,
+      /* Both idle at their prompts, as the TUI image's stand-ins are. */
+      ...fixtureAgentIdentity(agent.cli, "idle"),
+      status: "idle" as const,
+      activeTool: undefined,
+      activeToolDetail: undefined,
+      ...(agent.displayName === "Contract review" ? { restoreWarning: "it was started outside the deck's launcher." } : {}),
+    }));
+}
+
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
 export function fleetViewScene(): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
@@ -1514,6 +1534,14 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  */
 function forecastRemoteAgents(): AgentSession[] {
   const standalone = { tab: { kind: "dashboard" as const }, inOrchestration: false, isStartRole: false };
+  // PRD #1790 PR C (`launcher=bypassed`): the second agent a Claude Code
+  // started by its full path, which its tile warns will not come back.
+  if (sceneParam("launcher", "bypassed")) {
+    return [
+      { ...remoteAgents[0], ...standalone, displayName: "Plan / architecture", role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
+      { ...remoteAgents[2], ...standalone, displayName: "Contract review", role: "Claude code", cli: "claude", status: "idle", ...fixtureAgentIdentity("claude", "idle"), restoreWarning: "it was started outside the deck's launcher." },
+    ];
+  }
   return [
     { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
     { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Devin", cli: "devin", status: "idle", ...fixtureAgentIdentity("devin", "idle") },
@@ -1674,6 +1702,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
     : state === "docs" && fleetViewScene()
       ? fleetViewAgents()
+      : state === "docs" && sceneParam("launcher", "bypassed")
+        ? launcherBypassedDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
         /* Held: the deck brought none of them back. */

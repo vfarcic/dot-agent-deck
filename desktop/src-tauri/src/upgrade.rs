@@ -640,6 +640,22 @@ mod tests {
         }
     }
 
+    /// Scenario: the daemon forecasts that an agent started outside the deck's launcher will not come back (PRD #1790 PR C); the stop set the restart question shows hands the webview that forecast as it is, `outside-launcher` included, for the frontend to word.
+    #[test]
+    fn the_outside_launcher_forecast_reaches_the_webview() {
+        use dot_agent_deck::interrupted_work::{ComesBack, ComesBackKind, RestoreReason};
+        let mut set = stop_set();
+        set.agents[0].comes_back = Some(ComesBack {
+            kind: ComesBackKind::None,
+            reason: Some(RestoreReason::OutsideLauncher),
+        });
+        let dto = StopAgentDto::from(&set.agents[0]);
+        assert_eq!(
+            serde_json::to_value(&dto).unwrap()["comesBack"],
+            serde_json::json!({"kind": "none", "reason": "outside-launcher"})
+        );
+    }
+
     /// A decider whose emitted questions are answered by `answer` on another
     /// thread, the way the webview answers through `desktop_upgrade_decide`.
     fn decider_answering(

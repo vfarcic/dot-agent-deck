@@ -47,6 +47,7 @@ fn render_now() -> chrono::DateTime<chrono::Utc> {
 fn fixture_session() -> SessionState {
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: "sess-bound".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/example-project".to_string()),

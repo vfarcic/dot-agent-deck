@@ -1686,6 +1686,14 @@ export interface AgentSession {
    */
   projectConfigExists?: boolean;
   /**
+   * HONEST. PRD #1790 PR C — why this running agent will not come back after
+   * a restart, as its daemon decided from how it was launched: the reason
+   * alone (today only "it was started outside the deck's launcher."). The
+   * tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
+   * card. Absent when the daemon did not say so. Never computed by this app.
+   */
+  restoreWarning?: string;
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as

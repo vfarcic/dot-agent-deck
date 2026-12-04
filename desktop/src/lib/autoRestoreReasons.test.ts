@@ -91,6 +91,13 @@ describe("the automatic restore's reasons", () => {
     expect(rust).toContain('Some(reason) => format!("{label} — {said}. {}", restore_reason_sentence(reason)),');
   });
 
+  /** Scenario: an agent whose card warns it was started outside the deck's launcher forecasts that it will not come back, for the reason its card gives (PRD #1790 PR C). */
+  it("journal/restore/141 forecasts a launcher-warned agent as not coming back, for its card's reason", () => {
+    expect(identity.forecastLine("coder", { kind: "none", reason: "outside-launcher" }))
+      .toBe(`coder — ${identity.FORECAST_NONE}. It was started outside the deck's launcher.`);
+    expect(rust).toContain('pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck\'s launcher.";');
+  });
+
   /** Scenario: an item's details say what the automatic restore did with an agent it did not bring back with its conversation, and why, as the TUI's do. */
   it("builds an item's detail line", () => {
     const outcomes = [

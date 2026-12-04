@@ -1087,6 +1087,17 @@ pub struct SessionSnapshot {
     /// agent generation ([`AppState::live_session_for`], Q35-17).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answer_settlements: Vec<crate::question::AnswerSettlement>,
+    /// PRD #1790 PR C (journal/restore/138, 166): the agent that last reported
+    /// in this agent's pane ([`SessionState::reporting_agent_type`]), which
+    /// says whether a card shows the launch's restore warning
+    /// ([`crate::launch_mark::card_warning`]): another agent can report in a
+    /// shell's pane after the one the card was drawn for, or under it.
+    /// Additive optional, the `blocked` precedent: an older daemon omits it
+    /// and a client then shows the record's warning as before, an older client
+    /// ignores it, so no `PROTOCOL_VERSION` bump. Restored by
+    /// [`AppState::seed_hydrated_session`] and a resync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reporting_agent_type: Option<AgentType>,
 }
 
 /// Issue #532: a pane's hook generation on the wire — see
@@ -1224,6 +1235,14 @@ pub struct SessionState {
     /// and for a card learned while no named stream was open — which a gated
     /// client sends nothing for.
     pub incarnation: Incarnation,
+    /// PRD #1790 PR C (journal/restore/138, 166, 174): the agent that last
+    /// reported in this card's pane ([`SessionState::reporting_agent_type`]).
+    /// Every accepted report naming an agent sets it ([`note_reporting_agent`])
+    /// and a snapshot's [`SessionSnapshot::reporting_agent_type`] overlays it
+    /// ([`set_card_reporting_agent`]). A field rather than a journal entry:
+    /// agent-less shell activity can push fifty entries through the bounded
+    /// `recent_events` without another report, and nothing evicts a field.
+    pub reporting_agent: Option<AgentType>,
 }
 
 /// Issue #1364: who raised a [`SessionStatus::WaitingForInput`] that came from
@@ -1427,6 +1446,7 @@ impl SessionState {
             // per generation, which `AppState::live_session_for` fills.
             input_held: None,
             answer_settlements: Vec::new(),
+            reporting_agent_type: self.reporting_agent_type(),
         }
     }
 
@@ -1459,6 +1479,38 @@ impl SessionState {
     /// ([`crate::inbox_display::CardInbox::notice_text`]), when there is one.
     pub fn inbox_notice(&self) -> Option<String> {
         self.card_inbox().and_then(|inbox| inbox.notice_text())
+    }
+
+    /// PRD #1790 PR C: why this agent will not come back after a restart, as
+    /// the daemon decided from its launch — the reason alone; the card puts
+    /// [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front of it. Read
+    /// through [`crate::launch_mark::display_reason`] whatever wrote the
+    /// entry, so it is bounded and free of control characters.
+    pub fn restore_warning(&self) -> Option<String> {
+        self.recent_events
+            .iter()
+            .rev()
+            .find_map(restore_warning_of)
+            .and_then(crate::launch_mark::display_reason)
+    }
+
+    /// PRD #1790 PR C (journal/restore/138, 166, 174): the agent that last
+    /// reported in this card's pane — the newest accepted report that named an
+    /// agent, or what a listing or resync said since
+    /// ([`Self::reporting_agent`]). `None` when neither is held. A shell's
+    /// agents report onto one card per spawn, so this can name another agent
+    /// than [`Self::agent_type`], which keeps the first one that reported.
+    pub fn reporting_agent_type(&self) -> Option<AgentType> {
+        self.reporting_agent.clone()
+    }
+
+    /// PRD #1790 PR C: the restore warning this card shows — its launch's
+    /// ([`Self::restore_warning`]) unless the agent reporting in the pane now
+    /// is one the deck cannot resume ([`crate::launch_mark::card_warning`]).
+    pub fn shown_restore_warning(&self) -> Option<String> {
+        let stored = self.restore_warning();
+        crate::launch_mark::card_warning(self.reporting_agent_type().as_ref(), stored.as_deref())
+            .map(str::to_string)
     }
 
     /// PRD #1666 part 3 (Q35, core §7): the row saying the deck holds what
@@ -1989,6 +2041,26 @@ struct PromptTurnOpen {
 /// holds for the render loop.
 pub const MAX_PENDING_ENDED_ROLES: usize = 64;
 
+/// PRD #1790 PR C: the most panes whose restore-warning decision
+/// [`AppState`] remembers for startup hydration to defer to. A pane keeps one
+/// decision, its current agent's, so this counts panes; past it, the pane
+/// whose decision arrived first gives its entry up.
+pub const MAX_RESTORE_WARNING_DECISIONS: usize = 1024;
+
+/// PRD #1790 PR C: the longest pane or agent id [`AppState`] remembers a
+/// restore-warning decision for. Real ids are a few bytes; a notice naming a
+/// longer one is not remembered, so the stream cannot make the cache hold it.
+pub const MAX_RESTORE_WARNING_ID_BYTES: usize = 512;
+
+/// PRD #1790 PR C: where a remembered restore-warning decision came from —
+/// the daemon process, and its arrival order among this client's decisions,
+/// which picks the entry to give up at [`MAX_RESTORE_WARNING_DECISIONS`].
+#[derive(Debug, Clone)]
+pub(crate) struct RestoreWarningDecisionFrom {
+    incarnation: Incarnation,
+    seq: u64,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct AppState {
     pub sessions: HashMap<String, SessionState>,
@@ -2303,6 +2375,25 @@ pub struct AppState {
     /// ([`SessionState::incarnation`]), and so is every queued orchestration
     /// surface.
     pub stream_incarnation: Incarnation,
+    /// PRD #1790 PR C: the newest restore-warning decision this client
+    /// learned for each `(pane, agent)` from the daemon after startup — a
+    /// streamed notice ([`Self::apply_restore_warning`]) or a resync's record
+    /// — with the daemon process it came from. Startup hydration's listing can
+    /// be older than either and is applied after them, so it defers to an
+    /// entry here ([`Self::seed_hydrated_restore_warning`]). A clear counts as
+    /// a decision.
+    ///
+    /// A pane runs one agent at a time, so it keeps only its latest decision:
+    /// a new agent's replaces its predecessor's, and one pane cycling through
+    /// agents never grows the map nor costs another pane its entry. The
+    /// warning is stored already sanitized and clamped
+    /// ([`crate::launch_mark::display_reason`]), and ids longer than
+    /// [`MAX_RESTORE_WARNING_ID_BYTES`] are not stored, so the map holds at
+    /// most [`MAX_RESTORE_WARNING_DECISIONS`] bounded entries.
+    restore_warning_decisions:
+        HashMap<(String, String), (RestoreWarningDecisionFrom, Option<String>)>,
+    /// The arrival counter behind [`RestoreWarningDecisionFrom::seq`].
+    restore_warning_decision_seq: u64,
     /// PRD #1666 part 2 (G-fix7c): on a client, the cards a deck restart took,
     /// waiting for the render loop to drop what the event subscriber cannot
     /// reach — their local panes and orchestration tabs — and to name them in
@@ -7392,6 +7483,11 @@ fn take_snapshot_pull_request(session: &mut SessionState, snap: &SessionSnapshot
 /// differently (see that function's doc comment).
 fn overlay_snapshot_fields(session: &mut SessionState, snap: &SessionSnapshot) {
     session.status = snap.status.clone();
+    // PRD #1790 PR C: who reports in the pane, which a card's restore warning
+    // reads; an older daemon's snapshot says nothing and changes nothing.
+    if let Some(agent) = snap.reporting_agent_type.as_ref() {
+        set_card_reporting_agent(session, agent);
+    }
     // Issue #1493 (Qodo on PR #1523): the overlaid status keeps the daemon's
     // answer about who set it — output, which the wrapper's quiet Idle may end,
     // or anything else, which it may not. An older daemon sends nothing, which
@@ -7657,10 +7753,115 @@ fn card_inbox_of(event: &AgentEvent) -> Option<crate::inbox_display::CardInbox> 
 /// reports often would otherwise age it out within fifty events. The inbox
 /// entry is one at most, so the next oldest goes in its place.
 fn pop_oldest_event(journal: &mut VecDeque<AgentEvent>) -> Option<AgentEvent> {
-    if journal.len() > 1 && journal.front().is_some_and(|e| card_inbox_of(e).is_some()) {
-        return journal.remove(1);
+    // PRD #1790 PR C: the restore warning's entry is state too, so the oldest
+    // entry that is neither goes.
+    match journal.iter().position(|e| !is_card_state_entry(e)) {
+        Some(at) if journal.len() > 1 => journal.remove(at),
+        _ => journal.pop_front(),
     }
-    journal.pop_front()
+}
+
+/// Whether `event` is one of the entries a card keeps as state rather than
+/// history: its inbox entry or its restore warning's.
+fn is_card_state_entry(event: &AgentEvent) -> bool {
+    card_inbox_of(event).is_some() || restore_warning_of(event).is_some()
+}
+
+/// PRD #1790 PR C (journal/restore/174): record `event` as its card's pane's
+/// latest report when it is one an agent made — it names an agent, and is
+/// neither the daemon's own entry nor a card-state entry. Agent-less shell
+/// activity (`ShellBusy`/`ShellIdle` from the shell monitor) names none, so it
+/// leaves the reporter as it was however much of it arrives.
+fn note_reporting_agent(session: &mut SessionState, event: &AgentEvent) {
+    let report = event.event_type != EventType::Unknown
+        && event.agent_type != AgentType::None
+        && !event.is_daemon_synthetic()
+        && !is_card_state_entry(event);
+    if report {
+        session.reporting_agent = Some(event.agent_type.clone());
+    }
+}
+
+/// PRD #1790 PR C: take `agent` as the agent that last reported in
+/// `session`'s pane, as a listing or resync said. A report the agent makes
+/// later replaces it ([`note_reporting_agent`]).
+pub(crate) fn set_card_reporting_agent(session: &mut SessionState, agent: &AgentType) {
+    if *agent != AgentType::None {
+        session.reporting_agent = Some(agent.clone());
+    }
+}
+
+/// PRD #1790 PR C (journal/restore/167): whether the daemon spawned agent
+/// `newer` after agent `older`, both registry ids from one daemon process.
+///
+/// The registry mints every id from one counter that only increments
+/// (`AgentPtyRegistry`'s `next_id`), as a decimal string with no leading
+/// zero, and refuses a spawn on a pane that still has a live occupant. So of
+/// two agents one process ran in a pane, the later is the one with the larger
+/// number, which for such strings is the longer one or, at equal length, the
+/// greater. The order does not depend on when a client heard of either agent,
+/// which is why a listing and a stream applied in either order agree on it.
+/// Ids of another shape — none comes from the registry — are compared by the
+/// same rule, which orders them but means nothing about when they started.
+pub(crate) fn agent_spawned_after(newer: &str, older: &str) -> bool {
+    (newer.len(), newer) > (older.len(), older)
+}
+
+/// PRD #1790 PR C: the restore warning `event` holds, when it is a card's
+/// restore-warning entry.
+fn restore_warning_of(event: &AgentEvent) -> Option<&str> {
+    (event.event_type == EventType::Unknown)
+        .then(|| {
+            event
+                .metadata
+                .get(crate::launch_mark::RESTORE_WARNING_METADATA_KEY)
+        })
+        .flatten()
+        .map(String::as_str)
+}
+
+/// PRD #1790 PR C: replace `session`'s restore-warning entry with one holding
+/// `warning` (a reason the daemon sent, shown through
+/// [`crate::launch_mark::display_reason`]), or remove it for `None`. Stamped
+/// at the card's `last_activity` and carrying no agent, prompt or tool, as the
+/// inbox entry ([`set_card_inbox`]).
+pub(crate) fn set_card_restore_warning(session: &mut SessionState, warning: Option<&str>) {
+    let warning = warning.and_then(crate::launch_mark::display_reason);
+    if session.restore_warning() == warning {
+        return;
+    }
+    let held = held_background(session);
+    session
+        .recent_events
+        .retain(|e| restore_warning_of(e).is_none());
+    let Some(warning) = warning else {
+        return;
+    };
+    let metadata = HashMap::from([(
+        crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
+        warning,
+    )]);
+    session.recent_events.push_back(AgentEvent {
+        session_id: session.session_id.clone(),
+        agent_type: session.agent_type.clone(),
+        event_type: EventType::Unknown,
+        tool_name: None,
+        tool_detail: None,
+        cwd: None,
+        timestamp: session.last_activity,
+        user_prompt: None,
+        metadata,
+        pane_id: session.pane_id.clone(),
+        agent_id: None,
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: held.and_then(|(background, _)| background),
+        background_revision: held.map(|(_, revision)| revision),
+    });
+    while session.recent_events.len() > MAX_RECENT_EVENTS {
+        pop_oldest_event(&mut session.recent_events);
+    }
 }
 
 /// PRD #1666: replace `session`'s inbox entry with one carrying `inbox`, or
@@ -9564,7 +9765,7 @@ impl AppState {
     /// same pane id has not been placed here, and [`Self::card_unseen_agents`]
     /// queues its orchestration's surface only when it reads it as unplaced.
     /// The pane stays registered, for the successor's card.
-    fn forget_replaced_role_placements(&mut self, panes: &[String]) {
+    pub fn forget_replaced_role_placements(&mut self, panes: &[String]) {
         for pane_id in panes {
             self.pane_role_map.remove(pane_id);
             self.pane_cwd_map.remove(pane_id);
@@ -9681,6 +9882,239 @@ impl AppState {
                 Some(record.id.clone()),
                 record.live.as_ref(),
             );
+            self.seed_record_restore_warning(record, pane_id);
+        }
+    }
+
+    /// PRD #1790 PR C: the restore warning of `record`, on the cards of its
+    /// agent on `pane_id` a hydration path just seeded from it.
+    fn seed_record_restore_warning(
+        &mut self,
+        record: &crate::agent_pty::AgentRecord,
+        pane_id: &str,
+    ) {
+        self.note_restore_warning_decision(pane_id, &record.id, record.restore_warning.as_deref());
+        // The card was seeded from the stream's process
+        // ([`Self::seed_hydrated_session`]).
+        let learned_from = self.stream_incarnation.clone();
+        self.seed_restore_warning(
+            pane_id,
+            &record.id,
+            record.restore_warning.as_deref(),
+            &learned_from,
+        );
+    }
+
+    /// PRD #1790 PR C: remember `warning` as the newest decision the daemon
+    /// this state's stream comes from made for agent `agent_id` on `pane_id`
+    /// ([`Self::restore_warning_decisions`]).
+    fn note_restore_warning_decision(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        warning: Option<&str>,
+    ) {
+        if pane_id.len() > MAX_RESTORE_WARNING_ID_BYTES
+            || agent_id.len() > MAX_RESTORE_WARNING_ID_BYTES
+        {
+            tracing::warn!(
+                pane_bytes = pane_id.len(),
+                agent_bytes = agent_id.len(),
+                limit = MAX_RESTORE_WARNING_ID_BYTES,
+                "restore-warning decision names an oversized id; not remembered"
+            );
+            return;
+        }
+        // The pane's previous agent's decision, if any, is superseded.
+        self.restore_warning_decisions
+            .retain(|(pane, _), _| pane != pane_id);
+        if self.restore_warning_decisions.len() >= MAX_RESTORE_WARNING_DECISIONS
+            && let Some(oldest) = self
+                .restore_warning_decisions
+                .iter()
+                .min_by_key(|(_, (from, _))| from.seq)
+                .map(|(key, _)| key.clone())
+        {
+            self.restore_warning_decisions.remove(&oldest);
+        }
+        self.restore_warning_decision_seq += 1;
+        let from = RestoreWarningDecisionFrom {
+            incarnation: self.stream_incarnation.clone(),
+            seq: self.restore_warning_decision_seq,
+        };
+        self.restore_warning_decisions.insert(
+            (pane_id.to_string(), agent_id.to_string()),
+            (from, warning.and_then(crate::launch_mark::display_reason)),
+        );
+    }
+
+    /// PRD #1790 PR C: startup hydration's `listed` warning for agent
+    /// `agent_id` on `pane_id`, learned from daemon process `incarnation`, on
+    /// the cards it seeded — unless that daemon has since told this client a
+    /// decision of its own ([`Self::restore_warning_decisions`]), which is
+    /// newer than the listing and stands. A decision that daemon made for an
+    /// agent it spawned on `pane_id` after `agent_id` ([`agent_spawned_after`])
+    /// means that agent replaced `agent_id` there after the listing, so the
+    /// listing's warning is stale and none is shown; one for an agent spawned
+    /// before `agent_id` is the replaced agent's, and the listing's stands.
+    pub(crate) fn seed_hydrated_restore_warning(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        listed: Option<&str>,
+        incarnation: &Incarnation,
+    ) {
+        // The cache keeps at most one decision per pane.
+        let streamed = self
+            .restore_warning_decisions
+            .iter()
+            .find(|((pane, _), (from, _))| {
+                let from = &from.incarnation;
+                pane == pane_id
+                    && (from.same_process(incarnation)
+                        || (from.is_unnamed() && incarnation.is_unnamed()))
+            })
+            .and_then(|((_, decided_for), (_, warning))| {
+                if decided_for == agent_id {
+                    Some(warning.clone())
+                } else if agent_spawned_after(decided_for, agent_id) {
+                    Some(None)
+                } else {
+                    // An older agent's decision (journal/restore/167): the
+                    // listed agent replaced it, and the listing's warning is
+                    // the newer word on the pane.
+                    None
+                }
+            });
+        let warning = match streamed {
+            Some(warning) => warning,
+            None => listed.map(str::to_string),
+        };
+        self.seed_restore_warning(pane_id, agent_id, warning.as_deref(), incarnation);
+    }
+
+    /// PRD #1790 PR C (journal/restore/159, 167): whether startup hydration's
+    /// listing of agent `agent_id` on `pane_id`, learned from daemon process
+    /// `incarnation`, is older than another agent that process has since
+    /// started in the pane, so that seeding it would bring back a card for an
+    /// agent the pane no longer runs. Either of these from the same process,
+    /// while the listed agent has no card there, names such an agent: a launch
+    /// decision for an agent on the pane ([`Self::restore_warning_decisions`]),
+    /// or a card the stream drew for one (not a hydration placeholder) — when
+    /// that agent was spawned after the listed one ([`agent_spawned_after`]).
+    /// Which of the two the client heard of first says nothing: the listing
+    /// and the stream are separate reads whose application this client does
+    /// not order, so a streamed agent can be the pane's older one (167) as
+    /// well as its newer one (159).
+    pub(crate) fn hydrated_agent_replaced(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        incarnation: &Incarnation,
+    ) -> bool {
+        let same_process = |from: &Incarnation| {
+            from.same_process(incarnation) || (from.is_unnamed() && incarnation.is_unnamed())
+        };
+        let on_pane = |card: &SessionState| card.pane_id.as_deref() == Some(pane_id);
+        if self.sessions.iter().any(|(id, card)| {
+            self.is_proven_session(id)
+                && on_pane(card)
+                && card.agent_id.as_deref() == Some(agent_id)
+        }) {
+            return false;
+        }
+        let newer = |other: &str| agent_spawned_after(other, agent_id);
+        let decided_for_newer =
+            self.restore_warning_decisions
+                .iter()
+                .any(|((pane, decided_for), (from, _))| {
+                    pane == pane_id && newer(decided_for) && same_process(&from.incarnation)
+                });
+        let placeholder = placeholder_session_id(pane_id);
+        decided_for_newer
+            || self.sessions.iter().any(|(id, card)| {
+                *id != placeholder
+                    && self.is_proven_session(id)
+                    && on_pane(card)
+                    && same_process(&card.incarnation)
+                    && card.agent_id.as_deref().is_some_and(newer)
+            })
+    }
+
+    /// PRD #1790 PR C (journal/restore/167): remove the cards on `pane_id`,
+    /// learned from daemon process `process`, of agents that process spawned
+    /// there before `agent_id` ([`agent_spawned_after`]), once a listing from
+    /// that process names `agent_id` on the pane. A pane runs one agent at a
+    /// time, so such a card is a replaced agent's, whose successor's start
+    /// this client did not apply: delayed behind its stream, or lost with a
+    /// dropped one. Answers how many it removed.
+    ///
+    /// Journal/restore/175: only a PROVEN card's id
+    /// ([`Self::is_proven_session`]) is ordered against the listing's, since
+    /// only such an id is that registry's. An unproven card on the pane — an
+    /// outside agent's, or a survivor of an earlier daemon reporting with that
+    /// daemon's token — was admitted on the daemon's verdict that no token it
+    /// issued attests the report ([`crate::event::UNPROVEN_METADATA_KEY`]), so
+    /// its id is whatever its sender chose. It is removed instead, whatever its
+    /// id: the listing says the daemon runs `agent_id` on the pane, so the
+    /// daemon has issued the pane a hook token, and from then on it attests
+    /// every report on the pane or refuses it. An unproven card there is
+    /// therefore older than the listed agent, never the pane's current one.
+    pub(crate) fn retire_cards_replaced_by_listing(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        process: &Incarnation,
+    ) -> usize {
+        let replaced: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(id, card)| {
+                if card.pane_id.as_deref() != Some(pane_id) {
+                    return false;
+                }
+                if !self.is_proven_session(id) {
+                    return true;
+                }
+                (card.incarnation.same_process(process)
+                    || (card.incarnation.is_unnamed() && process.is_unnamed()))
+                    && card
+                        .agent_id
+                        .as_deref()
+                        .is_some_and(|older| agent_spawned_after(agent_id, older))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &replaced {
+            self.sessions.remove(id);
+            self.unproven_sessions.remove(id);
+            self.retire_removed_card_background(id);
+        }
+        replaced.len()
+    }
+
+    /// PRD #1790 PR C: `warning` (a record's restore warning) on the cards of
+    /// agent `agent_id` on `pane_id` a hydration path just seeded from a
+    /// listing of daemon process `learned_from`.
+    ///
+    /// Journal/restore/189: only a card learned from that process — the rule
+    /// [`Self::seed_hydrated_session_learned`] holds its snapshot to. Pane and
+    /// agent ids are daemon-local, so a replacement daemon that reuses both
+    /// draws a card the listing does not describe, and the listing's warning is
+    /// not that card's.
+    pub(crate) fn seed_restore_warning(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        warning: Option<&str>,
+        learned_from: &Incarnation,
+    ) {
+        for card in self.sessions.values_mut().filter(|s| {
+            s.pane_id.as_deref() == Some(pane_id)
+                && s.agent_id.as_deref() == Some(agent_id)
+                && s.incarnation == *learned_from
+        }) {
+            set_card_restore_warning(card, warning);
         }
     }
 
@@ -9718,6 +10152,10 @@ impl AppState {
             let Some(pane_id) = record.pane_id_env.as_deref() else {
                 continue;
             };
+            // PRD #1790 PR C (journal/restore/167): a card of an agent the
+            // listing's replaced on the pane does not card the pane.
+            let stream = self.stream_incarnation.clone();
+            self.retire_cards_replaced_by_listing(pane_id, &record.id, &stream);
             let carded = self
                 .sessions
                 .values()
@@ -9789,12 +10227,34 @@ impl AppState {
         {
             card.display_name = name;
         }
+        self.seed_record_restore_warning(record, pane_id);
         if let Ok(seq) = record.id.parse::<u64>() {
             self.pane_surfaced_agent_seq
                 .entry(pane_id.to_string())
                 .or_insert(seq);
         }
         self.managed_pane_ids.insert(pane_id.to_string());
+    }
+
+    /// PRD #1790 PR C: the daemon decided whether the agent `notice` names
+    /// will come back after a restart. Applied to that agent's cards on its
+    /// pane learned from the stream's own process, as a resync applies a
+    /// record ([`Self::resync_after_event_gap`]).
+    pub fn apply_restore_warning(&mut self, notice: &crate::launch_mark::RestoreWarningNotice) {
+        self.note_restore_warning_decision(
+            &notice.pane_id,
+            &notice.agent_id,
+            notice.restore_warning.as_deref(),
+        );
+        let stream = self.stream_incarnation.clone();
+        for card in self.sessions.values_mut().filter(|s| {
+            s.pane_id.as_deref() == Some(notice.pane_id.as_str())
+                && s.agent_id.as_deref() == Some(notice.agent_id.as_str())
+                && (s.incarnation.same_process(&stream)
+                    || (s.incarnation.is_unnamed() && stream.is_unnamed()))
+        }) {
+            set_card_restore_warning(card, notice.restore_warning.as_deref());
+        }
     }
 
     /// Record a daemon-spawned orchestration for the render loop to
@@ -10174,6 +10634,7 @@ impl AppState {
         self.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: agent_type.unwrap_or(AgentType::None),
                 cwd,
@@ -10320,6 +10781,13 @@ impl AppState {
     /// (so a card that should refuse input does), the snapshot's event-derived
     /// `agent_type` when it has one, and `last_activity`.
     ///
+    /// The same holds for this agent's card under the pane's placeholder key
+    /// when it was learned from the snapshot's own daemon process (PRD #1790
+    /// PR C, `journal/restore/182`): a reconnect can card the agent there, and
+    /// newer reports reach it, before a startup snapshot taken earlier is
+    /// applied. That card is kept rather than minted over, and a seed with no
+    /// snapshot leaves it untouched.
+    ///
     /// Otherwise the card is left exactly as it is, with one exception on an
     /// exact tie. A tie means the card already holds evidence as new as the
     /// snapshot's; an older or absent instant is no reason to overwrite what
@@ -10390,10 +10858,25 @@ impl AppState {
         // (see the doc comment).
         let held_evidence =
             live.and_then(|_| self.newest_activity_for(&pane_id, agent_id.as_deref()));
+        // PRD #1790 PR C (journal/restore/182): this agent's own card under the
+        // placeholder key, learned from this snapshot's process, is a card the
+        // upsert keeps like one under any other key. Minting over it reset what
+        // newer events had drawn on it since — the reporter, the agent, the
+        // status and prompts, the activity, the name — to a snapshot that can
+        // be older than all of them.
+        let placeholder = placeholder_session_id(&pane_id);
+        let kept_placeholder = agent_id.is_some()
+            && self.sessions.get(&placeholder).is_some_and(|session| {
+                session.pane_id.as_deref() == Some(pane_id.as_str())
+                    && session.agent_id == agent_id
+                    && session.incarnation == learned_from
+            });
         // Mint the placeholder exactly as today (PRD #110 agent_id,
         // started_at reuse, session_id), then overlay the live snapshot
         // fields when one is present.
-        let session_id = if self.stream_incarnation.is_unnamed()
+        let session_id = if kept_placeholder {
+            placeholder
+        } else if self.stream_incarnation.is_unnamed()
             && !learned_from.is_unnamed()
             && !self.process_replaced(&learned_from)
         {
@@ -10430,7 +10913,7 @@ impl AppState {
         let observed = snap
             .last_activity_ms
             .and_then(DateTime::<Utc>::from_timestamp_millis);
-        let minted = session_id == placeholder_session_id(&pane_id);
+        let minted = !kept_placeholder && session_id == placeholder_session_id(&pane_id);
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
@@ -10604,6 +11087,19 @@ impl AppState {
             if !self.managed_pane_ids.contains(pane_id) {
                 continue;
             }
+            // PRD #1790 PR C (journal/restore/167): the reply lists this agent
+            // on the pane, so a card of an agent the same process spawned
+            // there before it is a replaced agent's; [`Self::card_unseen_agents`]
+            // then gives the listed agent its card.
+            let stream = self.stream_incarnation.clone();
+            self.retire_cards_replaced_by_listing(pane_id, &record.id, &stream);
+            // PRD #1790 PR C: the reply's decision is newer than a startup
+            // listing still to be applied.
+            self.note_restore_warning_decision(
+                pane_id,
+                &record.id,
+                record.restore_warning.as_deref(),
+            );
             let Some(snap) = record.live.as_ref() else {
                 continue;
             };
@@ -10656,6 +11152,9 @@ impl AppState {
                 }
                 overlay_snapshot_fields(card, snap);
                 take_snapshot_pull_request(card, snap);
+                // PRD #1790 PR C: the record says what the daemon decided of
+                // this agent's launch, as of the reply.
+                set_card_restore_warning(card, record.restore_warning.as_deref());
                 // Qodo, PR #1559: the overlay can push a live-target carrier
                 // outside the accounted path; see `forget_unproven_journal_count`.
                 if let Some(entry) = self.unproven_sessions.get_mut(&card.session_id) {
@@ -14006,6 +14505,12 @@ impl AppState {
         attested_agent: Option<&str>,
     ) -> AppliedEvent {
         self.applied_unproven = false;
+        // PRD #1790 PR C: a card's restore warning is this client's own entry,
+        // set only from the daemon's notice or record. An older daemon passes
+        // a producer's key on, so it is dropped here too.
+        event
+            .metadata
+            .remove(crate::launch_mark::RESTORE_WARNING_METADATA_KEY);
         let call_change = self.antigravity_call_change(&mut event, attested_agent);
         let pane_id = event.pane_id.clone();
         let doorbell_view_before = pane_id.as_deref().map(|pane| self.doorbell_view(pane));
@@ -15339,6 +15844,38 @@ impl AppState {
                 .get(&event.session_id)
                 .and_then(|session| session.delivery_notice())
                 .map(str::to_string);
+            // PRD #1790 PR C: the ending card's restore warning. It belongs to
+            // the agent's launch, not to its conversation: a `/clear` ends one
+            // conversation and starts the next in the same process, and the
+            // daemon clears the warning itself when the launch ends.
+            let ended_warning = self
+                .sessions
+                .get(&event.session_id)
+                .filter(|session| {
+                    session.agent_id.is_some()
+                        && (event.agent_id.is_none() || event.agent_id == session.agent_id)
+                })
+                .and_then(SessionState::restore_warning);
+            // A `/clear` ends the conversation, not the agent: the same
+            // agent's placeholder keeps its type, so the card goes on reading
+            // as that agent — with its restore warning — rather than "No
+            // agent" until the next conversation's start arrives.
+            let cleared_agent_type = (event
+                .metadata
+                .get(crate::event::CLEAR_SESSION_END_METADATA_KEY)
+                .map(String::as_str)
+                == Some(crate::event::CLEAR_SESSION_START_METADATA_VALUE))
+            .then(|| {
+                self.sessions
+                    .get(&event.session_id)
+                    .filter(|session| {
+                        session.agent_id.is_some()
+                            && (event.agent_id.is_none() || event.agent_id == session.agent_id)
+                            && session.agent_type != AgentType::None
+                    })
+                    .map(|session| session.agent_type.clone())
+            })
+            .flatten();
             // Issue #1678 (R2): the ending spawn's card's newest background copy,
             // scoped to that spawn, so the placeholder restored below can keep
             // the replay barrier (see the restore).
@@ -15389,7 +15926,8 @@ impl AppState {
                 // re-populated when the next `SessionStart` hook arrives
                 // for this pane. Same default behavior as before M2.13.
                 let agent_id_of_ended = agent_id.clone();
-                let placeholder_id = self.insert_placeholder_session(pane_id, cwd, None, agent_id);
+                let placeholder_id =
+                    self.insert_placeholder_session(pane_id, cwd, cleared_agent_type, agent_id);
                 if let Some(name) = display_name
                     && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
                 {
@@ -15405,6 +15943,15 @@ impl AppState {
                 {
                     placeholder.status = SessionStatus::Error;
                     push_delivery_notice_carrier(placeholder, notice);
+                }
+                // PRD #1790 PR C: the same agent's placeholder keeps its launch's
+                // restore warning, for the next conversation's card.
+                if let Some(warning) = ended_warning.as_deref()
+                    && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
+                    && placeholder.agent_id.is_some()
+                    && placeholder.agent_id == agent_id_of_ended
+                {
+                    set_card_restore_warning(placeholder, Some(warning));
                 }
                 // Issue #1678 (R2): the same spawn's restored placeholder holds
                 // the ending card's newest copy, so an older snapshot or frame
@@ -15661,6 +16208,7 @@ impl AppState {
             .sessions
             .entry(event.session_id.clone())
             .or_insert_with(|| SessionState {
+                reporting_agent: None,
                 session_id: event.session_id.clone(),
                 agent_type: event.agent_type.clone(),
                 cwd: event.cwd.clone(),
@@ -15920,6 +16468,7 @@ impl AppState {
             .as_ref()
             .and_then(|entry| entry.journal_bytes)
             .map(|_| retained_event_bytes(&event));
+        note_reporting_agent(session, &event);
         session.recent_events.push_back(event);
         let mut popped = 0;
         while session.recent_events.len() > journal_cap {
@@ -16590,6 +17139,7 @@ impl AppState {
         // once the declaring event ages out of the bounded journal, as the
         // owner's path keeps it (PRD #20 blocker-2).
         event.live_target = session.live_target();
+        note_reporting_agent(session, &event);
         session.recent_events.push_back(event);
         while session.recent_events.len() > MAX_RECENT_EVENTS {
             pop_oldest_event(&mut session.recent_events);
@@ -17455,6 +18005,201 @@ mod tests {
             Some("successor"),
             "a far-future launcher-origin start naming the old session must not roll a genuine successor backward"
         );
+    }
+
+    fn restore_frame(session: &str, event_type: EventType, secs: i64) -> AgentEvent {
+        AgentEvent {
+            session_id: session.to_string(),
+            agent_type: AgentType::ClaudeCode,
+            event_type,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(secs),
+            user_prompt: None,
+            metadata: Default::default(),
+            pane_id: Some("pane".into()),
+            agent_id: Some("agent".into()),
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+        }
+    }
+
+    /// Scenario: An older daemon forwards a producer's generic event carrying the client's restore-warning key. It cannot create a card warning; a dedicated daemon notice can, with bounded sanitized wording. Oversized warnings and identifiers, including a flood for panes awaiting cards, leave bounded retained state.
+    #[spec("journal/restore/135")]
+    #[test]
+    fn journal_restore_135_producer_warning_is_rejected_but_daemon_notice_is_bounded() {
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        state.apply_event(restore_frame("s", EventType::SessionStart, 1));
+        let mut forged = restore_frame("s", EventType::Unknown, 2);
+        forged.metadata.insert(
+            crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
+            format!("\x1b[2J\u{202e}{}", "x".repeat(2 * 1024 * 1024)),
+        );
+        let raw_reason = forged.metadata[crate::launch_mark::RESTORE_WARNING_METADATA_KEY].clone();
+        state.apply_event(forged);
+        assert_eq!(
+            state.sessions["s"].restore_warning(),
+            None,
+            "a generic producer event must not author the card's restore warning"
+        );
+        state.apply_restore_warning(&crate::launch_mark::RestoreWarningNotice {
+            pane_id: "pane".into(),
+            agent_id: "agent".into(),
+            restore_warning: Some(raw_reason),
+            revision: 0,
+        });
+        let warning = state.sessions["s"].restore_warning();
+        {
+            let warning = warning.expect("the dedicated daemon notice still sets a warning");
+            assert!(
+                warning.len() <= crate::launch_mark::MAX_RESTORE_WARNING_BYTES,
+                "{} bytes",
+                warning.len()
+            );
+            assert!(
+                !warning.contains('\x1b') && !warning.contains('\u{202e}'),
+                "{warning:?}"
+            );
+        }
+
+        // Inspect what persists after the notice, rather than only the already
+        // sanitized card: hydration later reads the retained decisions too.
+        let warning_bound = crate::launch_mark::MAX_RESTORE_WARNING_BYTES;
+        let retained_warning_bytes = |state: &AppState| {
+            state
+                .restore_warning_decisions
+                .values()
+                .filter_map(|(_, warning)| warning.as_ref())
+                .map(String::len)
+                .sum::<usize>()
+        };
+        let mut violations = Vec::new();
+        let card_bytes = retained_warning_bytes(&state);
+        if card_bytes > warning_bound {
+            violations.push(format!(
+                "matching-card notice retains {card_bytes} warning bytes (limit {warning_bound})"
+            ));
+        }
+
+        let mut pending = AppState::default();
+        let reason = "x".repeat(64 * 1024);
+        for generation in 0..64 {
+            pending.apply_restore_warning(&crate::launch_mark::RestoreWarningNotice {
+                pane_id: format!("pending-pane-{generation}"),
+                agent_id: format!("pending-agent-{generation}"),
+                restore_warning: Some(reason.clone()),
+                revision: 0,
+            });
+        }
+        assert!(
+            pending.sessions.is_empty(),
+            "control: notices do not create cards"
+        );
+        let largest_warning = pending
+            .restore_warning_decisions
+            .values()
+            .filter_map(|(_, warning)| warning.as_ref())
+            .map(String::len)
+            .max()
+            .unwrap_or(0);
+        if largest_warning > warning_bound {
+            violations.push(format!(
+                "no-card notice retains a {largest_warning}-byte warning (limit {warning_bound})"
+            ));
+        }
+        let pending_bytes = retained_warning_bytes(&pending);
+        let total_warning_bound = MAX_RESTORE_WARNING_DECISIONS * warning_bound;
+        if pending_bytes > total_warning_bound {
+            violations.push(format!("distinct-ID notices retain {pending_bytes} warning bytes (limit {total_warning_bound})"));
+        }
+
+        // Give identifiers a generous 4 KiB allowance: rejection or bounded
+        // retention both satisfy it, without fixing their representation.
+        let id_bound = 4096;
+        let mut oversized_ids = AppState::default();
+        let padding = "x".repeat(1024 * 1024);
+        for generation in 0..16 {
+            oversized_ids.apply_restore_warning(&crate::launch_mark::RestoreWarningNotice {
+                pane_id: format!("pane-{generation}-{padding}"),
+                agent_id: format!("agent-{generation}-{padding}"),
+                restore_warning: None,
+                revision: 0,
+            });
+        }
+        let largest_id = oversized_ids
+            .restore_warning_decisions
+            .keys()
+            .flat_map(|(pane, agent)| [pane.len(), agent.len()])
+            .max()
+            .unwrap_or(0);
+        if largest_id > id_bound {
+            violations.push(format!(
+                "oversized-ID notice retains a {largest_id}-byte identifier (limit {id_bound})"
+            ));
+        }
+        let id_bytes: usize = oversized_ids
+            .restore_warning_decisions
+            .keys()
+            .map(|(pane, agent)| pane.len() + agent.len())
+            .sum();
+        let total_id_bound = MAX_RESTORE_WARNING_DECISIONS * 2 * id_bound;
+        if id_bytes > total_id_bound {
+            violations.push(format!(
+                "distinct-ID notices retain {id_bytes} identifier bytes (limit {total_id_bound})"
+            ));
+        }
+        assert!(
+            violations.is_empty(),
+            "restore-warning retention is unbounded:\n{}",
+            violations.join("\n")
+        );
+    }
+
+    /// Scenario: a warned card's agent clears its conversation — an end, then a start of a new conversation from the same agent — and the new conversation's card still carries the launch's restore warning; a warning the daemon then clears goes.
+    #[test]
+    fn a_conversation_reset_keeps_the_restore_warning() {
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        state.apply_event(restore_frame("first", EventType::SessionStart, 1));
+        let notice = |warning: Option<&str>| crate::launch_mark::RestoreWarningNotice {
+            pane_id: "pane".into(),
+            agent_id: "agent".into(),
+            restore_warning: warning.map(str::to_string),
+            revision: 0,
+        };
+        let reason = crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        state.apply_restore_warning(&notice(Some(reason)));
+        assert_eq!(
+            state.sessions["first"].restore_warning().as_deref(),
+            Some(reason)
+        );
+        state.apply_event(restore_frame("first", EventType::SessionEnd, 2));
+        let mut start = restore_frame("second", EventType::SessionStart, 3);
+        start.metadata.insert(
+            crate::event::CLEAR_SESSION_START_METADATA_KEY.to_string(),
+            crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+        );
+        state.apply_event(start);
+        let card = |state: &AppState| {
+            state
+                .sessions
+                .values()
+                .find(|s| s.agent_type == AgentType::ClaudeCode)
+                .map(SessionState::restore_warning)
+        };
+        assert_eq!(
+            card(&state),
+            Some(Some(reason.to_string())),
+            "{:?}",
+            state.sessions.keys()
+        );
+        state.apply_restore_warning(&notice(None));
+        assert_eq!(card(&state), Some(None));
     }
 
     /// Issue #424 D3: a daemon-authored delivery report annotates a card and
@@ -21768,6 +22513,7 @@ mod tests {
         state.sessions.insert(
             "stale-sibling".to_string(),
             SessionState {
+                reporting_agent: None,
                 session_id: "stale-sibling".to_string(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -26338,6 +27084,7 @@ mod tests {
     #[test]
     fn status_blocked_007_older_reader_decodes_blocked_as_unknown() {
         let snap = SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Blocked,
@@ -26412,6 +27159,7 @@ mod tests {
     fn a_hydrated_blocked_snapshot_keeps_only_a_plausible_reset() {
         let now_ms = Utc::now().timestamp_millis();
         let snap = |resets_at_ms| SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Blocked,

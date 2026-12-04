@@ -171,6 +171,7 @@ pub mod jsonc_edit;
 pub mod keybindings;
 // Issue #1540: the deck's last New-agent-form command, owned by the daemon.
 pub mod last_command;
+pub mod launch_mark;
 pub mod launch_records;
 pub mod lifetime_tag;
 pub mod lock_rank;

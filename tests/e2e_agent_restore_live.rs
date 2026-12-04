@@ -398,11 +398,15 @@ impl LiveRestore {
     }
 
     fn start(&self, agent: Agent) -> String {
-        eprintln!("restore fixture launch argv: {}", agent.command());
+        self.start_command(agent, &agent.command())
+    }
+
+    fn start_command(&self, agent: Agent, command: &str) -> String {
+        eprintln!("restore fixture launch argv: {command}");
         let reply = inbox::attach(
             &self.live,
             json!({
-                "op":"start-agent", "command":agent.command(), "cwd":self.repo,
+                "op":"start-agent", "command":command, "cwd":self.repo,
                 "display_name":self.name, "agent_type":agent.wire(), "rows":45,"cols":175,
                 "env":[["DOT_AGENT_DECK_PANE_ID", self.name]]
             }),
@@ -770,6 +774,70 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
         &attached,
         "resumed conversation remains visibly Idle",
         |frame| common::label_in_box_top_border(frame, name) && frame.contains("Idle"),
+    );
+}
+
+/// Scenario: Launch real interactive Haiku by Claude's absolute path in an isolated pane and ask it to write a uniquely named sentinel. After that visible turn, its TUI card warns that the agent will not come back after a restart because it bypassed the launcher.
+#[spec("journal/restore/137")]
+#[test]
+fn journal_restore_137_real_claude_absolute_path_warns_on_the_running_card() {
+    skip_unless!(common::check_claude_available());
+    DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
+    let fixture = LiveRestore::new(Agent::Claude, "real-launch-warning-137");
+    let program = std::env::split_paths(&common::path_with_binary_dir())
+        .map(|dir| dir.join("claude"))
+        .find(|path| path.is_file() && !common::is_deck_telemetry_shim_script(path))
+        .expect("the preflight found the real Claude executable")
+        .canonicalize()
+        .unwrap();
+    let command = format!(
+        "exec '{}' --ax-screen-reader --model {HAIKU_MODEL} --allowedTools Bash Read Write",
+        program.to_string_lossy().replace('\'', "'\\''")
+    );
+    let attached = fixture.tui("real-launch-warning-137.toml");
+    let id = fixture.start_command(Agent::Claude, &command);
+    grid(&attached, "the named real agent pane", |frame| {
+        common::label_in_box_top_border(frame, &fixture.name)
+    });
+    focus(&attached, Agent::Claude);
+    let sentinel = format!("ack-launch-warning-137-{}.txt", nonce());
+    let path = fixture.repo.join(&sentinel);
+    prompt(
+        &fixture,
+        &attached,
+        Agent::Claude,
+        &id,
+        &format!(
+            "Use your shell tool to write only OK to {}. Then finish your turn and wait. Do nothing else.",
+            path.display()
+        ),
+        // The full absolute filename wraps in the composer; a short token
+        // confirms the first prompt rendered without mistaking a wrap for loss.
+        "shell",
+    );
+    common::wait_for_file_trimmed_eq(&path, "OK", turn()).unwrap_or_else(|observed| {
+        panic!(
+            "real agent did not write its sentinel: {observed}\n{}",
+            attached.snapshot_grid()
+        )
+    });
+    fixture.wait_idle(&id, &attached);
+    command_mode(&attached);
+    assert!(
+        attached.wait_for_grid_predicate_within(control(), |frame| {
+            let Some(edge) = common::role_pane_left_edge(frame, &fixture.name) else {
+                return false;
+            };
+            let sidebar: String = frame
+                .lines()
+                .flat_map(|line| line.chars().take(edge))
+                .collect();
+            common::search_key(&sidebar).contains(&common::search_key(
+                "Won't come back after a restart: it was started outside the deck's launcher.",
+            ))
+        }),
+        "real Claude started by absolute path must show the launcher warning:\n{}",
+        attached.snapshot_grid()
     );
 }
 

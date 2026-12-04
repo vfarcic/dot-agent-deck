@@ -182,6 +182,11 @@ pub(crate) enum FetchReason {
     /// so the tile becomes the role's exited row without waiting for the
     /// periodic reconcile.
     RoleEnded,
+    /// PRD #1790 PR C: the daemon decided whether an agent will come back
+    /// after a restart. The decision rides the record
+    /// (`AgentRecord::restore_warning`), as the inbox counts do, so the next
+    /// refresh re-reads it.
+    RestoreWarning,
     /// The periodic reconciliation, which is the only thing that catches a
     /// silent removal.
     Reconcile,
@@ -417,6 +422,8 @@ impl AgentView {
                 self.mark(FetchReason::RoleEnded);
                 self.fleet_membership_due = true;
             }
+            // PRD #1790 PR C: see `FetchReason::RestoreWarning`.
+            BroadcastMsg::RestoreWarning(_) => self.mark(FetchReason::RestoreWarning),
             BroadcastMsg::Unknown => self.mark(FetchReason::UnknownBroadcast),
         }
     }
@@ -606,6 +613,7 @@ mod tests {
     use super::*;
     use dot_agent_deck::event::{AgentEvent, AgentType, BackgroundWork};
     use dot_agent_deck::state::SessionStatus;
+    use spec::spec;
 
     /// One `ListAgents` reply carrying just these records — the shape every
     /// test that is not about issue #887's revision field wants.
@@ -623,6 +631,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: id.into(),
             pane_id_env: Some(pane_id.into()),
             display_name: Some(format!("worker-{id}")),
@@ -775,6 +784,169 @@ mod tests {
             .expect("the fetched record is served");
         let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
         assert_eq!(tile["inputHeld"]["cause"], "checking", "{tile}");
+    }
+
+    /// Scenario: install one agent, then receive the daemon's decision that it was started outside the deck's launcher (PRD #1790 PR C). The notice makes the next refresh fetch, and the record from that fetch carries the reason to the tile as `restoreWarning`; a record without it gives the tile none.
+    #[test]
+    fn a_restore_warning_reaches_the_tile_through_the_next_fetch() {
+        let now = Instant::now();
+        let mut view = AgentView::default();
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        assert_eq!(view.needs_fetch(now), None);
+        let reason = dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        view.apply(&BroadcastMsg::RestoreWarning(
+            dot_agent_deck::launch_mark::RestoreWarningNotice {
+                pane_id: "pane-7".into(),
+                agent_id: "7".into(),
+                restore_warning: Some(reason.into()),
+                revision: 0,
+            },
+        ));
+        assert_eq!(view.needs_fetch(now), Some(FetchReason::RestoreWarning));
+
+        let mut fetched = record("7", "pane-7");
+        fetched.restore_warning = Some(reason.into());
+        view.install(listing(vec![fetched]), now);
+        let served = view
+            .records()
+            .into_iter()
+            .find(|record| record.id == "7")
+            .expect("the fetched record is served");
+        let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
+        assert_eq!(tile["restoreWarning"], reason, "{tile}");
+
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        let served = view.records().into_iter().next().unwrap();
+        let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
+        assert!(tile.get("restoreWarning").is_none(), "{tile}");
+    }
+
+    /// Scenario: an untyped launcher pane's Pi was started outside the deck's launcher, so its tile carries the warning (PRD #1790 PR C, journal/restore/166). Devin then reports in that pane: the tile carries none while Devin is the latest reporter, including after a fetch whose record says Devin reports, and carries it again once Pi reports; sixty synthetic shell reports preserve that visibility both with and without a fetched reporter snapshot.
+    #[spec("journal/restore/174")]
+    #[test]
+    fn a_non_resumable_reporter_hides_the_launch_warning_on_the_tile() {
+        let now = Instant::now();
+        let reason = dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        let reported = |agent: AgentType| {
+            let mut report = event("pane-7", "7", EventType::Idle);
+            report.agent_type = agent;
+            report
+        };
+        let tile = |view: &AgentView| {
+            let served = view.records().into_iter().next().unwrap();
+            serde_json::to_value(crate::dto::map_agent(served)).unwrap()
+        };
+        let mut warned = record("7", "pane-7");
+        warned.agent_type = None;
+        warned.restore_warning = Some(reason.into());
+        let mut view = AgentView::default();
+        view.install(listing(vec![warned.clone()]), now);
+        view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
+        assert_eq!(tile(&view)["restoreWarning"], reason, "control");
+
+        view.apply(&BroadcastMsg::Event(reported(AgentType::Devin)));
+        assert!(
+            tile(&view).get("restoreWarning").is_none(),
+            "{}",
+            tile(&view)
+        );
+
+        let mut fetched = warned;
+        fetched.live = view.records().into_iter().next().unwrap().live;
+        assert_eq!(
+            fetched
+                .live
+                .as_ref()
+                .and_then(|live| live.reporting_agent_type.clone()),
+            Some(AgentType::Devin)
+        );
+        view.install(listing(vec![fetched]), now);
+        assert!(
+            tile(&view).get("restoreWarning").is_none(),
+            "{}",
+            tile(&view)
+        );
+
+        view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
+        assert_eq!(tile(&view)["restoreWarning"], reason, "{}", tile(&view));
+
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for pinned in [false, true] {
+            let mut warned = record("7", "pane-7");
+            warned.agent_type = None;
+            warned.restore_warning = Some(reason.into());
+            let mut view = AgentView::default();
+            view.install(listing(vec![warned.clone()]), now);
+            view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
+            assert_eq!(
+                tile(&view)["restoreWarning"],
+                reason,
+                "control: Pi is warned"
+            );
+            view.apply(&BroadcastMsg::Event(reported(AgentType::Devin)));
+            assert!(
+                tile(&view).get("restoreWarning").is_none(),
+                "control: Devin hides it"
+            );
+            if pinned {
+                warned.live = view.records().into_iter().next().unwrap().live;
+                view.install(listing(vec![warned]), now);
+                assert!(
+                    tile(&view).get("restoreWarning").is_none(),
+                    "control: fetched Devin hides it"
+                );
+                view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
+            }
+            assert_eq!(
+                tile(&view).get("restoreWarning").is_some(),
+                pinned,
+                "before churn"
+            );
+            for n in 0..60 {
+                let mut activity = event(
+                    "pane-7",
+                    "7",
+                    if n % 2 == 0 {
+                        EventType::ShellBusy
+                    } else {
+                        EventType::ShellIdle
+                    },
+                );
+                activity.agent_type = AgentType::None;
+                view.apply(&BroadcastMsg::Event(activity));
+            }
+            outcomes.push((pinned, tile(&view).get("restoreWarning").is_some()));
+            expected.push((pinned, pinned));
+        }
+        assert_eq!(
+            outcomes, expected,
+            "shell activity must preserve the tile's latest real reporter; (pinned, warning present)"
+        );
+    }
+
+    /// Scenario: a warned agent's launch ends, or a new launch in its pane goes through the launcher, and the daemon broadcasts a notice with no reason (PRD #1790 PR C). The notice still makes the next refresh fetch, so the tile loses the warning from the record that fetch returns.
+    #[test]
+    fn a_cleared_restore_warning_reaches_the_tile_through_the_next_fetch() {
+        let now = Instant::now();
+        let mut view = AgentView::default();
+        let mut warned = record("7", "pane-7");
+        warned.restore_warning = Some(dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON.into());
+        view.install(listing(vec![warned]), now);
+        assert_eq!(view.needs_fetch(now), None);
+        view.apply(&BroadcastMsg::RestoreWarning(
+            dot_agent_deck::launch_mark::RestoreWarningNotice {
+                pane_id: "pane-7".into(),
+                agent_id: "7".into(),
+                restore_warning: None,
+                revision: 0,
+            },
+        ));
+        assert_eq!(view.needs_fetch(now), Some(FetchReason::RestoreWarning));
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        let served = view.records().into_iter().next().unwrap();
+        let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
+        assert!(tile.get("restoreWarning").is_none(), "{tile}");
     }
 
     /// Scenario: install one agent, then receive the daemon's inbox notice
@@ -1034,6 +1206,7 @@ mod tests {
         let mut paneless = record("3", "unused");
         paneless.pane_id_env = None;
         paneless.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Working,
@@ -1086,6 +1259,7 @@ mod tests {
         let now = Instant::now();
         let mut seeded = record("7", "pane-7");
         seeded.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
@@ -1135,6 +1309,7 @@ mod tests {
         let now = Instant::now();
         let mut quiet = record("7", "pane-7");
         quiet.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
@@ -1355,6 +1530,7 @@ mod tests {
     ) -> AgentRecord {
         let mut record = record(id, pane_id);
         record.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,

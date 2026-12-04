@@ -3250,6 +3250,7 @@ mod tests {
     fn sample_session() -> SessionState {
         let now = chrono::Utc::now();
         SessionState {
+            reporting_agent: None,
             session_id: "s1".into(),
             agent_type: crate::event::AgentType::ClaudeCode,
             cwd: Some("/work/repo".into()),

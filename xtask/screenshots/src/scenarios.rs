@@ -433,6 +433,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "launcher-warning",
+        description: "An agent started by its full path rather than its name: its TUI card and its desktop dashboard row say it won't come back after a restart because it was started outside the deck's launcher, beside an agent started by its name with no warning (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "launcher-warning-pane",
+        description: "The same agent, started by its full path, opened from its dashboard row in the desktop app: its pane's header says it won't come back after a restart because it was started outside the deck's launcher (PRD #1790). Desktop only: the TUI shows the card beside its open pane, in `launcher-warning`.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "auto-restore-held",
         description: "The deck stopped unexpectedly soon after it last brought agents back, so this start brought none back: the notice saying so, in both clients (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],
@@ -450,6 +460,26 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "restart-forecast",
         description: "What becomes of each agent after a restart, before it happens: the TUI's quit dialog under Stop, and the desktop's Upgrade restart question (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast-launcher",
+        description: "An agent started by its full path in the restart forecast: the TUI's quit dialog under Stop and the desktop's Upgrade restart question say it will not come back because it was started outside the deck's launcher, beside an agent started by its name that comes back with its conversation (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast-launcher-upgrade-button",
+        description: "Where the desktop's restart question starts: the dashboard with an agent started by its full path on dev@build-box, its row's launcher warning and that daemon's Upgrade button, before it is pressed (PRD #1790). Desktop only: the TUI asks on quit, under Stop.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast-launcher-upgrade-confirm",
+        description: "Upgrade pressed on that daemon: the dialog's first step, saying what Upgrade installs and that each running agent is shown before anything is stopped, with Cancel and Upgrade; pressing Upgrade leads to `restart-forecast-launcher` (PRD #1790). Desktop only.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "stop-refusal-launcher",
+        description: "Stop refused because an agent started by its full path would not come back: the TUI's Stop and the desktop's Stop daemon show the `Stop refused` dialog with that agent's line, that it was started outside the deck's launcher, and `dot-agent-deck daemon stop --force` (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
