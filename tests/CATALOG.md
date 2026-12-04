@@ -2045,8 +2045,16 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L1 real attach handler over a Unix socket, raw request and reply frames, fast tier (`src/daemon_protocol.rs`); test-only seams for a failed long-prompt save and the post-fork admission check.
 - **Agent:** `/bin/cat`; no credentials.
 - **Asserts:** a blank command and a missing folder are refused with `spawned: false`; a refused first prompt and a post-fork refusal are answered with `spawned: true`, and the seeded agent is gone.
-- **Does not assert:** how the client reads the field, every pre-fork refusal of the handler, or real agents.
+- **Does not assert:** how the client reads the field (`journal/restore/242`), every pre-fork refusal of the handler, or real agents.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/242 — Only a start error that says nothing was spawned counts as not started.
+
+- **Layer:** L1 pure client mapping, fast tier (`src/embedded_pane.rs`): a decoded start error reply through `daemon_client::start_error` and `embedded_pane::start_may_have_run`.
+- **Agent:** none.
+- **Asserts:** `spawned: false` reads as not started; `spawned: true` and an older daemon's reply without the field (decoded as `None`) read as may-have-started; all three render the same message; a reply that is not about a start does not write the field.
+- **Does not assert:** the daemon's choice of value (`journal/restore/241`), the TUI's warning (`journal/restore/240`), or the desktop's classification.
+- **Platform coverage:** mac+linux.
 
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 

@@ -3082,24 +3082,11 @@ const HYDRATE_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 /// and rehydration continues with the rest.
 const HYDRATE_ATTACH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Bounded wait for the `start_agent` RPC inside `create_stream_pane`. The
-/// daemon allocates a PTY and spawns the child process before replying,
-/// which is heavier than `list_agents`. Without this bound a wedged same-UID
-/// daemon would pin the TUI's blocking `block_on` indefinitely.
-///
-/// Fifteen seconds, the desktop app's bound on the same start
-/// (`ORCHESTRATION_ROLE_START_TIMEOUT`, its `DECK_REPLY_TIMEOUT`), so the two
-/// clients give up on one start at the same moment (CLAUDE.md rule 22). It was
-/// five, and issue #2421 measured a start that outlasted that: a daemon's first
-/// installed Claude Code spawn copies the deck's own binary as its editor
-/// helper before it replies, which took 9 s on a loaded machine. Giving up does
-/// not stop the start — the daemon still creates the agent — so a restore that
-/// gave up came back as an unnamed, unfocused card.
 /// PRD #1790 audit 7: why `create_stream_pane` failed, split by whether the
 /// agent's command may have run.
 enum CreateFailure {
-    /// The deck knows the start did not happen: the daemon refused it, or
-    /// it was never sent ([`start_may_have_run`]).
+    /// The deck knows the start did not happen: the daemon answered that it
+    /// started nothing, or it was never sent ([`start_may_have_run`]).
     NotStarted(ClientError),
     /// The daemon accepted the start and a later step failed, or the deck
     /// cannot tell whether it accepted it.
@@ -3108,13 +3095,18 @@ enum CreateFailure {
 
 /// PRD #1790 audit 7: whether a failed start request may still have started
 /// its agent. `false` only where the deck knows it did not: the daemon
-/// answered with a refusal, or the request was never sent. Any other failure
-/// — a lost or garbled answer, a transport error that may have come after
-/// the request was written — may have followed a start the daemon accepted.
+/// answered that it started nothing, or the request was never sent. Any other
+/// failure — the daemon's answer that it started the agent's process before
+/// the start failed, an older daemon's error that cannot say (audit 8), a lost
+/// or garbled answer, a transport error that may have come after the request
+/// was written — may have followed a start whose command ran.
 fn start_may_have_run(error: &ClientError) -> bool {
     match error {
-        // The daemon's own refusal of the start.
+        // The daemon's refusal before it started anything (`spawned: false`).
         ClientError::Server(_) => false,
+        // PRD #1790 audit 8: the daemon started the agent's process and then
+        // failed the start, or it predates `spawned` and cannot say.
+        ClientError::StartMayHaveSpawned(_) => true,
         // Refused before the start request was written.
         ClientError::SocketMissing(_)
         | ClientError::ProtocolMismatch { .. }
@@ -3135,6 +3127,19 @@ fn start_may_have_run(error: &ClientError) -> bool {
     }
 }
 
+/// Bounded wait for the `start_agent` RPC inside `create_stream_pane`. The
+/// daemon allocates a PTY and spawns the child process before replying,
+/// which is heavier than `list_agents`. Without this bound a wedged same-UID
+/// daemon would pin the TUI's blocking `block_on` indefinitely.
+///
+/// Fifteen seconds, the desktop app's bound on the same start
+/// (`ORCHESTRATION_ROLE_START_TIMEOUT`, its `DECK_REPLY_TIMEOUT`), so the two
+/// clients give up on one start at the same moment (CLAUDE.md rule 22). It was
+/// five, and issue #2421 measured a start that outlasted that: a daemon's first
+/// installed Claude Code spawn copies the deck's own binary as its editor
+/// helper before it replies, which took 9 s on a loaded machine. Giving up does
+/// not stop the start — the daemon still creates the agent — so a restore that
+/// gave up came back as an unnamed, unfocused card.
 pub(crate) const CREATE_PANE_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What an OpenCode start's reply may spend outside its `--version` probe
@@ -5967,6 +5972,51 @@ mod tests {
         ] {
             assert_eq!(super::start_may_have_run(&error), may_have_run, "{error}");
         }
+    }
+
+    /// Scenario: Read three failed start replies the way the TUI does: one that
+    /// says the daemon spawned nothing, one that says it spawned the agent, and
+    /// one shaped as an older daemon sends it, without the field. Only the
+    /// first counts as a start that did not run; the older reply decodes with
+    /// no value and counts as may-have-started, as the spawned one does, and
+    /// all three read the same to a person.
+    #[spec("journal/restore/242")]
+    #[test]
+    fn journal_restore_242_only_a_daemon_that_says_it_spawned_nothing_counts_as_not_started() {
+        use crate::daemon_protocol::AttachResponse;
+        let reply = |json: &str| {
+            serde_json::from_str::<AttachResponse>(json).expect("a start error reply decodes")
+        };
+        let older = r#"{"ok":false,"error":"start-agent: refused"}"#;
+        assert_eq!(
+            reply(older).spawned,
+            None,
+            "an older daemon's reply decodes without the field"
+        );
+        for (json, may_have_run) in [
+            (
+                r#"{"ok":false,"error":"start-agent: refused","spawned":false}"#,
+                false,
+            ),
+            (
+                r#"{"ok":false,"error":"start-agent: refused","spawned":true}"#,
+                true,
+            ),
+            (older, true),
+        ] {
+            let error = crate::daemon_client::start_error(reply(json), "start-agent failed");
+            assert_eq!(
+                error.to_string(),
+                "daemon returned error: start-agent: refused",
+                "{json}"
+            );
+            assert_eq!(super::start_may_have_run(&error), may_have_run, "{json}");
+        }
+        let written = serde_json::to_value(AttachResponse::err("start-agent: refused")).unwrap();
+        assert!(
+            written.get("spawned").is_none(),
+            "a reply that is not about a start does not carry the field: {written}"
+        );
     }
 
     /// PR #1735 review (4301453654): two presses whose answers come back out

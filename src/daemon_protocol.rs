@@ -4725,6 +4725,24 @@ pub struct AttachResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// PRD #1790 audit 8: on a failed [`AttachRequest::StartAgent`] or
+    /// [`AttachRequest::StartPreparedAgent`], whether the daemon had started
+    /// the agent's process when the start failed.
+    ///
+    /// * `Some(false)`: refused before any process was started, so the
+    ///   agent's command did not run.
+    /// * `Some(true)`: failed after the process was started — its first
+    ///   prompt could not be posted, or a check after the fork refused it.
+    ///   The daemon closed what it started before answering, but the
+    ///   command may have run.
+    /// * `None` on every other response, and on any start error from a daemon
+    ///   that predates the field, which therefore cannot say. A client reads
+    ///   `None` on a start error as "may have started".
+    ///
+    /// Additive and optional (no `PROTOCOL_VERSION` bump): a client that
+    /// predates it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned: Option<bool>,
     /// Legacy listing field: just the ids. Always populated by current
     /// daemons so older clients (which only know about `agents`) keep
     /// working. New clients prefer `agent_records` when present so they
@@ -5442,6 +5460,22 @@ impl AttachResponse {
             ok: false,
             error: Some(msg.into()),
             ..Default::default()
+        }
+    }
+    /// PRD #1790 audit 8: a start refused before any process was started
+    /// ([`Self::spawned`] `Some(false)`).
+    pub fn start_refused(msg: impl Into<String>) -> Self {
+        Self {
+            spawned: Some(false),
+            ..Self::err(msg)
+        }
+    }
+    /// PRD #1790 audit 8: a start that failed after its agent's process was
+    /// started ([`Self::spawned`] `Some(true)`).
+    pub fn start_failed_after_spawn(msg: impl Into<String>) -> Self {
+        Self {
+            spawned: Some(true),
+            ..Self::err(msg)
         }
     }
     pub fn agents(ids: Vec<String>) -> Self {
@@ -7715,7 +7749,7 @@ async fn handle_connection(
             // there and a withheld verb this build still answered would make the
             // advertised set mean less than it says.
             if let Err(message) = refuse_prepared_start_where_unsupported() {
-                write_resp(&mut stream, &AttachResponse::err(message)).await?;
+                write_resp(&mut stream, &AttachResponse::start_refused(message)).await?;
                 return Ok(());
             }
             // PRD #1223 M6: an opted-in start takes its command, agent type and
@@ -7728,7 +7762,7 @@ async fn handle_connection(
             {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(
+                    &AttachResponse::start_refused(
                         "start-prepared-agent: use_configured_command starts the role with its \
                          configured command, agent and seed, so the request must not also \
                          carry `command`, `agent_type` or `seed`; nothing was started",
@@ -7745,7 +7779,7 @@ async fn handle_connection(
             if use_configured_command && sole_valid_pane_id(&env).is_none() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(
+                    &AttachResponse::start_refused(
                         "start-prepared-agent: use_configured_command needs exactly one valid \
                          DOT_AGENT_DECK_PANE_ID in env to register the role and seed it by; \
                          nothing was started",
@@ -8064,7 +8098,7 @@ async fn handle_connection(
             if registry.is_shutting_down() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err("start-agent: daemon is shutting down"),
+                    &AttachResponse::start_refused("start-agent: daemon is shutting down"),
                 )
                 .await?;
                 return Ok(());
@@ -8075,7 +8109,7 @@ async fn handle_connection(
             if registry.is_admission_frozen() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
+                    &AttachResponse::start_refused(format!(
                         "start-agent: {}",
                         crate::agent_pty::ADMISSION_FROZEN_REASON
                     )),
@@ -8096,7 +8130,9 @@ async fn handle_connection(
             {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err("start-agent: command is empty or whitespace-only"),
+                    &AttachResponse::start_refused(
+                        "start-agent: command is empty or whitespace-only",
+                    ),
                 )
                 .await?;
                 return Ok(());
@@ -8125,7 +8161,7 @@ async fn handle_connection(
                 );
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
+                    &AttachResponse::start_refused(format!(
                         "{START_ERR_ORCHESTRATION_ID_REQUIRED}: the orchestration membership \
                          carries no orchestration_id. This daemon no longer accepts \
                          orchestration panes from clients older than v0.35.0; upgrade the \
@@ -8158,7 +8194,7 @@ async fn handle_connection(
                 if carries_token {
                     write_resp(
                         &mut stream,
-                        &AttachResponse::err(format!(
+                        &AttachResponse::start_refused(format!(
                             "{PROJECT_ERR_WRONG_START_VERB}: a preparation token does not belong \
                              on `start-agent`, which enforces none; send `start-prepared-agent` \
                              instead. Nothing was started."
@@ -8206,7 +8242,7 @@ async fn handle_connection(
                 let Some(binding) = crate::prep_token::binding(token) else {
                     write_resp(
                         &mut stream,
-                        &AttachResponse::err(format!(
+                        &AttachResponse::start_refused(format!(
                             "{PROJECT_ERR_STALE_TOKEN}: that preparation is unknown or has \
                              expired; prepare the orchestration again"
                         )),
@@ -8279,7 +8315,7 @@ async fn handle_connection(
                     }
                 };
                 if let Some(refusal) = refusal {
-                    write_resp(&mut stream, &AttachResponse::err(refusal)).await?;
+                    write_resp(&mut stream, &AttachResponse::start_refused(refusal)).await?;
                     return Ok(());
                 }
             }
@@ -8299,7 +8335,7 @@ async fn handle_connection(
                     if role.command.trim().is_empty() {
                         write_resp(
                             &mut stream,
-                            &AttachResponse::err(
+                            &AttachResponse::start_refused(
                                 "start-prepared-agent: the configured role command is empty; \
                                  nothing was started",
                             ),
@@ -8365,7 +8401,7 @@ async fn handle_connection(
                 info!(from_snapshot, "start-agent refused: {sentence}");
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!("start-agent: {sentence}")),
+                    &AttachResponse::start_refused(format!("start-agent: {sentence}")),
                 )
                 .await?;
                 return Ok(());
@@ -8437,7 +8473,7 @@ async fn handle_connection(
             if authoring_kind.is_some() && client_seeded_kind.is_some() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(
+                    &AttachResponse::start_refused(
                         "start-agent: authoring_kind and client_seeded_kind are mutually \
                          exclusive; nothing was started",
                     ),
@@ -8462,7 +8498,7 @@ async fn handle_connection(
                     Err(refusal) => {
                         write_resp(
                             &mut stream,
-                            &AttachResponse::err(format!("start-agent: {refusal}")),
+                            &AttachResponse::start_refused(format!("start-agent: {refusal}")),
                         )
                         .await?;
                         return Ok(());
@@ -8477,7 +8513,7 @@ async fn handle_connection(
             {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
+                    &AttachResponse::start_refused(format!(
                         "start-agent: the agent's inbox would refuse its first prompt: {error}. \
                          Nothing was started."
                     )),
@@ -8541,7 +8577,7 @@ async fn handle_connection(
                             );
                             write_resp(
                                 &mut stream,
-                                &AttachResponse::err(format!(
+                                &AttachResponse::start_refused(format!(
                                     "{START_ERR_ORCHESTRATION_TITLE_IN_USE}: the name `{}` is \
                                      already in use by a live orchestration in {}; choose \
                                      another name. Nothing was started.",
@@ -8573,13 +8609,15 @@ async fn handle_connection(
                 // orchestration's work.
                 work_id: None,
             };
+            // PRD #1790 audit 8: a failure says whether the agent's process
+            // had been started, for the reply's `spawned`.
             #[cfg(unix)]
             let spawned = match prepared_dir.as_ref() {
-                Some(dir) => registry.spawn_agent_in(opts, dir),
-                None => registry.spawn_agent(opts),
+                Some(dir) => registry.spawn_agent_in_reporting_fork(opts, dir),
+                None => registry.spawn_agent_reporting_fork(opts),
             };
             #[cfg(not(unix))]
-            let spawned = registry.spawn_agent(opts);
+            let spawned = registry.spawn_agent_reporting_fork(opts);
             // Published or failed. Audit A4: a published agent stays admitted
             // while the automatic restore may still bring one back, so the
             // restore does not depend on its launch record having been
@@ -8647,7 +8685,7 @@ async fn handle_connection(
                         }
                         write_resp(
                             &mut stream,
-                            &AttachResponse::err(format!(
+                            &AttachResponse::start_failed_after_spawn(format!(
                                 "start-agent: the agent's inbox refused its first prompt: \
                                  {error}. The agent was closed."
                             )),
@@ -8824,8 +8862,8 @@ async fn handle_connection(
                     }
                     write_resp(&mut stream, &AttachResponse::with_id(id)).await?
                 }
-                Err(e) => {
-                    // Issue #555: a start that spawned nothing holds no title.
+                Err(crate::agent_pty::SpawnFailure { error: e, forked }) => {
+                    // Issue #555: a start that failed holds no title.
                     if let Some(identity) = title_claim.as_ref() {
                         state
                             .write()
@@ -8852,7 +8890,14 @@ async fn handle_connection(
                         }
                         _ => e.to_string(),
                     };
-                    write_resp(&mut stream, &AttachResponse::err(message)).await?
+                    // PRD #1790 audit 8: the spawn says whether it had started
+                    // the agent's process before it failed.
+                    let resp = if forked {
+                        AttachResponse::start_failed_after_spawn(message)
+                    } else {
+                        AttachResponse::start_refused(message)
+                    };
+                    write_resp(&mut stream, &resp).await?
                 }
             }
         }
@@ -9961,7 +10006,7 @@ async fn handle_connection(
             warn!("start-prepared-agent reached the dispatch un-normalised — refusing the spawn");
             write_resp(
                 &mut stream,
-                &AttachResponse::err(
+                &AttachResponse::start_refused(
                     "start-prepared-agent: internal error — the prepared start was not \
                      normalised; nothing was started",
                 ),

@@ -2541,7 +2541,10 @@ fn journal_restore_233_partial_rebuild_drops_work_that_already_started() {
                     common::wait_until(common::child_boot_budget(), || started.exists()),
                     "control: first role command executes before second role refusal"
                 );
-                Some(json!({"ok":false,"error":"fixture: second role start refused 233"}))
+                // A refusal before the spawn, as the daemon answers one.
+                Some(
+                    json!({"ok":false,"error":"fixture: second role start refused 233","spawned":false}),
+                )
             } else {
                 None
             }
@@ -2953,7 +2956,8 @@ fn transient_saved_team_refusal(missing_folder: bool) {
             decks.live.attach_socket.clone(),
             |request| {
                 (request["op"] == "start-agent").then(
-                    || json!({"ok":false,"error":"fixture: team start temporarily refused 230"}),
+                    // A refusal before the spawn, as the daemon answers one.
+                    || json!({"ok":false,"error":"fixture: team start temporarily refused 230","spawned":false}),
                 )
             },
         )

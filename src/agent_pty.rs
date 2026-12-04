@@ -916,6 +916,21 @@ pub struct ConfiguredLaunch {
     pub shell: Option<String>,
 }
 
+/// PRD #1790 audit 8: a failed [`AgentPtyRegistry::spawn_agent_reporting_fork`]
+/// (or [`AgentPtyRegistry::spawn_agent_in_reporting_fork`]): the error, and
+/// whether the agent's process had been started when it failed.
+#[derive(Debug)]
+pub struct SpawnFailure {
+    pub error: AgentPtyError,
+    /// `true` when the failure came after `spawn_command` returned the child:
+    /// a step of the PTY's setup, or a check after the fork (the shutdown
+    /// latch, a restart's admission freeze, a closing instance, a duplicate
+    /// pane id). The registry ends the child, but its command may have run.
+    /// `false` when no child ran the command: every refusal before the fork,
+    /// and a `spawn_command` that failed.
+    pub forked: bool,
+}
+
 impl AgentPtyError {
     /// Whether this is a restart's admission freeze refusing the spawn
     /// ([`ADMISSION_FROZEN_REASON`]) — a refusal that says "not now", not
@@ -1686,7 +1701,7 @@ type SpawnDir<'a> = Option<&'a std::convert::Infallible>;
 
 /// Spawn a new PTY-attached child process.
 pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
-    spawn_with_dir(opts, None, None)
+    spawn_with_dir(opts, None, None, None)
 }
 
 /// [`spawn`], with the child started in `dir` — the project directory a prepared
@@ -1745,7 +1760,7 @@ pub fn spawn_in(
     opts: SpawnOptions<'_>,
     dir: &crate::project_resolve::VerifiedProjectDir,
 ) -> Result<AgentPty, AgentPtyError> {
-    spawn_with_dir(opts, Some(dir), None)
+    spawn_with_dir(opts, Some(dir), None, None)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -2063,10 +2078,16 @@ fn linux_fd_cwd(
 
 /// `forks`, when given, records the child's session the moment the fork
 /// returns ([`PaneForks`]), before any later step here can fail and reap it.
+/// `forked`, when given, is set once `spawn_command` has returned the child:
+/// from then on the child runs the command, so an error this returns, or one
+/// its caller raises afterwards, follows a command that may have run (PRD
+/// #1790 audit 8). A `spawn_command` that fails, an `exec` that failed in the
+/// child included, leaves it unset.
 fn spawn_with_dir(
     opts: SpawnOptions<'_>,
     verified_dir: SpawnDir<'_>,
     forks: Option<&Mutex<PaneForks>>,
+    forked: Option<&std::cell::Cell<bool>>,
 ) -> Result<AgentPty, AgentPtyError> {
     // Mirror the `resize` bounds at spawn time: reject 0 rows/cols and clamp
     // oversized values down to [`PTY_RESIZE_DIM_MAX`]. Without this, a same-uid
@@ -2416,6 +2437,9 @@ fn spawn_with_dir(
         .slave
         .spawn_command(cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+    if let Some(forked) = forked {
+        forked.set(true);
+    }
     #[cfg(test)]
     if let Some(hook) = BEFORE_FORK_RECORD.with(|hook| hook.borrow_mut().take()) {
         hook();
@@ -15993,6 +16017,40 @@ impl AgentPtyRegistry {
         self.spawn_agent_with_dir(opts, None, Admission::Fresh)
     }
 
+    /// PRD #1790 audit 8: [`Self::spawn_agent`], answering a failure together
+    /// with whether the agent's process had been started when it failed
+    /// ([`SpawnFailure`]), which a client's start reply carries.
+    pub fn spawn_agent_reporting_fork(
+        self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+    ) -> Result<String, SpawnFailure> {
+        self.spawn_agent_reporting(opts, None)
+    }
+
+    /// PRD #1790 audit 8: [`Self::spawn_agent_in`], answering a failure as
+    /// [`Self::spawn_agent_reporting_fork`] does.
+    #[cfg(unix)]
+    pub fn spawn_agent_in_reporting_fork(
+        self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+        dir: &crate::project_resolve::VerifiedProjectDir,
+    ) -> Result<String, SpawnFailure> {
+        self.spawn_agent_reporting(opts, Some(dir))
+    }
+
+    fn spawn_agent_reporting(
+        self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+        dir: SpawnDir<'_>,
+    ) -> Result<String, SpawnFailure> {
+        let forked = std::cell::Cell::new(false);
+        self.spawn_agent_tracking_fork(opts, dir, Admission::Fresh, &forked)
+            .map_err(|error| SpawnFailure {
+                error,
+                forked: forked.get(),
+            })
+    }
+
     /// [`Self::spawn_agent`], with the child started in the prepared start's
     /// verified project directory rather than by `opts.cwd`'s pathname — see
     /// [`spawn_in`] (issue #1233 item 2). `opts.cwd` is still what the registry
@@ -16062,9 +16120,21 @@ impl AgentPtyRegistry {
 
     fn spawn_agent_with_dir(
         self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+        dir: SpawnDir<'_>,
+        admission: Admission<'_>,
+    ) -> Result<String, AgentPtyError> {
+        self.spawn_agent_tracking_fork(opts, dir, admission, &std::cell::Cell::new(false))
+    }
+
+    /// [`Self::spawn_agent_with_dir`], setting `forked` once the agent's
+    /// process is started (see [`spawn_with_dir`]).
+    fn spawn_agent_tracking_fork(
+        self: &Arc<Self>,
         mut opts: SpawnOptions<'_>,
         dir: SpawnDir<'_>,
         admission: Admission<'_>,
+        forked: &std::cell::Cell<bool>,
     ) -> Result<String, AgentPtyError> {
         // CodeRabbit MAJOR (PRD #92 PR #105): Guard A — reject the spawn
         // immediately if the registry has already entered its shutdown
@@ -16758,7 +16828,12 @@ impl AgentPtyRegistry {
         }
         // PRD #1790 (round-4 re-audit A): the fork records the pane's
         // session itself ([`PaneForks`]), whatever happens after it.
-        let guard = PtyGuard::new(spawn_with_dir(opts, dir, Some(&self.pane_forks))?);
+        let guard = PtyGuard::new(spawn_with_dir(
+            opts,
+            dir,
+            Some(&self.pane_forks),
+            Some(forked),
+        )?);
         let child_pid = guard.pty.as_ref().and_then(|pty| pty.child.process_id());
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
         // so the pid is still its own, and outside the registry lock.

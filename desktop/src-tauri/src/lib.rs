@@ -660,6 +660,12 @@ impl RoleStartFailure {
     ///
     /// * [`ClientError::Server`] is a refusal the deck composed, so it read the
     ///   request and started nothing;
+    /// * [`ClientError::StartMayHaveSpawned`] is the deck's answer to a start
+    ///   that failed after it started the agent's process, or one from a deck
+    ///   that cannot say which (PRD #1790 audit 8). The deck closes what it
+    ///   started before it answers, so nothing of the start is left for the
+    ///   reconciliation to find; whether the command ran matters to the TUI's
+    ///   saved workspace, which the desktop does not keep;
     /// * [`ClientError::SocketMissing`] is decided before a connection exists.
     ///
     /// **Indeterminate** — everything else, because nothing here can tell a
@@ -679,7 +685,9 @@ impl RoleStartFailure {
     fn from_client(error: ClientError) -> Self {
         let indeterminate = !matches!(
             error,
-            ClientError::Server(_) | ClientError::SocketMissing(_)
+            ClientError::Server(_)
+                | ClientError::StartMayHaveSpawned(_)
+                | ClientError::SocketMissing(_)
         );
         Self {
             message: safe_message(error.to_string()),

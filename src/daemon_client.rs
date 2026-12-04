@@ -36,8 +36,9 @@ use crate::daemon_protocol::{
 use crate::event::{AgentType, BroadcastMsg};
 
 /// Errors returned by the client. Server-side error responses are surfaced
-/// as [`ClientError::Server`] with the daemon's message; transport problems
-/// surface as [`ClientError::Io`].
+/// as [`ClientError::Server`] with the daemon's message (a failed start that
+/// may have started its agent as [`ClientError::StartMayHaveSpawned`]);
+/// transport problems surface as [`ClientError::Io`].
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error("I/O error talking to daemon: {0}")]
@@ -103,6 +104,29 @@ pub enum ClientError {
     /// [`DaemonClient::stop_agent_keeping_worktree`].
     #[error("{KEEP_WORKTREE_UNSUPPORTED}")]
     KeepWorktreeUnsupported,
+    /// PRD #1790 audit 8: the daemon answered a start with an error that does
+    /// not say nothing was started: it had started the agent's process when
+    /// the start failed (`AttachResponse::spawned` `Some(true)`), or it
+    /// predates that field and cannot say (`None`). The daemon closes what it
+    /// started before answering, but the agent's command may have run. A
+    /// start the daemon refused before starting anything is
+    /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
+    /// person reads does not change.
+    #[error("daemon returned error: {0}")]
+    StartMayHaveSpawned(String),
+}
+
+/// PRD #1790 audit 8: the error a failed start's reply `resp` (`ok` false)
+/// stands for: [`ClientError::Server`] only when the daemon says it started
+/// nothing (`spawned: false`), and [`ClientError::StartMayHaveSpawned`]
+/// otherwise, an older daemon's reply without the field included. `fallback`
+/// is the message when the reply carries none.
+pub(crate) fn start_error(resp: AttachResponse, fallback: &str) -> ClientError {
+    let message = resp.error.unwrap_or_else(|| fallback.to_string());
+    match resp.spawned {
+        Some(false) => ClientError::Server(message),
+        Some(true) | None => ClientError::StartMayHaveSpawned(message),
+    }
 }
 
 /// Issue #1958: what a client says when a close that asked to keep its
@@ -2798,9 +2822,7 @@ impl DaemonClient {
         };
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error.unwrap_or_else(|| "start-agent failed".into()),
-            ));
+            return Err(start_error(resp, "start-agent failed"));
         }
         let agent_id = resp
             .id
@@ -3408,10 +3430,7 @@ impl DaemonClient {
         let (mut rd, mut wr) = self.admitted_connect().await?;
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "start-prepared-agent failed".into()),
-            ));
+            return Err(start_error(resp, "start-prepared-agent failed"));
         }
         resp.id.ok_or_else(|| {
             ClientError::Malformed("start-prepared-agent ok but no id in response".into())
