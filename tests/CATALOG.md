@@ -1922,6 +1922,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** PTY reconnect ordering, a desktop connected to the failing daemon, or disk-full and directory-sync failures; only the listing's incarnation names are translated to the render seam's fixed names.
 - **Platform coverage:** mac+linux, requires a non-root user so directory permissions refuse writes.
 
+##### journal/restore/220 — A failed automatic plan is retried after storage recovers and a clean restart.
+
+- **Layer:** L2 headless sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`), extending 215's readable but unwritable plan-directory fixture.
+- **Agent:** synthetic resumable Claude fixture; no credential.
+- **Asserts:** the failed plan starts no agent and leaves the conversation in Interrupted work; after write permissions recover and the daemon stops cleanly, its replacement automatically resumes that conversation exactly once, posts the Restore-only note, and removes its interrupted work. The writable control resumes on both restarts.
+- **Does not assert:** disk-full or directory-sync failures, a crash instead of the clean stop, or client rendering (215 covers the TUI notice).
+- **Platform coverage:** mac+linux, requires a non-root user so directory permissions refuse writes.
+
 ##### journal/restore/181 — Each automatic restore status names the daemon processes it took responsibility for.
 
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).

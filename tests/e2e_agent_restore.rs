@@ -336,6 +336,15 @@ fn journal_restore_181_each_automatic_status_names_the_process_it_decided() {
     );
 }
 
+// Restore the directory's permissions even when an assertion unwinds, so
+// fixture teardown can remove its contents without leaking a test root.
+struct WritableOnDrop(PathBuf);
+impl Drop for WritableOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
 /// Scenario: Restart a daemon with a resumable conversation and an agent excluded because its command carries a task, first with a writable plan store and then with a readable but unwritable store. A failed plan leaves the conversation in Interrupted work and named in the TUI restart notice; the successful control brings it back and names its returned conversation instead.
 #[spec("journal/restore/215")]
 #[test]
@@ -345,15 +354,6 @@ fn journal_restore_215_a_failed_plan_write_keeps_the_never_started_agent_visible
         INTERRUPTED_SEAM_FIRST_DAEMON, INTERRUPTED_SEAM_REPLACED_DAEMON, UiMode,
         render_interrupted_work_to_buffers,
     };
-
-    // Restore the directory's permissions even when an assertion unwinds, so
-    // fixture teardown can remove its contents without leaking a test root.
-    struct WritableOnDrop(PathBuf);
-    impl Drop for WritableOnDrop {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
-        }
-    }
 
     const RESUMABLE: &str = "never-started-215";
     const EXCLUDED: &str = "excluded-task-215";
@@ -445,6 +445,87 @@ fn journal_restore_215_a_failed_plan_write_keeps_the_never_started_agent_visible
             grid.contains(RESUMABLE),
             "the never-started resumable agent must stay named in the TUI restart notice when plan_write_failed={refuse_write}; daemon status: {status}\n{grid}"
         );
+    }
+}
+
+/// Scenario: Restart a sandbox daemon with a resumable conversation while its plan directory refuses writes, restore the directory's permissions, then stop the daemon cleanly and restart it again. The never-started conversation returns automatically with the Restore-only note; a writable control resumes it on both restarts.
+#[spec("journal/restore/220")]
+#[test]
+fn journal_restore_220_a_failed_plan_is_retried_after_storage_recovers_and_restart() {
+    const RESUMABLE: &str = "write-recovery-220";
+    for refuse_write in [false, true] {
+        let mut decks = Decks::start();
+        let original = decks.start_pane(RESUMABLE);
+        let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+        decks.stop_live();
+        let store = decks.state.join("auto-restore");
+        let _permissions = WritableOnDrop(store.clone());
+        if refuse_write {
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let error = std::fs::write(store.join("write-probe-220"), "")
+                .expect_err("fixture must refuse plan writes");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        let next = automatic_daemon(&decks.state, &decks.path, &[]);
+        decks.gone.push(std::mem::replace(&mut decks.live, next));
+        let first_status = decks.auto_status("settled");
+        if refuse_write {
+            assert_eq!(decks.item_for(&attempt)["name"], RESUMABLE);
+            assert_eq!(
+                decks.starts().len(),
+                1,
+                "a failed plan must not start the agent"
+            );
+        } else {
+            let resumed = decks.auto_successor(&original);
+            decks.assert_first_message(&resumed, "restart note", ONLY_NOTE);
+            assert!(
+                first_status["outcomes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|outcome| {
+                        outcome["name"] == RESUMABLE && outcome["outcome"] == "restored"
+                    }),
+                "control: a writable plan brings the conversation back: {first_status}"
+            );
+        }
+
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let probe = store.join("write-probe-220");
+        std::fs::write(&probe, "storage recovered").unwrap();
+        std::fs::remove_file(probe).unwrap();
+        let previous = decks.starts();
+        // This clean stop lets the daemon persist its state after storage
+        // recovers; a crash here would miss the reported loss of the retry.
+        decks.restart_auto(&[]);
+        let status = decks.auto_status("settled");
+        assert!(
+            status["outcomes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|outcome| {
+                    outcome["name"] == RESUMABLE && outcome["outcome"] == "restored"
+                }),
+            "after storage recovers and a clean restart, the resumable conversation must return without a request (plan_write_failed={refuse_write}); automatic status: {status}; starts: {:?}; interrupted list: {}",
+            decks.starts(),
+            decks.list()
+        );
+        let starts = decks.starts();
+        assert_eq!(
+            starts.len(),
+            previous.len() + 1,
+            "one automatic return: {starts:?}"
+        );
+        let resumed = starts
+            .iter()
+            .find(|started| !previous.iter().any(|old| old["pane"] == started["pane"]))
+            .expect("the restart starts a new pane");
+        let resumed = decks.wait_start(&string(resumed, "pane"));
+        assert_eq!(resumed["session"], original["session"], "{resumed}");
+        decks.assert_first_message(&resumed, "restart note", ONLY_NOTE);
+        decks.assert_gone_from_list(&string(&decks.attempt(&string(&original, "agent")), "work"));
     }
 }
 
