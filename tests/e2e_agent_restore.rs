@@ -1566,8 +1566,8 @@ fn journal_restore_206_legacy_dispatch_refuses_ambiguous_report_readers() {
     legacy_dispatch_readers(true);
 }
 
-/// A narrow attach proxy: all real daemon traffic passes through except its
-/// interrupted-work listing, whose explicit error models an unavailable list.
+/// A narrow attach proxy: real daemon traffic passes through except the
+/// requests selected by a test's explicit refusal or listing fixture.
 struct UnavailableTeamList {
     socket: PathBuf,
     stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1585,11 +1585,22 @@ impl UnavailableTeamList {
     }
 
     fn answer(socket: PathBuf, upstream: PathBuf, answer: Value) -> Self {
+        Self::intercept(socket, upstream, move |request| {
+            (request["op"] == "list-interrupted-work").then(|| answer.clone())
+        })
+    }
+
+    fn intercept(
+        socket: PathBuf,
+        upstream: PathBuf,
+        answer: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static,
+    ) -> Self {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         };
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let answer = Arc::new(answer);
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
         let stopping = Arc::new(AtomicBool::new(false));
         let refused = Arc::new(AtomicUsize::new(0));
@@ -1615,7 +1626,7 @@ impl UnavailableTeamList {
                         loop {
                             let (header, bytes) = restore_proxy_frame(&mut client)?;
                             let request: Value = serde_json::from_slice(&bytes)?;
-                            if request["op"] == "list-interrupted-work" {
+                            if let Some(answer) = answer(&request) {
                                 refusals.fetch_add(1, Ordering::SeqCst);
                                 let body = serde_json::to_vec(&answer)?;
                                 client.write_all(&[dot_agent_deck::daemon_protocol::KIND_RESP])?;
@@ -2025,7 +2036,7 @@ fn journal_restore_225_closing_a_manually_saved_team_consumes_its_hold() {
     );
 }
 
-/// Scenario: Hold two saved instances of the same configuration in one project, each with its own title and prompt. Manually open only the first and detach: the first is saved once as a live tab and the second must remain held with its original prompt.
+/// Scenario: Hold two saved instances of the same configuration in one project, each with its own title and prompt. Manually open only the first and detach: the first is saved once with its live replacement prompt, and the second must remain held with its original prompt.
 #[spec("journal/restore/226")]
 #[test]
 fn journal_restore_226_manually_opening_one_title_preserves_the_other_hold() {
@@ -2066,6 +2077,15 @@ fn journal_restore_226_manually_opening_one_title_preserves_the_other_hold() {
         1,
         "control: the live title must be saved without a duplicate hold"
     );
+    assert!(
+        !first[0]
+            .orchestration
+            .as_ref()
+            .unwrap()
+            .orchestrator_prompt
+            .contains("SAVED-PROMPT-MUST-NOT-REPLAY-207"),
+        "the saved first title must contain the live replacement rather than its original held prompt: {first:?}"
+    );
     let other: Vec<_> = after
         .panes
         .iter()
@@ -2087,6 +2107,282 @@ fn journal_restore_226_manually_opening_one_title_preserves_the_other_hold() {
                 && !body.contains("SECOND-INDEPENDENT-PROMPT-226")
         }),
         "neither held prompt is replayed by a manual start"
+    );
+}
+
+/// Scenario: Hold a two-role team, manually open it and save its live replacement. Refuse only the worker's first stop so the start role closes, then retry the tab close successfully: a later empty-daemon attach must not resurrect the held command or prompt.
+#[spec("journal/restore/227")]
+#[test]
+fn journal_restore_227_partial_close_retry_consumes_the_replaced_hold() {
+    let (decks, snapshot, mut saved) = saved_team_fixture();
+    let config = decks.repo.join(".dot-agent-deck.toml");
+    let mut contents = std::fs::read_to_string(&config).unwrap();
+    contents.push_str("[[orchestrations.roles]]\nname = 'worker'\ncommand = 'exec sleep 120'\n");
+    std::fs::write(config, contents).unwrap();
+    saved.panes[0]
+        .orchestration
+        .as_mut()
+        .unwrap()
+        .roles
+        .push("worker".into());
+    std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    let refuse_worker = decks.root.join("refuse-worker-227");
+    let refusal = refuse_worker.clone();
+    let proxy = UnavailableTeamList::intercept(
+        decks.root.join("partial-close-227.sock"),
+        decks.live.attach_socket.clone(),
+        move |request| {
+            if request["op"] == "list-interrupted-work" {
+                Some(json!({"ok":false,"error":"fixture: team list unavailable"}))
+            } else if request["op"] == "stop-agent"
+                && std::fs::read_to_string(&refusal).ok().as_deref() == request["id"].as_str()
+            {
+                Some(json!({"ok":false,"error":"fixture: worker stop refused 227"}))
+            } else {
+                None
+            }
+        },
+    );
+    let mut tui = editable_held_team_tui(&decks, &snapshot, &proxy.socket);
+    tui.wait_for_in_grid("not started again");
+    manually_open_held_team(&tui, "Held team 207");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let saved = read_saved_team_session(&snapshot);
+            common::agent_records_on(&decks.live.attach_socket).len() == 2
+                && saved.panes.iter().any(|pane| {
+                    pane.orchestration.as_ref().is_some_and(|team| {
+                        team.display_title.as_deref() == Some("Held team 207")
+                            && !team
+                                .orchestrator_prompt
+                                .contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")
+                    })
+                })
+        }),
+        "control: both manual roles must start and the live snapshot must replace the hold"
+    );
+    let worker = common::agent_records_on(&decks.live.attach_socket)
+        .into_iter()
+        .find(|agent| agent.display_name.as_deref() == Some("worker"))
+        .unwrap();
+    std::fs::write(&refuse_worker, &worker.id).unwrap();
+    let close = |tui: &common::TuiDeck| {
+        let (col, row) = tui.wait_for_in_grid("Held team 207 [×]");
+        tui.click(col + "Held team 207 [".len() as u16, row);
+        tui.wait_for_in_grid("Close this tab and all its agents?");
+        tui.send_keys(b"\x1b[B\r");
+    };
+    close(&tui);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || common::agent_records_on(
+            &decks.live.attach_socket
+        )
+        .len()
+            == 1),
+        "control: the first close must reach the partial-stop state"
+    );
+    tui.wait_until_grid(
+        "only the worker remains visible after partial close",
+        |grid| grid.contains("worker") && !grid.contains("orchestrator"),
+    );
+    let remaining = common::agent_records_on(&decks.live.attach_socket);
+    assert_eq!(
+        remaining.len(),
+        1,
+        "control: the first close must stop only the start role"
+    );
+    assert_eq!(remaining[0].id, worker.id);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            read_saved_team_session(&snapshot).panes.iter().any(|pane| {
+                pane.orchestration.as_ref().is_some_and(|team| {
+                    team.orchestrator_prompt
+                        .contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")
+                })
+            })
+        }),
+        "control: the partial close must retain the held snapshot"
+    );
+    std::fs::remove_file(refuse_worker).unwrap();
+    close(&tui);
+    tui.wait_for_in_grid("No active agents");
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    detach_saved_team(&mut tui);
+    let after_close = read_saved_team_session(&snapshot);
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_until_grid("retry-close saved-team decision", |grid| {
+        grid.contains("No active agents") || grid.contains("Held team 207 [×]")
+    });
+    let grid = reopened.snapshot_grid();
+    let agents = common::agent_records_on(&decks.live.attach_socket);
+    detach_saved_team(&mut reopened);
+    let commands = std::fs::read_to_string(decks.root.join("saved-team-command-ran-207")).unwrap();
+    let replayed_prompt = decks.inbox(None).iter().any(|message| {
+        message["text"]
+            .as_str()
+            .is_some_and(|body| body.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207"))
+    });
+    assert!(
+        after_close
+            .panes
+            .iter()
+            .all(|pane| pane.orchestration.is_none())
+            && agents.is_empty()
+            && commands == "started\n"
+            && !replayed_prompt,
+        "a successful retry after the start role stopped must consume the replaced hold; saved: {after_close:?}; commands: {commands:?}; replayed prompt: {replayed_prompt}; agents: {agents:?}; grid:\n{grid}"
+    );
+}
+
+/// Scenario: Save configurations A and B in one folder under the same title, with A first. Start with a daemon listing that cannot identify A's folder but proves B absent: B replays visibly, while detaching must retain A's saved command and prompt for a later start.
+#[spec("journal/restore/228")]
+#[test]
+fn journal_restore_228_replayed_same_title_does_not_erase_an_earlier_hold() {
+    let (decks, snapshot, mut saved) = saved_team_fixture();
+    saved.panes[0].orchestration.as_mut().unwrap().display_title = Some("Work".into());
+    let first = saved.panes[0].clone();
+    let mut second = first.clone();
+    second.name = "saved-second-228".into();
+    let team = second.orchestration.as_mut().unwrap();
+    team.config_name = "second-team-228".into();
+    team.orchestrator_prompt = "SECOND-REPLAYED-PROMPT-228".into();
+    let sentinel = decks.root.join("second-command-228");
+    let command = format!("echo second >> '{}'; exec sleep 120", sentinel.display());
+    second.command.clone_from(&command);
+    let config = decks.repo.join(".dot-agent-deck.toml");
+    let mut contents = std::fs::read_to_string(&config).unwrap();
+    contents.push_str(&format!("[[orchestrations]]\nname = 'second-team-228'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n", serde_json::to_string(&command).unwrap()));
+    std::fs::write(config, contents).unwrap();
+    decks.live.approve_project_trust(&decks.repo);
+    saved.panes.push(second);
+    std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    let proxy = UnavailableTeamList::answer(
+        decks.root.join("same-title-228.sock"),
+        decks.live.attach_socket.clone(),
+        json!({"ok":true,"interrupted_work":{"items":[{
+            "id":"w-abcdefgh-0000000000000001","kind":"orchestration","name":"held-team-207",
+            "last_entry":{"kind":"attempt_ended","ts_ms":1},
+            "agents":[{"attempt":"old-run/1","restore":{"kind":"resume"}}]
+        }],"incomplete":false,"omitted":0}}),
+    );
+    let mut tui = saved_team_tui_on(&decks, &snapshot, &proxy.socket);
+    tui.wait_for_in_grid("Work [×]");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || sentinel.exists()
+            && decks.inbox(None).iter().any(|message| message["text"]
+                .as_str()
+                .is_some_and(|body| body.contains("SECOND-REPLAYED-PROMPT-228")))),
+        "control: the second same-title team must replay its command and prompt"
+    );
+    assert!(
+        !decks.root.join("saved-team-command-ran-207").exists(),
+        "control: the first team's unknown folder must hold its command back"
+    );
+    tui.wait_for_in_grid("not started again");
+    detach_saved_team(&mut tui);
+    let after = read_saved_team_session(&snapshot);
+    let held: Vec<_> = after
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.orchestration
+                .as_ref()
+                .is_some_and(|team| team.config_name == "held-team-207")
+        })
+        .collect();
+    assert_eq!(
+        serde_json::to_value(held).unwrap(),
+        serde_json::to_value([first]).unwrap(),
+        "replaying B under the same title is not proof the daemon already held A; saved session: {after:?}"
+    );
+}
+
+/// Scenario: Hold and detach a valid team, then temporarily move its project folder away and start against an empty daemon. The TUI warns and retains the saved entry; after the folder returns, another start visibly replays the team and its saved prompt once.
+#[spec("journal/restore/229")]
+#[test]
+fn journal_restore_229_missing_project_carries_the_team_until_it_returns() {
+    transient_saved_team_refusal(true);
+}
+
+/// Scenario: Hold and detach a valid team, then refuse its start-agent request while the next TUI rebuilds its saved tab. The warning and saved entry survive detach, and a later start without that refusal visibly replays the team and its prompt once.
+#[spec("journal/restore/230")]
+#[test]
+fn journal_restore_230_failed_tab_rebuild_carries_the_team_until_retry() {
+    transient_saved_team_refusal(false);
+}
+
+fn transient_saved_team_refusal(missing_folder: bool) {
+    let (decks, snapshot, saved) = held_saved_team(None, true);
+    let away = decks.root.join("temporarily-away-229");
+    if missing_folder {
+        std::fs::rename(&decks.repo, &away).unwrap();
+    }
+    let proxy = (!missing_folder).then(|| {
+        UnavailableTeamList::intercept(
+            decks.root.join("rebuild-refused-230.sock"),
+            decks.live.attach_socket.clone(),
+            |request| {
+                (request["op"] == "start-agent").then(
+                    || json!({"ok":false,"error":"fixture: team start temporarily refused 230"}),
+                )
+            },
+        )
+    });
+    let attach = proxy
+        .as_ref()
+        .map_or(decks.live.attach_socket.as_path(), |proxy| {
+            proxy.socket.as_path()
+        });
+    let mut tui = saved_team_tui_on(&decks, &snapshot, attach);
+    tui.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut tui);
+    let warned = tui.stream_text();
+    let after = read_saved_team_session(&snapshot);
+    if missing_folder {
+        std::fs::rename(away, &decks.repo).unwrap();
+    }
+    assert!(
+        warned.contains(if missing_folder {
+            "not found"
+        } else {
+            "failed to rebuild orchestration"
+        }),
+        "control: the transient refusal must produce its warning: {warned}"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "control: the transient refusal must leave the daemon empty"
+    );
+    // Collect the later user-visible outcome even if the intermediate save
+    // already lost the held entry, so the failure reports the actual loss.
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_until_grid("returned-folder saved-team decision", |grid| {
+        grid.contains("No active agents") || grid.contains("Held team 207 [×]")
+    });
+    let grid = reopened.snapshot_grid();
+    let replayed = grid.contains("Held team 207 [×]")
+        && common::wait_until(common::child_boot_budget(), || {
+            std::fs::read_to_string(decks.root.join("saved-team-command-ran-207"))
+                .ok()
+                .as_deref()
+                == Some("started\n")
+                && decks
+                    .inbox(None)
+                    .iter()
+                    .filter(|message| {
+                        message["text"]
+                            .as_str()
+                            .is_some_and(|body| body.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207"))
+                    })
+                    .count()
+                    == 1
+        });
+    detach_saved_team(&mut reopened);
+    assert!(
+        serde_json::to_value(&after.panes).unwrap() == serde_json::to_value(&saved.panes).unwrap()
+            && replayed
+            && grid.contains("Held team 207"),
+        "a transient refusal (missing folder={missing_folder}) must retain the held team and replay on retry; saved: {after:?}; replayed: {replayed}; warning stream: {warned}; later grid:\n{grid}"
     );
 }
 

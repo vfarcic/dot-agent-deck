@@ -1924,8 +1924,40 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings.
 - **Agent:** bounded synthetic shell orchestrator; no credentials.
-- **Asserts:** two held instances share a project and configuration but differ in title and prompt; manually opening only the first starts one agent and saves that live title once (controls), while detach retains the second instance's complete saved pane and distinct prompt.
+- **Asserts:** two held instances share a project and configuration but differ in title and prompt; manually opening only the first starts one agent and saves that live title once with its replacement prompt rather than the held prompt (controls), while detach retains the second instance's complete saved pane and distinct prompt.
 - **Does not assert:** concurrent TUIs, real agents, or two live instances.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/227 — A clean retry after a partial close consumes the replaced hold.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings and one worker's StopAgent until retry.
+- **Agent:** bounded synthetic shell orchestrator and worker; no credentials.
+- **Asserts:** the manually opened team replaces its hold in a save; the first close stops the start role and retains the worker and held snapshot; a clean retry stops the worker, consumes the hold and prevents replay of its command and prompt on a later empty-daemon attach.
+- **Does not assert:** the start role exiting independently, concurrent TUIs, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/228 — Replaying a same-title team preserves an earlier uncertain team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy supplying an unreadable-folder interrupted-team listing.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** two configurations in one project share the title Work; A's unknown folder holds its command while B visibly replays its command and prompt; detaching retains A's complete saved pane and original prompt.
+- **Does not assert:** real agents, concurrent TUIs, or an already hydrated daemon team.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/229 — A temporarily missing project preserves its held team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), renamed sandbox project folder and an empty daemon.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** after holding and detaching a valid team, a start with its folder unavailable warns and carries its saved pane; after restoring the folder, a later attach visibly replays the team, command and saved prompt.
+- **Does not assert:** tab rebuild errors, trust refusal, removed configurations, concurrent TUIs, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/230 — A failed tab rebuild preserves its held team for retry.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing StartAgent while rebuilding a saved team.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** after holding and detaching a valid team, a failed rebuild warns and carries its saved pane; a later attach without the refusal visibly replays the team, command and saved prompt.
+- **Does not assert:** trust refusal, removed configurations, concurrent TUIs, or real agents.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
