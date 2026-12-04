@@ -1916,6 +1916,14 @@ struct PendingTrustRestore {
 /// forgotten with the tab without its author doing anything.
 #[derive(Debug, Default)]
 struct OrchestrationTabUi {
+    /// PRD #1790 Stage 4: the saved-team snapshots this tab's role panes have
+    /// carried ([`remember_orchestration_tab_teams`]), kept for as long as the
+    /// tab lives. Only the start role carries a snapshot, so once that role
+    /// has stopped — on its own, or in a close that stopped it but not the
+    /// rest — this is what still says which team the tab is, and a later
+    /// clean close consumes a held saved team of it
+    /// ([`consume_saved_teams_of_closed_tab`]).
+    teams: Vec<config::OrchestrationSnapshot>,
     /// The start-role prompt in the tab's `orchestrator_prompt` has been
     /// handed to the start role's inbox (`finalize_orchestrator_prompt`); a
     /// re-arm clears it so the prompt it puts back is posted.
@@ -5177,6 +5185,10 @@ fn apply_pane_closure(
         return;
     }
     let was_focused = pane.focused_pane_id().as_deref() == Some(pane_id);
+    // PRD #1790 Stage 4: a start role that stopped on its own takes the
+    // tab's only saved-team snapshot with it; the tab keeps which team it is,
+    // so the person's later close of the rest still consumes a held one.
+    remember_orchestration_tab_teams(ui, tab_manager);
     let forgot_attachment = pane.forget_pane(pane_id);
     let tab_outcome = tab_manager.forget_externally_closed_pane(pane_id);
     if tab_outcome
@@ -12372,13 +12384,17 @@ fn close_tab_by_index(
     tab_manager: &mut TabManager,
     keep_worktree: bool,
 ) {
-    // PRD #1790 Stage 4: which team this tab is, as its panes are saved, so
-    // a carried saved orchestration of it is consumed by the person's close.
+    // PRD #1790 Stage 4: which team this tab is, as its panes are saved and
+    // as the tab has remembered it, so a carried saved orchestration of it is
+    // consumed by the person's close — also by a clean retry after an earlier
+    // close stopped the start role, which alone carries the snapshot.
+    remember_orchestration_tab_teams(ui, tab_manager);
     let closing_teams: Vec<config::OrchestrationSnapshot> = match tab_manager.tabs().get(idx) {
-        Some(Tab::Orchestration { role_pane_ids, .. }) => role_pane_ids
-            .iter()
-            .filter_map(|id| ui.pane_metadata.get(id)?.orchestration.clone())
-            .collect(),
+        Some(Tab::Orchestration { id, .. }) => ui
+            .orchestration_tabs
+            .get(id)
+            .map(|tab| tab.teams.clone())
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
     match tab_manager.close_tab_with(idx, keep_worktree) {
@@ -14484,8 +14500,11 @@ fn saved_team_identity(snap: &config::OrchestrationSnapshot) -> (&str, &str, &st
 /// forward ([`UiState::held_saved_team_restores`]): each one but those at an
 /// index in `decided` (started again, handed to the trust prompt, left to
 /// the daemon, or refused) and those the daemon is known to hold — rebuilt
-/// from its panes into one of `tabs`, the open orchestration tabs' titles
-/// and folders ([`saved_orchestration_rebuilt`]).
+/// from its panes into one of `tabs`, the titles and folders of the
+/// orchestration tabs the daemon brought back ([`saved_orchestration_rebuilt`]).
+/// `tabs` must not include one the startup restore opened from the saved
+/// session: that proves only its own entry was started again, which
+/// `decided` already records, and not another entry under the same title.
 fn carried_saved_teams<'a>(
     saved: &[config::SavedPane],
     decided: &HashSet<usize>,
@@ -14511,6 +14530,41 @@ fn open_orchestration_tabs(tab_manager: &TabManager) -> impl Iterator<Item = (&s
         Tab::Orchestration { name, cwd, .. } => Some((name.as_str(), cwd.as_str())),
         Tab::Dashboard { .. } => None,
     })
+}
+
+/// PRD #1790 Stage 4: record, on each open orchestration tab, the saved-team
+/// snapshot its role panes carry now ([`OrchestrationTabUi::teams`]), so the
+/// tab still knows which team it is after the start role, the only pane that
+/// carries one, has stopped. Called before a role pane's metadata can go: a
+/// close the person asked for ([`close_tab_by_index`]) and a pane the daemon
+/// reported gone ([`apply_pane_closure`]).
+fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) {
+    for tab in tab_manager.tabs() {
+        let Tab::Orchestration {
+            id, role_pane_ids, ..
+        } = tab
+        else {
+            continue;
+        };
+        for pane_id in role_pane_ids {
+            let Some(snap) = ui
+                .pane_metadata
+                .get(pane_id)
+                .and_then(|meta| meta.orchestration.as_ref())
+            else {
+                continue;
+            };
+            let known = ui.orchestration_tabs.get(id).is_some_and(|tab| {
+                tab.teams
+                    .iter()
+                    .any(|team| saved_team_identity(team) == saved_team_identity(snap))
+            });
+            if !known {
+                let snap = snap.clone();
+                ui.orch_tab(*id).teams.push(snap);
+            }
+        }
+    }
 }
 
 /// PRD #1790 Stage 4: the person closed an orchestration tab whose saved
@@ -16106,7 +16160,13 @@ fn restore_held_orchestration(
             Ok(tab_idx) => {
                 tab_manager.switch_to(tab_idx);
             }
-            Err(e) => not_restored(ui, e),
+            Err(e) => {
+                // PRD #1790 Stage 4: a start that failed may succeed later,
+                // so the saved team stays in the saved session, as one whose
+                // rebuild failed during the startup restore does.
+                ui.held_saved_team_restores.push(saved_pane.clone());
+                not_restored(ui, e);
+            }
         },
         crate::trust_prompt::Gate::Prompt(view) => {
             let held = PendingTrustRestore {
@@ -17859,6 +17919,18 @@ pub fn run_tui(
         // The saved orchestrations this run decided about: every other one
         // is carried forward ([`carried_saved_teams`]).
         let mut decided_saved_teams: HashSet<usize> = HashSet::new();
+        // The orchestration tabs open before this loop: the daemon's, which
+        // alone prove it holds a saved team. A tab this loop opens proves only
+        // that its own saved entry (by index, in `decided_saved_teams`) was
+        // started again, not that another entry under the same title was.
+        let daemon_tabs: Vec<(String, String)> = open_orchestration_tabs(&tab_manager)
+            .map(|(name, cwd)| (name.to_owned(), cwd.to_owned()))
+            .collect();
+        let daemon_tabs = || {
+            daemon_tabs
+                .iter()
+                .map(|(name, cwd)| (name.as_str(), cwd.as_str()))
+        };
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -17867,7 +17939,7 @@ pub fn run_tui(
             {
                 continue;
             }
-            // Decided about from here on, unless it is held back below.
+            // Decided about from here on, unless it is carried below.
             decided_saved_teams.insert(index);
             let dir = std::path::Path::new(&saved_pane.dir);
             if !dir.is_dir() {
@@ -17875,6 +17947,10 @@ pub fn run_tui(
                     "Warning: skipping pane '{}' — directory {} not found",
                     saved_pane.name, saved_pane.dir
                 ));
+                // A missing folder may come back (an unmounted drive, a
+                // moved checkout): a saved team is carried, so a later start
+                // decides about it again.
+                decided_saved_teams.remove(&index);
                 continue;
             }
             // PRD #89 M2b.3 — orchestration-tab restore on the daemon-empty
@@ -17890,20 +17966,19 @@ pub fn run_tui(
             // path REPLAYS the saved `orchestrator_prompt` to the start role —
             // there is no live agent with the prompt already in scrollback.
             if let Some(ref orch_snap) = saved_pane.orchestration {
-                let open_tabs = || open_orchestration_tabs(&tab_manager);
                 let verdict = match &listed_teams {
                     TeamListing::NotRestored => {
-                        if saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs()) {
+                        if saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, daemon_tabs()) {
                             SavedTeamVerdict::LeftToDaemon
                         } else {
                             SavedTeamVerdict::Absent
                         }
                     }
                     TeamListing::Listed(list) => {
-                        saved_team_verdict(orch_snap, &saved_pane.dir, open_tabs(), Some(list))
+                        saved_team_verdict(orch_snap, &saved_pane.dir, daemon_tabs(), Some(list))
                     }
                     TeamListing::Unknown => {
-                        saved_team_verdict(orch_snap, &saved_pane.dir, open_tabs(), None)
+                        saved_team_verdict(orch_snap, &saved_pane.dir, daemon_tabs(), None)
                     }
                 };
                 match verdict {
@@ -17988,6 +18063,12 @@ pub fn run_tui(
                                         orch_snap.config_name
                                     )),
                                 );
+                                // A start that failed may succeed later: the
+                                // team is carried, so a later start decides
+                                // about it again. A trust refusal and a
+                                // configuration that no longer resolves stay
+                                // decided, and drop it with their warning.
+                                decided_saved_teams.remove(&index);
                                 continue;
                             }
                         }
@@ -18146,12 +18227,10 @@ pub fn run_tui(
             }
         }
         // PRD #1790 Stage 4: every saved orchestration this start did not
-        // decide about stays in the saved session.
-        ui.held_saved_team_restores = carried_saved_teams(
-            &saved.panes,
-            &decided_saved_teams,
-            open_orchestration_tabs(&tab_manager),
-        );
+        // decide about stays in the saved session, unless a tab the daemon
+        // brought back before the loop shows it holds it.
+        ui.held_saved_team_restores =
+            carried_saved_teams(&saved.panes, &decided_saved_teams, daemon_tabs());
         // PRD #1790 Stage 4: the saved teams held back are named in the
         // running session, not only on exit; the first frame restarts the
         // status line's clock, as it does the startup hook note's.
@@ -42497,6 +42576,65 @@ mod tests {
                 },
             ],
         }
+    }
+
+    /// Scenario: a held saved team is open in a live tab whose start role,
+    /// the only pane carrying its saved snapshot, stops on its own; the
+    /// person then closes the rest of the tab, and the held team goes with it
+    /// while one titled apart stays.
+    #[test]
+    fn closing_a_tab_whose_start_role_stopped_consumes_its_held_team() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let (tab_idx, role_pane_ids) = tab_manager
+            .open_orchestration_tab(&orch_config_local("team"), "/p", None, None, (24, 80))
+            .expect("open the team's tab");
+        let held = |title: &str| config::SavedPane {
+            dir: "/p".into(),
+            name: "orchestrator".into(),
+            command: "echo orch".into(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                roles: vec!["orchestrator".into(), "coder".into()],
+                start_role_index: 0,
+                orchestrator_prompt: String::new(),
+                config_name: "team".into(),
+                project_path: "/p".into(),
+                started_role_indices: vec![0, 1],
+                display_title: Some(title.into()),
+            }),
+        };
+        let mut ui = default_ui();
+        ui.pane_metadata
+            .insert(role_pane_ids[0].clone(), held("Live"));
+        ui.held_saved_team_restores = vec![held("Live"), held("Other")];
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        apply_pane_closure(
+            &state,
+            &*pc,
+            &mut tab_manager,
+            &mut ui,
+            &crate::state::PaneClosure {
+                pane_id: role_pane_ids[0].clone(),
+                agent_id: None,
+                queued_at: chrono::Utc::now(),
+            },
+        );
+        assert!(
+            !ui.pane_metadata.contains_key(&role_pane_ids[0]),
+            "precondition: the stopped start role's snapshot is gone"
+        );
+        assert_eq!(tab_manager.tab_count(), 2, "precondition: the tab stays");
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        let titles: Vec<_> = ui
+            .held_saved_team_restores
+            .iter()
+            .filter_map(|pane| pane.orchestration.as_ref()?.display_title.clone())
+            .collect();
+        assert_eq!(titles, vec!["Other".to_string()]);
     }
 
     /// Scenario: PRD #113 review finding 1 — switching Dashboard → Orchestration
