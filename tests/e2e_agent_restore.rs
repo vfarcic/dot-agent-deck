@@ -3617,6 +3617,138 @@ fn journal_restore_251_a_stop_between_a_teams_starts_leaves_the_rest_for_the_nex
     );
 }
 
+/// Scenario: Start a synthetic team in a folder named by a symlink, delegate a task to its worker and stop the deck; pause the next start's automatic restore after the orchestrator came back and before the worker began, and stop that daemon too. On a third start, bring the orchestrator back by hand first and then the worker the stopped restore never began: the worker is not refused `directory-in-use` beside its own team's orchestrator, comes back in its conversation, and its report of the task from before the first stop reaches the orchestrator.
+#[spec("journal/restore/257")]
+#[test]
+fn journal_restore_257_a_carried_member_in_a_symlinked_folder_returns_beside_its_teammate() {
+    let mut decks = Decks::start_linked();
+    assert!(
+        std::fs::symlink_metadata(&decks.repo)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "fixture: the team's folder is named by a symlink"
+    );
+    let (orchestrator, _) = decks.start_team(false);
+    let (task, worker) = decks.delegate_task(&orchestrator, "LINKED-TEAM-T1-257");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.stop_live();
+
+    // The next start brings the orchestrator back and is stopped before it
+    // begins the worker, as in `journal/restore/251`.
+    let next = automatic_daemon(
+        &decks.state,
+        &decks.path,
+        &[
+            ("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "auto-race"),
+            // Time to arm the pause before the plan is read.
+            ("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "5000"),
+        ],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let seams = decks.live.home.join("auto-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("auto-restore-member-started.armed"), b"").unwrap();
+    wait_restore_marker(&seams, "auto-restore-member-started.reached");
+    let back = decks
+        .starts()
+        .into_iter()
+        .filter(|s| s["session"] == orchestrator["session"] && s["pane"] != orchestrator["pane"])
+        .collect::<Vec<_>>();
+    assert!(
+        back.len() == 1
+            && decks
+                .starts()
+                .iter()
+                .filter(|s| s["session"] == worker["session"])
+                .count()
+                == 1,
+        "fixture: the orchestrator is back and the worker not begun: {:?}",
+        decks.starts()
+    );
+    let second = decks.wait_start(&string(&back[0], "pane"));
+    decks.stop_live();
+
+    // The third start restores by hand: the orchestrator first, so it is
+    // live when the worker's folder is checked.
+    let next = daemon(&decks.state, &decks.path);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let list = decks.list();
+    let second_attempt = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|item| item["agents"].as_array().unwrap())
+        .find(|agent| {
+            agent["name"] == "orchestrator" && agent["attempt"] != orchestrator_attempt.as_str()
+        })
+        .map(|agent| string(agent, "attempt"))
+        .unwrap_or_else(|| panic!("the orchestrator's second run is not listed: {list}"));
+    let item = string(&decks.item_for(&second_attempt), "id");
+    let first = decks.person(&[
+        "interrupted",
+        "restore",
+        &item,
+        "--agent",
+        &second_attempt,
+        "--only",
+        "--yes",
+    ]);
+    assert!(first.status.success(), "{}; {}", text(&first), decks.list());
+    let third = decks
+        .starts()
+        .into_iter()
+        .find(|s| {
+            s["session"] == orchestrator["session"]
+                && s["pane"] != orchestrator["pane"]
+                && s["pane"] != second["pane"]
+        })
+        .unwrap_or_else(|| panic!("the orchestrator is not back: {:?}", decks.starts()));
+    let third = decks.wait_start(&string(&third, "pane"));
+    let item = string(&decks.item_for(&worker_attempt), "id");
+    let restored = decks.person(&[
+        "interrupted",
+        "restore",
+        &item,
+        "--agent",
+        &worker_attempt,
+        "--only",
+        "--yes",
+    ]);
+    assert!(
+        restored.status.success(),
+        "the worker carried from the first run must come back beside its own team's \
+         orchestrator in the folder both reached through the symlink: {}; interrupted: {}",
+        text(&restored),
+        decks.list()
+    );
+    let next_worker = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["session"] == worker["session"] && s["pane"] != worker["pane"])
+        .unwrap_or_else(|| panic!("the worker is not back: {:?}", decks.starts()));
+    let next_worker = decks.wait_start(&string(&next_worker, "pane"));
+    let done = decks.actor(
+        &next_worker,
+        &[
+            "work-done",
+            "--task-id",
+            &task,
+            "--task",
+            "LINKED-TEAM-DONE-257",
+        ],
+    );
+    let received = decks.actor(&third, &["inbox", "fetch"]);
+    assert!(
+        done.status.success() && text(&received).contains("LINKED-TEAM-DONE-257"),
+        "the carried worker's report of its task from before the stops must reach the \
+         orchestrator; work-done: {}; received: {}",
+        text(&done),
+        text(&received)
+    );
+}
+
 /// The agent of `role` the daemon runs now, as its stand-in reported it.
 fn current_role(decks: &Decks, role: &str) -> Value {
     let pane = RefCell::new(String::new());
@@ -5826,13 +5958,32 @@ fn tui_stop_accepts_resumable_work(team: bool) {
 
 impl Decks {
     fn start() -> Self {
+        Self::start_with(false)
+    }
+
+    /// [`Self::start`] with the project folder reached through a symlink:
+    /// `repo` is `restore-repo`, a symlink to `restore-repo-target`, and
+    /// every start the fixture makes names the symlink.
+    fn start_linked() -> Self {
+        Self::start_with(true)
+    }
+
+    fn start_with(linked: bool) -> Self {
         let scratch = common::harness_tempdir().unwrap();
         let root = scratch.path().join("restore-sentinels");
         let bin = scratch.path().join("bin");
         let repo = scratch.path().join("restore-repo");
-        for dir in [&root, &bin, &repo] {
+        let repo_dir = if linked {
+            scratch.path().join("restore-repo-target")
+        } else {
+            repo.clone()
+        };
+        for dir in [&root, &bin, &repo_dir] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        if linked {
+            std::os::unix::fs::symlink(&repo_dir, &repo).unwrap();
         }
         let script = STAND_IN
             .replace("__ROOT__", &serde_json::to_string(&root).unwrap())

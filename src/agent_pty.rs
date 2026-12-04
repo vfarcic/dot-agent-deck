@@ -1081,7 +1081,7 @@ pub struct AgentPty {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreparedLaunchFolder {
     /// An absolute path that, when it was checked, named the verified
-    /// directory itself (no final symlink followed).
+    /// directory (a final symlink followed, as `chdir` follows it).
     At(String),
     /// The verified directory was no longer at the requested path (this
     /// absolute path), and no path naming it could be resolved.
@@ -1090,8 +1090,10 @@ pub(crate) enum PreparedLaunchFolder {
 
 /// PRD #1790: the absolute path that names `dir`, the verified directory a
 /// prepared start's child enters, for its launch record. The requested path
-/// when it still names `dir` (compared by `(dev, ino)`, the final component
-/// not followed); otherwise the path the system reports for the held
+/// when it still names `dir` (compared by `(dev, ino)`, a final symlink
+/// followed as `chdir` follows it, so a folder reached through a symlink
+/// keeps that spelling across restores: PR #2660 audit fix17); otherwise
+/// the path the system reports for the held
 /// descriptor (Linux: `/proc/self/fd/N`'s link), taken only once its own
 /// `(dev, ino)`, read the same way, is `dir`'s. Neither: the directory was
 /// moved, or removed, from the path the start asked for, and the record
@@ -1103,15 +1105,20 @@ pub(crate) fn prepared_launch_folder(
     dir: &crate::project_resolve::VerifiedProjectDir,
 ) -> Option<PreparedLaunchFolder> {
     let requested = std::path::absolute(requested?).ok()?;
-    let names_dir = |path: &std::path::Path| {
-        std::fs::symlink_metadata(path)
+    let names_dir = |metadata: std::io::Result<std::fs::Metadata>| {
+        metadata
             .ok()
             .filter(std::fs::Metadata::is_dir)
             .as_ref()
             .and_then(crate::prep_token::inode_identity)
             == Some(dir.identity())
     };
-    if names_dir(&requested) {
+    // Audit fix17: `metadata`, not `symlink_metadata`. Only the record's
+    // spelling depends on it, not where the child starts: that is decided
+    // by `prepared_spawn_cwd` against the held directory, and a restore
+    // checks a recorded path again (`agent_restore::verified_folder`)
+    // before it starts an agent there.
+    if names_dir(std::fs::metadata(&requested)) {
         return Some(PreparedLaunchFolder::At(
             requested.to_string_lossy().into_owned(),
         ));
@@ -1122,7 +1129,7 @@ pub(crate) fn prepared_launch_folder(
         let via_fd = format!("/proc/self/fd/{}", dir.as_fd().as_raw_fd());
         if let Ok(current) = std::fs::read_link(&via_fd)
             && current.is_absolute()
-            && names_dir(&current)
+            && names_dir(std::fs::symlink_metadata(&current))
         {
             return Some(PreparedLaunchFolder::At(
                 current.to_string_lossy().into_owned(),
@@ -27658,6 +27665,16 @@ mod spawn_tests {
             Some(PreparedLaunchFolder::At(path.to_string())),
             "an unmoved directory keeps the path the start asked for"
         );
+        // PR #2660 audit fix17: a final symlink to the directory keeps its
+        // spelling, so a team in a symlinked folder records one string.
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).expect("link the project dir");
+        let link = link.to_str().expect("utf-8 tempdir");
+        assert_eq!(
+            prepared_launch_folder(Some(link), &verified),
+            Some(PreparedLaunchFolder::At(link.to_string())),
+            "a symlink that names the directory keeps the spelling the start asked for"
+        );
         drop(verified);
 
         let (verified, old) = verify_then_replace(&dir);
@@ -27668,6 +27685,13 @@ mod spawn_tests {
                 real_old.to_string_lossy().into_owned()
             )),
             "a moved directory is recorded where it now is"
+        );
+        assert_eq!(
+            prepared_launch_folder(Some(link), &verified),
+            Some(PreparedLaunchFolder::At(
+                real_old.to_string_lossy().into_owned()
+            )),
+            "a symlink that now names the replacement is not the directory's spelling"
         );
 
         std::fs::remove_dir(&old).expect("remove the verified directory");
@@ -38495,12 +38519,20 @@ mod spawn_tests {
                 snapshot
             })
         };
+        // Wait for the reservation to be taken rather than for a fixed time:
+        // on a loaded machine the spawned task may not have run within one.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !registry.is_admission_frozen() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the reservation is taken");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
             !freezing.is_finished(),
             "the reservation must wait for the respawn in its window"
         );
-        assert!(registry.is_admission_frozen());
 
         release.send(()).unwrap();
         let new = tokio::time::timeout(Duration::from_secs(30), respawn)

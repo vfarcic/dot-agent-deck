@@ -2168,6 +2168,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the same-run rule's cases (`journal/restore/255`), or a restore end to end (`journal/restore/251`).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/257 — A carried team member in a symlinked folder returns beside its teammate.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), `journal/restore/251`'s fixture with the team's folder named by a symlink to the directory and its e2e-only `auto-restore-member-started` pause, then a manual restore on the third start.
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** with every start naming the folder by its symlink, an automatic restore stopped after the orchestrator came back, and the orchestrator then brought back by hand once more, restoring the worker the stopped restore never began is not refused `directory-in-use`; the worker's report of its task from before the first stop reaches the orchestrator.
+- **Does not assert:** what a launch record says when the symlink is retargeted between restores (`journal/restore/256` covers the refusal at L1), the automatic restore bringing both back (`journal/restore/251`), a folder reached through a symlinked parent rather than a final symlink, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.
