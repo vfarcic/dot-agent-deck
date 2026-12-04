@@ -1896,6 +1896,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** live agent instruction fidelity or every possible concurrent ordering.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/217 — A held saved team survives detach until replay or hydration.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy for an unrelated unit's omitted member.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** holding the saved team starts nothing and sends no prompt; detach preserves its saved pane, layout and prompt; reopening with a complete listing replays once; a further attach to the live team neither starts another agent nor duplicates the saved tab or prompt.
+- **Does not assert:** real agents or every cause of an uncertain listing (207 and 209 cover suppression for other listing failures).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.
+- **Agent:** synthetic resumable Claude team with a clear-on-delegate worker; no credentials.
+- **Asserts:** delegate T2 while T1 relinking is paused; after G1 exits and G2 starts in the same pane, resuming relink leaves only T2 in the open ledger; T1 reports fail and T2 completes to the orchestrator after another restart.
+- **Does not assert:** real agent instruction fidelity or the interval before respawn (219).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/219 — Retiring clear-worker tasks prevents relink before respawn.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only pauses after the relink snapshot and task retirement, plus an open-task diagnostic snapshot.
+- **Agent:** synthetic resumable Claude team with a clear-on-delegate worker; no credentials.
+- **Asserts:** with G1 still running after T2 retires its previous debt, resuming relink leaves no open T1 and refuses G1's old-task report; after replacement and another restart only T2 can complete to the orchestrator.
+- **Does not assert:** real agent instruction fidelity or every possible scheduling interleaving.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.
 
 - **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).

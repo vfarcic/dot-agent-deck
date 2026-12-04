@@ -484,6 +484,8 @@ mod relinking {
             }
         }
 
+        #[cfg(feature = "e2e")]
+        crate::task_completion::e2e_seams::record_restore_tasks(registry);
         relink_units(daemon, &read.lines, &launches, &live).await;
     }
 

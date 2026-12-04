@@ -6919,6 +6919,8 @@ async fn dispatch_one_owned(
         // was admitted, its room reserved and its body saved above, so no
         // refusal of its content can follow.
         registry.inbox().supersede_delegates_to(&pane_id);
+        #[cfg(feature = "e2e")]
+        registry.pause_point("restore-task-clear-retired").await;
         // Issue #2110: take this restart's turn, so a worker handed a task
         // together with others starts its fresh agent at least a spacing after
         // the previous paced one rather than in the same second. After the

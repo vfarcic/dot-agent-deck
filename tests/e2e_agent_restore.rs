@@ -1686,24 +1686,12 @@ fn journal_restore_207_unavailable_team_list_warns_without_replaying_saved_work(
     held_saved_team(None, true);
 }
 
-fn held_saved_team(mut list: Option<Value>, live_warning: bool) {
-    let unavailable = list.is_none();
+fn saved_team_fixture() -> (Decks, PathBuf, dot_agent_deck::config::SavedSession) {
     let decks = Decks::start();
-    if let Some(list) = &mut list {
-        for item in list["items"].as_array_mut().unwrap() {
-            if let Some(agents) = item["agents"].as_array_mut() {
-                for agent in agents {
-                    if agent["folder"] == "__SAVED_TEAM_FOLDER__" {
-                        agent["folder"] = json!(decks.repo);
-                    }
-                }
-            }
-        }
-    }
     let title = "Held team 207";
     let snapshot = decks.root.join("held-team-207.toml");
     let sentinel = decks.root.join("saved-team-command-ran-207");
-    let command = format!("touch '{}'; exec sleep 120", sentinel.display());
+    let command = format!("echo started >> '{}'; exec sleep 120", sentinel.display());
     // Make replay executable through the normal saved-team path. A missing
     // configuration would fail closed for an unrelated reason.
     std::fs::write(decks.repo.join(".dot-agent-deck.toml"), format!(
@@ -1719,6 +1707,28 @@ fn held_saved_team(mut list: Option<Value>, live_warning: bool) {
     }]});
     let saved: dot_agent_deck::config::SavedSession = serde_json::from_value(saved).unwrap();
     std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    (decks, snapshot, saved)
+}
+
+fn held_saved_team(
+    mut list: Option<Value>,
+    live_warning: bool,
+) -> (Decks, PathBuf, dot_agent_deck::config::SavedSession) {
+    let unavailable = list.is_none();
+    let (decks, snapshot, saved) = saved_team_fixture();
+    let title = "Held team 207";
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    if let Some(list) = &mut list {
+        for item in list["items"].as_array_mut().unwrap() {
+            if let Some(agents) = item["agents"].as_array_mut() {
+                for agent in agents {
+                    if agent["folder"] == "__SAVED_TEAM_FOLDER__" {
+                        agent["folder"] = json!(decks.repo);
+                    }
+                }
+            }
+        }
+    }
     let proxy = match list {
         None => UnavailableTeamList::new(
             decks.root.join("held-list.sock"),
@@ -1781,6 +1791,136 @@ fn held_saved_team(mut list: Option<Value>, live_warning: bool) {
     assert!(
         !sentinel.exists(),
         "saved command must stay unstarted through detach"
+    );
+    (decks, snapshot, saved)
+}
+
+fn saved_team_tui(decks: &Decks, snapshot: &Path) -> common::TuiDeck {
+    saved_team_tui_on(decks, snapshot, &decks.live.attach_socket)
+}
+
+fn saved_team_tui_on(decks: &Decks, snapshot: &Path, attach: &Path) -> common::TuiDeck {
+    common::TuiDeck::builder()
+        .with_pty_size(180, 45)
+        .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach.to_string_lossy())
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            decks.live.hook_socket.to_string_lossy(),
+        )
+        .with_env("DOT_AGENT_DECK_STATE_DIR", decks.state.to_string_lossy())
+        .with_env("DOT_AGENT_DECK_SESSION", snapshot.to_string_lossy())
+        .without_agent_credentials()
+        .launch_with_fixture("minimal")
+}
+
+fn detach_saved_team(tui: &mut common::TuiDeck) {
+    if tui.snapshot_grid().contains("[Command Mode Ctrl+D]") {
+        tui.send_keys(b"\x04");
+        tui.wait_for_absence("[Command Mode Ctrl+D]");
+    }
+    tui.send_keys(b"\x03");
+    tui.wait_for_in_grid("Quit dot-agent-deck?");
+    tui.send_keys(b"\r");
+    assert_eq!(
+        tui.wait_for_exit_within(common::child_boot_budget()),
+        Some(true)
+    );
+}
+
+/// Scenario: An unrelated unit's omitted member holds a saved team back; detach must retain its complete layout and prompt. Reopen with a complete daemon listing to replay it once, then detach and reopen with that team already running to prove neither the tab nor its prompt is duplicated.
+#[spec("journal/restore/217")]
+#[test]
+fn journal_restore_217_held_team_survives_detach_and_replays_once() {
+    let (decks, snapshot, saved) = held_saved_team(
+        Some(json!({"items":[{"id":"w-abcdefgh-0000000000000001",
+            "kind":"unit","name":"unrelated-unit-217",
+            "last_entry":{"kind":"attempt_ended","ts_ms":1},
+            "agents":[{"attempt":"old-run/1","folder":"/other/unit",
+                "restore":{"kind":"resume"}}],"agents_omitted":1}],
+            "incomplete":false,"omitted":0})),
+        true,
+    );
+    let persisted = std::fs::read_to_string(&snapshot).unwrap_or_default();
+    let persisted: dot_agent_deck::config::SavedSession =
+        toml::from_str(&persisted).unwrap_or_default();
+    assert_eq!(
+        serde_json::to_value(&persisted.panes).unwrap(),
+        serde_json::to_value(&saved.panes).unwrap(),
+        "detach must retain the held team's saved tab, layout and orchestrator prompt"
+    );
+    replay_saved_team_once(&decks, &snapshot);
+}
+
+/// Scenario: Reopen a complete saved team against an empty daemon and let its saved prompt post once. Detach and reopen against the daemon that now holds it but whose interrupted-work listing is unavailable; the live pane and inbox prompt each remain single, without an extra held copy.
+#[spec("journal/restore/217")]
+#[test]
+fn journal_restore_217_present_team_is_saved_without_duplicate() {
+    let (decks, snapshot, _) = saved_team_fixture();
+    replay_saved_team_once(&decks, &snapshot);
+}
+
+fn replay_saved_team_once(decks: &Decks, snapshot: &Path) {
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    let mut tui = saved_team_tui(decks, snapshot);
+    tui.wait_for_in_grid("Held team 207");
+    assert!(common::wait_until(common::child_boot_budget(), || sentinel.exists()));
+    assert!(
+        common::wait_until(common::child_boot_budget(), || decks
+            .inbox(None)
+            .iter()
+            .any(|m| m["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")))),
+        "replayed team's saved prompt must reach its inbox before detach"
+    );
+    detach_saved_team(&mut tui);
+    let first = common::agent_records_on(&decks.live.attach_socket);
+    assert_eq!(first.len(), 1, "one saved orchestrator is replayed");
+    let messages = decks.inbox(None);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")))
+            .count(),
+        1,
+        "the recovered saved prompt is delivered once: {messages:?}"
+    );
+    // Control: the daemon now really holds this team. A subsequent attach
+    // hydrates it rather than retaining a second saved copy or replaying it.
+    let proxy = UnavailableTeamList::new(
+        decks.root.join("present-team-list.sock"),
+        decks.live.attach_socket.clone(),
+    );
+    let mut tui = saved_team_tui_on(decks, snapshot, &proxy.socket);
+    tui.wait_for_in_grid("Held team 207");
+    detach_saved_team(&mut tui);
+    assert!(proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    let after = common::agent_records_on(&decks.live.attach_socket);
+    assert_eq!(
+        after.len(),
+        1,
+        "an already present team must not be duplicated"
+    );
+    assert_eq!(after[0].id, first[0].id);
+    assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "started\n");
+    let message_ids = |messages: &[Value]| {
+        let mut ids: Vec<_> = messages.iter().map(|m| string(m, "id")).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        message_ids(&decks.inbox(None)),
+        message_ids(&messages),
+        "hydration must not resend the saved prompt"
+    );
+    let persisted: dot_agent_deck::config::SavedSession =
+        toml::from_str(&std::fs::read_to_string(snapshot).unwrap()).unwrap();
+    assert_eq!(
+        persisted.panes.len(),
+        1,
+        "a present team's live pane must be saved without an extra held copy"
     );
 }
 
@@ -1910,6 +2050,175 @@ fn journal_restore_210_fresh_delegation_supersedes_a_paused_relink() {
         "fresh T2 must be the only owed task across relink and restart; T1 before: {}; T1 after: {}; T2: {}; received: {}",
         text(&stale),
         text(&stale_again),
+        text(&current),
+        text(&received)
+    );
+}
+
+/// Scenario: Pause a restored clear worker's old-task relink, delegate T2 so G1 is replaced by G2, then resume relinking. The live task ledger contains only T2, with no debt for the dead generation, and after another restart only T2 can report to the orchestrator.
+#[spec("journal/restore/218")]
+#[test]
+fn journal_restore_218_clear_replacement_cannot_revive_dead_generation_debt() {
+    clear_worker_relink_race(false);
+}
+
+/// Scenario: Pause a restored clear worker's old-task relink, then hold a fresh delegation just after retiring old tasks while G1 still runs. Resuming relink must neither reopen T1 nor admit its report; after the replacement and another restart only T2 can complete.
+#[spec("journal/restore/219")]
+#[test]
+fn journal_restore_219_clear_retirement_cannot_reopen_old_task_before_respawn() {
+    clear_worker_relink_race(true);
+}
+
+fn wait_restore_marker(seams: &Path, marker: &str) {
+    assert!(
+        common::wait_until(common::child_boot_budget(), || seams.join(marker).exists()),
+        "restore race must reach {marker}"
+    );
+}
+
+fn observed_restore_tasks(seams: &Path, pane: &str) -> Value {
+    wait_restore_marker(seams, "restore-task-ledger.json");
+    let tasks: Value =
+        serde_json::from_slice(&std::fs::read(seams.join("restore-task-ledger.json")).unwrap())
+            .unwrap();
+    tasks[pane].clone()
+}
+
+fn clear_worker_relink_race(before_respawn: bool) {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(true);
+    let (first, original_worker) = decks.delegate_task(&orchestrator, "CLEAR-RELINK-T1");
+    let caller_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(
+        &decks.attempt(&string(&original_worker, "agent")),
+        "attempt",
+    );
+    decks.stop_live();
+    let next = daemon_with(
+        &decks.state,
+        &decks.path,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "restore-race")],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator = decks.restore_member(&orchestrator, &caller_attempt);
+    let item = decks.item_for(&worker_attempt);
+    let item_id = string(&item, "id");
+    let seams = decks.live.home.join("restore-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("restore-task-snapshot.armed"), b"").unwrap();
+    let (second, worker, open_before, stale_before) = std::thread::scope(|scope| {
+        let restore = scope.spawn(|| {
+            decks.person(&[
+                "interrupted",
+                "restore",
+                &item_id,
+                "--agent",
+                &worker_attempt,
+                "--only",
+                "--yes",
+            ])
+        });
+        wait_restore_marker(&seams, "restore-task-snapshot.reached");
+        let records = common::agent_records_on(&decks.live.attach_socket);
+        let record = records
+            .iter()
+            .find(|r| r.display_name.as_deref() == Some("coder"))
+            .unwrap();
+        let restored_worker = decks.wait_start(record.pane_id_env.as_deref().unwrap());
+        let pane = string(&restored_worker, "pane");
+        std::fs::write(seams.join("restore-task-ledger.armed"), b"").unwrap();
+        if before_respawn {
+            std::fs::write(seams.join("restore-task-clear-retired.armed"), b"").unwrap();
+            let delegate = scope.spawn(|| decks.delegate_task(&orchestrator, "CLEAR-RELINK-T2"));
+            wait_restore_marker(&seams, "restore-task-clear-retired.reached");
+            let records = common::agent_records_on(&decks.live.attach_socket);
+            assert!(
+                records
+                    .iter()
+                    .any(|r| r.id == string(&restored_worker, "agent")),
+                "the retired-task interval must still have G1 running"
+            );
+            std::fs::write(seams.join("restore-task-snapshot.release"), b"").unwrap();
+            exit(&restore.join().unwrap(), 0);
+            let open = observed_restore_tasks(&seams, &pane);
+            let stale = decks.actor(
+                &restored_worker,
+                &["work-done", "--task-id", &first, "--task", "STALE-CLEAR-T1"],
+            );
+            std::fs::write(seams.join("restore-task-clear-retired.release"), b"").unwrap();
+            let (second, worker) = delegate.join().unwrap();
+            (second, worker, open, stale)
+        } else {
+            let (second, worker) = decks.delegate_task(&orchestrator, "CLEAR-RELINK-T2");
+            assert_eq!(
+                worker["pane"], restored_worker["pane"],
+                "clear reuses pane P"
+            );
+            assert_ne!(
+                worker["agent"], restored_worker["agent"],
+                "clear replaces G1 with G2"
+            );
+            let records = common::agent_records_on(&decks.live.attach_socket);
+            assert!(
+                !records
+                    .iter()
+                    .any(|r| r.id == string(&restored_worker, "agent")),
+                "G1 must already be dead when the stale snapshot resumes"
+            );
+            std::fs::write(seams.join("restore-task-snapshot.release"), b"").unwrap();
+            exit(&restore.join().unwrap(), 0);
+            let open = observed_restore_tasks(&seams, &pane);
+            let stale = decks.actor(
+                &worker,
+                &["work-done", "--task-id", &first, "--task", "STALE-CLEAR-T1"],
+            );
+            (second, worker, open, stale)
+        }
+    });
+    assert!(!seams.join("restore-task-snapshot.timed-out").exists());
+    assert!(!seams.join("restore-task-clear-retired.timed-out").exists());
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let worker = decks.current_relationship_successor(&worker);
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    let stale_after = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "STALE-AFTER-CLEAR-RESTART",
+        ],
+    );
+    let current = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &second,
+            "--task",
+            "CURRENT-CLEAR-T2",
+        ],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    let expected_open = if before_respawn {
+        json!([])
+    } else {
+        json!([second])
+    };
+    assert!(
+        open_before == expected_open
+            && !stale_before.status.success()
+            && !stale_after.status.success()
+            && current.status.success()
+            && text(&received).contains("CURRENT-CLEAR-T2")
+            && !text(&received).contains("STALE-CLEAR-T1"),
+        "clear-worker relink must not revive T1 for retired G1 (before_respawn={before_respawn}); \
+         T1={first}; T2={second}; open ledger after relink: {open_before}; expected: {expected_open}; \
+         T1 before restart: {}; T1 after restart: {}; T2: {}; received: {}",
+        text(&stale_before),
+        text(&stale_after),
         text(&current),
         text(&received)
     );
