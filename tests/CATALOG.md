@@ -2176,6 +2176,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** what a launch record says when the symlink is retargeted between restores (`journal/restore/256` covers the refusal at L1), the automatic restore bringing both back (`journal/restore/251`), a folder reached through a symlinked parent rather than a final symlink, or real agents.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/258 — A quit after a failed startup listing keeps the saved workspace.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), `journal/restore/252`'s protocol-faithful synthetic daemon refusing the first start's `ListAgents`, then a second TUI started on the `session.toml` the first one left.
+- **Agent:** none (synthetic records: an ordinary agent the deck runs and a saved shell it does not).
+- **Asserts:** with the startup listing refused, nothing is started and the status line says the saved workspace was not restored; quitting that TUI leaves the saved shell in `session.toml`; the next start, whose listing works, starts the saved shell and shows its card.
+- **Does not assert:** that a pane the person opened in the first run is saved beside the carried ones, or that one opened again by hand is saved once (`ui::tests::a_session_save_keeps_the_panes_a_failed_listing_held_back` at L1), saved orchestrations (carried by `carried_saved_teams`, PRD #1790 Stage 4), the timeout variant, or the desktop app, which neither replays nor saves a workspace.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/259 — The launch-record index tells one record from none and from two.
+
+- **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records).
+- **Asserts:** an attempt with exactly one launch record yields that record; one with two is ambiguous and one with none, or an empty read, has none, and neither of those yields a record to go by.
+- **Does not assert:** how `Sessions::folder_in_use` uses the answer (`journal/restore/255`, `256`), or how fast a large restore is checked.
+- **Platform coverage:** mac+linux.
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.

@@ -1088,13 +1088,10 @@ impl<'a> Sessions<'a> {
         // begun to the next start, which brings them back from the run they
         // first ran in beside the ones the stopped run brought back from it.
         let own = self.origin(attempt);
-        let only_record = |of: &AttemptId| {
-            let mut records = launches.iter().filter(|r| r.attempt == *of);
-            match (records.next(), records.next()) {
-                (Some(record), None) => Some(record),
-                _ => None,
-            }
-        };
+        // PR #2660 review (Qodo): each attempt's records are found once per
+        // check, not by a scan of every launch for every predecessor.
+        let index = LaunchIndex::of(launches);
+        let only_record = |of: &AttemptId| index.only(of).record();
         let own_record = only_record(attempt);
         let own_team = own_record.and_then(team_of);
         // PR #2660 audit fix15: the same run grants the exemption only when
@@ -1152,6 +1149,54 @@ impl<'a> Sessions<'a> {
                 (Some(_), None) => true,
             }
         })
+    }
+}
+
+/// What a launch-record index holds for one attempt: no record, exactly
+/// one, or more than one. Only [`OnlyRecord::One`] is a record to go by;
+/// the other two grant nothing (audit fix15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnlyRecord<'a> {
+    None,
+    One(&'a LaunchRecord),
+    Ambiguous,
+}
+
+impl<'a> OnlyRecord<'a> {
+    /// The record, when there is exactly one.
+    fn record(self) -> Option<&'a LaunchRecord> {
+        match self {
+            OnlyRecord::One(record) => Some(record),
+            OnlyRecord::None | OnlyRecord::Ambiguous => None,
+        }
+    }
+}
+
+/// PR #2660 review (Qodo): the launch records of one read, by attempt,
+/// built once so that finding an attempt's records does not scan every
+/// launch again.
+struct LaunchIndex<'a> {
+    by_attempt: HashMap<&'a AttemptId, OnlyRecord<'a>>,
+}
+
+impl<'a> LaunchIndex<'a> {
+    fn of(launches: &'a [LaunchRecord]) -> Self {
+        let mut by_attempt: HashMap<&'a AttemptId, OnlyRecord<'a>> = HashMap::new();
+        for record in launches {
+            by_attempt
+                .entry(&record.attempt)
+                .and_modify(|slot| *slot = OnlyRecord::Ambiguous)
+                .or_insert(OnlyRecord::One(record));
+        }
+        LaunchIndex { by_attempt }
+    }
+
+    /// What the read holds for `attempt`.
+    fn only(&self, attempt: &AttemptId) -> OnlyRecord<'a> {
+        self.by_attempt
+            .get(attempt)
+            .copied()
+            .unwrap_or(OnlyRecord::None)
     }
 }
 
@@ -5717,6 +5762,33 @@ mod tests {
             !Sessions::of(&chain(MAX_RESTORE_CHAIN - 56))
                 .folder_in_use(&target, &w, &launches, &live),
             "a chain within the bound still finds the sibling of the same first run"
+        );
+    }
+
+    /// Scenario: An index is built over launch records in which one attempt has exactly one record, another has two and a third has none. The index gives the record for the first, says the second is ambiguous and the third has none, and neither of those two yields a record to go by.
+    #[spec("journal/restore/259")]
+    #[test]
+    fn journal_restore_259_the_launch_index_tells_one_record_from_none_and_two() {
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let (one, two, none) = (attempt("r-one/1"), attempt("r-one/2"), attempt("r-one/3"));
+        let launches = [
+            team_record(&one, "/work/one", "orch", "/work"),
+            team_record(&two, "/work/two", "orch", "/work"),
+            team_record(&two, "/work/elsewhere", "orch", "/work"),
+        ];
+        let index = LaunchIndex::of(&launches);
+        assert_eq!(index.only(&one), OnlyRecord::One(&launches[0]));
+        assert_eq!(index.only(&two), OnlyRecord::Ambiguous);
+        assert_eq!(index.only(&none), OnlyRecord::None);
+        assert_eq!(index.only(&one).record(), Some(&launches[0]));
+        assert!(
+            index.only(&two).record().is_none() && index.only(&none).record().is_none(),
+            "two records, or none, grant nothing"
+        );
+        assert_eq!(
+            LaunchIndex::of(&[]).only(&one),
+            OnlyRecord::None,
+            "an empty read holds no record"
         );
     }
 

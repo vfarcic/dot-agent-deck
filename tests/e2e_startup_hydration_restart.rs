@@ -213,8 +213,11 @@ impl StartupDaemon {
         }
     }
 
+    fn session_path(&self) -> PathBuf {
+        self.dir.path().join("session.toml")
+    }
+
     fn launch(&self, saved_shell: bool) -> TuiDeck {
-        let session = self.dir.path().join("session.toml");
         // Start on the Dashboard so restart assertions observe B's ordinary
         // card rather than an orchestration's selected role slot.
         let saved = json!({
@@ -224,7 +227,14 @@ impl StartupDaemon {
             "focus": { "version": 1, "dashboard_active": true }
         });
         let saved: dot_agent_deck::config::SavedSession = serde_json::from_value(saved).unwrap();
-        std::fs::write(&session, toml::to_string(&saved).unwrap()).unwrap();
+        std::fs::write(self.session_path(), toml::to_string(&saved).unwrap()).unwrap();
+        self.launch_with_saved_session()
+    }
+
+    /// Start the TUI on whatever `session.toml` holds now, as a later start
+    /// of the same deck does.
+    fn launch_with_saved_session(&self) -> TuiDeck {
+        let session = self.session_path();
         let mut builder = TuiDeck::builder()
             .with_pty_size(240, 40)
             .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", self.path.to_string_lossy())
@@ -812,4 +822,53 @@ fn journal_restore_252_a_failed_startup_listing_cannot_replay_the_saved_workspac
         1,
         "the deck must still own exactly its original shell"
     );
+}
+
+/// Scenario: Start the real TUI with a saved shell against a deck whose startup listing is refused, so the saved workspace is held back, then quit it. Start the TUI again with the listing working: the saved shell must still be in the saved session and is started, rather than lost to the quit of a session that never saw it.
+#[spec("journal/restore/258")]
+#[test]
+fn journal_restore_258_a_quit_after_a_failed_startup_listing_keeps_the_saved_workspace() {
+    let daemon = StartupDaemon::new(false, false);
+    // The deck runs an agent other than the saved shell, so a start whose
+    // listing works has the shell to restore.
+    *daemon.script.records.lock().unwrap() = vec![record(
+        "7",
+        "1",
+        "ordinary-a",
+        &daemon.dir.path().join("repo"),
+    )];
+    daemon
+        .script
+        .fail_startup_list
+        .store(true, Ordering::SeqCst);
+    let mut deck = daemon.launch(true);
+    deck.wait_for_in_grid("Saved workspace not restored");
+    assert!(
+        daemon.trace().iter().any(|line| line == "list:A:failed")
+            && !daemon.trace().iter().any(|line| line.starts_with("start:")),
+        "fixture: the first start's listing is refused and starts nothing; trace: {:?}",
+        daemon.trace()
+    );
+    deck.send_keys(b"\x03");
+    deck.wait_for_in_grid("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(common::child_boot_budget()),
+        Some(true),
+        "the first TUI must quit cleanly"
+    );
+    drop(deck);
+    let saved = std::fs::read_to_string(daemon.session_path()).unwrap_or_default();
+    assert!(
+        saved.contains("name = \"shell\""),
+        "a quit that never saw the saved workspace must not erase it; session.toml:\n{saved}"
+    );
+    let deck = daemon.launch_with_saved_session();
+    let expected = format!(
+        "the saved shell is restored on the next start; trace: {:?}",
+        daemon.trace()
+    );
+    deck.wait_until_grid(&expected, |grid| {
+        shell_card_visible(grid) && daemon.trace().iter().any(|line| line == "start:A:shell")
+    });
 }

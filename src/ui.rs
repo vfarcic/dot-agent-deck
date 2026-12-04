@@ -2058,6 +2058,16 @@ struct UiState {
     /// ([`consume_saved_teams_of_closed_tab`]). So a later start whose daemon
     /// can say it does not have the team starts it from its saved layout.
     held_saved_team_restores: Vec<config::SavedPane>,
+    /// Journal/restore/258: the saved session's panes outside an
+    /// orchestration that a start held back because what the daemon runs
+    /// could not be listed ([`RunningRelist::Unknown`]): this run never saw
+    /// them, so it neither started them nor let the person close them. Like
+    /// [`Self::held_saved_team_restores`], each stays in the saved session
+    /// unchanged ([`keep_held_trust_restores`]), so a later start whose
+    /// listing works decides about it; one the person opened again in this
+    /// run, with the same folder, name and command, is saved from its live
+    /// pane instead.
+    held_unlisted_saved_panes: Vec<config::SavedPane>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
     /// once ([`poll_trust_requests`]).
@@ -2936,6 +2946,7 @@ impl UiState {
             pending_trust_restores: std::collections::VecDeque::new(),
             declined_trust_restores: Vec::new(),
             held_saved_team_restores: Vec::new(),
+            held_unlisted_saved_panes: Vec::new(),
             trust_requests_seen: std::collections::BTreeSet::new(),
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
@@ -14547,7 +14558,26 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
         })
         .cloned()
         .collect();
+    // Journal/restore/258: a carried pane the person opened again is saved
+    // from its live pane, not twice.
+    let unlisted: Vec<config::SavedPane> = ui
+        .held_unlisted_saved_panes
+        .iter()
+        .filter(|held| !session.panes.iter().any(|live| same_plain_pane(live, held)))
+        .cloned()
+        .collect();
     session.panes.extend(held);
+    session.panes.extend(unlisted);
+}
+
+/// Journal/restore/258: two saved panes outside an orchestration that name
+/// the same folder, name and command.
+fn same_plain_pane(a: &config::SavedPane, b: &config::SavedPane) -> bool {
+    a.orchestration.is_none()
+        && b.orchestration.is_none()
+        && a.dir == b.dir
+        && a.name == b.name
+        && a.command == b.command
 }
 
 /// PRD #1790 Stage 4: what tells two saved orchestration tabs apart — the
@@ -18283,8 +18313,19 @@ pub fn run_tui(
                     RunningRelist::Hydrated => missing_saved_shells(&saved.panes, &hydrated_panes),
                     RunningRelist::Listed(running) => missing_saved_shells(&saved.panes, &running),
                     // Journal/restore/223: unknown is not "none runs".
+                    // Journal/restore/258: and the saved shells it did not
+                    // start stay in the saved session.
                     RunningRelist::Unknown => {
                         surface_saved_workspace_unknown(&mut ui);
+                        ui.held_unlisted_saved_panes = saved
+                            .panes
+                            .iter()
+                            .filter(|pane| {
+                                pane.orchestration.is_none()
+                                    && crate::auto_restore::plain_shell(Some(&pane.command))
+                            })
+                            .cloned()
+                            .collect();
                         HashSet::new()
                     }
                 },
@@ -18691,6 +18732,16 @@ pub fn run_tui(
             &HashSet::new(),
             open_orchestration_tabs(&tab_manager),
         );
+        // Journal/restore/258: one that cannot tell what the daemon runs saw
+        // none of the saved panes either, so a quit or a save in this run
+        // does not erase them.
+        if matches!(relist, RunningRelist::Unknown) {
+            ui.held_unlisted_saved_panes = saved
+                .panes
+                .into_iter()
+                .filter(|pane| pane.orchestration.is_none())
+                .collect();
+        }
     }
 
     // Issue #949 — put the user back where they were. Runs AFTER both restore
@@ -50555,6 +50606,38 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&session.panes).unwrap(),
             serde_json::to_value(vec![saved("/p/live", "live"), saved("/p/held", "held")]).unwrap()
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents carries the
+    /// saved session's plain panes; the person opens a new pane and opens one
+    /// of the carried ones again by hand. A session save keeps every carried
+    /// pane once, the new pane beside them, and saves the reopened one from
+    /// its live pane rather than twice.
+    #[test]
+    fn a_session_save_keeps_the_panes_a_failed_listing_held_back() {
+        let plain = |dir: &str, name: &str| config::SavedPane {
+            dir: dir.to_string(),
+            name: name.to_string(),
+            command: String::new(),
+            mode: None,
+            orchestration: None,
+        };
+        let mut ui = default_ui();
+        ui.held_unlisted_saved_panes = vec![plain("/p/a", "shell"), plain("/p/b", "reopened")];
+        let mut session = config::SavedSession {
+            panes: vec![plain("/p/new", "opened-now"), plain("/p/b", "reopened")],
+            ..Default::default()
+        };
+        keep_held_trust_restores(&ui, &mut session);
+        assert_eq!(
+            serde_json::to_value(&session.panes).unwrap(),
+            serde_json::to_value(vec![
+                plain("/p/new", "opened-now"),
+                plain("/p/b", "reopened"),
+                plain("/p/a", "shell"),
+            ])
+            .unwrap()
         );
     }
 
