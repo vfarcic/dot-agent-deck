@@ -2085,9 +2085,12 @@ impl EmbeddedPaneController {
                 .await
                 {
                     Ok(Ok(started)) => started,
-                    Ok(Err(e)) => return Err(e),
+                    Ok(Err(e)) if start_may_have_run(&e) => {
+                        return Err(CreateFailure::MayHaveStarted(e));
+                    }
+                    Ok(Err(e)) => return Err(CreateFailure::NotStarted(e)),
                     Err(_) => {
-                        return Err(ClientError::Io(std::io::Error::new(
+                        return Err(CreateFailure::MayHaveStarted(ClientError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             // Issue #2421: the daemon may still finish the
                             // start, as the desktop app tells its user too.
@@ -2097,7 +2100,7 @@ impl EmbeddedPaneController {
                                  it again",
                                 CREATE_PANE_START_TIMEOUT.as_secs()
                             ),
-                        )));
+                        ))));
                     }
                 };
 
@@ -2116,7 +2119,7 @@ impl EmbeddedPaneController {
                 )
                 .await
                 {
-                    Ok(Ok(conn)) => return Ok::<_, ClientError>((id, conn)),
+                    Ok(Ok(conn)) => return Ok::<_, CreateFailure>((id, conn)),
                     Ok(Err(e)) => e,
                     Err(_) => ClientError::Io(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
@@ -2150,9 +2153,16 @@ impl EmbeddedPaneController {
                     ),
                 }
 
-                Err(attach_err)
+                // PRD #1790 audit 7: the daemon accepted the start, so the
+                // agent's command ran, whatever became of the cleanup.
+                Err(CreateFailure::MayHaveStarted(attach_err))
             })
-            .map_err(|e| PaneError::CommandFailed(format!("daemon: {e}")))?;
+            .map_err(|failure| match failure {
+                CreateFailure::NotStarted(e) => PaneError::CommandFailed(format!("daemon: {e}")),
+                CreateFailure::MayHaveStarted(e) => {
+                    PaneError::MayHaveStarted(format!("daemon: {e}"))
+                }
+            })?;
 
         let name = label;
         let command = command.map(|c| c.to_string());
@@ -3085,6 +3095,46 @@ const HYDRATE_ATTACH_TIMEOUT: Duration = Duration::from_secs(3);
 /// helper before it replies, which took 9 s on a loaded machine. Giving up does
 /// not stop the start — the daemon still creates the agent — so a restore that
 /// gave up came back as an unnamed, unfocused card.
+/// PRD #1790 audit 7: why `create_stream_pane` failed, split by whether the
+/// agent's command may have run.
+enum CreateFailure {
+    /// The deck knows the start did not happen: the daemon refused it, or
+    /// it was never sent ([`start_may_have_run`]).
+    NotStarted(ClientError),
+    /// The daemon accepted the start and a later step failed, or the deck
+    /// cannot tell whether it accepted it.
+    MayHaveStarted(ClientError),
+}
+
+/// PRD #1790 audit 7: whether a failed start request may still have started
+/// its agent. `false` only where the deck knows it did not: the daemon
+/// answered with a refusal, or the request was never sent. Any other failure
+/// — a lost or garbled answer, a transport error that may have come after
+/// the request was written — may have followed a start the daemon accepted.
+fn start_may_have_run(error: &ClientError) -> bool {
+    match error {
+        // The daemon's own refusal of the start.
+        ClientError::Server(_) => false,
+        // Refused before the start request was written.
+        ClientError::SocketMissing(_)
+        | ClientError::ProtocolMismatch { .. }
+        | ClientError::NotAdmitted(_)
+        | ClientError::DaemonRestarted
+        | ClientError::DaemonUnnamed
+        | ClientError::KeepWorktreeUnsupported => false,
+        // Raised by connecting, which happens before anything is written.
+        ClientError::Io(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
 pub(crate) const CREATE_PANE_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What an OpenCode start's reply may spend outside its `--version` probe
@@ -5887,6 +5937,37 @@ impl PaneController for EmbeddedPaneController {
 #[cfg(test)]
 mod tests {
     use spec::spec;
+
+    /// PRD #1790 audit 7: a failed start counts as not started only when the
+    /// daemon refused it or it was never sent; a lost, garbled or timed-out
+    /// answer, or a transport error that may have followed the request, may
+    /// have started the agent.
+    #[test]
+    fn a_failed_start_counts_as_not_started_only_when_the_deck_knows() {
+        use crate::daemon_client::ClientError;
+        use std::io::{Error, ErrorKind};
+        for (error, may_have_run) in [
+            (ClientError::Server("refused".into()), false),
+            (ClientError::SocketMissing("/nowhere".into()), false),
+            (ClientError::DaemonRestarted, false),
+            (ClientError::DaemonUnnamed, false),
+            (ClientError::NotAdmitted("no".into()), false),
+            (
+                ClientError::Io(Error::from(ErrorKind::ConnectionRefused)),
+                false,
+            ),
+            (ClientError::Io(Error::from(ErrorKind::BrokenPipe)), true),
+            (ClientError::Io(Error::from(ErrorKind::TimedOut)), true),
+            (ClientError::Malformed("closed before RESP".into()), true),
+            (ClientError::Unanswered("cut off".into()), true),
+            (
+                ClientError::TimedOut(std::time::Duration::from_secs(1)),
+                true,
+            ),
+        ] {
+            assert_eq!(super::start_may_have_run(&error), may_have_run, "{error}");
+        }
+    }
 
     /// PR #1735 review (4301453654): two presses whose answers come back out
     /// of order leave the later press's answer, and the earlier one's is

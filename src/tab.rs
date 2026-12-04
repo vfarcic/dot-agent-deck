@@ -49,16 +49,20 @@ pub enum TabError {
     #[error("cannot grow orchestration tab past the maximum of {max} roles")]
     RoleIndexCapExceeded { max: usize },
     /// PRD #1790 Stage 4: a role's pane could not be created after `started`
-    /// of the tab's other roles had been. Those were closed again, but their
-    /// commands had already run, so a caller that would retry the whole tab
-    /// later (a held saved team) must not: it would run them a second time.
-    #[error("Pane error after {started} of its roles had started: {source}")]
+    /// of the tab's roles had started or may have started — the roles before
+    /// it whose panes were created, and the failing role itself when its
+    /// start was accepted or its outcome is unknown
+    /// ([`PaneError::MayHaveStarted`], audit 7). Closing the created panes
+    /// was attempted, but their commands may already have run, so a caller
+    /// that would retry the whole tab later (a held saved team) must not: it
+    /// could run them a second time.
+    #[error("Pane error after {started} of its roles started or may have started: {source}")]
     PartlyStarted { started: usize, source: PaneError },
 }
 
 impl TabError {
-    /// PRD #1790 Stage 4: whether any role of the tab had started before this
-    /// error ([`TabError::PartlyStarted`]).
+    /// PRD #1790 Stage 4: whether any role of the tab started, or may have
+    /// started, before this error ([`TabError::PartlyStarted`]).
     pub fn started_any(&self) -> bool {
         matches!(self, TabError::PartlyStarted { .. })
     }
@@ -801,8 +805,8 @@ impl TabManager {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    // Clean up any panes already created (a dead slot has
-                    // none).
+                    // Try to close any panes already created (a dead slot has
+                    // none); a close that fails is not retried.
                     let mut started = 0;
                     for id in role_pane_ids
                         .iter()
@@ -811,8 +815,14 @@ impl TabManager {
                         started += 1;
                         let _ = self.pane_controller.close_pane(id);
                     }
-                    // PRD #1790 Stage 4: say whether any role had started,
-                    // since its command ran even though its pane is closed.
+                    // PRD #1790 audit 7: this role's own start may have run
+                    // although its pane was not created.
+                    if matches!(e, PaneError::MayHaveStarted(_)) {
+                        started += 1;
+                    }
+                    // PRD #1790 Stage 4: say whether any role started or may
+                    // have, since its command may have run whatever became of
+                    // its pane.
                     return Err(if started == 0 {
                         TabError::Pane(e)
                     } else {
@@ -1713,6 +1723,9 @@ mod tests {
         /// When set, the `create_pane_with_options` call with this index (in
         /// call order, from 0) and every later one fails.
         fail_from: Mutex<Option<usize>>,
+        /// Whether a call [`Self::fail_from`] fails reports that its start
+        /// may have run ([`PaneError::MayHaveStarted`]).
+        fail_may_have_started: Mutex<bool>,
     }
 
     impl MockPaneController {
@@ -1724,6 +1737,7 @@ mod tests {
                 memberships: Mutex::new(Vec::new()),
                 seeds: Mutex::new(Vec::new()),
                 fail_from: Mutex::new(None),
+                fail_may_have_started: Mutex::new(false),
             }
         }
 
@@ -1764,9 +1778,12 @@ mod tests {
                 .unwrap()
                 .is_some_and(|from| call >= from)
             {
-                return Err(PaneError::CommandFailed(format!(
-                    "mock: create {call} refused"
-                )));
+                let message = format!("mock: create {call} refused");
+                return Err(if *self.fail_may_have_started.lock().unwrap() {
+                    PaneError::MayHaveStarted(message)
+                } else {
+                    PaneError::CommandFailed(message)
+                });
             }
             self.seeds.lock().unwrap().push(opts.seed.clone());
             let resolved = crate::agent_pty::resolve_display_name(opts.display_name, command);
@@ -2038,6 +2055,26 @@ mod tests {
             );
             assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
         }
+    }
+
+    /// Scenario: an orchestration tab whose first role's start may have run
+    /// although its pane was not created (PRD #1790 audit 7) reports that
+    /// part of it started, and opens no tab.
+    #[test]
+    fn a_first_role_that_may_have_started_reports_a_partial_start() {
+        let pc = Arc::new(MockPaneController::new());
+        *pc.fail_from.lock().unwrap() = Some(0);
+        *pc.fail_may_have_started.lock().unwrap() = true;
+        let mut tm = TabManager::new(pc);
+        let err = tm
+            .open_orchestration_tab(&orch_config("team"), "/work", None, None, (24, 80))
+            .unwrap_err();
+        assert!(err.started_any(), "{err}");
+        assert!(
+            err.to_string().contains("1 of its roles"),
+            "the failing role counts: {err}"
+        );
+        assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
     }
 
     /// A saved orchestration block for `orch_config("team")`'s two roles, as the

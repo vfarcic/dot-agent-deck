@@ -16008,8 +16008,9 @@ pub fn saved_restore_deferral_from(
 }
 
 /// PRD #1790 Stage 4: why [`restore_orchestration_tab`] did not rebuild a
-/// saved orchestration's tab, and whether any of its roles had started first
-/// (their commands ran, although their panes were closed again).
+/// saved orchestration's tab, and whether any of its roles started, or may
+/// have started, first (their commands may have run; closing their panes is
+/// attempted, not guaranteed).
 #[derive(Debug)]
 struct RebuildFailure {
     message: String,
@@ -16017,13 +16018,14 @@ struct RebuildFailure {
 }
 
 /// PRD #1790 Stage 4: the warning for a saved team whose rebuild failed
-/// after part of it had started, which drops it from the saved session so a
-/// later start does not run that part again (`journal/restore/233`).
+/// after part of it had started, or may have (audit 7), which drops it from
+/// the saved session so a later start does not run that part again
+/// (`journal/restore/233`, `238`, `239`).
 fn partly_started_rebuild_warning(team: &str, failure: &RebuildFailure) -> String {
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "Warning: orchestration '{team}' was not restored, and was removed from your saved \
-         session: part of it had started before its rebuild failed ({}). Start it again \
-         yourself if you still need it.",
+         session: part of it had started, or may have started, before its rebuild failed ({}). \
+         Start it again yourself if you still need it.",
         failure.message
     ))
 }
@@ -16388,17 +16390,18 @@ fn restore_held_orchestration(
                 tab_manager.switch_to(tab_idx);
             }
             Err(failure) if failure.started_any => {
-                // PRD #1790 Stage 4: part of it had started and ran its
-                // commands, so it is dropped rather than started again.
+                // PRD #1790 Stage 4: part of it started, or may have (audit
+                // 7), and its commands may have run, so it is dropped rather
+                // than started again.
                 let warning = partly_started_rebuild_warning(&orch_snap.config_name, &failure);
                 ui.session_warnings.push(warning.clone());
                 ui.status_message = Some((warning, std::time::Instant::now()));
             }
             Err(failure) => {
-                // PRD #1790 Stage 4: a start that failed before anything of
-                // it started may succeed later, so the saved team stays in
-                // the saved session, as one whose rebuild failed during the
-                // startup restore does.
+                // PRD #1790 Stage 4: a start the deck knows started nothing
+                // (the daemon refused it, or it was never sent) may succeed
+                // later, so the saved team stays in the saved session, as one
+                // whose rebuild failed during the startup restore does.
                 carry(ui);
                 not_restored(ui, failure.message);
             }
@@ -18363,10 +18366,11 @@ pub fn run_tui(
                                 continue;
                             }
                             Err(failure) if failure.started_any => {
-                                // Part of the team had started, and its
-                                // commands ran: it stays decided, and is
-                                // dropped, so a later start does not run
-                                // them again (`journal/restore/233`).
+                                // Part of the team started, or may have,
+                                // and its commands may have run: it stays
+                                // decided, and is dropped, so a later start
+                                // does not run them again
+                                // (`journal/restore/233`, `238`, `239`).
                                 ui.session_warnings.push(partly_started_rebuild_warning(
                                     &orch_snap.config_name,
                                     &failure,
@@ -18381,10 +18385,11 @@ pub fn run_tui(
                                         orch_snap.config_name, failure.message
                                     )),
                                 );
-                                // A start that failed before anything of it
-                                // started may succeed later: the team is
-                                // carried, so a later start decides about it
-                                // again (`journal/restore/230`).
+                                // A start the deck knows started nothing
+                                // (refused, or never sent) may succeed
+                                // later: the team is carried, so a later
+                                // start decides about it again
+                                // (`journal/restore/230`).
                                 decided_saved_teams.remove(&index);
                                 continue;
                             }
