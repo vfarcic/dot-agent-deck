@@ -1859,6 +1859,237 @@ fn journal_restore_217_present_team_is_saved_without_duplicate() {
     replay_saved_team_once(&decks, &snapshot);
 }
 
+fn read_saved_team_session(snapshot: &Path) -> dot_agent_deck::config::SavedSession {
+    match std::fs::read_to_string(snapshot) {
+        Ok(contents) => toml::from_str(&contents).unwrap(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(error) => panic!("read saved team session: {error}"),
+    }
+}
+
+fn held_team_warm_attach(saved_shell: bool) {
+    let (decks, snapshot, saved) = held_saved_team(None, true);
+    // Control: the first detach kept the held team, including its prompt.
+    let mut before = read_saved_team_session(&snapshot);
+    assert_eq!(
+        serde_json::to_value(&before.panes).unwrap(),
+        serde_json::to_value(&saved.panes).unwrap()
+    );
+    if saved_shell {
+        before.panes.push(
+            serde_json::from_value(json!({
+                "dir":decks.repo,"name":"warm-saved-shell-224","command":""
+            }))
+            .unwrap(),
+        );
+        std::fs::write(&snapshot, toml::to_string(&before).unwrap()).unwrap();
+    }
+    let unrelated = decks.start_pane("warm-unrelated-224");
+    let proxy = UnavailableTeamList::new(
+        decks.root.join("warm-held-list.sock"),
+        decks.live.attach_socket.clone(),
+    );
+    let mut tui = saved_team_tui_on(&decks, &snapshot, &proxy.socket);
+    tui.wait_for_in_grid("warm-unrelated-224");
+    if saved_shell {
+        tui.wait_for_in_grid("warm-saved-shell-224");
+    }
+    detach_saved_team(&mut tui);
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket)
+            .iter()
+            .any(|agent| agent.id == string(&unrelated, "agent")),
+        "control: warm hydration must retain the unrelated live agent"
+    );
+    assert!(!decks.root.join("saved-team-command-ran-207").exists());
+    assert!(decks.inbox(None).is_empty(), "the held prompt stays unsent");
+    let after = read_saved_team_session(&snapshot);
+    let held: Vec<_> = after
+        .panes
+        .iter()
+        .filter(|pane| pane.orchestration.is_some())
+        .collect();
+    assert_eq!(
+        serde_json::to_value(held).unwrap(),
+        serde_json::to_value(&saved.panes).unwrap(),
+        "warm attach (saved shell={saved_shell}) must retain the unevaluated held team and its prompt; saved session: {after:?}"
+    );
+}
+
+/// Scenario: Hold a saved team on an unavailable listing and detach, then start an unrelated dashboard agent. Attach and detach again with only team snapshots saved: the held team's layout and prompt must survive while the unrelated agent remains live.
+#[spec("journal/restore/224")]
+#[test]
+fn journal_restore_224_warm_attach_retains_a_held_team_without_saved_shells() {
+    held_team_warm_attach(false);
+}
+
+/// Scenario: Hold a saved team and detach, then add a saved shell and start an unrelated dashboard agent. Warm attach must show the live agent and restore the shell, and detaching must still retain the held team's layout and prompt.
+#[spec("journal/restore/224")]
+#[test]
+fn journal_restore_224_warm_attach_retains_a_held_team_beside_saved_shells() {
+    held_team_warm_attach(true);
+}
+
+fn manually_open_held_team(tui: &common::TuiDeck, title: &str) {
+    tui.send_keys(b"\x0e");
+    tui.wait_for_in_grid("Select Directory");
+    tui.send_keys(b" ");
+    tui.wait_for_in_grid("No mode");
+    tui.send_keys(b"\x1b[C");
+    tui.wait_for_in_grid("held-team-207");
+    tui.send_keys(b"\r");
+    tui.send_keys(&[0x7f; 128]); // Clear the suggested title with Backspace.
+    tui.send_keys(title.as_bytes());
+    tui.send_keys(b"\r");
+    tui.wait_for_in_grid(&format!("{title} [×]"));
+}
+
+fn editable_held_team_tui(decks: &Decks, snapshot: &Path, attach: &Path) -> common::TuiDeck {
+    common::TuiDeck::builder()
+        .with_pty_size(180, 45)
+        .with_launch_subdir(&decks.repo)
+        .trusting_project(&decks.repo)
+        .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach.to_string_lossy())
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            decks.live.hook_socket.to_string_lossy(),
+        )
+        .with_env("DOT_AGENT_DECK_STATE_DIR", decks.state.to_string_lossy())
+        .with_env("DOT_AGENT_DECK_SESSION", snapshot.to_string_lossy())
+        .without_agent_credentials()
+        .launch_with_fixture("minimal")
+}
+
+/// Scenario: Hold a saved team, manually open it under the same title, and wait for its live tab to be saved instead of the held prompt. Close that tab and detach, then attach with a complete empty listing: the old held entry must stay consumed and must not restart the closed work.
+#[spec("journal/restore/225")]
+#[test]
+fn journal_restore_225_closing_a_manually_saved_team_consumes_its_hold() {
+    let (decks, snapshot, _) = saved_team_fixture();
+    let proxy = UnavailableTeamList::new(
+        decks.root.join("manual-held-list.sock"),
+        decks.live.attach_socket.clone(),
+    );
+    let mut tui = editable_held_team_tui(&decks, &snapshot, &proxy.socket);
+    tui.wait_until_grid("saved team held before manual start", |grid| {
+        grid.contains("Held team 207") && grid.contains("not started again")
+    });
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    manually_open_held_team(&tui, "Held team 207");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || decks
+            .root
+            .join("saved-team-command-ran-207")
+            .exists()),
+        "control: the manual start must execute its command before it is closed"
+    );
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let saved = read_saved_team_session(&snapshot);
+            saved.panes.len() == 1
+                && saved.panes[0].orchestration.as_ref().is_some_and(|team| {
+                    team.display_title.as_deref() == Some("Held team 207")
+                        && !team
+                            .orchestrator_prompt
+                            .contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")
+                })
+        }),
+        "control: the manually opened live tab must replace the held prompt in a save"
+    );
+    let (col, row) = tui.wait_for_in_grid("Held team 207 [×]");
+    tui.click(col + "Held team 207 [".len() as u16, row);
+    tui.wait_for_in_grid("Close this tab and all its agents?");
+    tui.send_keys(b"\x1b[B\r");
+    tui.wait_for_in_grid("No active agents");
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "control: the person's close must actually stop the team"
+    );
+    detach_saved_team(&mut tui);
+    let after_close = read_saved_team_session(&snapshot);
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_until_grid("later attach finishes its saved-team decision", |grid| {
+        grid.contains("No active agents") || grid.contains("Held team 207 [×]")
+    });
+    let later_grid = reopened.snapshot_grid();
+    let later_agents = common::agent_records_on(&decks.live.attach_socket);
+    detach_saved_team(&mut reopened);
+    assert!(
+        after_close
+            .panes
+            .iter()
+            .all(|pane| pane.orchestration.is_none())
+            && later_agents.is_empty()
+            && std::fs::read_to_string(decks.root.join("saved-team-command-ran-207")).unwrap()
+                == "started\n",
+        "closing a live tab after it replaces the hold must consume the old entry, without replay on a later complete listing; saved after close: {after_close:?}; later agents: {later_agents:?}; later grid:\n{later_grid}"
+    );
+}
+
+/// Scenario: Hold two saved instances of the same configuration in one project, each with its own title and prompt. Manually open only the first and detach: the first is saved once as a live tab and the second must remain held with its original prompt.
+#[spec("journal/restore/226")]
+#[test]
+fn journal_restore_226_manually_opening_one_title_preserves_the_other_hold() {
+    let (decks, snapshot, mut saved) = saved_team_fixture();
+    let mut second = saved.panes[0].clone();
+    second.name = "saved-second-orchestrator-226".into();
+    let team = second.orchestration.as_mut().unwrap();
+    team.display_title = Some("Other held team 226".into());
+    team.orchestrator_prompt = "SECOND-INDEPENDENT-PROMPT-226".into();
+    saved.panes.push(second.clone());
+    std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    let proxy = UnavailableTeamList::new(
+        decks.root.join("two-held-list.sock"),
+        decks.live.attach_socket.clone(),
+    );
+    let mut tui = editable_held_team_tui(&decks, &snapshot, &proxy.socket);
+    tui.wait_for_in_grid("not started again");
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    manually_open_held_team(&tui, "Held team 207");
+    assert_eq!(
+        common::agent_records_on(&decks.live.attach_socket).len(),
+        1,
+        "control: only the manually requested instance starts"
+    );
+    detach_saved_team(&mut tui);
+    let after = read_saved_team_session(&snapshot);
+    let first: Vec<_> = after
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.orchestration
+                .as_ref()
+                .is_some_and(|team| team.display_title.as_deref() == Some("Held team 207"))
+        })
+        .collect();
+    assert_eq!(
+        first.len(),
+        1,
+        "control: the live title must be saved without a duplicate hold"
+    );
+    let other: Vec<_> = after
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.orchestration
+                .as_ref()
+                .is_some_and(|team| team.display_title.as_deref() == Some("Other held team 226"))
+        })
+        .collect();
+    assert_eq!(
+        serde_json::to_value(other).unwrap(),
+        serde_json::to_value([second]).unwrap(),
+        "saving one live title must retain the independently titled held instance and its own prompt; saved session: {after:?}"
+    );
+    assert!(
+        decks.inbox(None).iter().all(|message| {
+            let body = message["text"].as_str().unwrap_or_default();
+            !body.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")
+                && !body.contains("SECOND-INDEPENDENT-PROMPT-226")
+        }),
+        "neither held prompt is replayed by a manual start"
+    );
+}
+
 fn replay_saved_team_once(decks: &Decks, snapshot: &Path) {
     let sentinel = decks.root.join("saved-team-command-ran-207");
     let mut tui = saved_team_tui(decks, snapshot);

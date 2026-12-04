@@ -1904,6 +1904,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** real agents or every cause of an uncertain listing (207 and 209 cover suppression for other listing failures).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/224 — Warm attach preserves a held team's saved layout and prompt.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings.
+- **Agent:** synthetic dashboard Claude and bounded shell orchestrator; no credentials.
+- **Asserts:** after the first held-team detach retains the complete saved pane (control), a second attach hydrates an unrelated live dashboard agent, with and without a saved plain shell; detaching retains the unevaluated held team and prompt without running either. The shell variant also verifies the saved shell returns.
+- **Does not assert:** concurrent TUIs, real agents, or eventual replay (217).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/225 — Closing a manually saved live team consumes its earlier hold.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings before manual startup.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** manually opening the held identity saves a single live tab without the old prompt (control); the person's tab close actually stops its agent (control); detaching does not restore the old held entry and a later attach with a complete empty listing neither replays its command nor restarts its work.
+- **Does not assert:** concurrent TUIs or real agent completion behavior.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/226 — Independently titled held instances survive a sibling's manual startup.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** two held instances share a project and configuration but differ in title and prompt; manually opening only the first starts one agent and saves that live title once (controls), while detach retains the second instance's complete saved pane and distinct prompt.
+- **Does not assert:** concurrent TUIs, real agents, or two live instances.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.
