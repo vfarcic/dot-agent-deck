@@ -2081,8 +2081,12 @@ fn linux_fd_cwd(
 /// `forked`, when given, is set once `spawn_command` has returned the child:
 /// from then on the child runs the command, so an error this returns, or one
 /// its caller raises afterwards, follows a command that may have run (PRD
-/// #1790 audit 8). A `spawn_command` that fails, an `exec` that failed in the
-/// child included, leaves it unset.
+/// #1790 audit 8). A `spawn_command` that returns an error leaves it unset.
+/// That is the observable split, not a classification of what happened in
+/// the child: a failed `exec` is not reported back (`close_random_fds`
+/// above), so a direct script whose interpreter is missing returns a child
+/// that then exits, with `forked` set; and a `spawn_command` error can follow
+/// a fork whose setup failed before the agent's command ran.
 fn spawn_with_dir(
     opts: SpawnOptions<'_>,
     verified_dir: SpawnDir<'_>,

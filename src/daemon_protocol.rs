@@ -4733,8 +4733,10 @@ pub struct AttachResponse {
     ///   agent's command did not run.
     /// * `Some(true)`: failed after the process was started — its first
     ///   prompt could not be posted, or a check after the fork refused it.
-    ///   The daemon closed what it started before answering, but the
-    ///   command may have run.
+    ///   The daemon attempted to roll back what it started before
+    ///   answering, and the request is finished; the rollback is
+    ///   best-effort (a child whose stop was not confirmed can remain, and
+    ///   the daemon still answers), and the command may have run.
     /// * `None` on every other response, and on any start error from a daemon
     ///   that predates the field, which therefore cannot say. A client reads
     ///   `None` on a start error as "may have started".

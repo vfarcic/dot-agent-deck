@@ -107,9 +107,11 @@ pub enum ClientError {
     /// PRD #1790 audit 8: the daemon answered a start with an error that does
     /// not say nothing was started: it had started the agent's process when
     /// the start failed (`AttachResponse::spawned` `Some(true)`), or it
-    /// predates that field and cannot say (`None`). The daemon closes what it
-    /// started before answering, but the agent's command may have run. A
-    /// start the daemon refused before starting anything is
+    /// predates that field and cannot say (`None`). The daemon attempted to
+    /// roll back what it started and the request is finished, but the
+    /// rollback is best-effort (a child whose stop was not confirmed can
+    /// remain, and the daemon still answers), and the agent's command may
+    /// have run. A start the daemon refused before starting anything is
     /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
     /// person reads does not change.
     #[error("daemon returned error: {0}")]
