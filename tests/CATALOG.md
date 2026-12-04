@@ -2279,7 +2279,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
 - **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
 - **Asserts:** A's non-empty hydration commits before B's already-running matching shell is carded during an e2e pause; after startup resumes, a refused B decision-time listing leaves exactly one visible shell card and sends no shell start. The same schedule with a successful B listing is the control, and B's other RPCs remain reachable during list refusal.
-- **Does not assert:** the timeout variant, real shell execution, private saved-restore state, real daemon process termination, or desktop rendering. There is no existing warning surface for this re-list failure to assert.
+- **Does not assert:** the timeout variant, real shell execution, private saved-restore state, real daemon process termination, or desktop rendering. 223 asserts no duplicate start and no duplicate card; the status-line and exit warning is covered by `ui::tests::saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit`, not by 223.
 - **Platform coverage:** mac+linux.
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
