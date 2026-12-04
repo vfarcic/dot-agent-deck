@@ -2238,6 +2238,17 @@ fn journal_restore_227_partial_close_retry_consumes_the_replaced_hold() {
 #[spec("journal/restore/228")]
 #[test]
 fn journal_restore_228_replayed_same_title_does_not_erase_an_earlier_hold() {
+    same_title_saved_teams(false);
+}
+
+/// Scenario: Hold configuration A while configuration B replays under their shared Work title, then detach and warm attach to B's daemon tab. Detaching again must preserve A's complete saved entry and original prompt without executing A's command.
+#[spec("journal/restore/232")]
+#[test]
+fn journal_restore_232_warm_same_title_team_does_not_consume_a_different_config() {
+    same_title_saved_teams(true);
+}
+
+fn same_title_saved_teams(warm_attach: bool) {
     let (decks, snapshot, mut saved) = saved_team_fixture();
     saved.panes[0].orchestration.as_mut().unwrap().display_title = Some("Work".into());
     let first = saved.panes[0].clone();
@@ -2292,9 +2303,31 @@ fn journal_restore_228_replayed_same_title_does_not_erase_an_earlier_hold() {
         .collect();
     assert_eq!(
         serde_json::to_value(held).unwrap(),
-        serde_json::to_value([first]).unwrap(),
+        serde_json::to_value([&first]).unwrap(),
         "replaying B under the same title is not proof the daemon already held A; saved session: {after:?}"
     );
+    if warm_attach {
+        let mut tui = saved_team_tui_on(&decks, &snapshot, &proxy.socket);
+        tui.wait_for_in_grid("Work [×]");
+        detach_saved_team(&mut tui);
+        let after = read_saved_team_session(&snapshot);
+        let held: Vec<_> = after
+            .panes
+            .iter()
+            .filter(|pane| {
+                pane.orchestration
+                    .as_ref()
+                    .is_some_and(|team| team.config_name == "held-team-207")
+            })
+            .collect();
+        assert_eq!(
+            serde_json::to_value(held).unwrap(),
+            serde_json::to_value([&first]).unwrap(),
+            "warm hydration of B under Work must retain held configuration A and its prompt; saved session: {after:?}"
+        );
+        assert!(!decks.root.join("saved-team-command-ran-207").exists());
+        assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "second\n");
+    }
 }
 
 /// Scenario: Hold and detach a valid team, then temporarily move its project folder away and start against an empty daemon. The TUI warns and retains the saved entry; after the folder returns, another start visibly replays the team and its saved prompt once.
@@ -2309,6 +2342,358 @@ fn journal_restore_229_missing_project_carries_the_team_until_it_returns() {
 #[test]
 fn journal_restore_230_failed_tab_rebuild_carries_the_team_until_retry() {
     transient_saved_team_refusal(false);
+}
+
+fn two_role_saved_team() -> (Decks, PathBuf, dot_agent_deck::config::SavedSession) {
+    let (decks, snapshot, mut saved) = saved_team_fixture();
+    let config = decks.repo.join(".dot-agent-deck.toml");
+    let mut contents = std::fs::read_to_string(&config).unwrap();
+    contents.push_str("[[orchestrations.roles]]\nname = 'worker'\ncommand = 'exec sleep 120'\n");
+    std::fs::write(config, contents).unwrap();
+    saved.panes[0]
+        .orchestration
+        .as_mut()
+        .unwrap()
+        .roles
+        .push("worker".into());
+    std::fs::write(&snapshot, toml::to_string(&saved).unwrap()).unwrap();
+    decks.live.approve_project_trust(&decks.repo);
+    (decks, snapshot, saved)
+}
+
+/// Scenario: Hold a two-role team, manually open it under the same title and wait for its live snapshot to replace the hold. Stop the start role from another client while a new dashboard pane's creation is delayed, then close the remaining worker in the TUI; a later empty-daemon attach must not replay the closed command or saved prompt.
+#[spec("journal/restore/231")]
+#[test]
+fn journal_restore_231_external_start_role_close_consumes_the_replaced_hold() {
+    let (decks, snapshot, _) = two_role_saved_team();
+    let pause = decks.root.join("pause-next-start-231");
+    let waiting = decks.root.join("start-waiting-231");
+    let release = decks.root.join("release-start-231");
+    let (armed, reached, released) = (pause.clone(), waiting.clone(), release.clone());
+    let proxy = UnavailableTeamList::intercept(
+        decks.root.join("external-close-231.sock"),
+        decks.live.attach_socket.clone(),
+        move |request| {
+            if request["op"] == "list-interrupted-work" {
+                return Some(json!({"ok":false,"error":"fixture: team list unavailable"}));
+            }
+            if request["op"] == "start-agent" && armed.exists() {
+                std::fs::write(&reached, "waiting").unwrap();
+                assert!(
+                    common::wait_until(common::child_boot_budget(), || released.exists()),
+                    "fixture: delayed pane creation must be released"
+                );
+            }
+            None
+        },
+    );
+    let mut tui = editable_held_team_tui(&decks, &snapshot, &proxy.socket);
+    tui.wait_for_in_grid("not started again");
+    manually_open_held_team(&tui, "Held team 207");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            read_saved_team_session(&snapshot).panes.iter().any(|pane| {
+                pane.orchestration.as_ref().is_some_and(|team| {
+                    !team
+                        .orchestrator_prompt
+                        .contains("SAVED-PROMPT-MUST-NOT-REPLAY-207")
+                })
+            }) && common::agent_records_on(&decks.live.attach_socket).len() == 2
+                && decks.root.join("saved-team-command-ran-207").exists()
+        }),
+        "control: both manual roles must be live and their snapshot must replace the hold"
+    );
+    let start = common::agent_records_on(&decks.live.attach_socket)
+        .into_iter()
+        .find(|agent| agent.display_name.as_deref() == Some("orchestrator"))
+        .unwrap();
+    if tui.snapshot_grid().contains("[Command Mode Ctrl+D]") {
+        tui.send_keys(b"\x04");
+        tui.wait_for_absence("[Command Mode Ctrl+D]");
+    }
+    // Wait for the visible cards to age beyond the previous snapshot's 750ms
+    // throttle. The dashboard pane creation dirties it before the next frame.
+    // Its delayed RPC holds only the renderer; the event subscriber can
+    // process the external close before any local close remembers identity.
+    tui.wait_until_grid("manual team settles past the snapshot throttle", |grid| {
+        grid.contains("Last:") && !grid.contains("Last: 0s") && !grid.contains("Last: 1s")
+    });
+    std::fs::write(&pause, "armed").unwrap();
+    tui.send_keys(b"\x0e");
+    tui.wait_for_in_grid("Select Directory");
+    tui.send_keys(b" ");
+    tui.wait_for_in_grid("No mode");
+    tui.send_keys(b"\r\r");
+    tui.send_keys(b"exec sleep 120\r");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || waiting.exists()),
+        "control: the renderer must be awaiting the unrelated pane's start"
+    );
+    let stopped = inbox::attach(
+        &decks.live,
+        json!({"op":"stop-agent","id":start.id,"keep_worktree":true}),
+    );
+    assert_eq!(
+        stopped["ok"], true,
+        "external client closes only the start role: {stopped}"
+    );
+    // Drain the stopped role's final PTY output before the renderer leaves
+    // its delayed creation request; the event subscriber runs independently.
+    tui.wait_until_quiescent();
+    std::fs::write(release, "released").unwrap();
+    tui.wait_for_in_grid("[Command Mode Ctrl+D]");
+    assert!(common::wait_until(
+        common::child_boot_budget(),
+        || common::agent_records_on(&decks.live.attach_socket).len() == 2
+    ));
+    let (col, row) = tui.wait_for_in_grid("Held team 207 [×]");
+    tui.click(col + "Held team 207 [".len() as u16, row);
+    tui.wait_for_in_grid("Close this tab and all its agents?");
+    tui.send_keys(b"\x1b[B\r");
+    tui.wait_for_absence("Held team 207 [×]");
+    let remaining = common::agent_records_on(&decks.live.attach_socket);
+    assert_eq!(
+        remaining.len(),
+        1,
+        "control: closing the worker leaves only the unrelated dashboard pane"
+    );
+    let stopped = inbox::attach(
+        &decks.live,
+        json!({"op":"stop-agent","id":remaining[0].id,"keep_worktree":true}),
+    );
+    assert_eq!(stopped["ok"], true);
+    tui.wait_for_in_grid("No active agents");
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    detach_saved_team(&mut tui);
+    let after = read_saved_team_session(&snapshot);
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_until_grid("external-close later startup decision", |grid| {
+        grid.contains("No active agents") || grid.contains("Held team 207 [×]")
+    });
+    let grid = reopened.snapshot_grid();
+    let agents = common::agent_records_on(&decks.live.attach_socket);
+    detach_saved_team(&mut reopened);
+    let commands = std::fs::read_to_string(decks.root.join("saved-team-command-ran-207")).unwrap();
+    let prompt_sent = decks.inbox(None).iter().any(|message| {
+        message["text"]
+            .as_str()
+            .is_some_and(|body| body.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207"))
+    });
+    assert!(
+        after.panes.iter().all(|pane| pane.orchestration.is_none())
+            && agents.is_empty()
+            && commands == "started\n"
+            && !prompt_sent,
+        "external start-role close followed by clean worker close must consume the hold; saved: {after:?}; commands: {commands:?}; prompt sent: {prompt_sent}; agents: {agents:?}; later grid:\n{grid}"
+    );
+}
+
+/// Scenario: Restore a held two-role team whose first role executes a sentinel command before the daemon refuses the second role. The TUI must warn that this team already started work and drop its saved entry, so another startup cannot run that command again.
+#[spec("journal/restore/233")]
+#[test]
+fn journal_restore_233_partial_rebuild_drops_work_that_already_started() {
+    let (decks, snapshot, _) = two_role_saved_team();
+    let sentinel = decks.root.join("saved-team-command-ran-207");
+    let started = sentinel.clone();
+    let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = starts.clone();
+    let proxy = UnavailableTeamList::intercept(
+        decks.root.join("partial-start-233.sock"),
+        decks.live.attach_socket.clone(),
+        move |request| {
+            if request["op"] == "start-agent"
+                && observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+            {
+                assert!(
+                    common::wait_until(common::child_boot_budget(), || started.exists()),
+                    "control: first role command executes before second role refusal"
+                );
+                Some(json!({"ok":false,"error":"fixture: second role start refused 233"}))
+            } else {
+                None
+            }
+        },
+    );
+    let mut tui = saved_team_tui_on(&decks, &snapshot, &proxy.socket);
+    tui.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut tui);
+    assert_eq!(
+        starts.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "control: one start succeeds before the second is refused"
+    );
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "started\n");
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "control: rollback stops the first role"
+    );
+    let warning = tui.stream_text();
+    assert!(
+        warning.contains("Held team 207") || warning.contains("held-team-207"),
+        "warning must name the partially started team: {warning}"
+    );
+    let after = read_saved_team_session(&snapshot);
+    assert!(
+        after.panes.iter().all(|pane| pane.orchestration.is_none()),
+        "a rebuild that already started a role must drop its held entry to prevent command replay; saved: {after:?}; warning: {warning}"
+    );
+    assert!(
+        warning.contains("already started") || warning.contains("had started"),
+        "warning must explain that work already started: {warning}"
+    );
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut reopened);
+    assert_eq!(
+        std::fs::read_to_string(sentinel).unwrap(),
+        "started\n",
+        "later startup must not repeat the first role's command"
+    );
+}
+
+enum SavedTeamTransientRefusal {
+    InvalidConfig,
+    MissingConfig,
+    ApprovalQuery,
+}
+
+/// Scenario: Start a saved team while its configuration contains invalid TOML, then detach after the warning. Repair the file and start again: its held layout and prompt must survive, and the team must visibly run its saved command and prompt once.
+#[spec("journal/restore/234")]
+#[test]
+fn journal_restore_234_unparseable_config_carries_until_repaired() {
+    saved_team_transient_refusal(SavedTeamTransientRefusal::InvalidConfig);
+}
+
+/// Scenario: Start a saved team while its configuration file is temporarily absent, then detach after the warning. Restore the file and start again: its held layout and prompt must survive, and the team must visibly run its saved command and prompt once.
+#[spec("journal/restore/235")]
+#[test]
+fn journal_restore_235_missing_config_carries_until_restored() {
+    saved_team_transient_refusal(SavedTeamTransientRefusal::MissingConfig);
+}
+
+/// Scenario: Start a saved team through a daemon proxy that errors on the project approval query. Nothing may start and detaching must retain the saved layout and prompt; attaching without the query error must visibly replay the team once.
+#[spec("journal/restore/236")]
+#[test]
+fn journal_restore_236_approval_query_error_carries_without_starting() {
+    saved_team_transient_refusal(SavedTeamTransientRefusal::ApprovalQuery);
+}
+
+fn saved_team_transient_refusal(refusal: SavedTeamTransientRefusal) {
+    let (decks, snapshot, saved) = saved_team_fixture();
+    let config = decks.repo.join(".dot-agent-deck.toml");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    match refusal {
+        SavedTeamTransientRefusal::InvalidConfig => {
+            std::fs::write(&config, "[[orchestrations]\ninvalid = [\n").unwrap()
+        }
+        SavedTeamTransientRefusal::MissingConfig => std::fs::remove_file(&config).unwrap(),
+        SavedTeamTransientRefusal::ApprovalQuery => (),
+    }
+    let proxy = matches!(refusal, SavedTeamTransientRefusal::ApprovalQuery).then(|| {
+        UnavailableTeamList::intercept(
+            decks.root.join("approval-query-236.sock"),
+            decks.live.attach_socket.clone(),
+            |request| {
+                (request["op"] == "project-trust-state")
+                    .then(|| json!({"ok":false,"error":"fixture: approval query unavailable 236"}))
+            },
+        )
+    });
+    let attach = proxy
+        .as_ref()
+        .map_or(decks.live.attach_socket.as_path(), |proxy| {
+            proxy.socket.as_path()
+        });
+    let mut tui = saved_team_tui_on(&decks, &snapshot, attach);
+    tui.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut tui);
+    let warning = tui.stream_text();
+    assert!(
+        warning.contains("Held team 207") || warning.contains("held-team-207"),
+        "the refusal warning must name the held team: {warning}"
+    );
+    if let Some(proxy) = &proxy {
+        assert!(
+            proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "control: fixture must refuse the actual approval query"
+        );
+        assert!(
+            warning.contains("fixture: approval query unavailable 236"),
+            "warning must explain the approval query error: {warning}"
+        );
+    }
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "transient refusal must not start any role"
+    );
+    assert!(!decks.root.join("saved-team-command-ran-207").exists());
+    assert!(
+        decks.inbox(None).is_empty(),
+        "transient refusal must not send the saved prompt"
+    );
+    let after = read_saved_team_session(&snapshot);
+    std::fs::write(config, contents).unwrap();
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_until_grid(
+        "configuration retry finishes its startup decision",
+        |grid| grid.contains("No active agents") || grid.contains("Held team 207 [×]"),
+    );
+    let grid = reopened.snapshot_grid();
+    let replayed = grid.contains("Held team 207 [×]")
+        && common::wait_until(common::child_boot_budget(), || {
+            std::fs::read_to_string(decks.root.join("saved-team-command-ran-207"))
+                .ok()
+                .as_deref()
+                == Some("started\n")
+                && decks
+                    .inbox(None)
+                    .iter()
+                    .filter(|message| {
+                        message["text"]
+                            .as_str()
+                            .is_some_and(|body| body.contains("SAVED-PROMPT-MUST-NOT-REPLAY-207"))
+                    })
+                    .count()
+                    == 1
+        });
+    detach_saved_team(&mut reopened);
+    assert!(
+        serde_json::to_value(&after.panes).unwrap() == serde_json::to_value(&saved.panes).unwrap()
+            && replayed,
+        "transient configuration or approval refusal must carry the team and replay after recovery; saved: {after:?}; replayed: {replayed}; warning: {warning}; later grid:\n{grid}"
+    );
+}
+
+/// Scenario: Start a saved team after a readable configuration is changed to remove its orchestration name. The TUI must name the missing team in its warning and drop that entry, keeping its command and prompt unstarted across a later attach.
+#[spec("journal/restore/237")]
+#[test]
+fn journal_restore_237_removed_orchestration_drops_the_saved_entry() {
+    let (decks, snapshot, _) = saved_team_fixture();
+    std::fs::write(
+        decks.repo.join(".dot-agent-deck.toml"),
+        "# Valid configuration; the team was deliberately removed.\n",
+    )
+    .unwrap();
+    let mut tui = saved_team_tui(&decks, &snapshot);
+    tui.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut tui);
+    let warning = tui.stream_text();
+    assert!(
+        (warning.contains("Held team 207") || warning.contains("held-team-207"))
+            && warning.contains("not found"),
+        "removed-team warning must name the saved team and explain the refusal: {warning}"
+    );
+    let after = read_saved_team_session(&snapshot);
+    assert!(
+        after.panes.iter().all(|pane| pane.orchestration.is_none()),
+        "a successfully read configuration without the orchestration name must drop its entry: {after:?}"
+    );
+    let mut reopened = saved_team_tui(&decks, &snapshot);
+    reopened.wait_for_in_grid("No active agents");
+    detach_saved_team(&mut reopened);
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    assert!(!decks.root.join("saved-team-command-ran-207").exists());
+    assert!(decks.inbox(None).is_empty());
 }
 
 fn transient_saved_team_refusal(missing_folder: bool) {

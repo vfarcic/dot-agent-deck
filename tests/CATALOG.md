@@ -1960,6 +1960,62 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** trust refusal, removed configurations, concurrent TUIs, or real agents.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/231 — An external start-role close does not resurrect a consumed hold.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), isolated daemon, a second attach client and a narrow proxy delaying an unrelated pane creation.
+- **Agent:** bounded synthetic shell roles; no credentials.
+- **Asserts:** manually opening a held two-role team replaces its saved snapshot; an external start-role close during a delayed dashboard pane creation and subsequent clean worker close consume the hold; later startup executes neither the command again nor the old prompt.
+- **Does not assert:** real agents or every possible snapshot/event scheduling interleaving.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/232 — Warm hydration distinguishes configurations sharing a title.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy returning an uncertain interrupted-team listing.
+- **Agent:** bounded synthetic shell orchestrators; no credentials.
+- **Asserts:** configuration A stays held while B replays in the same folder under their shared Work title; after detach and another warm attach, A's complete saved entry and original prompt survive and B's command runs once.
+- **Does not assert:** real agents or concurrent TUIs.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/233 — A partially started rebuild drops its saved replay entry.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing only the second StartAgent after the first command writes a sentinel.
+- **Agent:** bounded synthetic shell roles; no credentials.
+- **Asserts:** rollback stops the first role; the saved team is dropped with a named warning explaining work already started; another startup does not repeat the first role's command.
+- **Does not assert:** a rebuild failing before any role starts (230), Pi seeding, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/234 — Invalid configuration preserves held work until repaired.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), invalid TOML in a sandbox project.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** parse failure warns by team name and starts neither command nor prompt; detach carries the complete saved entry; after repairing the file, another startup visibly replays the team and its command and prompt once.
+- **Does not assert:** permissions errors, trust review cancellation, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/235 — Absent configuration preserves held work until restored.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), temporarily removed sandbox configuration file.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** missing configuration warns by team name and starts neither command nor prompt; detach carries the complete saved entry; restoring the file lets another startup visibly replay the team and its command and prompt once.
+- **Does not assert:** missing project directory (229), unreadable files, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/236 — An approval query error carries unstarted saved work.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing ProjectTrustState.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** the actual approval query fails with a named warning; no command or prompt starts; detach retains the complete saved entry; a later attach without the error visibly replays it once.
+- **Does not assert:** approval timeouts, old-daemon capability negotiation, approval recording errors, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/237 — A removed orchestration permanently drops its saved entry.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), readable valid configuration without the saved orchestration.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** warning names the saved team and missing configuration name; detach drops the saved entry; another attach starts neither its command nor its prompt.
+- **Does not assert:** changed role sequences, mismatched canonical paths, invalid start indices, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.
