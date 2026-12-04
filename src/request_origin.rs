@@ -279,7 +279,29 @@ pub fn of_stream(
     stream: &crate::platform::ipc::IpcStream,
     registry: &crate::agent_pty::AgentPtyRegistry,
 ) -> Origin {
+    of_peer(crate::platform::peercred::peer_pid(stream).ok(), registry)
+}
+
+/// [`of_stream`] off the async worker (PR #2646 review, Qodo item 3): the
+/// walk reads the process table, which can block, so it runs on the blocking
+/// pool and leaves the worker free to serve other clients meanwhile. The
+/// peer's pid is read from `stream` before the hand-off, so the socket stays
+/// with the caller. A walk that panics, or that the runtime cancels, answers
+/// [`Origin::Unknown`], which every person-only verb refuses.
+pub async fn of_stream_off_worker(
+    stream: &crate::platform::ipc::IpcStream,
+    registry: &std::sync::Arc<crate::agent_pty::AgentPtyRegistry>,
+) -> Origin {
     let peer = crate::platform::peercred::peer_pid(stream).ok();
+    let registry = std::sync::Arc::clone(registry);
+    tokio::task::spawn_blocking(move || of_peer(peer, &registry))
+        .await
+        .unwrap_or(Origin::Unknown)
+}
+
+/// [`classify_settled`] for the sender `peer` against the processes
+/// `registry` runs in its panes.
+fn of_peer(peer: Option<u32>, registry: &crate::agent_pty::AgentPtyRegistry) -> Origin {
     #[cfg(feature = "e2e")]
     if let Some(lookups) = test_lookups::get(registry) {
         return classify_settled(peer, || registry.pane_process_ids(), &lookups);
