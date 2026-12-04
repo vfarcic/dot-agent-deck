@@ -3085,8 +3085,10 @@ const HYDRATE_ATTACH_TIMEOUT: Duration = Duration::from_secs(3);
 /// PRD #1790 audit 7: why `create_stream_pane` failed, split by whether the
 /// agent's command may have run.
 enum CreateFailure {
-    /// The deck knows the start did not happen: the daemon answered that it
-    /// started nothing, or it was never sent ([`start_may_have_run`]).
+    /// The deck knows the agent's command did not run: the daemon answered
+    /// that it refused the start, or that `spawn_command` returned an error,
+    /// before the command could run, or the start was never sent
+    /// ([`start_may_have_run`]).
     NotStarted(ClientError),
     /// The daemon accepted the start and a later step failed, or the deck
     /// cannot tell whether it accepted it.
@@ -3095,14 +3097,17 @@ enum CreateFailure {
 
 /// PRD #1790 audit 7: whether a failed start request may still have started
 /// its agent. `false` only where the deck knows it did not: the daemon
-/// answered that it started nothing, or the request was never sent. Any other
-/// failure — the daemon's answer that it started the agent's process before
-/// the start failed, an older daemon's error that cannot say (audit 8), a lost
-/// or garbled answer, a transport error that may have come after the request
-/// was written — may have followed a start whose command ran.
+/// answered that it refused the start, or that `spawn_command` returned an
+/// error, before the agent's command could run, or the request was never
+/// sent. Any other failure — the daemon's answer that it started the agent's
+/// process before the start failed, an older daemon's error that cannot say
+/// (audit 8), a lost or garbled answer, a transport error that may have come
+/// after the request was written — may have followed a start whose command
+/// ran.
 fn start_may_have_run(error: &ClientError) -> bool {
     match error {
-        // The daemon's refusal before it started anything (`spawned: false`).
+        // The daemon refused the start, or `spawn_command` returned an error,
+        // before the agent's command could run (`spawned: false`).
         ClientError::Server(_) => false,
         // PRD #1790 audit 8: the daemon started the agent's process and then
         // failed the start, or it predates `spawned` and cannot say.

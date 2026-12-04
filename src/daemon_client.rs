@@ -111,7 +111,8 @@ pub enum ClientError {
     /// roll back what it started and the request is finished, but the
     /// rollback is best-effort (a child whose stop was not confirmed can
     /// remain, and the daemon still answers), and the agent's command may
-    /// have run. A start the daemon refused before starting anything is
+    /// have run. A start the daemon refused, or whose `spawn_command`
+    /// returned an error, before the agent's command could run is
     /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
     /// person reads does not change.
     #[error("daemon returned error: {0}")]
@@ -119,10 +120,11 @@ pub enum ClientError {
 }
 
 /// PRD #1790 audit 8: the error a failed start's reply `resp` (`ok` false)
-/// stands for: [`ClientError::Server`] only when the daemon says it started
-/// nothing (`spawned: false`), and [`ClientError::StartMayHaveSpawned`]
-/// otherwise, an older daemon's reply without the field included. `fallback`
-/// is the message when the reply carries none.
+/// stands for: [`ClientError::Server`] only when the daemon says the agent's
+/// command did not run (`spawned: false`), and
+/// [`ClientError::StartMayHaveSpawned`] otherwise, an older daemon's reply
+/// without the field included. `fallback` is the message when the reply
+/// carries none.
 pub(crate) fn start_error(resp: AttachResponse, fallback: &str) -> ClientError {
     let message = resp.error.unwrap_or_else(|| fallback.to_string());
     match resp.spawned {

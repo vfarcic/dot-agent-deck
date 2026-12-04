@@ -16398,10 +16398,11 @@ fn restore_held_orchestration(
                 ui.status_message = Some((warning, std::time::Instant::now()));
             }
             Err(failure) => {
-                // PRD #1790 Stage 4: a start the deck knows started nothing
-                // (the daemon refused it, or it was never sent) may succeed
-                // later, so the saved team stays in the saved session, as one
-                // whose rebuild failed during the startup restore does.
+                // PRD #1790 Stage 4: a start the deck knows ran no agent's
+                // command (the daemon answered `spawned: false`, or the start
+                // was never sent) may succeed later, so the saved team stays
+                // in the saved session, as one whose rebuild failed during the
+                // startup restore does.
                 carry(ui);
                 not_restored(ui, failure.message);
             }
@@ -18385,10 +18386,10 @@ pub fn run_tui(
                                         orch_snap.config_name, failure.message
                                     )),
                                 );
-                                // A start the deck knows started nothing
-                                // (refused, or never sent) may succeed
-                                // later: the team is carried, so a later
-                                // start decides about it again
+                                // A start the deck knows ran no agent's
+                                // command (`spawned: false`, or never sent)
+                                // may succeed later: the team is carried, so
+                                // a later start decides about it again
                                 // (`journal/restore/230`).
                                 decided_saved_teams.remove(&index);
                                 continue;

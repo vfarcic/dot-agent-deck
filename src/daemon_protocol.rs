@@ -4729,8 +4729,10 @@ pub struct AttachResponse {
     /// [`AttachRequest::StartPreparedAgent`], whether the daemon had started
     /// the agent's process when the start failed.
     ///
-    /// * `Some(false)`: refused before any process was started, so the
-    ///   agent's command did not run.
+    /// * `Some(false)`: the daemon refused the start, or `spawn_command`
+    ///   returned an error, before the agent's command could run. A process
+    ///   may have been forked (a `spawn_command` error can follow a fork whose
+    ///   setup failed), but the agent's command did not run in it.
     /// * `Some(true)`: failed after the process was started — its first
     ///   prompt could not be posted, or a check after the fork refused it.
     ///   The daemon attempted to roll back what it started before
@@ -5464,8 +5466,9 @@ impl AttachResponse {
             ..Default::default()
         }
     }
-    /// PRD #1790 audit 8: a start refused before any process was started
-    /// ([`Self::spawned`] `Some(false)`).
+    /// PRD #1790 audit 8: a start the daemon refused, or whose
+    /// `spawn_command` returned an error, before the agent's command could
+    /// run ([`Self::spawned`] `Some(false)`).
     pub fn start_refused(msg: impl Into<String>) -> Self {
         Self {
             spawned: Some(false),
