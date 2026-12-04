@@ -280,7 +280,52 @@ pub fn of_stream(
     registry: &crate::agent_pty::AgentPtyRegistry,
 ) -> Origin {
     let peer = crate::platform::peercred::peer_pid(stream).ok();
+    #[cfg(feature = "e2e")]
+    if let Some(lookups) = test_lookups::get(registry) {
+        return classify_settled(peer, || registry.pane_process_ids(), &lookups);
+    }
     classify_settled(peer, || registry.pane_process_ids(), &PLATFORM)
+}
+
+/// Synthetic handler tests can replace process-table reads for one held
+/// registry. The guard must be dropped before that registry is dropped.
+#[cfg(feature = "e2e")]
+#[doc(hidden)]
+pub mod test_lookups {
+    use super::Lookups;
+    use crate::agent_pty::AgentPtyRegistry;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    fn overrides() -> &'static Mutex<HashMap<usize, Lookups>> {
+        static OVERRIDES: OnceLock<Mutex<HashMap<usize, Lookups>>> = OnceLock::new();
+        OVERRIDES.get_or_init(Mutex::default)
+    }
+
+    pub struct Guard(usize);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            overrides().lock().unwrap().remove(&self.0);
+        }
+    }
+
+    pub fn install(registry: &AgentPtyRegistry, lookups: Lookups) -> Guard {
+        let key = std::ptr::from_ref(registry) as usize;
+        assert!(overrides().lock().unwrap().insert(key, lookups).is_none());
+        Guard(key)
+    }
+
+    pub(super) fn get(registry: &AgentPtyRegistry) -> Option<Lookups> {
+        overrides()
+            .lock()
+            .unwrap()
+            .get(&(std::ptr::from_ref(registry) as usize))
+            .map(|lookups| Lookups {
+                session_of: lookups.session_of,
+                parent_of: lookups.parent_of,
+            })
+    }
 }
 
 /// How many walks [`classify_settled`] runs before it answers
