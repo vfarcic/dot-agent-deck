@@ -2057,11 +2057,22 @@ pub fn saved_task_command_sentence(outcome: &AutoRestoreOutcome) -> Option<Strin
     if !outcome.saved_task_held {
         return None;
     }
-    let hint = match outcome.successor_agent.as_deref() {
-        Some(agent) if is_command_agent_id(agent) => send_saved_task_command_hint(agent),
-        _ => SEND_SAVED_TASK_BY_HAND_HINT.to_string(),
+    let hint = match sendable_successor(outcome) {
+        Some(agent) => send_saved_task_command_hint(agent),
+        None => SEND_SAVED_TASK_BY_HAND_HINT.to_string(),
     };
     Some(format!("{SAVED_TASK_NOT_SENT_HINT} {hint}"))
+}
+/// The new agent `outcome` names, when it is an id the clients can act on
+/// ([`is_command_agent_id`]): the CLI puts it in a command, and the TUI's
+/// `T` and the desktop's row button can match it to an agent on screen.
+/// `None` for a missing or malformed id, which both clients answer with
+/// [`SEND_SAVED_TASK_BY_HAND_HINT`] rather than a promise of an action.
+pub fn sendable_successor(outcome: &AutoRestoreOutcome) -> Option<&str> {
+    outcome
+        .successor_agent
+        .as_deref()
+        .filter(|agent| is_command_agent_id(agent))
 }
 /// Send saved task with no card selected that holds one.
 pub const SAVED_TASK_SELECT: &str =

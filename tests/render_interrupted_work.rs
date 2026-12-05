@@ -258,7 +258,7 @@ fn at(shown: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("the frame shows {needle:?}:\n{shown}"))
 }
 
-/// Scenario: After a restart the daemon supplies restored, started-over and refused outcomes, then a crash-loop hold and a running restore. The TUI names the outcomes and keeps the Interrupted work key available. Before a restart, the build-mismatch prompt and quit dialog describe all three forecast kinds in the shared words.
+/// Scenario: After a restart the daemon supplies restored, started-over and refused outcomes, then a crash-loop hold and a running restore. The TUI names the outcomes and keeps the Interrupted work key available, and for a held saved task promises `T` only when the new agent's id is one a card can match, saying to give the task by hand when the id is missing or malformed. Before a restart, the build-mismatch prompt and quit dialog describe all three forecast kinds in the shared words.
 #[spec("journal/restore/111")]
 #[test]
 fn journal_restore_111_restart_notice_renders_automatic_outcomes_and_a_crash_hold() {
@@ -329,6 +329,49 @@ fn journal_restore_111_restart_notice_renders_automatic_outcomes_and_a_crash_hol
         "{running}"
     );
     insta::assert_snapshot!("automatic_restore_notice_running", running);
+
+    // PR #2660 fix44 (CLAUDE.md rule 22): the notice promises `T` only for
+    // a held task whose new agent a card can match, as the CLI names its
+    // command only for such an id; otherwise it says the CLI's by-hand words.
+    let press_t = squeezed(&format!(
+        "{} {}",
+        dot_agent_deck::interrupted_work::SAVED_TASK_NOT_SENT_HINT,
+        dot_agent_deck::interrupted_work::send_saved_task_key_hint("T")
+    ));
+    let by_hand = squeezed(&format!(
+        "{} {}",
+        dot_agent_deck::interrupted_work::SAVED_TASK_NOT_SENT_HINT,
+        dot_agent_deck::interrupted_work::SEND_SAVED_TASK_BY_HAND_HINT
+    ));
+    for (case, successor, promises_t) in [
+        ("a matchable id", Some("2"), true),
+        ("a missing id", None, false),
+        ("an empty id", Some(""), false),
+        ("a malformed id", Some("2; touch /tmp/x"), false),
+    ] {
+        let mut held = status("settled");
+        held["outcomes"][1]["saved_task_held"] = json!(true);
+        match successor {
+            Some(id) => held["outcomes"][1]["successor_agent"] = json!(id),
+            None => {
+                held["outcomes"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("successor_agent");
+            }
+        }
+        let shown = popup_text(&render(held, UiMode::RestartNotice));
+        assert_eq!(
+            shown.contains(&press_t),
+            promises_t,
+            "{case}: the notice must promise T only for a matchable id:\n{shown}"
+        );
+        assert_eq!(
+            shown.contains(&by_hand),
+            !promises_t,
+            "{case}: the notice must say to give the task by hand when T cannot send it:\n{shown}"
+        );
+    }
 
     let forecast = [
         ("restored-coder".to_string(), ComesBack::conversation()),

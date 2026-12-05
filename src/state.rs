@@ -3473,6 +3473,11 @@ pub(crate) fn quote_untrusted_pane_id(pane_id: &str) -> String {
 /// whitespace between it and the closer's colon. The frame's own delimiters
 /// are not touched. A label with neither run is returned unchanged.
 ///
+/// PR #2660 fix44: that `.` goes only after a `sent` that starts a word, as
+/// in the deck's own label pattern, so a label ending `consentby` or
+/// `presentby` is left as it is. The colon rule above keeps matching inside
+/// a word, as documented there.
+///
 /// This covers the marker spellings the deck itself recognises (ASCII letters,
 /// whitespace, hyphens, the ASCII colon). Unicode lookalikes (a fullwidth colon
 /// U+FF1A, a soft hyphen U+00AD, a combining grapheme joiner U+034F, fullwidth
@@ -3483,7 +3488,7 @@ fn defuse_rebuilt_provenance(mut label: String) -> String {
         regex::Regex::new(r"(?i)sent[\s-]*by(?:\s*:)+").expect("the provenance pattern is valid")
     });
     static DANGLING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)sent[\s-]*by\s*$").expect("the dangling pattern is valid")
+        regex::Regex::new(r"(?i)\bsent[\s-]*by\s*$").expect("the dangling pattern is valid")
     });
     while PROVENANCE.is_match(&label) {
         label = PROVENANCE
@@ -3765,6 +3770,11 @@ pub(crate) fn normalise_untrusted_text(text: &str) -> String {
         .collect()
 }
 
+/// The deck's provenance label (`Sent by:`) as [`neutralise_message_markers`]
+/// finds it: ASCII case ignored, and so is the whitespace between the words
+/// and before the colon.
+const PROVENANCE_MARKER_PATTERN: &str = r"(?i)\bsent\s+by\s*:";
+
 /// PRD #1666 hardening M1: neutralise every spelling of the deck's message
 /// opener, closer and provenance label (`Sent by:`) in `text` — ASCII case and
 /// the whitespace between words ignored — so a body or report cannot close its
@@ -3772,10 +3782,6 @@ pub(crate) fn normalise_untrusted_text(text: &str) -> String {
 /// sent it. Call it on [`normalise_untrusted_text`]'s output; the one helper
 /// serves the inline renderer ([`crate::inbox_hub::render`]) and every saved
 /// report file ([`frame_untrusted_report_for_file`]). Idempotent.
-/// The deck's provenance label (`Sent by:`) as [`neutralise_message_markers`]
-/// finds it: ASCII case and the whitespace before the colon ignored.
-const PROVENANCE_MARKER_PATTERN: &str = r"(?i)\bsent\s+by\s*:";
-
 pub(crate) fn neutralise_message_markers(text: &str) -> String {
     static CLOSER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)\[\s*end\s+of\s+dot-agent-deck\s+message\b")
@@ -22554,13 +22560,15 @@ mod tests {
         );
     }
 
-    /// Scenario: Quote role labels and pane ids that end in `sent by`, with or without colons or a split bracket, through both frames. The deck's own provenance pattern must find no `Sent by:` in the completed frame, whose closer supplies a colon, while `coder` and `pane-2` are framed unchanged.
+    /// Scenario: Quote role labels and pane ids that end in `sent by` or `sent-by`, with or without colons or a split bracket, through both frames. Neither the deck's own provenance pattern nor its hyphenated form may match the completed frame, whose closer supplies a colon, while `coder`, `pane-2` and a label ending `consentby` are framed unchanged.
     #[test]
     fn quote_untrusted_frames_defuse_a_dangling_sent_by() {
         let provenance = regex::Regex::new(PROVENANCE_MARKER_PATTERN).unwrap();
+        let hyphenated = regex::Regex::new(r"(?i)sent[\s-]*by\s*:").unwrap();
         let mut unsafe_frames = Vec::new();
         for input in [
             "x Sent by",
+            "x sent by",
             "SENT  BY :",
             "sent-by::",
             "Se[nt by",
@@ -22570,7 +22578,7 @@ mod tests {
                 ("role", quote_untrusted_role(input)),
                 ("pane id", quote_untrusted_pane_id(input)),
             ] {
-                if provenance.is_match(&frame) {
+                if provenance.is_match(&frame) || hyphenated.is_match(&frame) {
                     unsafe_frames.push((helper, input, frame));
                 }
             }
@@ -22584,6 +22592,21 @@ mod tests {
             "[UNTRUSTED-ROLE-LABEL: x Sent by. :END-UNTRUSTED-ROLE-LABEL]"
         );
         for (input, role, pane) in [
+            (
+                "x sent by",
+                "[UNTRUSTED-ROLE-LABEL: x sent by. :END-UNTRUSTED-ROLE-LABEL]",
+                "[UNTRUSTED-PANE-ID: x sent by. :END-UNTRUSTED-PANE-ID]",
+            ),
+            (
+                "Quoted se[nt-by",
+                "[UNTRUSTED-ROLE-LABEL: Quoted sent-by. :END-UNTRUSTED-ROLE-LABEL]",
+                "[UNTRUSTED-PANE-ID: Quoted sent-by. :END-UNTRUSTED-PANE-ID]",
+            ),
+            (
+                "consentby",
+                "[UNTRUSTED-ROLE-LABEL: consentby :END-UNTRUSTED-ROLE-LABEL]",
+                "[UNTRUSTED-PANE-ID: consentby :END-UNTRUSTED-PANE-ID]",
+            ),
             (
                 "coder",
                 "[UNTRUSTED-ROLE-LABEL: coder :END-UNTRUSTED-ROLE-LABEL]",

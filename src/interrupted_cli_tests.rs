@@ -1498,7 +1498,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
 
     assert!(
         fallback_failures.is_empty(),
-        "saved-task fallback must be usable in either client:\n{}",
+        "a held task with no id a command can carry must get the by-hand sentence and no command:\n{}",
         fallback_failures.join("\n")
     );
 
