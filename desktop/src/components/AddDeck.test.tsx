@@ -7,6 +7,7 @@ import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "../types";
+import { ADD_DECK_AGENT_NAME } from "./AddDeck";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
 
@@ -276,5 +277,19 @@ describe("Add a deck from the Dashboard", () => {
     const registry = [...source.matchAll(/^\s*display_name: "([^"]+)",\s*\n\s*detect_basenames: &\["([^"]+)"/gm)].map(([, name, id]) => ({ id, name }));
     expect(registry.find((agent) => agent.id === "claude")?.name).toBe("Claude Code");
     expect(fixtureAgentRegistry().map(({ id, displayName }) => ({ id, name: displayName }))).toEqual(registry);
+  });
+
+  /// Scenario: Read the name `remote setup` and the TUI's add-a-deck mode give the agent, from the Rust source, and press Add a deck with one agent installed. The started agent carries that same name, so its card reads the same whichever client or command started it.
+  it("desktop/add-deck/008: names the started agent as the TUI and remote setup do", async () => {
+    const source = readFileSync(resolve("../src/remote_setup.rs"), "utf8");
+    const shared = /pub const DISPLAY_NAME: &str = "([^"]+)";/.exec(source)?.[1];
+    expect(shared).toBe("add a deck");
+    expect(ADD_DECK_AGENT_NAME).toBe(shared);
+
+    const value = runtime({ installedAgents: ["codex"] });
+    await mount(value);
+    fireEvent.click(addDeck());
+    await waitFor(() => expect(value.runAction).toHaveBeenCalledTimes(1));
+    expect(value.runAction).toHaveBeenCalledWith(expect.objectContaining({ displayName: shared, authoringKind: "add-deck" }));
   });
 });

@@ -4581,7 +4581,7 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 ##### prompt/new-pane/021 — Add a deck starts a briefed dashboard agent through the real TUI.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_add_deck.rs`).
 - **Agent:** synthetic inbox-reading agent; no credential.
-- **Asserts:** New Agent visibly offers `add a deck` beside the existing modes; cycling to it and submitting starts a pane whose inbox receives one remote-add briefing, which the synthetic agent fetches and renders in the attached dashboard pane.
+- **Asserts:** New Agent visibly offers `add a deck` beside the existing modes; cycling to it sets the form's Name to `add a deck` (`remote_setup::DISPLAY_NAME`, the name the desktop's Add a deck button and `remote setup` use) rather than the folder's name; submitting starts a pane whose daemon record carries that display name and which the dashboard shows by it, whose inbox receives one remote-add briefing, which the synthetic agent fetches and renders in the attached dashboard pane.
 - **Does not assert:** real-agent interpretation or installation on a remote host.
 - **Platform coverage:** mac+linux.
 
@@ -18817,6 +18817,13 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Agent:** none; synthetic runtime, and a read of `src/agent_registry.rs`.
 - **Asserts:** with Claude Code, Codex and OpenCode installed, the picker's buttons read exactly `Claude Code`, `Codex`, `OpenCode` and `Other…`; the desktop fixture's agent registry carries the same id and display name for every agent as the Rust registry's `display_name`, and Claude Code's has its space.
 - **Does not assert:** the daemon's projection onto the wire (`new_agent_options`' unit tests pin it), or a native webview.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/008 — An add-a-deck agent carries the same name from every door.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/NewAgentDialog.test.tsx`).
+- **Agent:** none; synthetic runtime, and a read of `src/remote_setup.rs`.
+- **Asserts:** `ADD_DECK_AGENT_NAME` equals `remote_setup::DISPLAY_NAME` (`add a deck`), the name the TUI's form suggests; the Add a deck button starts its agent with that display name; in New agent, choosing the `add a deck` chip with the Name untouched sets the Name to `add a deck`, No mode restores the folder's name, and the start sends `add a deck` with the directory chosen as its cwd.
+- **Does not assert:** the TUI's form (its unit test `add_deck_selection_suggests_the_shared_display_name` and `prompt/new-pane/021` cover it), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
 ## Desktop native driver scenarios

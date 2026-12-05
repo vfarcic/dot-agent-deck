@@ -40,6 +40,7 @@ import type { AuthoringKind, DaemonOrchestration, DeckDirectoryEntry, DeckDirect
 import type { NewAgentVoiceChannel, VoiceDispatchTarget } from "../lib/voiceActions";
 import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft } from "../lib/newAgentDraft";
 import { announceNewAgentStart } from "../lib/antigravityNotice";
+import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
 
 /**
  * What the dialog needs from the runtime. The two queries are REQUIRED here
@@ -1457,9 +1458,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   /**
    * The TUI's `resuggest_name_for_selection`: landing on an orchestration
-   * suggests the next free `<basename>-orchestrator-N`, and landing anywhere
-   * else restores the directory's basename — both only while the Name is
-   * untouched.
+   * suggests the next free `<basename>-orchestrator-N`, landing on `add a
+   * deck` suggests `add a deck`, and landing anywhere else restores the
+   * directory's basename — all only while the Name is untouched.
    */
   const selectMode = (id: ModeId) => {
     // A chip chosen by the user supersedes a draft's chip still waiting (#1247).
@@ -1467,7 +1468,10 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setModeChoice(id);
     if (nameTouched.current || !target) return;
     const basename = directoryLabel(target.path);
-    setName(orchestrationChips.some((chip) => chip.id === id) ? suggestOrchestrationName(basename, liveTitles) : basename);
+    // Issue #2663 (CLAUDE.md rule 22): `add a deck` names the agent as the
+    // Add a deck button, the TUI's form and `remote setup` do.
+    if (id === ADD_DECK_KIND) setName(ADD_DECK_AGENT_NAME);
+    else setName(orchestrationChips.some((chip) => chip.id === id) ? suggestOrchestrationName(basename, liveTitles) : basename);
   };
 
   /**

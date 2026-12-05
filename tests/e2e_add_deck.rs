@@ -288,7 +288,7 @@ fn remote_setup_005_dropped_reply_reports_an_unconfirmed_start() {
     );
 }
 
-/// Scenario: Open New Agent in the real TUI, cycle Mode to add a deck, and submit a synthetic agent command. Its dashboard card appears and its attached pane fetches and renders the briefing for installing a remote deck.
+/// Scenario: Open New Agent in the real TUI, cycle Mode to add a deck, and submit a synthetic agent command. The form's Name reads `add a deck` rather than the folder's name, the dashboard card carries that name, and its attached pane fetches and renders the briefing for installing a remote deck.
 #[spec("prompt/new-pane/021")]
 #[test]
 fn new_pane_021_add_deck_starts_a_briefed_dashboard_agent() {
@@ -309,6 +309,23 @@ fn new_pane_021_add_deck_starts_a_briefed_dashboard_agent() {
     // The Mode field is focused when this dialog opens; right saturates at
     // the final built-in mode, following dispatcher.
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    // Issue #2663 (CLAUDE.md rule 22): the untouched Name follows the mode
+    // to the name the desktop's Add a deck button and `remote setup` use.
+    let folder = deck
+        .workdir()
+        .file_name()
+        .expect("the fixture folder has a name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        deck.wait_for_grid_string_within(
+            &format!("Name:    {}", dot_agent_deck::remote_setup::DISPLAY_NAME),
+            Duration::from_secs(5)
+        ),
+        "choosing add a deck must name the agent {:?}, not after its folder {folder:?}; grid:\n{}",
+        dot_agent_deck::remote_setup::DISPLAY_NAME,
+        deck.snapshot_grid()
+    );
     deck.send_keys(b"\r\r");
     deck.send_keys(&[0x7f; 128]);
     deck.send_keys(command.as_bytes());
@@ -320,6 +337,24 @@ fn new_pane_021_add_deck_starts_a_briefed_dashboard_agent() {
         deck.snapshot_grid()
     );
     let pane = route::first_pane(&deck);
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert_eq!(
+        records[0].display_name.as_deref(),
+        Some(dot_agent_deck::remote_setup::DISPLAY_NAME),
+        "the add-deck agent's card name must match the desktop's and remote setup's"
+    );
+    // Before `fetch_enable` below the stand-in has printed no briefing (whose
+    // text says "add a deck" too) and the form is closed, so the card is the
+    // one place this name can be on screen.
+    assert!(
+        deck.wait_for_grid_string_within(
+            dot_agent_deck::remote_setup::DISPLAY_NAME,
+            common::load_scaled(inbox::WAIT)
+        ),
+        "the dashboard card must show {:?}; grid:\n{}",
+        dot_agent_deck::remote_setup::DISPLAY_NAME,
+        deck.snapshot_grid()
+    );
     let messages = route::count(&deck, &pane, 1);
     let id = messages[0]["id"].as_str().expect("seed message id");
     assert!(

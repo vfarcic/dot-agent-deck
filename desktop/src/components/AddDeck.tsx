@@ -48,7 +48,12 @@ export const ADD_DECK_STARTING = "The agent is starting; the dialog closes once 
 /** The authoring kind the deck briefs the agent with. */
 export const ADD_DECK_KIND = "add-deck";
 
-/** The name the started agent's card carries, as the TUI and `remote setup` name it. */
+/**
+ * The name the started agent's card carries, as the TUI's and New agent's
+ * `add a deck` mode (while the Name is untouched) and `remote setup` name it.
+ * The Rust side's copy is `remote_setup::DISPLAY_NAME`, which the TUI reads;
+ * `desktop/add-deck/008` fails if the two differ.
+ */
 export const ADD_DECK_AGENT_NAME = "add a deck";
 
 /** Where the installation docs are published. */

@@ -1330,8 +1330,11 @@ impl NewPaneFormState {
     /// path that can change `selection_index` (arrow keys, click).
     ///
     /// Landing on an orchestration suggests the next free
-    /// `<folder>-orchestrator-N`; landing on anything else (No mode, the
-    /// built-in `schedule` / `dispatcher` options) restores [`Self::name_prefill`], the directory
+    /// `<folder>-orchestrator-N`; landing on `add a deck` suggests
+    /// [`crate::remote_setup::DISPLAY_NAME`], the name the desktop's **Add a
+    /// deck** button and `remote setup` give that agent (issue #2663, CLAUDE.md
+    /// rule 22); landing on anything else (No mode, the built-in `schedule` /
+    /// `dispatcher` options) restores [`Self::name_prefill`], the directory
     /// basename the form opened with.
     ///
     /// **Both directions matter.** This used to apply the suggestion and
@@ -1354,6 +1357,8 @@ impl NewPaneFormState {
         }
         self.name = if self.selected_orchestration().is_some() {
             self.suggest_orchestration_name()
+        } else if self.selected_builtin() == Some(BuiltinOption::AddDeck) {
+            crate::remote_setup::DISPLAY_NAME.to_string()
         } else {
             self.name_prefill.clone()
         };
@@ -46341,6 +46346,39 @@ mod tests {
                 "the seed must leave the fleet view's format to the request, found {banned:?}"
             );
         }
+    }
+
+    /// Issue #2663 (CLAUDE.md rule 22): landing on `add a deck` names the
+    /// agent as the desktop's Add a deck button and `remote setup` do; leaving
+    /// it restores the folder name, and a Name the user typed is kept.
+    #[test]
+    fn add_deck_selection_suggests_the_shared_display_name() {
+        let mut f = NewPaneFormState::new(
+            PathBuf::from("/tmp/demo-project"),
+            "demo-project".into(),
+            String::new(),
+            Vec::new(),
+        );
+        f.show_dispatcher = true;
+        while f.selection_index + 1 < f.mode_option_count() {
+            f.select_next_mode();
+        }
+        assert_eq!(f.selected_builtin(), Some(BuiltinOption::AddDeck));
+        assert_eq!(f.name, crate::remote_setup::DISPLAY_NAME);
+        assert_eq!(
+            build_new_pane_request(&f, "claude").name,
+            crate::remote_setup::DISPLAY_NAME
+        );
+
+        f.select_previous_mode();
+        assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
+        assert_eq!(f.name, "demo-project");
+
+        f.name = "staging setup".into();
+        f.name_touched = true;
+        f.select_next_mode();
+        assert_eq!(f.selected_builtin(), Some(BuiltinOption::AddDeck));
+        assert_eq!(f.name, "staging setup");
     }
 
     /// PRD #220: the flag-ON cycler wiring. `dispatcher_index()` is index

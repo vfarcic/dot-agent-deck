@@ -42,9 +42,9 @@ The agent then works with you in its pane:
 
 The same agent starts from the TUI and the CLI, for setting up a machine you will reach with `dot-agent-deck connect`:
 
-- **TUI:** press `Ctrl+n` and choose **add a deck** on **Mode**. It starts what **Command** holds; left empty, the daemon's `default_command`, or `claude` when none is set, as for **schedule** and **dispatcher**.
+- **TUI:** press `Ctrl+n` and choose **add a deck** on **Mode**. It starts what **Command** holds; left empty, the daemon's `default_command`, or `claude` when none is set, as for **schedule** and **dispatcher**. It runs in the directory you chose, and **Name** changes to `add a deck`, the name the **Add a deck** button gives its agent, unless you typed one.
 - **CLI:** run `dot-agent-deck remote setup`. It starts the agent on the daemon already running on this machine, in your home directory, and prints where to find its pane; with no daemon running it says so and starts nothing. `--command <cmd>` names the command that starts the agent. Without it, the CLI starts the daemon's `default_command` when one is set, else the one supported agent installed here; with several installed it lists them and asks for `--command`, and with none it says so and points to the installation docs and to `dot-agent-deck remote add`.
-- **desktop New agent:** the **add a deck** chip on **Mode** ([New Agent](new-agent.md)) starts it in the directory you chose, with **Command** as you set it.
+- **desktop New agent:** the **add a deck** chip on **Mode** ([New Agent](new-agent.md)) starts it in the directory you chose, with **Command** as you set it, and changes **Name** to `add a deck` unless you typed one.
 
 A deck added this way is installed by the deck, so `dot-agent-deck remote list` shows its version and `remote upgrade` and the app's **Upgrade** keep it current. To change its details later (name, key file, jump host, socket), use **Settings → Daemons**, as for any other daemon.
 
