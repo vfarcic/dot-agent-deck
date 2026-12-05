@@ -2360,6 +2360,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** three real daemon processes, a real terminal hangup, or a PTY run.
 - **Platform coverage:** all.
 
+##### journal/restore/282 — The save on the way out holds no pane a restart took meanwhile.
+
+- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot`, which the save after the render loop writes, with a pane controller whose first read of the panes lost to a restart made while the state lock is held queues a write of the event subscriber's on that lock (learning daemon B, as `event_subscriber` does on a new process).
+- **Agent:** none (a synthetic recorded shell, a card from daemon A, and a local attachment on A).
+- **Asserts:** with nothing waiting for the restart cleanup and the stream moving to daemon B while the save on the way out reads the state, the session it returns holds no shell, the shell's pane is dropped with its card, and its record goes.
+- **Does not assert:** that the session reaches the file on disk, a real terminal hangup, two real daemon processes, a card queued after the save's last look, or a PTY run.
+- **Platform coverage:** all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
