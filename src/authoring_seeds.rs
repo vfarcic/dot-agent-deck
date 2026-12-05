@@ -199,7 +199,7 @@ Some steps only the user can do. Stop, say exactly what they need to do and wher
 If ssh cannot reach the machine at all (it is not on the same network or tailnet, Remote Login is off, sshd is not installed or not running), do not keep retrying or report a bare error. Tell the user what has to be done ON THAT MACHINE first, in plain steps, and continue once they say it is done.
 
 ## Finish
-1. Run `{bin} remote test <name>`. It must report `Reachable`. Anything else says what is wrong: fix it with the user and run it again, using `{bin} remote doctor <name>` for more detail (its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS; its other lines check an optional reverse ssh tunnel, and a FAIL on RemoteForward is expected for a host used without one). Do not tell the user the deck is added until `remote test` reports `Reachable`. If the user did not want a service, no daemon is running there yet and `remote test` says nothing answers: tell the user to run `dot-agent-deck connect <name>` once from their own terminal, which starts it, then run `remote test` again.
+1. Run `{bin} remote test <name>`. It succeeds only when it exits with status 0 AND reports `Reachable`. It prints `Reachable` before it records where the daemon listens, so `Reachable` with any other exit status means that record failed, and the deck list may not hold the socket the desktop app connects through: read the lines after it, fix what they say and run it again. Anything else says what is wrong: fix it with the user and run it again, using `{bin} remote doctor <name>` for more detail (its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS; its other lines check an optional reverse ssh tunnel, and a FAIL on RemoteForward is expected for a host used without one). Do not tell the user the deck is added until `remote test` exits with status 0 and reports `Reachable`. If the user did not want a service, no daemon is running there yet and `remote test` says nothing answers: tell the user to run `dot-agent-deck connect <name>` once from their own terminal, which starts it, then run `remote test` again.
 2. If `remote add` said lingering is off (a Linux host), the service starts when the user logs in there, not at boot. Unless the user does not need the deck back after a reboot, give them `ssh -t <user@host> sudo loginctl enable-linger <user>` to run in their own terminal.
 3. Tell the user the deck is added: in the desktop app it is on the Dashboard under the name they chose (pick it in the Daemon selector, or All daemons), Settings → Daemons is where its details can be edited later, and from a terminal they reach it with `dot-agent-deck connect <name>`. Then tell them this pane existed only to add the deck and can be closed.";
 
@@ -718,6 +718,16 @@ mod tests {
         assert!(
             seed.contains("`dot-agent-deck connect <name>`"),
             "the seed tells the user how to reach the deck from a terminal:\n{seed}"
+        );
+        // Review: `remote test` prints `Reachable` before a socket record that
+        // can still fail, so success is the exit status AND the word.
+        assert!(
+            seed.contains("exits with status 0 AND reports `Reachable`"),
+            "the seed must require remote test's exit status, not only its first word:\n{seed}"
+        );
+        assert!(
+            seed.contains("until `remote test` exits with status 0 and reports `Reachable`"),
+            "the deck is announced only after a zero exit:\n{seed}"
         );
         assert!(
             !seed.contains(DECK_BIN_SLOT) && !seed.contains("{remote_bin}"),

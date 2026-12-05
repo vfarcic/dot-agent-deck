@@ -29,7 +29,7 @@ To put the deck on another machine and add it to your Dashboard, press **Add a d
 
 When the Daemon selector shows one remote daemon only, **Add a deck** asks you to choose **This machine** or **All daemons** first, because the agent runs on this machine's daemon. When this machine's daemon is from a release that cannot start the agent, it says to upgrade it.
 
-The picker always offers **Other…**, where you type the command yourself, for example a launcher such as `devbox run agent` that the app cannot find on its own. The app checks that an agent is installed, not that it is logged in: an agent that is not logged in asks you to log in, in its pane.
+The picker always offers **Other…**, where you type the command yourself, for example a launcher such as `devbox run agent` that the app cannot find on its own. The app checks that an agent is installed, not that it is logged in, and an agent that is not logged in asks you to. If it opens a sign-in in your browser, finish it there. Never type an API key, token, password or recovery code into the agent's pane, where the agent can read it: when an agent asks for one, quit it, sign it in from your own separate terminal, and start it again. Don't put a key or token in the **Other…** command either, since other programs running as you, the agent included, can read a command line; set it up in your own terminal so the agent finds it without the command naming it.
 
 The agent then works with you in its pane:
 
