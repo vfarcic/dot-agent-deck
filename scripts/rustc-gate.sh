@@ -67,11 +67,19 @@ ungated() {
 # parent's stderr as /proc/$PPID/fd/2; elsewhere the line goes to our own
 # stderr and carries the time so a replayed copy reads as old.
 #
+# Only when that stderr is a pipe or a terminal. When it is a REGULAR FILE that
+# cargo's caller opened without O_APPEND (`cargo … 2>log`), opening it again
+# gives a second offset: the line lands at the end, and cargo's next write, at
+# its own older offset, overwrites it. Measured: a three-build demo lost every
+# waiting line that way. Our own stderr shares cargo's offset, so for a file
+# the line goes there instead.
+#
 # The write runs in a child under `timeout`, because opening a pipe whose
 # readers have all gone blocks, and the gate must never hang a build. (The
 # child may inherit a held slot's descriptor; `timeout` bounds that to seconds.)
 notice() {
-    if [ -n "${PPID:-}" ] && [ -e "/proc/$PPID/fd/2" ] \
+    if [ -n "${PPID:-}" ] \
+       && { [ -p "/proc/$PPID/fd/2" ] || [ -c "/proc/$PPID/fd/2" ]; } \
        && command -v timeout >/dev/null 2>&1; then
         if NOTICE_MSG="rustc-gate: $1" NOTICE_TO="/proc/$PPID/fd/2" \
            timeout 5 bash -c \
@@ -218,7 +226,13 @@ while :; do
         try_lock
         rc=$?
         if [ "$rc" -eq 0 ]; then
-            printf '%s %s\n' "$$" "$PWD" >"$slot.who" 2>/dev/null
+            # Best effort, and only to a plain file (or none yet): a FIFO here
+            # would block this write with the slot held and the compiler not
+            # started, the hang the slot-file check above exists to prevent.
+            whofile="$slot.who"
+            if [ ! -L "$whofile" ] && { [ ! -e "$whofile" ] || [ -f "$whofile" ]; }; then
+                printf '%s %s\n' "$$" "$PWD" >"$whofile" 2>/dev/null
+            fi
             if [ -n "$announced" ]; then
                 notice "got build slot $i for $crate after ${SECONDS}s"
             fi

@@ -57,20 +57,33 @@ enum Locker {
 /// compiler use, plus the chosen locker. `None` when a required tool is
 /// missing on this host. `timeout` is optional: without it (macOS has none)
 /// the gate's notice goes to its own stderr, which the tests capture too.
+///
+/// Every tool is resolved BEFORE anything is created, and each locker gets a
+/// directory of its own, so a failed `Flock` attempt leaves nothing behind for
+/// the `Perl` fallback to trip over. Sharing one directory made the fallback
+/// fail on the already-linked `bash`, which on a host with `perl` and no
+/// `flock` (macOS) turned most of these tests into silent skips.
 fn tool_path(dir: &Path, locker: Locker) -> Option<PathBuf> {
-    let bin = dir.join("bin");
-    fs::create_dir_all(&bin).ok()?;
     let mut tools = vec!["bash", "id", "mkdir", "sleep", "date", "cat"];
     match locker {
         Locker::Flock => tools.push("flock"),
         Locker::Perl => tools.push("perl"),
         Locker::None => {}
     }
-    for tool in tools {
-        std::os::unix::fs::symlink(which(tool)?, bin.join(tool)).ok()?;
-    }
+    let mut found = tools
+        .into_iter()
+        .map(|tool| Some((tool, which(tool)?)))
+        .collect::<Option<Vec<_>>>()?;
     if let Some(t) = which("timeout") {
-        std::os::unix::fs::symlink(t, bin.join("timeout")).ok()?;
+        found.push(("timeout", t));
+    }
+    let bin = dir.join(format!("bin-{locker:?}").to_lowercase());
+    fs::create_dir_all(&bin).ok()?;
+    for (tool, path) in found {
+        let link = bin.join(tool);
+        if !link.exists() {
+            std::os::unix::fs::symlink(path, link).ok()?;
+        }
     }
     Some(bin)
 }
@@ -438,8 +451,9 @@ fn rustc_gate_writes_the_waiting_line_to_cargo_not_the_compile_output() {
             .expect("spawn the holder"),
     ]);
     wait_for("the holder to start compiling", || held.exists());
-    let log = dir.path().join("cargo-stderr.log");
-    let mut waiter = Run {
+    // Cargo's stderr is a PIPE here, the case the `/proc` route is for: a
+    // terminal, or an agent's tool reading the output.
+    let mut cmd = Run {
         bin: &bin,
         pool: pool.path(),
         fake: &fake,
@@ -447,14 +461,104 @@ fn rustc_gate_writes_the_waiting_line_to_cargo_not_the_compile_output() {
         env: vec![("DAD_RUSTC_JOBS", "1".into())],
         gate_stderr_to_null: true,
     }
-    .spawn(&log);
-    wait_for("the waiting line on the parent's stderr", || {
+    .command(&dir.path().join("unused.log"));
+    let mut waiter = cmd
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the waiter");
+    let pipe = waiter.stderr.take().expect("the parent's stderr pipe");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("no line reached the parent's stderr pipe");
+    let _ = waiter.kill();
+    let _ = waiter.wait();
+    assert!(
+        line.contains("waiting for a build slot"),
+        "the parent's stderr got something else: {line}"
+    );
+}
+
+/// When cargo's stderr is a regular file opened WITHOUT append (`cargo … 2>log`,
+/// or an agent's tool capturing to a file), a second descriptor on it would
+/// have its own offset, and cargo's next write would overwrite the line. So
+/// there the line goes to the compiler's own stderr, which shares cargo's
+/// offset. Measured before the fix: a three-build demo lost every waiting line.
+#[test]
+fn rustc_gate_waiting_line_survives_a_parent_writing_to_a_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let Some(bin) =
+        tool_path(dir.path(), Locker::Flock).or_else(|| tool_path(dir.path(), Locker::Perl))
+    else {
+        eprintln!("SKIP: needs bash, id, mkdir, sleep, date, cat and flock or perl");
+        return;
+    };
+    let pool = tempfile::tempdir().expect("pool dir");
+    let fake = fake_rustc(dir.path());
+    let held = dir.path().join("held");
+    let mut holders = Holders(vec![
+        Command::new(bin.join("bash"))
+            .arg(rustc_gate())
+            .arg(&fake)
+            .args(["--crate-name", "dot_agent_deck"])
+            .env_clear()
+            .env("PATH", &bin)
+            .env("DAD_BUILD_GATE_DIR", pool.path())
+            .env("DAD_RUSTC_JOBS", "1")
+            .env("MARK", &held)
+            .env("HOLD", "60")
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn the holder"),
+    ]);
+    wait_for("the holder to start compiling", || held.exists());
+
+    // The stand-in for cargo writes a long line of its own AFTER the compile,
+    // through its own descriptor, as cargo's `Finished` line would.
+    let after = format!("cargo-after-the-compile {}", "x".repeat(200));
+    let log = dir.path().join("cargo-stderr.log");
+    let mut waiter = Command::new(bin.join("bash"))
+        .arg("-c")
+        .arg("\"$@\"; rc=$?; printf '%s\\n' \"$AFTER\" >&2; exit $rc")
+        .arg("cargo-stand-in")
+        .arg(rustc_gate())
+        .arg(&fake)
+        .args(["--crate-name", "dot_agent_deck"])
+        .env_clear()
+        .env("PATH", &bin)
+        .env("DAD_BUILD_GATE_DIR", pool.path())
+        .env("DAD_RUSTC_JOBS", "1")
+        .env("AFTER", &after)
+        .stderr(fs::File::create(&log).expect("create the log"))
+        .spawn()
+        .expect("spawn the waiter");
+    wait_for("the waiting line", || {
         fs::read_to_string(&log)
             .unwrap_or_default()
             .contains("waiting for a build slot")
     });
-    let _ = waiter.kill();
-    let _ = waiter.wait();
+    let mut first = holders.0.remove(0);
+    first.kill().expect("SIGKILL the holder");
+    first.wait().expect("reap the holder");
+    let status = waiter.wait().expect("wait for the waiter");
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    assert!(status.success(), "{text}");
+    for want in [
+        "waiting for a build slot to compile dot_agent_deck",
+        "got build slot 0",
+        &after,
+    ] {
+        assert!(
+            text.contains(want),
+            "`{want}` is missing or overwritten in: {text}"
+        );
+    }
 }
 
 /// The budget bounds every wait: a slot that never frees costs a delay and a
@@ -711,6 +815,30 @@ fn rustc_gate_compiles_ungated_when_it_cannot_lock() {
             pool.path(),
             vec![("DAD_RUSTC_JOBS", "1".into())],
             "a FIFO at a slot path",
+        );
+    }
+
+    // A FIFO beside a usable slot, where the holder records its pid: the
+    // compile takes the slot, skips the record, and runs.
+    let pool = tempfile::tempdir().expect("pool dir");
+    let rustc_pool = pool_dir(pool.path());
+    fs::create_dir(&rustc_pool).expect("create the pool");
+    fs::set_permissions(&rustc_pool, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let made = Command::new("mkfifo")
+        .arg(rustc_pool.join("slot.0.who"))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if made {
+        check(
+            &bin,
+            pool.path(),
+            vec![("DAD_RUSTC_JOBS", "1".into())],
+            "a FIFO at a holder record",
+        );
+        assert!(
+            rustc_pool.join("slot.0").is_file(),
+            "the slot itself was used"
         );
     }
 
