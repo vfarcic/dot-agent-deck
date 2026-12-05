@@ -16,11 +16,14 @@
  * `VOICE_ACTIONS.addDaemon`. Voice's `add_deck_with_agent` ("add a deck
  * using codex", `VOICE_ACTIONS.addDeckWithAgent`) opens it with the agent the
  * user named, which it starts at once when that agent is installed, and
- * otherwise shows the picker saying why. Editing a deck that is already added
- * stays in Settings → Daemons.
+ * otherwise shows the picker saying why. Said while the dialog is already
+ * open, it reaches that dialog through `voiceRequests`: it names the agent
+ * for the question the dialog is asking, or picks and starts it from the open
+ * picker, and is refused only while an agent is starting. Editing a deck
+ * that is already added stays in Settings → Daemons.
  */
 import { Play, Server, X } from "lucide-react";
-import { createContext, useEffect, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { DeckRuntimeState, NewAgentOption } from "../types";
 
@@ -30,6 +33,16 @@ import type { DeckRuntimeState, NewAgentOption } from "../types";
  * open it are not offered. Controls call it through `VOICE_ACTIONS.addDaemon`.
  */
 export const AddDeckOpener = createContext<(() => void) | undefined>(undefined);
+
+/**
+ * Where an open dialog takes voice's `add_deck_with_agent`: the shell calls
+ * `current` with the spoken name, and it returns a sentence when it refuses.
+ * The dialog sets it while it is mounted, and clears it when it unmounts.
+ */
+export type AddDeckVoiceRequests = MutableRefObject<((agent: string) => string | undefined) | undefined>;
+
+/** What an open dialog says to a named request while its agent is starting. */
+export const ADD_DECK_STARTING = "The agent is starting; the dialog closes once the daemon answers.";
 
 /** The authoring kind the deck briefs the agent with. */
 export const ADD_DECK_KIND = "add-deck";
@@ -67,7 +80,7 @@ function messageOf(cause: unknown): string {
 type Phase =
   | { kind: "loading" }
   | { kind: "blocked"; message: string }
-  | { kind: "pick"; deckId: string; home: string; installed: NewAgentOption[] }
+  | { kind: "pick"; deckId: string; home: string; agents: NewAgentOption[]; installed: NewAgentOption[] }
   | { kind: "starting" };
 
 /** `other` is the typed command; anything else is an installed agent's id. */
@@ -102,14 +115,39 @@ export function namedAgent(requested: string, agents: NewAgentOption[], installe
   return known ? { agent: known, installed: false } : undefined;
 }
 
+/** The picker's sentence for a spoken name it did not start. */
+function notStartedNotice(requested: string, named: { agent: NewAgentOption; installed: boolean } | undefined): string {
+  const spoken = requested.trim().replace(/[.!?]+$/, "");
+  return named
+    ? `${named.agent.displayName} is not installed on this machine. Choose an installed agent, or Other… to type the command that starts yours.`
+    : spoken
+      ? `“${spoken}” is not an agent the deck knows. Choose one below, or Other… to type the command that starts yours.`
+      : "No agent was named. Choose one below.";
+}
+
 /**
  * `requestedAgent` is the agent voice's `add_deck_with_agent` named, in the
  * user's words: the dialog starts that installed agent's registered command
  * at once, ahead of `default_command`, and otherwise opens the picker saying
- * why it did not.
+ * why it did not. `voiceRequests` is where later named requests reach the
+ * open dialog (see {@link AddDeckVoiceRequests}).
  */
-export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: DeckRuntimeState; requestedAgent?: string; onClose: () => void }) {
-  const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose }: { runtime: DeckRuntimeState; requestedAgent?: string; voiceRequests?: AddDeckVoiceRequests; onClose: () => void }) {
+  const [phase, setPhaseState] = useState<Phase>({ kind: "loading" });
+  /* The phase as the last update left it, for a voice request that arrives
+     between renders. */
+  const phaseRef = useRef<Phase>(phase);
+  const setPhase = (next: Phase) => {
+    phaseRef.current = next;
+    setPhaseState(next);
+  };
+  /* The agent voice named, read by the opening question when it answers: a
+     name spoken while the dialog is still asking replaces the one it opened
+     with. */
+  const requested = useRef<string | undefined>(requestedAgent);
+  /* Set synchronously by a start, so a second start, by voice or Start,
+     cannot slip in before the "starting" render. */
+  const starting = useRef(false);
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const [choice, setChoice] = useState<Choice>(undefined);
   const [otherCommand, setOtherCommand] = useState("");
@@ -124,8 +162,10 @@ export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: D
   const deckId = localDeckId(runtime);
 
   const start = async (target: { deckId: string; home: string }, command: string, remember?: string, fallback?: Phase) => {
+    if (starting.current) return;
+    starting.current = true;
     setError(undefined);
-    const previous = phase;
+    const previous = phaseRef.current;
     setPhase({ kind: "starting" });
     try {
       const result = await runtime.runAction({
@@ -140,6 +180,7 @@ export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: D
       if (remember) rememberAgent(remember);
       if (mounted.current) onClose();
     } catch (cause) {
+      starting.current = false;
       if (!mounted.current) return;
       setError(messageOf(cause));
       setPhase(fallback ?? (previous.kind === "pick" ? previous : { kind: "blocked", message: messageOf(cause) }));
@@ -177,25 +218,19 @@ export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: D
         const installed = (options.installedAgents ?? [])
           .map((id) => options.agents.find((agent) => agent.id === id))
           .filter((agent): agent is NewAgentOption => agent !== undefined && Boolean(agent.defaultCommand?.trim()));
-        if (requestedAgent !== undefined) {
+        const spokenAgent = requested.current;
+        if (spokenAgent !== undefined) {
           /* Voice named the agent: start THAT installed agent's registered
              command, or say why not over the picker. The spoken words are
              only ever a name to look up. */
-          const named = namedAgent(requestedAgent, options.agents, installed);
+          const named = namedAgent(spokenAgent, options.agents, installed);
           const remembered = rememberedAgent();
-          const pick: Phase = { kind: "pick", ...target, installed };
+          const pick: Phase = { kind: "pick", ...target, agents: options.agents, installed };
           if (named?.installed) {
             void start(target, named.agent.defaultCommand!.trim(), named.agent.id, pick);
             return;
           }
-          const spoken = requestedAgent.trim().replace(/[.!?]+$/, "");
-          setNotice(
-            named
-              ? `${named.agent.displayName} is not installed on this machine. Choose an installed agent, or Other… to type the command that starts yours.`
-              : spoken
-                ? `“${spoken}” is not an agent the deck knows. Choose one below, or Other… to type the command that starts yours.`
-                : "No agent was named. Choose one below.",
-          );
+          setNotice(notStartedNotice(spokenAgent, named));
           if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
           setPhase(pick);
           return;
@@ -211,7 +246,7 @@ export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: D
         }
         const remembered = rememberedAgent();
         if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
-        setPhase({ kind: "pick", ...target, installed });
+        setPhase({ kind: "pick", ...target, agents: options.agents, installed });
       } catch (cause) {
         if (!cancelled) setPhase({ kind: "blocked", message: messageOf(cause) });
       }
@@ -222,9 +257,43 @@ export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: D
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* Voice's `add_deck_with_agent` said while this dialog is open. Loading:
+     the name is kept for the question being asked. Picker: the named
+     installed agent is chosen and started through the same guarded start as
+     Start, resolved against this dialog's own registry; another name says
+     why over the picker. Refused only while an agent is starting. */
+  const takeVoiceRequest = (agent: string): string | undefined => {
+    const current = phaseRef.current;
+    if (starting.current || current.kind === "starting") return ADD_DECK_STARTING;
+    if (current.kind === "loading") {
+      requested.current = agent;
+      return undefined;
+    }
+    if (current.kind === "blocked") return current.message;
+    const named = namedAgent(agent, current.agents, current.installed);
+    if (named?.installed) {
+      setNotice(undefined);
+      setChoice(named.agent.id);
+      void start(current, named.agent.defaultCommand!.trim(), named.agent.id, current);
+      return undefined;
+    }
+    setNotice(notStartedNotice(agent, named));
+    return undefined;
+  };
+  const takeVoiceRequestRef = useRef(takeVoiceRequest);
+  takeVoiceRequestRef.current = takeVoiceRequest;
+  useEffect(() => {
+    if (!voiceRequests) return undefined;
+    const take = (agent: string) => takeVoiceRequestRef.current(agent);
+    voiceRequests.current = take;
+    return () => {
+      if (voiceRequests.current === take) voiceRequests.current = undefined;
+    };
+  }, [voiceRequests]);
+
   const busy = phase.kind === "starting";
   const dismiss = (): string | undefined => {
-    if (busy) return "The agent is starting; the dialog closes once the daemon answers.";
+    if (busy) return ADD_DECK_STARTING;
     onClose();
     return undefined;
   };

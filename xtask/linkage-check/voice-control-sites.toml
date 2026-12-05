@@ -206,7 +206,7 @@ reason = "The none-installed note's link to the installation docs: opens a web p
 file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
 code = "() => setChoice(agent.id)"
-reason = "Selects an installed agent in Add a deck's picker and starts nothing; Start does. Voice makes the same choice and its start in one utterance, `add_deck_with_agent` (\"add a deck using codex\"), which resolves the name against the installed agents and runs the start Start runs, so a separate spoken select would only add a step."
+reason = "Selects an installed agent in Add a deck's picker and starts nothing; Start does. Voice makes the same choice and its start in one utterance, `add_deck_with_agent` (\"add a deck using codex\"), whether the dialog is closed or already showing this picker: the open dialog takes the name, resolves it against the agents it lists, and runs the start Start runs, so a separate spoken select would only add a step."
 
 [[site]]
 file = "desktop/src/components/AddDeck.tsx"
@@ -224,7 +224,7 @@ reason = "Typing the command Add a deck's Other… starts: field editing."
 file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
 code = "startChosen"
-reason = "Add a deck's Start, which starts the agent chosen in its picker (issue #2663). Voice reaches the same start for any installed agent with `add_deck_with_agent`, and without the picker through `add_daemon` when the daemon has a default command or one agent is installed. The one start voice does not make is a typed Other… command, kept off voice on purpose (see Other… above)."
+reason = "Add a deck's Start, which starts the agent chosen in its picker (issue #2663). Voice reaches the same guarded start for any installed agent with `add_deck_with_agent`, including from a picker that is already open, refused only while an agent is starting; and without the picker through `add_daemon` when the daemon has a default command or one agent is installed. The one start voice does not make is a typed Other… command, kept off voice on purpose (see Other… above)."
 
 # --- desktop/src/components/AddDaemonForm.tsx ---
 
