@@ -2,7 +2,7 @@
 
 DOT Deck (`dot-agent-deck`) has two clients: the [desktop app](desktop/index.md), and the terminal UI (TUI) in the `dot-agent-deck` binary, which is also the background daemon and the CLI. Which of them to install is the first choice to make: see [Choose a client](#choose-a-client).
 
-After installing, `dot-agent-deck docs` lists the documentation built into the binary, and `dot-agent-deck docs <topic>` prints one page. That copy always matches the installed version, so prefer it over the website when the two might differ. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [agent-deck.devopstoolkit.ai/llms.txt](https://agent-deck.devopstoolkit.ai/llms.txt) instead, keeping in mind that the website follows the latest release rather than your installed version.
+After installing, `dot-agent-deck docs` lists the documentation built into the binary, and `dot-agent-deck docs <topic>` prints one page. With only the desktop app installed on macOS, `dot-agent-deck` is not on your `PATH`: run the app's copy instead, `"/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck" docs`. That copy always matches the installed version, so prefer it over the website when the two might differ. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [agent-deck.devopstoolkit.ai/llms.txt](https://agent-deck.devopstoolkit.ai/llms.txt) instead, keeping in mind that the website follows the latest release rather than your installed version.
 
 ## Platform Support
 
