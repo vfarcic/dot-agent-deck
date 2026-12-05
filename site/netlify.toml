@@ -1,6 +1,8 @@
-# Netlify configuration for the docs site (deck.devopstoolkit.ai; the old
-# agent-deck.devopstoolkit.ai redirects to it path for path through Netlify's
-# primary-domain setting, which lives in the Netlify UI, not here).
+# Netlify configuration for the docs site (deck.devopstoolkit.ai, the
+# primary domain in the Netlify UI). The old agent-deck.devopstoolkit.ai is a
+# domain alias, which Netlify would serve as a second copy of the site: the
+# generated `_redirects` opens with a domain-level rule per scheme that sends
+# it to the same path on the new domain.
 #
 # The site is generated in GitHub Actions by `cargo xtask site
 # site/build/public ...` and uploaded with `netlify deploy --no-build
