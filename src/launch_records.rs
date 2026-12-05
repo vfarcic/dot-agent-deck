@@ -126,20 +126,26 @@ pub struct LaunchRecord {
     /// The agent the command runs, when the spawn said.
     pub agent_type: Option<AgentType>,
     /// The folder it started in, as an absolute path. `None` when it could
-    /// not be resolved, which includes a prepared start whose directory had
-    /// been moved away ([`Self::cwd_moved_from`]).
+    /// not be confirmed: a start whose folder had been moved away, replaced
+    /// or removed ([`Self::cwd_moved_from`]), and a pathname start that fell
+    /// back to `HOME` while the folder it asked for named no directory, when
+    /// that folder names one again after the spawn
+    /// ([`crate::agent_pty::AgentPty::launch_dir`]).
     pub cwd: Option<String>,
-    /// For a prepared start only: the absolute path it asked for, when the
-    /// directory it was verified against and entered was no longer at that
-    /// path at launch and no other path naming that directory could be
-    /// found. `cwd` is then `None`: this path names a different directory,
-    /// or nothing, and a restore must not start the agent there. Absent from
-    /// the file otherwise (a record written before it existed reads `None`).
+    /// The absolute path a start's folder was moved, replaced or removed
+    /// from: for a prepared start, the path it asked for, when the directory
+    /// it was verified against and entered was no longer at that path at
+    /// launch and no other path naming that directory could be found; for a
+    /// pathname start, the folder it resolved, when that path no longer named
+    /// the same directory once the child existed. `cwd` is then `None`: this
+    /// path names a different directory, or nothing, and a restore must not
+    /// start the agent there. Absent from the file otherwise (a record
+    /// written before it existed reads `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_moved_from: Option<String>,
     /// PR #2660 fix20: the identity of the directory [`Self::cwd`] named
-    /// when the agent started in it, a final symlink followed as `chdir`
-    /// follows it. `cwd` keeps the spelling the start used, a symlink
+    /// when the start was confirmed, a final symlink followed as `chdir`
+    /// follows it: a sampled check, not a proof of where the agent started. `cwd` keeps the spelling the start used, a symlink
     /// included, so a restore checks that the path still leads to this
     /// directory, rather than to one a retargeted symlink leads to now.
     /// Absent when `cwd` is, off Unix, and from every record written before

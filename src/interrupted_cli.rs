@@ -132,6 +132,17 @@ pub fn render_list(list: &InterruptedList) -> String {
             "\n{}\n",
             crate::untrusted_text::escape_control_and_bidi(&notice)
         ));
+        // Where the TUI's notice says to press the Send saved task key, the
+        // command that sends each held task.
+        for outcome in list.auto_restore.iter().flat_map(|auto| &auto.outcomes) {
+            if let Some(said) = words::saved_task_command_sentence(outcome) {
+                let name = outcome.name.as_deref().unwrap_or(outcome.attempt.as_str());
+                out.push_str(&format!(
+                    "{}\n",
+                    crate::untrusted_text::escape_control_and_bidi(&format!("{name}: {said}"))
+                ));
+            }
+        }
     }
     let auto = list.auto_restore.as_ref();
     if list.items.is_empty() {
@@ -267,6 +278,22 @@ fn render_item_paged(
         // PRD #1790 stage 6 (review R12): what the automatic restore did
         // with it, and why, in the TUI's words.
         if let Some(said) = words::auto_outcome_detail(auto, agent.attempt.as_str()) {
+            out.push_str(&format!(
+                "        {}\n",
+                crate::untrusted_text::escape_control_and_bidi(&said)
+            ));
+        }
+        // A show names the command that sends a held saved task under its
+        // agent; a list names it once, under the after-restart notice.
+        if page.is_some()
+            && let Some(said) = auto
+                .and_then(|auto| {
+                    auto.outcomes
+                        .iter()
+                        .find(|outcome| outcome.attempt == agent.attempt.as_str())
+                })
+                .and_then(words::saved_task_command_sentence)
+        {
             out.push_str(&format!(
                 "        {}\n",
                 crate::untrusted_text::escape_control_and_bidi(&said)

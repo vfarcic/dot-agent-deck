@@ -2019,6 +2019,25 @@ pub const SAVED_TASK_NOT_SENT_HINT: &str = "Its saved task was not sent.";
 pub fn send_saved_task_key_hint(key: &str) -> String {
     format!("Select its card and press {key} to send it.")
 }
+/// The CLI's counterpart of [`send_saved_task_key_hint`]: the command that
+/// sends agent `agent`'s held saved task.
+pub fn send_saved_task_command_hint(agent: &str) -> String {
+    format!("Run `dot-agent-deck send-saved-task {agent}` to send it.")
+}
+/// What the CLI says of a started-over agent whose saved task is held, as
+/// the TUI's notice says it ([`SAVED_TASK_NOT_SENT_HINT`]), naming the
+/// command that sends it, or `None` when `outcome` holds no task. Without
+/// the new agent's id the command names a placeholder.
+pub fn saved_task_command_sentence(outcome: &AutoRestoreOutcome) -> Option<String> {
+    if !outcome.saved_task_held {
+        return None;
+    }
+    let agent = outcome.successor_agent.as_deref().unwrap_or("<agent-id>");
+    Some(format!(
+        "{SAVED_TASK_NOT_SENT_HINT} {}",
+        send_saved_task_command_hint(agent)
+    ))
+}
 /// Send saved task with no card selected that holds one.
 pub const SAVED_TASK_SELECT: &str =
     "Select the card of an agent the deck started over whose saved task was not sent.";

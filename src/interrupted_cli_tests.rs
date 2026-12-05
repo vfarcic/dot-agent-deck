@@ -1186,3 +1186,87 @@ fn a_dry_run_names_an_open_pull_request_on_the_items_branch() {
         format!("{} Restore?", words::RESTORE_PR_OPEN)
     );
 }
+
+/// A settled restore that started `attempt` over as agent `successor`, its
+/// saved task held.
+fn held_saved_task(attempt: &str, successor: &str) -> words::AutoRestoreStatus {
+    serde_json::from_value(serde_json::json!({
+        "process": "cli-saved-task-process",
+        "phase": "settled",
+        "outcomes": [
+            {"attempt": attempt, "name": "fresh-unit", "outcome": "started_over",
+             "reason": "unsupported", "successor_agent": successor,
+             "saved_task_held": true}
+        ]
+    }))
+    .unwrap()
+}
+
+/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. The list says under the after-restart notice that its saved task was not sent and names the send-saved-task command with the new agent's id; the show says the same under the agent.
+#[test]
+fn a_held_saved_task_names_the_command_that_sends_it() {
+    let status = held_saved_task(ATTEMPT, "new-unit-agent");
+    let command = "dot-agent-deck send-saved-task new-unit-agent";
+    let mut unit = item(UNIT_ID, ItemKind::Unit, "fresh-unit");
+    unit.agents.push(words::ItemAgent {
+        attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
+        name: Some("fresh-unit".into()),
+        agent_type: Some(crate::event::AgentType::ClaudeCode),
+        role: None,
+        folder: Some("/work/fresh-unit".into()),
+        orchestration_id: None,
+        restore: words::RestoreVerdict::StartOver {
+            reason: words::RestoreReason::NotResumed,
+        },
+    });
+
+    let list = render_list(&InterruptedList {
+        items: vec![unit.clone()],
+        auto_restore: Some(status.clone()),
+        ..Default::default()
+    });
+    let notice = words::auto_restore_notice(&status).unwrap();
+    let hint = format!(
+        "fresh-unit: {} {}",
+        words::SAVED_TASK_NOT_SENT_HINT,
+        words::send_saved_task_command_hint("new-unit-agent")
+    );
+    let at_notice = list.find(&notice).expect("the after-restart notice");
+    let at_hint = list
+        .find(&hint)
+        .unwrap_or_else(|| panic!("{hint:?}\n{list}"));
+    assert!(at_notice < at_hint, "the hint follows the notice:\n{list}");
+    assert!(list.contains(command), "{list}");
+    assert_eq!(list.matches(command).count(), 1, "named once:\n{list}");
+
+    let show = render_show_with(
+        &InterruptedShow {
+            item: unit,
+            reports: Vec::new(),
+            incomplete: false,
+            bodies_omitted: 0,
+            reports_from: 0,
+            next_reports_from: None,
+        },
+        Some(&status),
+    );
+    assert!(
+        show.contains(&format!(
+            "{} {}",
+            words::SAVED_TASK_NOT_SENT_HINT,
+            words::send_saved_task_command_hint("new-unit-agent")
+        )),
+        "{show}"
+    );
+    assert!(show.contains(command), "{show}");
+
+    // Control: a start-over whose task was sent names no command.
+    let mut sent = status;
+    sent.outcomes[0].saved_task_held = false;
+    let text = render_list(&InterruptedList {
+        auto_restore: Some(sent),
+        ..Default::default()
+    });
+    assert!(!text.contains("send-saved-task"), "{text}");
+    assert!(!text.contains(words::SAVED_TASK_NOT_SENT_HINT), "{text}");
+}
