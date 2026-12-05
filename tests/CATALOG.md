@@ -18780,7 +18780,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/003 — Voice names the installed agent when no default is configured.
 - **Layer:** desktop jsdom Vitest and embedded voice-table contract (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; resolved speech is synthetic.
-- **Asserts:** a resolved named-agent add-deck voice action starts exactly one matching local agent in HOME without a picker interaction; the command table advertises the action, phrase and agent parameter.
+- **Asserts:** a resolved named-agent add-deck voice action starts exactly one matching local agent in HOME, directly or after an earlier add-deck voice action opened the picker; another named request during an outstanding start starts no second agent; the command table advertises the action, phrase and agent parameter.
 - **Does not assert:** a microphone, model phrase matching or native speech recognition.
 - **Platform coverage:** jsdom on Node.
 
@@ -18801,7 +18801,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/006 — A deck-list event is ordered with the window's own saves.
 - **Layer:** desktop jsdom Vitest (`desktop/src/hooks/useDesktopSettings.test.ts`).
 - **Agent:** none; deferred saves the test settles by hand.
-- **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save is dropped in favour of that save's reply; an event does not count as an edit, so a settings read in flight still lands; the subscription ends on unmount.
+- **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save is dropped in favour of that save's reply; an older document delivered after a completed save does not undo that save; an older initial settings reply completes loading and supplies the file path without hiding a deck delivered by a newer event; the subscription ends on unmount.
 - **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 

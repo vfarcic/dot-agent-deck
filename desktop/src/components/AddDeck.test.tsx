@@ -17,6 +17,7 @@ vi.mock("./VoiceControlPanel", () => ({
     <>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "codex", label: "codex", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using claude", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "claude", label: "claude", value: "claude" }], sentence: "Adding a deck using Claude." })}>Speak add a deck using Claude</button>
     </>
   ),
 }));
@@ -195,16 +196,44 @@ describe("Add a deck from the Dashboard", () => {
     expect(current.runAction).toHaveBeenCalledTimes(2);
   });
 
-  /// Scenario: Several supported agents are installed and no default is configured. Say add a deck using Codex; exactly one briefed Codex starts in HOME on the local daemon without another picker interaction.
-  it("desktop/add-deck/003: starts the named installed agent through voice without a default", async () => {
+  /// Scenario: Several supported agents are installed and no default is configured. Say add a deck using Codex either directly or after add a deck has opened the picker; exactly one briefed Codex starts in HOME on the local daemon without another picker interaction.
+  it.each([false, true])("desktop/add-deck/003: starts the named installed agent through voice (picker already open: %s)", async (pickerOpen) => {
     const command = "devbox run codex --model mini";
     const current = runtime({
       installedAgents: ["claude", "codex", "pi"],
       agents: AGENTS.map((agent) => agent.id === "codex" ? { ...agent, defaultCommand: command } : agent),
     });
     await mount(current);
+    if (pickerOpen) {
+      fireEvent.click(screen.getByRole("button", { name: "Speak add a deck" }));
+      const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+      expect(await within(dialog).findByRole("button", { name: /Codex/i })).toBeVisible();
+      expect(current.runAction).not.toHaveBeenCalled();
+    }
     fireEvent.click(screen.getByRole("button", { name: "Speak named add a deck" }));
     await expectStart(current, command);
+    expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument();
+  });
+
+  /// Scenario: Voice starts Codex and the daemon has not answered yet. A named request for Claude while the dialog is starting is refused; only the original local add-deck agent starts and the dialog closes when that start succeeds.
+  it("desktop/add-deck/003: refuses another named voice request while a start is in progress", async () => {
+    const current = runtime({ installedAgents: ["claude", "codex", "pi"] });
+    let finishStart!: (result: { ok: boolean }) => void;
+    vi.mocked(current.runAction).mockImplementation(() => new Promise((resolve) => { finishStart = resolve; }));
+    await mount(current);
+    fireEvent.click(screen.getByRole("button", { name: "Speak named add a deck" }));
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
+    expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({
+      type: "start_agent", deckId: FIXTURE_DAEMON_ID,
+      authoringKind: "add-deck", command: "codex", cwd: HOME.path,
+    }));
+    expect(screen.getByRole("dialog", { name: /Add a deck/i })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Speak add a deck using Claude" }));
+    await act(async () => { await Promise.resolve(); });
+    expect(current.runAction).toHaveBeenCalledTimes(1);
+    await act(async () => { finishStart({ ok: true }); });
+    await expectStart(current, "codex");
     expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument();
   });
 

@@ -739,6 +739,9 @@ mod tests {
     /// main crate's `state_from_hello`, and this panel through
     /// `daemon_bridge`'s classifier. Over the same replies the two must name
     /// the same state, or the CLI and the app would disagree about one daemon.
+    /// Scenario: Both clients receive the same successful and refused Hello
+    /// replies, including a busy refusal with an absent or different version.
+    /// They report the same verdict, with every refused Hello HandshakeRefused.
     #[test]
     fn state_from_hello_agrees_with_classify_handshake() {
         let build = dot_agent_deck::build_id::local_build_id();
@@ -774,6 +777,24 @@ mod tests {
             seen.len(),
             4,
             "the fixtures must reach all four handshake states: {seen:?}"
+        );
+
+        let refused_without_version = AttachResponse::err("busy");
+        let mut refused_other_version = AttachResponse::err("busy");
+        refused_other_version.server_version = Some(PROTOCOL_VERSION + 1);
+        let refused = [refused_without_version, refused_other_version];
+        let cli = refused
+            .iter()
+            .map(dot_agent_deck::remote_test::state_from_hello)
+            .collect::<Vec<_>>();
+        let app = refused
+            .iter()
+            .map(|response| state_from_handshake(&info(response, &build)))
+            .collect::<Vec<_>>();
+        assert_eq!(cli, vec![EndpointTestState::HandshakeRefused; 2]);
+        assert_eq!(
+            app, cli,
+            "both clients must report HandshakeRefused for a busy Hello, whether its version is absent or different"
         );
     }
 

@@ -459,6 +459,27 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.settings.appearance.mode).toBe("dark");
   });
 
+  /// Scenario: The backend reads a deck-list document, then the user saves Dark before that event is delivered. Delivering the older document must not undo the saved appearance choice.
+  it("desktop/add-deck/006: a delayed older deck-list event cannot undo a completed save", async () => {
+    const { pending, saveSettings } = deferredSaves();
+    const { value, fire, listeners } = withDeckList(saveSettings);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    // Capture the backend's document BEFORE the save. Delivery is deferred
+    // independently, as when applying its deck work awaits a connection.
+    const olderEvent = withNewDeck(withMode("system"));
+    const saved = withNewDeck(withMode("dark"));
+    await act(async () => { hook.result.current.save(withMode("dark")); });
+    await act(async () => { pending[0].resolve(saved); });
+    expect(hook.result.current.settings).toEqual(saved);
+
+    await act(async () => { fire(olderEvent); });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+  });
+
   /// Scenario: The user saves right after the event arrives; that save's reply is the newer file, so the event's document is dropped rather than shown over the user's choice.
   it("is dropped when a save is made after it arrived", async () => {
     const { pending, saveSettings } = deferredSaves();
@@ -477,8 +498,8 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.settings).toEqual(withNewDeck(withMode("light")));
   });
 
-  /// Scenario: The event arrives while the first settings read is still in flight; it is not an edit, so the read still lands when it resolves rather than being discarded as superseded by a user change.
-  it("is not an edit: a settings read in flight still lands", async () => {
+  /// Scenario: The initial settings read captured a document without the new deck. A newer deck-list event arrives before that read resolves; the late initial reply must not hide the new deck, and loading still completes with the file path.
+  it("desktop/add-deck/006: a stale initial reply cannot hide a newer deck-list event", async () => {
     let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
     const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
     const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
@@ -487,8 +508,10 @@ describe("useDesktopSettings deck-list event", () => {
 
     await act(async () => { fire(withNewDeck()); });
     expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
-    await act(async () => { resolveLoad({ settings: withNewDeck(withMode("dark")), path: "/tmp/desktop.toml" }); });
-    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    await act(async () => { resolveLoad({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.loaded).toBe(true);
+    expect(hook.result.current.path).toBe("/tmp/desktop.toml");
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
   });
 
   /// Scenario: The window unmounts; the deck-list subscription is ended.
