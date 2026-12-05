@@ -597,6 +597,73 @@ fn the_real_redirects_never_loop_or_shadow_a_page() {
     }
 }
 
+/// The old domain moves to the new one path for path: Netlify serves a domain
+/// alias as a second copy of the site, so the real `_redirects` opens with a
+/// rule per scheme from `agent-deck.devopstoolkit.ai` to the base URL. They
+/// come first because Netlify applies the first rule that matches, and none
+/// may point at its own host, which would loop.
+#[test]
+fn the_real_redirects_send_the_old_domain_to_the_new_one_first() {
+    let config = SiteConfig::from_workspace(&workspace_root());
+    let site = build(&config).unwrap();
+    let netlify = site.text("_redirects").unwrap();
+    let rules: Vec<&str> = netlify
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert_eq!(
+        rules[..2],
+        [
+            "https://agent-deck.devopstoolkit.ai/* https://deck.devopstoolkit.ai/:splat 301!",
+            "http://agent-deck.devopstoolkit.ai/* https://deck.devopstoolkit.ai/:splat 301!",
+        ],
+        "{netlify}"
+    );
+    for rule in rules.iter().filter(|r| r.contains("://")) {
+        let (from, rest) = rule.split_once(' ').unwrap();
+        let to = rest.split_once(' ').unwrap().0;
+        let host = |url: &str| {
+            url.split_once("://")
+                .unwrap()
+                .1
+                .split('/')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert_ne!(host(from), host(to), "{rule} loops");
+    }
+    // The nginx include is one server block's locations, which a domain rule
+    // has no place in; the image is served on whatever host it runs at.
+    assert!(!site.nginx_redirects.contains("agent-deck.devopstoolkit.ai"));
+}
+
+/// The domain rules follow the base-URL setting, and a build for an alias
+/// origin itself gets none for that alias.
+#[test]
+fn alias_domain_redirects_follow_the_base_url() {
+    assert_eq!(
+        alias_domain_redirects("https://staging.example.test/"),
+        [
+            "https://agent-deck.devopstoolkit.ai/* https://staging.example.test/:splat 301!",
+            "http://agent-deck.devopstoolkit.ai/* https://staging.example.test/:splat 301!",
+        ]
+    );
+    for alias in ALIAS_BASE_URLS {
+        assert!(alias_domain_redirects(alias).is_empty(), "{alias}");
+    }
+    let mut fx = Fixture::new();
+    fx.config.base_url = "https://staging.example.test".to_string();
+    let site = build(&fx.config).unwrap();
+    let netlify = site.text("_redirects").unwrap();
+    assert!(
+        netlify.contains(
+            "https://agent-deck.devopstoolkit.ai/* https://staging.example.test/:splat 301!\n"
+        ),
+        "{netlify}"
+    );
+}
+
 #[test]
 fn both_deploy_targets_carry_the_same_redirect_table() {
     let fx = Fixture::new();

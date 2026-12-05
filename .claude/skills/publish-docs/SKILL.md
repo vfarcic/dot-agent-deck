@@ -112,7 +112,7 @@ What each must show:
 - The slashless URL answers `200` or a `301` to the slashed one, never a `404` and never a redirect loop; the `.md` answers `200` with `text/markdown; charset=utf-8`.
 - The sitemap's `<loc>`s end in `/` (the HTML URLs), and the `<lastmod>` count equals the number of `<url>` entries. A count of `0` means the build could not read the dates, usually a shallow clone: the `site-build` log says `no <lastmod> in sitemap.xml` and why.
 - A bundle answers with `text/plain; charset=utf-8`, and the search index is JSON starting `{"pages":[`.
-- The old domain still works: `curl -sSI https://agent-deck.devopstoolkit.ai/docs/getting-started.md` answers `301` with `location: https://deck.devopstoolkit.ai/docs/getting-started.md`, the same path on the new domain. That alias is Netlify's primary-domain setting, which the maintainer owns; a `200` from the old domain means it serves a second copy, which is a finding.
+- The old domain still works: `curl -sSI https://agent-deck.devopstoolkit.ai/docs/getting-started.md` answers `301` with `location: https://deck.devopstoolkit.ai/docs/getting-started.md`, the same path on the new domain. Netlify's primary-domain setting makes `deck.devopstoolkit.ai` the site's domain, but Netlify redirects only a `www` alias by itself and serves any other alias as a second copy; the `301` comes from the domain-level rules at the top of the generated `_redirects` (`alias_domain_redirects` in `xtask/site/src/lib.rs`, from `ALIAS_BASE_URLS` and the base URL). A `200` from the old domain means those rules did not reach the deploy, which is a finding.
 
 A failure here is a finding to report, with the command and its output; the deploy is already live, so say what is wrong on it.
 

@@ -2840,11 +2840,11 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
   const mode = new URLSearchParams(search).get("selfupgrade");
   if (mode !== "1" && mode !== "cli") return undefined;
   const latest = FIXTURE_SELF_LATEST_VERSION;
-  const appHeadline = `Agent Deck (desktop app) is up to date (v${latest}).`;
+  const appHeadline = `DOT Deck (desktop app) is up to date (v${latest}).`;
   const app: SelfUpgradePlan = mode === "cli"
-    ? { copy: "app", label: "Agent Deck (desktop app)", headline: appHeadline, current: latest, latest, action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [line(appHeadline)] }
-    : fixtureSelfPlan("app", "Agent Deck (desktop app)", "swap-app", [
-      `Agent Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-alpha-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. Agent Deck then restarts to run v${latest}.`,
+    ? { copy: "app", label: "DOT Deck (desktop app)", headline: appHeadline, current: latest, latest, action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [line(appHeadline)] }
+    : fixtureSelfPlan("app", "DOT Deck (desktop app)", "swap-app", [
+      `DOT Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-alpha-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v${latest}.`,
       "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.",
     ]);
   const cli = fixtureSelfPlan("cli", "dot-agent-deck CLI", "brew-upgrade", [
@@ -2859,7 +2859,7 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
       ok: true,
       installed: true,
       relaunch: true,
-      lines: [`Replaced /Applications/Agent Deck.app with v${latest}. Quit and reopen Agent Deck to run it.`, "Build provenance verified with `gh attestation verify`."].map(line),
+      lines: [`Replaced /Applications/Agent Deck.app with v${latest}. Quit and reopen DOT Deck to run it.`, "Build provenance verified with `gh attestation verify`."].map(line),
     },
     cli: { copy: "cli", ok: true, installed: true, relaunch: false, lines: [line(`\`brew upgrade dot-agent-deck\` finished; it now reports v${latest}.`)] },
   };

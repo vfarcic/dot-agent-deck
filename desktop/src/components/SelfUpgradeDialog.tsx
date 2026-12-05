@@ -27,7 +27,7 @@ export interface SelfUpgradeClosed {
 export const SELF_UPGRADE_RUNNING_CLOSE_BLOCKED = "An upgrade is still running. The dialog can be closed once it has finished.";
 
 /**
- * Issue #1635 — upgrading this machine's copies of Agent Deck: the app, and the
+ * Issue #1635 — upgrading this machine's copies of DOT Deck: the app, and the
  * `dot-agent-deck` CLI when one is installed beside it. Since issue #1753 each
  * place that opens it names the copies it covers; since issue #2062 every
  * entry point opens it through `LocalUpgradeFlow`, which picks them

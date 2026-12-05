@@ -263,7 +263,7 @@ fn upgrade_dialog_001_in_place_plan_with_other_copy_defaults_to_cancel() {
         .expect("a `.deb` plan is actionable");
     assert_eq!(
         question,
-        format!("Upgrade Agent Deck (desktop app) to v{LATEST}?")
+        format!("Upgrade DOT Deck (desktop app) to v{LATEST}?")
     );
     assert!(flat.contains(&question), "{text}");
     assert!(
@@ -468,7 +468,7 @@ fn upgrade_dialog_005_one_copy_at_a_time_and_cancel_skips_after_a_run() {
     );
     assert!(flat_text.contains(restart.render().trim()), "{text}");
     assert!(
-        flat_text.contains(&format!("Upgrade Agent Deck (desktop app) to v{LATEST}?")),
+        flat_text.contains(&format!("Upgrade DOT Deck (desktop app) to v{LATEST}?")),
         "{text}"
     );
 
@@ -701,7 +701,7 @@ fn upgrade_dialog_008_upgrade_waits_until_the_whole_plan_was_on_screen() {
     let text = render_at(&mut dialog, W, H);
     let rows = dialog_rows(&text);
     assert!(
-        rows[1].starts_with("Agent Deck (desktop app): update available"),
+        rows[1].starts_with("DOT Deck (desktop app): update available"),
         "the desktop app's question starts at its own plan\n{text}"
     );
     assert!(text.contains("↑ more"), "{text}");

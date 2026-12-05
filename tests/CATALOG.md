@@ -9566,7 +9566,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### upgrade/upgrade-dialog/001 — The TUI's upgrade dialog shows both copies' plans in the core's words and asks about the desktop app first, defaulting to Cancel.
 - **Layer:** L1 (`upgrade_dialog::UpgradeDialog` + ratatui `TestBackend` + `insta`), plans built by `self_upgrade::plan::plan` from faked installs and ordered by `self_upgrade::discover::app_first`, the order `upgrade_dialog::check` and `dot-agent-deck upgrade` use (issue #1959).
 - **Agent:** none.
-- **Asserts:** the app's plan comes before the CLI's; every line of the in-place CLI plan and of the desktop `.deb` plan appears; the CLI's section says upgrading does not restart the daemon on this machine and what the TUI's next start does, and the app's has no such line (issue #1753); the provenance line says it will NOT be checked; the question is `Upgrade Agent Deck (desktop app) to v<new>?` with `> Cancel` selected; the CLI is not asked about yet.
+- **Asserts:** the app's plan comes before the CLI's; every line of the in-place CLI plan and of the desktop `.deb` plan appears; the CLI's section says upgrading does not restart the daemon on this machine and what the TUI's next start does, and the app's has no such line (issue #1753); the provenance line says it will NOT be checked; the question is `Upgrade DOT Deck (desktop app) to v<new>?` with `> Cancel` selected; the CLI is not asked about yet.
 - **Does not assert:** the spawned binary's badge and key (`upgrade/tui-upgrade/001`), `upgrade_dialog::check` itself (it reads this machine; `upgrade_dialog::tests::the_app_comes_first_and_this_tui_is_found_by_its_copy` covers the badge and this TUI's copy found by kind), executing an upgrade.
 - **Platform coverage:** mac+linux+windows.
 
@@ -9796,7 +9796,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### upgrade/cli-upgrade/005 — The other copy is looked for inside the test's own system folder, and found there.
 - **Layer:** L2 (lane 1, real subprocess, fake release server, the `e2e`-only `DOT_AGENT_DECK_TEST_SYSTEM_ROOT` seam and a sandbox `dpkg-query`).
 - **Agent:** none.
-- **Asserts:** exit 0, and a second section headed `Agent Deck (desktop app): update available: …` saying it was installed from the `.deb`, for a bundled CLI the test put under the re-rooted `/usr/bin`.
+- **Asserts:** exit 0, and a second section headed `DOT Deck (desktop app): update available: …` saying it was installed from the `.deb`, for a bundled CLI the test put under the re-rooted `/usr/bin`.
 - **Does not assert:** the macOS `/Applications` lookup (core unit tests), upgrading the desktop copy.
 - **Platform coverage:** linux amd64 (prints `SKIP:` elsewhere: the `.deb` ships for Linux amd64 only).
 

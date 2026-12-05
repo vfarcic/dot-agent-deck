@@ -9,17 +9,17 @@ import { SELF_UPGRADE_RUNNING_CLOSE_BLOCKED, SelfUpgradeDialog } from "./SelfUpg
    `desktop_self_upgrade_check` serializes them. */
 const APP_SWAP: SelfUpgradePlan = {
   copy: "app",
-  label: "Agent Deck (desktop app)",
-  headline: "Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)",
+  label: "DOT Deck (desktop app)",
+  headline: "DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)",
   current: "0.46.0",
   latest: "0.47.0",
   action: "swap-app",
   actionable: true,
-  confirmQuestion: "Upgrade Agent Deck (desktop app) to v0.47.0?",
+  confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.47.0?",
   provenance: { checked: true, reason: null },
   lines: [
-    { text: "Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)", command: null },
-    { text: "Agent Deck at /Applications/Agent Deck.app. Upgrading downloads `dot-agent-deck-desktop-alpha-macos-arm64.dmg` from release v0.47.0, checks its checksum, signature and notarization, and replaces the app. Agent Deck then restarts to run v0.47.0.", command: null },
+    { text: "DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)", command: null },
+    { text: "DOT Deck at /Applications/Agent Deck.app. Upgrading downloads `dot-agent-deck-desktop-alpha-macos-arm64.dmg` from release v0.47.0, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v0.47.0.", command: null },
   ],
 };
 
@@ -28,7 +28,7 @@ const APP_DEB: SelfUpgradePlan = {
   action: "install-deb",
   lines: [
     APP_SWAP.lines[0],
-    { text: "Installed from the Agent Deck `.deb` (package `agent-deck`).", command: null },
+    { text: "Installed from the DOT Deck `.deb` (package `agent-deck`).", command: null },
     { text: "Upgrading downloads `dot-agent-deck-desktop-alpha-linux-amd64.deb` from release v0.47.0, checks it, and asks for your password to install it. If the prompt does not install it, the command to install it is shown then.", command: null },
     { text: "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.", command: null },
   ],
@@ -41,7 +41,7 @@ const APP_NOT_WRITABLE: SelfUpgradePlan = {
   confirmQuestion: null,
   lines: [
     APP_SWAP.lines[0],
-    { text: "/Applications is not writable by you, so Agent Deck cannot be replaced from here.", command: null },
+    { text: "/Applications is not writable by you, so DOT Deck cannot be replaced from here.", command: null },
     { text: "Download https://github.com/vfarcic/dot-agent-deck/releases/download/v0.47.0/dot-agent-deck-desktop-alpha-macos-arm64.dmg, open it, and drag Agent Deck.app into /Applications, replacing the old one.", command: null },
   ],
 };
@@ -115,7 +115,7 @@ const SWAPPED: SelfUpgradeResult = {
   installed: true,
   relaunch: true,
   lines: [
-    { text: "Replaced /Applications/Agent Deck.app with v0.47.0. Quit and reopen Agent Deck to run it.", command: null },
+    { text: "Replaced /Applications/Agent Deck.app with v0.47.0. Quit and reopen DOT Deck to run it.", command: null },
     { text: "Build provenance verified with `gh attestation verify`.", command: null },
   ],
 };
@@ -176,7 +176,7 @@ describe("SelfUpgradeDialog", () => {
 
     expect(screen.getByTestId("self-upgrade-plan-app")).toHaveTextContent(APP_DEB.headline);
     expect(screen.getByTestId("self-upgrade-plan-cli")).toHaveTextContent("Upgrading runs `brew update`, which refreshes Homebrew's copy of the tap, then `brew upgrade dot-agent-deck`");
-    expect(screen.getByTestId("self-upgrade-question")).toHaveTextContent("Upgrade Agent Deck (desktop app) to v0.47.0?");
+    expect(screen.getByTestId("self-upgrade-question")).toHaveTextContent("Upgrade DOT Deck (desktop app) to v0.47.0?");
     expect(api.run).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("self-upgrade-start"));
@@ -361,14 +361,14 @@ describe("SelfUpgradeDialog", () => {
     const { api } = controlledApi();
     const opened = checkOf(APP_SWAP, CLI_BREW, 4);
     const newer: SelfUpgradeCheck = {
-      ...checkOf({ ...APP_SWAP, latest: "0.48.0", headline: "Agent Deck (desktop app): update available: v0.48.0 (current: v0.46.0)", confirmQuestion: "Upgrade Agent Deck (desktop app) to v0.48.0?" }, CLI_BREW, 5),
+      ...checkOf({ ...APP_SWAP, latest: "0.48.0", headline: "DOT Deck (desktop app): update available: v0.48.0 (current: v0.46.0)", confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.48.0?" }, CLI_BREW, 5),
       latest: "0.48.0",
     };
     const { rerender } = render(<SelfUpgradeDialog copies={BOTH} check={opened} api={api} onClose={vi.fn()} />);
     rerender(<SelfUpgradeDialog copies={BOTH} check={newer} api={api} onClose={vi.fn()} />);
 
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Upgrade to v0.47.0");
-    expect(screen.getByTestId("self-upgrade-question")).toHaveTextContent("Upgrade Agent Deck (desktop app) to v0.47.0?");
+    expect(screen.getByTestId("self-upgrade-question")).toHaveTextContent("Upgrade DOT Deck (desktop app) to v0.47.0?");
     fireEvent.click(screen.getByTestId("self-upgrade-start"));
     expect(api.run).toHaveBeenCalledWith("app", 4);
   });
@@ -434,12 +434,12 @@ describe("SelfUpgradeDialog", () => {
     const { api, finish } = controlledApi();
     const onClose = vi.fn();
     const appInstalled: SelfUpgradeCheck = { ...checkOf({ ...APP_SWAP, actionable: false, confirmQuestion: null }, { ...CLI_BREW, latest: "0.47.1" }, 3), installed: SWAPPED };
-    const { unmount } = render(<SelfUpgradeDialog copies={["cli"]} then="After the CLI, Agent Deck restarts the daemon." check={appInstalled} api={api} onClose={onClose} />);
+    const { unmount } = render(<SelfUpgradeDialog copies={["cli"]} then="After the CLI, DOT Deck restarts the daemon." check={appInstalled} api={api} onClose={onClose} />);
 
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Upgrade to v0.47.1");
     expect(screen.queryByTestId("self-upgrade-plan-app")).not.toBeInTheDocument();
     expect(screen.queryByTestId("self-upgrade-result-app")).not.toBeInTheDocument();
-    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, Agent Deck restarts the daemon.");
+    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, DOT Deck restarts the daemon.");
     expect(screen.getByTestId("self-upgrade-confirm")).toHaveAttribute("data-copy", "cli");
     // Cancel before anything ran: closed having changed nothing.
     fireEvent.click(screen.getByTestId("self-upgrade-cancel"));

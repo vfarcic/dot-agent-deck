@@ -2314,7 +2314,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (!check || !selfUpgrade.api || (!cliPlan && !(daemon && appFirst(check)))) return daemon ? { onUpgrade: () => setUpgrade(daemon), upgradeTitle: daemonTitle } : {};
     const copies = { check, api: selfUpgrade.api };
     const withApp = appFirst(check);
-    const targets = [withApp ? "Agent Deck" : undefined, cliPlan ? "the CLI" : undefined, daemon ? "the daemon" : undefined].filter((target): target is string => Boolean(target));
+    const targets = [withApp ? "DOT Deck" : undefined, cliPlan ? "the CLI" : undefined, daemon ? "the daemon" : undefined].filter((target): target is string => Boolean(target));
     const targetLabel = targets.length === 3 ? `${targets[0]}, ${targets[1]} and ${targets[2]}` : targets.join(" and ");
     return {
       onUpgrade: () => setLocalUpgrade({ daemon, copies }),

@@ -148,7 +148,7 @@ describe("UpgradeAllDialog", () => {
     fireEvent.click(screen.getByTestId("upgrade-all-start"));
     emit({ type: "decision", deckId: "deck-a", attemptId: "attempt-1", upgradeId: "upgrade-1", questionId: 3, atStake: AT_STAKE, stale: false });
     await act(async () => { fireEvent.click(screen.getByTestId("upgrade-all-keep-current")); });
-    expect(screen.getByTestId("upgrade-all-decision-error")).toHaveTextContent("Your answer did not reach Agent Deck");
+    expect(screen.getByTestId("upgrade-all-decision-error")).toHaveTextContent("Your answer did not reach DOT Deck");
     expect(screen.getByTestId("upgrade-all-decision")).toBeInTheDocument();
     await act(async () => { fireEvent.click(screen.getByTestId("upgrade-all-keep-current")); });
     expect(runtime.decideUpgrade).toHaveBeenCalledTimes(2);

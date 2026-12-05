@@ -836,8 +836,11 @@ export class Deck {
     // runs of the whole file: two, owned by different X clients, and which of
     // them the page's focus follows varied — even within one scenario, the one
     // that worked last time once did not. Why is not established. So each is
-    // tried in turn, the one that worked last time first.
-    const found = await xdotool("search", "--onlyvisible", "--name", "Agent Deck");
+    // tried in turn, the one that worked last time first. The window title
+    // says DOT Deck, while the bundle and so a name derived from it still
+    // says Agent Deck (issue #2664), so the pattern (an extended regex)
+    // matches either.
+    const found = await xdotool("search", "--onlyvisible", "--name", "(DOT|Agent) Deck");
     const apps = found.includes(this.appWindow ?? "")
       ? [this.appWindow as string, ...found.filter((window) => window !== this.appWindow)]
       : found;

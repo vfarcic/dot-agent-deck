@@ -19,7 +19,7 @@ use common::{TuiDeck, wait_for_file_contains};
 use dot_agent_deck::config::StarPromptState;
 use spec::spec;
 
-const TITLE: &str = "Enjoying dot-agent-deck?";
+const TITLE: &str = "Enjoying DOT Deck?";
 const DASHBOARD: &str = "No active agents";
 
 /// `launches` desktop launches, none of them answered.

@@ -872,7 +872,7 @@ pub fn running_binary_target() -> Option<PathBuf> {
 /// does about it (issue #1157). Shared by the resolver's refusal and the
 /// notice both clients show.
 pub const MOVE_TO_APPLICATIONS_ADVICE: &str =
-    "Move Agent Deck to /Applications and reopen it to turn agent hooks on.";
+    "Move DOT Deck (Agent Deck.app) to /Applications and reopen it to turn agent hooks on.";
 
 /// Whether `path` runs from a macOS location that does not survive (issue
 /// #1157): a mounted volume (`/Volumes/<name>/…`, where a `.dmg` mounts) or an

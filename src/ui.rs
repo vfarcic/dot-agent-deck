@@ -48973,7 +48973,7 @@ mod tests {
         );
     }
 
-    /// PRD #220 seed scope: the seed teaches Agent Deck MECHANICS, not work
+    /// PRD #220 seed scope: the seed teaches DOT Deck MECHANICS, not work
     /// methodology. The planner framing was cut deliberately (see the Design
     /// record in `prds/220-…md`), and "NEVER do the work yourself" in particular
     /// forbade the pane from doing anything else the user asked. Pinned so it

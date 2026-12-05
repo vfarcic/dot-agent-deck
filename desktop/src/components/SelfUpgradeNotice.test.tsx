@@ -4,11 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { SelfUpgradeCheck, SelfUpgradePlan } from "../lib/selfUpgrade";
 import { SelfUpgradeBanner, SelfUpgradeRailButton } from "./SelfUpgradeNotice";
 
-const HEADLINE = "Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)";
+const HEADLINE = "DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)";
 
 const plan = (action: SelfUpgradePlan["action"], headline: string): SelfUpgradePlan => ({
   copy: "app",
-  label: "Agent Deck (desktop app)",
+  label: "DOT Deck (desktop app)",
   headline,
   current: "0.46.0",
   latest: "0.47.0",
@@ -20,14 +20,14 @@ const plan = (action: SelfUpgradePlan["action"], headline: string): SelfUpgradeP
 });
 
 const NEWER: SelfUpgradeCheck = { checkId: 1, latest: "0.47.0", updateAvailable: true, notice: HEADLINE, installed: null, app: plan("swap-app", HEADLINE), cli: null, recheckAfterSecs: 21600 };
-const CURRENT: SelfUpgradeCheck = { checkId: 1, latest: "0.46.0", updateAvailable: false, notice: null, installed: null, app: plan("up-to-date", "Agent Deck (desktop app) is up to date (v0.46.0)."), cli: null, recheckAfterSecs: 21600 };
-const RELAUNCH_NOTICE = "Agent Deck v0.47.0 is installed. Relaunch to run it.";
+const CURRENT: SelfUpgradeCheck = { checkId: 1, latest: "0.46.0", updateAvailable: false, notice: null, installed: null, app: plan("up-to-date", "DOT Deck (desktop app) is up to date (v0.46.0)."), cli: null, recheckAfterSecs: 21600 };
+const RELAUNCH_NOTICE = "DOT Deck v0.47.0 is installed. Relaunch to run it.";
 /* The app replaced itself and nothing else is behind: the bridge's notice is the relaunch prompt. */
 const INSTALLED: SelfUpgradeCheck = {
   ...NEWER,
   updateAvailable: false,
   notice: RELAUNCH_NOTICE,
-  installed: { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced /Applications/Agent Deck.app with v0.47.0. Quit and reopen Agent Deck to run it.", command: null }] },
+  installed: { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced /Applications/Agent Deck.app with v0.47.0. Quit and reopen DOT Deck to run it.", command: null }] },
 };
 
 describe("SelfUpgradeNotice", () => {

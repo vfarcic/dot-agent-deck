@@ -31,14 +31,14 @@ export const CLI_LEAVES_DAEMON = "Upgrading the CLI does not restart the daemon 
 function restartAfterCli(daemon: UpgradeTarget): string {
   const offer = daemon.offer?.kind === "offered" ? daemon.offer : undefined;
   const versions = offer ? `, which runs ${offer.from}, onto ${offer.to},` : " onto";
-  return `After the CLI, Agent Deck restarts the daemon on this machine${versions} the version that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked first; Keep current daemon leaves them running.`;
+  return `After the CLI, DOT Deck restarts the daemon on this machine${versions} the version that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked first; Keep current daemon leaves them running.`;
 }
 
 /** What the dialog says when the app itself is behind too, or was upgraded and waits for a relaunch (issue #1959). */
-export const APP_BEFORE_CLI = "Agent Deck itself is behind too, so it comes first, then the CLI, to keep the app, the CLI and the daemon on one release. Once Agent Deck is upgraded, relaunch it: it then restarts an older daemon here, asking first if agents run.";
+export const APP_BEFORE_CLI = "DOT Deck itself is behind too, so it comes first, then the CLI, to keep the app, the CLI and the daemon on one release. Once DOT Deck is upgraded, relaunch it: it then restarts an older daemon here, asking first if agents run.";
 
 /** {@link APP_BEFORE_CLI} as the app's notice says it: there the user asked about the app, and the CLI is what is behind too (issue #2062). */
-export const CLI_AFTER_APP = "The dot-agent-deck CLI here is behind too, so it follows Agent Deck, to keep the app, the CLI and the daemon on one release. Once Agent Deck is upgraded, relaunch it: it then restarts an older daemon here, asking first if agents run.";
+export const CLI_AFTER_APP = "The dot-agent-deck CLI here is behind too, so it follows DOT Deck, to keep the app, the CLI and the daemon on one release. Once DOT Deck is upgraded, relaunch it: it then restarts an older daemon here, asking first if agents run.";
 
 /**
  * Whether the Local daemon section's Upgrade leads with the app: it is behind

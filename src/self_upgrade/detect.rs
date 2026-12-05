@@ -81,7 +81,7 @@ impl Platform {
 pub enum CopyKind {
     /// The `dot-agent-deck` binary: the TUI, the CLI and the daemon.
     Cli,
-    /// The Agent Deck desktop app, and the CLI bundled inside it.
+    /// The DOT Deck desktop app, and the CLI bundled inside it.
     Desktop,
 }
 
