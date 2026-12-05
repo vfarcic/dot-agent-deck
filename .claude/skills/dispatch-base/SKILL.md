@@ -150,7 +150,20 @@ echo "available $(( avail_kib / 1048576 )) GiB of $(( total_kib / 1048576 )) GiB
 
 - **Below 7 GiB available: do not dispatch.** That is one unit's peak: the incident's largest single `rustc` was 6 GB resident (`anon-rss:6175616kB`), and the unit's whole cgroup peaked at 25.3 GB of memory plus 15.4 GB of swap across six building units, 6.8 GB a unit. A unit started into less than that is the next OOM kill.
 - **No more building units than `MemTotal / 7 GiB`, rounded down.** A reading at dispatch time sees what the running units hold *now*, not their peak, and units started together peak together (each one's first gate is a cold build of the whole graph). That is how 10 GB available let the sixth unit in. On the 27 GiB box that is **3**. Count every unit still running, dispatched by you or by another dispatcher on the same box when you know of it, and each building agent of a team unit, not one per team.
-- **Holding is the default; dispatching anyway is the runner's call.** Say in your progress which rule held the dispatch and the numbers it read, then wait for a unit to finish and read again. A runner who wants more parallelism than the cap can say so; the link gate ([`docs/develop/build-gate.md`](../../../docs/develop/build-gate.md)) bounds concurrent linkers but not `rustc`, so it does not lift this cap.
+- **Holding is the default; dispatching anyway is the runner's call.** Say in your progress which rule held the dispatch and the numbers it read, then wait for a unit to finish and read again. A runner who wants more parallelism than the cap can say so.
+
+**The compile gate can relax the count rule, and only the count rule** (issue #2669). The count exists because N building units meant N concurrent compiles of the main crate, the 4-6 GB `rustc` processes of the incident. `scripts/rustc-gate.sh` limits those machine-wide to `DAD_RUSTC_JOBS` (default 2), so past that number extra units wait for a slot, printing `rustc-gate: waiting for a build slot`, instead of stacking. ([`docs/develop/build-gate.md`](../../../docs/develop/build-gate.md#how-it-relates-to-the-dispatch-side-memory-cap) has the mechanism; the link gate on the same page bounds linkers, not compiles.)
+
+**Keep the count rule unless both of these hold**, and when you cannot establish either, keep it:
+
+- **Every running unit's worktree carries the gate.** `grep -L rustc-gate <worktree>/.cargo/config.toml` across the running units' worktrees prints the ones that do not. A unit cut before the change carries it once it merges `main`, from its next cargo command on.
+- **Nothing in the units' environment switches it off.** Units inherit the daemon's environment, so read it: `tr '\0' '\n' < /proc/"$(systemctl --user show -p MainPID --value dot-agent-deck)"/environ | grep -E '^(RUSTC_WRAPPER|DAD_RUSTC_JOBS|CI)='` (the PID is that of the daemon `daemon install` set up as a service). A `RUSTC_WRAPPER` replaces the gate, `DAD_RUSTC_JOBS=0` or `off` disables it, and a `CI` that is not `false` or `0` disables it while the count is unset. Any of them means the count rule stays.
+
+**When both hold, the count gives way to a headroom check**, because a unit's dependency compiles, its links beyond the link gate's pool and its agent are not gated, and units started together still peak together:
+
+- **Start one unit at a time**, and the next only when the previous one's first build has reached the main crate (its `rustc` for `dot_agent_deck` is compiling or waiting for a slot).
+- **Reserve the compile slots that are not in use yet.** Count the main-crate compiles running now (`ps -eo comm=,args= | awk '($1=="rustc" || $1=="clippy-driver") && / --crate-name dot_agent_deck /' | wc -l`: under `cargo clippy` a gated compile runs as `clippy-driver`; on a box where some worktrees predate the gate this also counts their ungated compiles, which is the point), and dispatch only when `MemAvailable` is at least 7 GiB plus 6 GiB for each slot of `DAD_RUSTC_JOBS` not running a compile. On the 27 GiB box at the default of 2 that is 19 GiB with no compile running, 13 GiB with one and 7 GiB with both slots busy: a reading taken while a slot is free does not yet include the compile that may take it.
+- **The 7 GiB floor stays** under every rule above.
 
 ## Report the base as a distance from `origin/main`
 

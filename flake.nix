@@ -204,6 +204,15 @@
             # covers both derivations from one place. `cc` is exactly what rustc
             # defaults to, which is what the gate wraps.
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "cc";
+
+            # Issue #2669, the same reasoning for the same file: `[build]
+            # rustc-wrapper` points every compile at `scripts/rustc-gate.sh`,
+            # which limits concurrent compiles of the main crate across
+            # worktrees. Neither source here contains `scripts/`, and cargo
+            # would fail the first crate with `could not execute process`. An
+            # EMPTY `RUSTC_WRAPPER` is cargo's documented way to override the
+            # config and run no wrapper, on every system this flake builds for.
+            RUSTC_WRAPPER = "";
           };
 
           # The reason crane is here. This derivation compiles nothing of ours:

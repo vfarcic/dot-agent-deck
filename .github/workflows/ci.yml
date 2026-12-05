@@ -1684,6 +1684,9 @@ jobs:
     env:
       # Issue #326: see the `changes` job's `version` step.
       DAD_VERSION: ${{ needs.changes.outputs.dad_version }}
+      # Issue #2669: `.cargo/config.toml`'s `[build] rustc-wrapper` is a bash
+      # script, which Windows cannot execute. Empty is cargo's "no wrapper".
+      RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

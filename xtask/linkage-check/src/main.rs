@@ -282,6 +282,11 @@ mod review_findings;
 /// script is driven under `bash` against an offline `gh` stand-in.
 #[cfg(all(test, unix))]
 mod review_wait;
+/// Issue #2669: `scripts/rustc-gate.sh`, the machine-wide limit on concurrent
+/// compiles of the main crate. Tests only, and Unix only: the script runs
+/// under bash, and native Windows builds opt out of it.
+#[cfg(all(test, unix))]
+mod rustc_gate;
 /// Issue #906: `scripts/sample-attribution.sh`'s worktree-attribution rule, the
 /// prefix test that decides which worktree a toolchain process is building for.
 /// Tests only — the rule lives in the script, no CI job runs it, and both ways
