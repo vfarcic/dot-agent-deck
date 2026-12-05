@@ -1,4 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID } from "../data/fixture";
@@ -11,7 +14,10 @@ vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic te
 // keeps the test independent of a microphone, model and platform permission.
 vi.mock("./VoiceControlPanel", () => ({
   VoiceControlPanel: ({ onDispatch }: { onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>) => void }) => (
-    <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
+    <>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
+    </>
   ),
 }));
 
@@ -157,5 +163,59 @@ describe("Add a deck from the Dashboard", () => {
     await mount(current);
     fireEvent.click(screen.getByRole("button", { name: "Speak add a deck" }));
     await expectStart(current, "devbox run voice-agent");
+  });
+
+  /// Scenario: Open Add a deck under React StrictMode, choose Codex and start it. The Add a deck dialog closes after the daemon confirms the start, even after development effect replay.
+  it("desktop/add-deck/001: closes its own dialog after a successful start under StrictMode", async () => {
+    const current = runtime({ installedAgents: ["claude", "codex"] });
+    render(<StrictMode><DeckShell runtime={current} initialView={{ kind: "overview" }} /></StrictMode>);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Codex/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i }));
+    await expectStart(current, "codex");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument());
+  });
+
+  /// Scenario: Under React StrictMode, choose Codex and receive a rejected start. The dialog shows the daemon's error and lets the user retry, then closes after that retry succeeds.
+  it("desktop/add-deck/002: offers a recoverable error and retry after a rejected start under StrictMode", async () => {
+    const current = runtime({ installedAgents: ["claude", "codex"] });
+    vi.mocked(current.runAction).mockRejectedValueOnce(new Error("The daemon is busy; try again."));
+    render(<StrictMode><DeckShell runtime={current} initialView={{ kind: "overview" }} /></StrictMode>);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Codex/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The daemon is busy; try again.");
+    const retry = within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i });
+    expect(retry).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: /Cancel/i })).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument());
+    expect(current.runAction).toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: Several supported agents are installed and no default is configured. Say add a deck using Codex; exactly one briefed Codex starts in HOME on the local daemon without another picker interaction.
+  it("desktop/add-deck/003: starts the named installed agent through voice without a default", async () => {
+    const command = "devbox run codex --model mini";
+    const current = runtime({
+      installedAgents: ["claude", "codex", "pi"],
+      agents: AGENTS.map((agent) => agent.id === "codex" ? { ...agent, defaultCommand: command } : agent),
+    });
+    await mount(current);
+    fireEvent.click(screen.getByRole("button", { name: "Speak named add a deck" }));
+    await expectStart(current, command);
+    expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument();
+  });
+
+  /// Scenario: Inspect the command table that the voice resolver uses. It offers add a deck using an agent as an action with an agent parameter, so speech can reach the same named-agent start tested in the shell.
+  it("desktop/add-deck/003: advertises the named-agent phrase and parameter to the voice resolver", () => {
+    const table = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
+    const row = table.split(/^\[\[commands\]\]\s*$/m).find((chunk) => /^id\s*=\s*"add_deck_with_agent"/m.test(chunk));
+    expect(row, "voice must offer a named-agent add-deck action").toBeDefined();
+    expect(row).toMatch(/invoke\s*=\s*"addDeckWithAgent"/);
+    expect(row).toMatch(/name\s*=\s*"agent"/);
+    expect(row).toMatch(/kind\s*=\s*"command_text"/);
+    expect(row).toMatch(/add a deck (?:using|with)/i);
   });
 });

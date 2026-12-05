@@ -11,10 +11,282 @@ mod inbox_view;
 #[path = "support/inbox_route.rs"]
 mod route;
 
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::json;
 use spec::spec;
+
+#[derive(Clone)]
+enum SetupPeerMode {
+    BusyOptions,
+    DropStartReply,
+    OlderDaemon(PathBuf),
+}
+
+/// A test-owned socket peer. The older-daemon mode transparently relays all
+/// traffic except the advertised kinds and rejects the unknown enum variant.
+struct SetupPeer {
+    fixture: tempfile::TempDir,
+    socket: PathBuf,
+    requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    stopping: Arc<AtomicBool>,
+    streams: Arc<Mutex<Vec<UnixStream>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn read_setup_frame(stream: &mut UnixStream) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut header = [0; 5];
+    stream.read_exact(&mut header)?;
+    let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    if length > 16 * 1024 * 1024 {
+        return Err(std::io::Error::other("unbounded setup peer frame"));
+    }
+    let mut payload = vec![0; length];
+    stream.read_exact(&mut payload)?;
+    Ok((header[0], payload))
+}
+
+fn write_setup_frame(stream: &mut UnixStream, kind: u8, payload: &[u8]) -> std::io::Result<()> {
+    stream.write_all(&[kind])?;
+    stream.write_all(&(payload.len() as u32).to_be_bytes())?;
+    stream.write_all(payload)
+}
+
+impl SetupPeer {
+    fn new(mode: SetupPeerMode) -> Self {
+        let fixture = common::harness_tempdir().expect("setup protocol peer fixture");
+        let socket = fixture.path().join("peer.sock");
+        let listener = UnixListener::bind(&socket).expect("bind setup protocol peer");
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only setup socket");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopping);
+        let streams = Arc::new(Mutex::new(Vec::new()));
+        let sockets = Arc::clone(&streams);
+        let thread = std::thread::spawn(move || {
+            let mut handlers = Vec::new();
+            while let Ok((mut client, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                sockets.lock().unwrap().push(client.try_clone().unwrap());
+                let mode = mode.clone();
+                let log = Arc::clone(&log);
+                let sockets = Arc::clone(&sockets);
+                handlers.push(std::thread::spawn(move || {
+                    use dot_agent_deck::daemon_protocol::{AttachResponse, KIND_REQ, KIND_RESP, PROTOCOL_VERSION};
+                    if let SetupPeerMode::OlderDaemon(upstream) = &mode {
+                        let mut server = UnixStream::connect(upstream).expect("connect isolated upstream daemon");
+                        sockets.lock().unwrap().push(server.try_clone().unwrap());
+                        let mut response_reader = server.try_clone().unwrap();
+                        let mut response_writer = client.try_clone().unwrap();
+                        let responses = std::thread::spawn(move || {
+                            while let Ok((kind, mut payload)) = read_setup_frame(&mut response_reader) {
+                                if kind == KIND_RESP {
+                                    let mut value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                                    if let Some(options) = value.get_mut("new_agent_options") {
+                                        options["authoring_kinds"] = json!(["schedule", "dispatcher"]);
+                                        payload = serde_json::to_vec(&value).unwrap();
+                                    }
+                                }
+                                if write_setup_frame(&mut response_writer, kind, &payload).is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = response_writer.shutdown(Shutdown::Both);
+                        });
+                        while let Ok((kind, payload)) = read_setup_frame(&mut client) {
+                            if kind == KIND_REQ {
+                                let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                                log.lock().unwrap().push(request.clone());
+                                if request["client_seeded_kind"] == "add-deck" || request["authoring_kind"] == "add-deck" {
+                                    break; // An older daemon cannot decode this closed enum.
+                                }
+                            }
+                            if write_setup_frame(&mut server, kind, &payload).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = server.shutdown(Shutdown::Both);
+                        let _ = client.shutdown(Shutdown::Both);
+                        responses.join().unwrap();
+                        return;
+                    }
+                    while let Ok((kind, payload)) = read_setup_frame(&mut client) {
+                        assert_eq!(kind, KIND_REQ);
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        log.lock().unwrap().push(request.clone());
+                        let response = match request["op"].as_str().unwrap() {
+                            "hello" => serde_json::to_value(AttachResponse::hello(PROTOCOL_VERSION).with_capabilities()).unwrap(),
+                            "new-agent-options" if matches!(mode, SetupPeerMode::BusyOptions) => json!({"ok":false,"error":"busy: options query refused"}),
+                            "new-agent-options" => json!({"ok":true,"new_agent_options":{"agents":[],"authoring_kinds":["schedule","dispatcher","add-deck"]}}),
+                            "start-agent" => break, // Request reached the daemon; its reply is lost.
+                            other => panic!("unexpected setup request: {other}"),
+                        };
+                        if write_setup_frame(&mut client, KIND_RESP, &serde_json::to_vec(&response).unwrap()).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = client.shutdown(Shutdown::Both);
+                }));
+            }
+            for handler in handlers {
+                handler.join().unwrap();
+            }
+        });
+        Self {
+            fixture,
+            socket,
+            requests,
+            stopping,
+            streams,
+            thread: Some(thread),
+        }
+    }
+
+    fn run_setup(&self) -> std::process::Output {
+        std::process::Command::new(common::contained_deck_binary())
+            .args(["remote", "setup", "--command", "/bin/cat"])
+            .env_clear()
+            .env("HOME", self.fixture.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &self.socket)
+            .env(
+                "DOT_AGENT_DECK_SOCKET",
+                self.fixture.path().join("hook.sock"),
+            )
+            .env(
+                "DOT_AGENT_DECK_STATE_DIR",
+                self.fixture.path().join("state"),
+            )
+            .env(
+                "DOT_AGENT_DECK_CONFIG",
+                self.fixture.path().join("absent.toml"),
+            )
+            .envs(common::config_containment_env())
+            .current_dir(self.fixture.path())
+            .output()
+            .expect("run setup against scripted peer")
+    }
+}
+
+impl Drop for SetupPeer {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.socket);
+        for stream in self.streams.lock().unwrap().iter() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Scenario: Open New Agent through the real TUI attached to a daemon that advertises only schedule and dispatcher authoring. Add a deck is unavailable or explains that the daemon needs upgrading, and no unsupported start request reaches that daemon.
+#[spec("prompt/new-pane/022")]
+#[test]
+fn new_pane_022_older_daemon_cannot_start_add_deck() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let peer = SetupPeer::new(SetupPeerMode::OlderDaemon(daemon.attach_socket.clone()));
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            peer.socket.to_str().unwrap(),
+        )
+        .with_env("PATH", "/usr/bin:/bin")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e ");
+    deck.wait_for_string("No mode");
+    let offered = deck.snapshot_grid().contains("[add a deck]");
+    if offered {
+        deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\r\r");
+        deck.send_keys(&[0x7f; 128]);
+        deck.send_keys(b"/bin/cat\r");
+    }
+    let explains_upgrade = !offered
+        || common::wait_until(Duration::from_secs(5), || {
+            let grid = deck.snapshot_grid().to_lowercase();
+            grid.contains("daemon") && (grid.contains("upgrade") || grid.contains("too old"))
+        });
+    let requests = peer.requests.lock().unwrap().clone();
+    let unsupported: Vec<_> = requests
+        .iter()
+        .filter(|request| {
+            request["client_seeded_kind"] == "add-deck" || request["authoring_kind"] == "add-deck"
+        })
+        .collect();
+    assert!(
+        explains_upgrade && unsupported.is_empty(),
+        "An older daemon must not offer a working add-deck mode: hide/disable it or explain the upgrade, and send no unsupported StartAgent. Unsupported requests: {unsupported:?}; grid:\n{}",
+        deck.snapshot_grid()
+    );
+}
+
+/// Scenario: A listening daemon rejects remote setup's options query as busy. The CLI reports that the daemon could not answer, instead of telling the user that no daemon is running.
+#[spec("remote/setup/004")]
+#[test]
+fn remote_setup_004_busy_options_does_not_claim_no_daemon() {
+    let peer = SetupPeer::new(SetupPeerMode::BusyOptions);
+    let output = peer.run_setup();
+    assert!(!output.status.success());
+    assert!(
+        peer.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request["op"] == "new-agent-options")
+    );
+    let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(
+        message.contains("daemon")
+            && (message.contains("could not")
+                || message.contains("unable")
+                || message.contains("failed"))
+            && !message.contains("no daemon is running")
+            && !message.contains("daemon is not running"),
+        "A daemon that rejected the options query is running; report the query failure instead: {message}"
+    );
+}
+
+/// Scenario: Remote setup sends StartAgent to a daemon, but the connection closes before its reply. The CLI says the start cannot be confirmed and tells the user to check the Dashboard or list before retrying, without claiming that nothing started.
+#[spec("remote/setup/005")]
+#[test]
+fn remote_setup_005_dropped_reply_reports_an_unconfirmed_start() {
+    let peer = SetupPeer::new(SetupPeerMode::DropStartReply);
+    let output = peer.run_setup();
+    assert!(!output.status.success());
+    let requests = peer.requests.lock().unwrap();
+    assert!(
+        requests.iter().any(
+            |request| request["op"] == "start-agent" && request["authoring_kind"] == "add-deck"
+        ),
+        "the peer must receive StartAgent before dropping the reply: {requests:?}"
+    );
+    let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(
+        message.contains("confirm")
+            && (message.contains("dashboard") || message.contains("dot-agent-deck list"))
+            && (message.contains("retry")
+                || message.contains("try again")
+                || message.contains("trying again"))
+            && !message.contains("nothing was started")
+            && !message.contains("did not start"),
+        "A lost start reply cannot prove that nothing started; explain how to check before retrying: {message}"
+    );
+}
 
 /// Scenario: Open New Agent in the real TUI, cycle Mode to add a deck, and submit a synthetic agent command. Its dashboard card appears and its attached pane fetches and renders the briefing for installing a remote deck.
 #[spec("prompt/new-pane/021")]

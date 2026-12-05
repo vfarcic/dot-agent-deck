@@ -4585,6 +4585,13 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Does not assert:** real-agent interpretation or installation on a remote host.
 - **Platform coverage:** mac+linux.
 
+##### prompt/new-pane/022 — An older daemon cannot start an unsupported add-deck agent.
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket proxy removes add-deck from a sandbox daemon's advertised kinds and rejects that unknown enum.
+- **Asserts:** New Agent hides or disables add a deck, or explains that the daemon needs upgrading; no StartAgent containing add-deck reaches the peer.
+- **Does not assert:** an actual released older binary or a protocol version mismatch.
+- **Platform coverage:** mac+linux.
+
 ### Focus / navigation
 
 #### focus/dashboard
@@ -8667,6 +8674,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** with no daemon listening on the isolated socket, `remote setup` fails and names the daemon and the need to start or connect to it.
 - **Does not assert:** recovering a stopped daemon or parsing a particular error sentence.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/004 — A rejected options query is not reported as a missing daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket peer answers Hello and rejects NewAgentOptions as busy.
+- **Asserts:** setup exits unsuccessfully, explains that the daemon could not answer and does not claim that no daemon is running.
+- **Does not assert:** recovery or exact sentence wording.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/005 — A lost start reply is reported as an unconfirmed start.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket peer answers options and drops the connection after receiving StartAgent.
+- **Asserts:** setup reports that the start cannot be confirmed, directs the user to the Dashboard or list before retrying and does not claim that nothing started.
+- **Does not assert:** whether the peer actually created an agent or exact sentence wording.
 - **Platform coverage:** mac+linux.
 
 #### remote/start
@@ -18708,6 +18729,29 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Agent:** fixture agent record.
 - **Asserts:** a tile with `AgentSession.restoreWarning` (the desktop projection of `restore_warning`) shows the same sentence as the TUI; absent/removed warnings show no sentence.
 - **Does not assert:** wire-to-desktop state conversion, bypass detection, or native rendering.
+- **Platform coverage:** jsdom on Node.
+
+### Add a deck desktop regression coverage (issue #2663)
+
+##### desktop/add-deck/001 — StrictMode replay preserves successful dialog dismissal.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime.
+- **Asserts:** choosing an installed agent under StrictMode starts it once locally in HOME and closes the Add a deck dialog after success.
+- **Does not assert:** a native webview or a live daemon.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/002 — A failed start under StrictMode remains recoverable.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime.
+- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog.
+- **Does not assert:** a native webview or a live daemon.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/003 — Voice names the installed agent when no default is configured.
+- **Layer:** desktop jsdom Vitest and embedded voice-table contract (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; resolved speech is synthetic.
+- **Asserts:** a resolved named-agent add-deck voice action starts exactly one matching local agent in HOME without a picker interaction; the command table advertises the action, phrase and agent parameter.
+- **Does not assert:** a microphone, model phrase matching or native speech recognition.
 - **Platform coverage:** jsdom on Node.
 
 ## Desktop native driver scenarios
