@@ -29,7 +29,7 @@ describe("Upgrade on the Local daemon section while the app is behind (issue #19
       lines: [{ text: headline, command: null }],
     };
   };
-  const appPlan = plan("app", "Agent Deck (desktop app)", "swap-app");
+  const appPlan = plan("app", "DOT Deck (desktop app)", "swap-app");
   const cliPlan = plan("cli", "dot-agent-deck CLI", "brew-upgrade");
   const check: SelfUpgradeCheck = {
     checkId: 4,
@@ -41,7 +41,7 @@ describe("Upgrade on the Local daemon section while the app is behind (issue #19
     cli: cliPlan,
     recheckAfterSecs: 21600,
   };
-  const swapped: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced /Applications/Agent Deck.app with v0.45.0. Quit and reopen Agent Deck to run it.", command: null }] };
+  const swapped: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced /Applications/Agent Deck.app with v0.45.0. Quit and reopen DOT Deck to run it.", command: null }] };
   const brewed: SelfUpgradeResult = { copy: "cli", ok: true, installed: true, relaunch: false, lines: [{ text: "`brew upgrade dot-agent-deck` finished; it now reports v0.45.0.", command: null }] };
   const daemon: UpgradeTarget = { deckId: "local", deckName: "Local daemon", kind: "local-upgrade", offer: { kind: "offered", from: "0.43.0", to: "0.44.0" } };
   const runtime = () => ({
@@ -89,7 +89,7 @@ describe("Upgrade on the Local daemon section while the app is behind (issue #19
 
   /** Scenario: The app's upgrade fails, the CLI is then upgraded: with no relaunch waiting, closing the dialog goes on to the older local daemon, and asks before restarting it, since the dialog had said the relaunched app would. */
   it("local_upgrade_013 an app that was not replaced goes on to the daemon after the CLI, asking first", async () => {
-    const failed: SelfUpgradeResult = { copy: "app", ok: false, installed: false, relaunch: false, lines: [{ text: "Cannot download Agent Deck.", command: null }] };
+    const failed: SelfUpgradeResult = { copy: "app", ok: false, installed: false, relaunch: false, lines: [{ text: "Cannot download DOT Deck.", command: null }] };
     const api = { check: vi.fn(), run: vi.fn(async (copy: string) => (copy === "app" ? failed : brewed)), relaunch: vi.fn() };
     const deck = runtime();
     render(<LocalUpgradeFlow daemon={daemon} copies={{ check, api }} runtime={deck} onClose={vi.fn()} />);
@@ -112,7 +112,7 @@ describe("Upgrade on the Local daemon section while the app is behind (issue #19
     const deck = runtime();
     render(<LocalUpgradeFlow daemon={daemon} copies={{ check: { ...check, app: manual }, api }} runtime={deck} onClose={vi.fn()} />);
     expect(screen.queryByTestId("self-upgrade-plan-app")).not.toBeInTheDocument();
-    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, Agent Deck restarts the daemon on this machine");
+    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, DOT Deck restarts the daemon on this machine");
     fireEvent.click(screen.getByTestId("self-upgrade-start"));
     expect(api.run).toHaveBeenCalledWith("cli", 4);
     await screen.findByTestId("self-upgrade-result-cli");
@@ -127,7 +127,7 @@ describe("Upgrade on the Local daemon section while the app is behind (issue #19
     const deck = runtime();
     const onClose = vi.fn();
     render(<LocalUpgradeFlow daemon={daemon} copies={{ check: waiting, api }} runtime={deck} onClose={onClose} />);
-    expect(screen.getByTestId("self-upgrade-result-app")).toHaveTextContent("Quit and reopen Agent Deck");
+    expect(screen.getByTestId("self-upgrade-result-app")).toHaveTextContent("Quit and reopen DOT Deck");
     expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent(APP_BEFORE_CLI);
     expect(screen.getByTestId("self-upgrade-confirm")).toHaveAttribute("data-copy", "cli");
     fireEvent.click(screen.getByTestId("self-upgrade-start"));
@@ -150,15 +150,15 @@ describe("Upgrade from the app's notice covers the CLI too (issue #2062)", () =>
   const headline = (label: string) => `${label}: update available: v0.45.0 (current: v0.44.0)`;
   const appPlan: SelfUpgradePlan = {
     copy: "app",
-    label: "Agent Deck (desktop app)",
-    headline: headline("Agent Deck (desktop app)"),
+    label: "DOT Deck (desktop app)",
+    headline: headline("DOT Deck (desktop app)"),
     current: "0.44.0",
     latest: "0.45.0",
     action: "swap-app",
     actionable: true,
-    confirmQuestion: "Upgrade Agent Deck (desktop app) to v0.45.0?",
+    confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.45.0?",
     provenance: { checked: true, reason: null },
-    lines: [{ text: headline("Agent Deck (desktop app)"), command: null }],
+    lines: [{ text: headline("DOT Deck (desktop app)"), command: null }],
   };
   const cliPlan = (action: SelfUpgradePlan["action"], actionable: boolean, how: SelfUpgradePlan["lines"]): SelfUpgradePlan => ({
     copy: "cli",
@@ -183,7 +183,7 @@ describe("Upgrade from the app's notice covers the CLI too (issue #2062)", () =>
     cli,
     recheckAfterSecs: 21600,
   });
-  const swapped: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [text("Replaced /Applications/Agent Deck.app with v0.45.0. Quit and reopen Agent Deck to run it.")] };
+  const swapped: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [text("Replaced /Applications/Agent Deck.app with v0.45.0. Quit and reopen DOT Deck to run it.")] };
   const daemon: UpgradeTarget = { deckId: "local", deckName: "Local daemon", kind: "local-upgrade", offer: { kind: "offered", from: "0.43.0", to: "0.44.0" } };
   const runtime = () => ({
     upgradeDaemon: vi.fn(async () => ({ outcome: "restarted", fromVersion: "0.43.0", toVersion: "0.44.0", stopped: { agents: [], roles: [] } }) as UpgradeOutcome),
@@ -289,7 +289,7 @@ describe("Upgrade from the app's notice covers the CLI too (issue #2062)", () =>
 
   /** Scenario: The app's upgrade from its notice fails, and the CLI is upgraded: with no relaunch waiting, closing the dialog goes on to the older local daemon and asks before restarting it, as the dialog had said the relaunched app would restart it. */
   it("notice_upgrade_004 an app that was not replaced goes on to the daemon after the CLI, asking first", async () => {
-    const failed: SelfUpgradeResult = { copy: "app", ok: false, installed: false, relaunch: false, lines: [text("Cannot download Agent Deck.")] };
+    const failed: SelfUpgradeResult = { copy: "app", ok: false, installed: false, relaunch: false, lines: [text("Cannot download DOT Deck.")] };
     const brewed: SelfUpgradeResult = { copy: "cli", ok: true, installed: true, relaunch: false, lines: [text("`brew upgrade dot-agent-deck` finished; it now reports v0.45.0.")] };
     const api = { check: vi.fn(), run: vi.fn(async (copy: string) => (copy === "app" ? failed : brewed)), relaunch: vi.fn() };
     const deck = runtime();
@@ -307,7 +307,7 @@ describe("Upgrade from the app's notice covers the CLI too (issue #2062)", () =>
 
   /** Scenario: Only the app is behind (the CLI is current) and its upgrade fails: the dialog from the notice closes without restarting the daemon, since nothing on this machine's side changed. */
   it("notice_upgrade_005 the app alone is not followed by the daemon", async () => {
-    const failed: SelfUpgradeResult = { copy: "app", ok: false, installed: false, relaunch: false, lines: [text("Cannot download Agent Deck.")] };
+    const failed: SelfUpgradeResult = { copy: "app", ok: false, installed: false, relaunch: false, lines: [text("Cannot download DOT Deck.")] };
     const api = { check: vi.fn(), run: vi.fn(async () => failed), relaunch: vi.fn() };
     const deck = runtime();
     const onClose = vi.fn();
@@ -327,7 +327,7 @@ describe("Upgrade from the app's notice covers the CLI too (issue #2062)", () =>
     const deck = runtime();
     render(<LocalUpgradeFlow entry="notice" daemon={daemon} copies={{ check: checkWith(upgradable[0].plan, manual), api }} runtime={deck} onClose={vi.fn()} />);
     expect(screen.getByTestId("self-upgrade-plan-app")).toHaveTextContent("drag Agent Deck.app into /Applications");
-    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, Agent Deck restarts the daemon on this machine");
+    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, DOT Deck restarts the daemon on this machine");
     expect(screen.getByTestId("self-upgrade-confirm")).toHaveAttribute("data-copy", "cli");
     fireEvent.click(screen.getByTestId("self-upgrade-start"));
     await screen.findByTestId("self-upgrade-result-cli");

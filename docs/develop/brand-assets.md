@@ -1,13 +1,13 @@
 # Brand assets: the logo, the app icon and the favicon
 
-The Agent Deck mark is one symbol — a stack of three terminal windows fanning out from the bottom-left — and every place the project shows itself uses a copy of the same master file. This page says where that master is, which copies are derived from it, and how to regenerate them. It was set up by issue #746, which replaced three unrelated placeholder marks (a teal terminal outline on the docs site, a cream "AD" letterform as the app icon, and an "AD" text badge in the desktop rail).
+The DOT Deck mark is one symbol — a stack of three terminal windows fanning out from the bottom-left — and every place the project shows itself uses a copy of the same master file. This page says where that master is, which copies are derived from it, and how to regenerate them. It was set up by issue #746, which replaced three unrelated placeholder marks (a teal terminal outline on the docs site, a cream "AD" letterform as the app icon, and an "AD" text badge in the desktop rail).
 
 ## What lives where
 
 | file | what it is | how it is produced |
 | --- | --- | --- |
 | `assets/brand/logo.svg` | **the master symbol**, 512×512, transparent background | `scripts/brand-logo.py` |
-| `assets/brand/lockup-light.svg`, `lockup-dark.svg` | symbol plus the "Agent Deck" wordmark, for light and dark backgrounds; used at the top of `README.md` | `scripts/brand-lockups.py` |
+| `assets/brand/lockup-light.svg`, `lockup-dark.svg` | symbol plus the "DOT Deck" wordmark, for light and dark backgrounds; used at the top of `README.md` | `scripts/brand-lockups.py` |
 | `assets/brand/reference/gpt-original.png` | the GPT-generated image the symbol was traced from | kept for reference only; nothing reads it |
 | `site/static/img/logo.svg` | the logo in the landing page's header (`site/landing/index.html`) | copy of the master, `scripts/brand-icons.sh` |
 | `site/static/img/favicon.ico` | the landing page's favicon, frames at 16/24/32/48/64/256px | copy of the Tauri `icon.ico`, `scripts/brand-icons.sh` |

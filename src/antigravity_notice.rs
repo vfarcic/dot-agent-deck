@@ -50,7 +50,7 @@ pub fn new_issue_url() -> String {
 /// [`crate::star_prompt::star_message`] does.
 pub fn open_issues_message(opened: bool) -> String {
     if opened {
-        "Thanks for trying Antigravity in dot-agent-deck!".to_string()
+        "Thanks for trying Antigravity in DOT Deck!".to_string()
     } else {
         format!(
             "Visit {} to tell us how Antigravity works",

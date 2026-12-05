@@ -43,7 +43,7 @@ export function NavigationRail({ screen, overlays, context, connection, features
     <aside className="rail" aria-label="Primary navigation">
       {/* Issue #746: `assets/logo.svg` is a copy of assets/brand/logo.svg written by
           scripts/brand-icons.sh — edit the master and rerun that, never this copy. */}
-      <img className="brand-mark" src={logoUrl} alt="Agent Deck" width={36} height={36} />
+      <img className="brand-mark" src={logoUrl} alt="DOT Deck" width={36} height={36} />
       <nav>
         <RailButton icon={LayoutList} label="Dashboard" active={screen === "overview" && !overlayOpen} onClick={() => VOICE_ACTIONS.openOverview.run(context)} testId="open-overview" />
         {features.showDeck && <RailButton icon={SquareTerminal} label="Daemons" active={screen === "deck" && !overlayOpen} onClick={toDeck} testId="open-deck" />}

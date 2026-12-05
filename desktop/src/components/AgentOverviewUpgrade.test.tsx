@@ -127,14 +127,14 @@ describe("the dashboard's Upgrade action", () => {
 });
 
 describe("the newer-release dialog over the dashboard", () => {
-  const headline = "Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)";
+  const headline = "DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)";
   const check: SelfUpgradeCheck = {
     checkId: 1,
     latest: "0.47.0",
     updateAvailable: true,
     notice: headline,
     installed: null,
-    app: { copy: "app", label: "Agent Deck (desktop app)", headline, current: "0.46.0", latest: "0.47.0", action: "swap-app", actionable: true, confirmQuestion: "Upgrade Agent Deck (desktop app) to v0.47.0?", provenance: { checked: true, reason: null }, lines: [{ text: headline, command: null }] },
+    app: { copy: "app", label: "DOT Deck (desktop app)", headline, current: "0.46.0", latest: "0.47.0", action: "swap-app", actionable: true, confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.47.0?", provenance: { checked: true, reason: null }, lines: [{ text: headline, command: null }] },
     cli: null,
     recheckAfterSecs: 21600,
   };
@@ -184,7 +184,7 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
       { text: "Installed with Homebrew (/opt/homebrew/Cellar/dot-agent-deck/0.44.0/bin/dot-agent-deck). Upgrading runs `brew upgrade dot-agent-deck`, which installs the formula's latest release.", command: null },
     ],
   };
-  const appHeadline = "Agent Deck (desktop app) is up to date (v0.45.0).";
+  const appHeadline = "DOT Deck (desktop app) is up to date (v0.45.0).";
   /* The app is current, so the app-wide notice is empty; only the CLI is behind. */
   const check = (cli: SelfUpgradePlan | null = cliPlan): SelfUpgradeCheck => ({
     checkId: 9,
@@ -192,13 +192,13 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
     updateAvailable: false,
     notice: null,
     installed: null,
-    app: { copy: "app", label: "Agent Deck (desktop app)", headline: appHeadline, current: "0.45.0", latest: "0.45.0", action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [{ text: appHeadline, command: null }] },
+    app: { copy: "app", label: "DOT Deck (desktop app)", headline: appHeadline, current: "0.45.0", latest: "0.45.0", action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [{ text: appHeadline, command: null }] },
     cli,
     recheckAfterSecs: 21600,
   });
   const brewed: SelfUpgradeResult = { copy: "cli", ok: true, installed: true, relaunch: false, lines: [{ text: "`brew upgrade dot-agent-deck` finished; it now reports v0.45.0.", command: null }] };
   const selfApi = () => ({ check: vi.fn(), run: vi.fn(async () => brewed), relaunch: vi.fn() });
-  const behindAppHeadline = "Agent Deck (desktop app): update available: v0.45.0 (current: v0.44.0)";
+  const behindAppHeadline = "DOT Deck (desktop app): update available: v0.45.0 (current: v0.44.0)";
   const behindCheck = (cli: SelfUpgradePlan | null): SelfUpgradeCheck => {
     const current = check(cli);
     return {
@@ -211,7 +211,7 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
         current: "0.44.0",
         action: "swap-app",
         actionable: true,
-        confirmQuestion: "Upgrade Agent Deck (desktop app) to v0.45.0?",
+        confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.45.0?",
         lines: [{ text: behindAppHeadline, command: null }],
       },
     };
@@ -259,7 +259,7 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
     expect(button).toHaveAccessibleName("Upgrade the CLI and the daemon on this machine");
     expect(button).toHaveAttribute("title", `${cliHeadline} Its daemon runs 0.44.0; this app is 0.45.0.`);
     fireEvent.click(button);
-    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, Agent Deck restarts the daemon on this machine, which runs 0.44.0, onto 0.45.0, the version that came with this app.");
+    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After the CLI, DOT Deck restarts the daemon on this machine, which runs 0.44.0, onto 0.45.0, the version that came with this app.");
     fireEvent.click(screen.getByTestId("self-upgrade-start"));
     await screen.findByTestId("self-upgrade-result-cli");
     expect(deck.upgradeDaemon).not.toHaveBeenCalled();
@@ -384,12 +384,12 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
     ["not installed", null],
   ])("local_upgrade_016 leads with the app when only the daemon is behind and the CLI is %s", async (_state, cli) => {
     const deck = runtime(olderLocal("0.43.0", "0.44.0"));
-    const swapped: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced Agent Deck with v0.45.0. Quit and reopen Agent Deck to run it.", command: null }] };
+    const swapped: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced DOT Deck with v0.45.0. Quit and reopen DOT Deck to run it.", command: null }] };
     const api = { check: vi.fn(), run: vi.fn(async () => swapped), relaunch: vi.fn() };
     render(<AgentOverview runtime={deck} onNavigate={vi.fn()} selfUpgrade={{ check: behindCheck(cli), api }} />);
 
     const button = within(group(FIXTURE_DAEMON_ID)).getByTestId("daemon-upgrade");
-    expect(button).toHaveAccessibleName("Upgrade Agent Deck and the daemon on this machine");
+    expect(button).toHaveAccessibleName("Upgrade DOT Deck and the daemon on this machine");
     expect(button).toHaveAttribute("title", `${behindAppHeadline} Its daemon runs 0.43.0; this app is 0.44.0.`);
     fireEvent.click(button);
     expect(screen.getByTestId("self-upgrade-plan-app")).toHaveTextContent(behindAppHeadline);
@@ -405,16 +405,16 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
   /** Scenario: The app was already upgraded and waits for a relaunch, no CLI is installed, and the local daemon is older. The Local daemon section's Upgrade names the app and opens its installed result with Relaunch rather than restarting the daemon onto the build this app still runs. */
   it("local_upgrade_017 leads with an app waiting for a relaunch when no CLI is installed", () => {
     const deck = runtime(olderLocal("0.43.0", "0.44.0"));
-    const installed: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced Agent Deck with v0.45.0. Quit and reopen Agent Deck to run it.", command: null }] };
-    const notice = "Agent Deck v0.45.0 is installed. Relaunch to run it.";
+    const installed: SelfUpgradeResult = { copy: "app", ok: true, installed: true, relaunch: true, lines: [{ text: "Replaced DOT Deck with v0.45.0. Quit and reopen DOT Deck to run it.", command: null }] };
+    const notice = "DOT Deck v0.45.0 is installed. Relaunch to run it.";
     const waiting: SelfUpgradeCheck = { ...behindCheck(null), updateAvailable: false, notice, installed };
     render(<AgentOverview runtime={deck} onNavigate={vi.fn()} selfUpgrade={{ check: waiting, api: selfApi() }} />);
 
     const button = within(group(FIXTURE_DAEMON_ID)).getByTestId("daemon-upgrade");
-    expect(button).toHaveAccessibleName("Upgrade Agent Deck and the daemon on this machine");
+    expect(button).toHaveAccessibleName("Upgrade DOT Deck and the daemon on this machine");
     expect(button).toHaveAttribute("title", `${notice} Its daemon runs 0.43.0; this app is 0.44.0.`);
     fireEvent.click(button);
-    expect(screen.getByTestId("self-upgrade-result-app")).toHaveTextContent("Quit and reopen Agent Deck");
+    expect(screen.getByTestId("self-upgrade-result-app")).toHaveTextContent("Quit and reopen DOT Deck");
     expect(screen.getByTestId("self-upgrade-relaunch")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("self-upgrade-close"));
     expect(deck.upgradeDaemon).not.toHaveBeenCalled();
@@ -424,7 +424,7 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
   it("local_upgrade_018 names the app, the CLI and the daemon", () => {
     render(<AgentOverview runtime={runtime(olderLocal("0.43.0", "0.44.0"))} onNavigate={vi.fn()} selfUpgrade={{ check: behindCheck(cliPlan), api: selfApi() }} />);
     const button = within(group(FIXTURE_DAEMON_ID)).getByTestId("daemon-upgrade");
-    expect(button).toHaveAccessibleName("Upgrade Agent Deck, the CLI and the daemon on this machine");
+    expect(button).toHaveAccessibleName("Upgrade DOT Deck, the CLI and the daemon on this machine");
     expect(button).toHaveAttribute("title", `${behindAppHeadline} ${cliHeadline} Its daemon runs 0.43.0; this app is 0.44.0.`);
   });
 });

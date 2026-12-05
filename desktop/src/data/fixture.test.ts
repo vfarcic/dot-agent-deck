@@ -365,8 +365,8 @@ describe("fixtureSelfUpgradeApi", () => {
     expect(check.updateAvailable).toBe(true);
     expect(check.installed).toBeNull();
     expect(check.checkId).toBeGreaterThan(0);
-    expect(check.notice).toBe("Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)");
-    expect(check.app).toMatchObject({ action: "swap-app", actionable: true, confirmQuestion: "Upgrade Agent Deck (desktop app) to v0.47.0?" });
+    expect(check.notice).toBe("DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)");
+    expect(check.app).toMatchObject({ action: "swap-app", actionable: true, confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.47.0?" });
     expect(check.cli).toMatchObject({ action: "brew-upgrade", actionable: true, confirmQuestion: "Upgrade dot-agent-deck CLI to v0.47.0?" });
     expect(check.app.lines[0].text).toBe(check.app.headline);
   });
@@ -376,7 +376,7 @@ describe("fixtureSelfUpgradeApi", () => {
     const check = await fixtureSelfUpgradeApi("?selfupgrade=cli")!.check();
     expect(check.updateAvailable).toBe(false);
     expect(check.notice).toBeNull();
-    expect(check.app).toMatchObject({ action: "up-to-date", actionable: false, headline: "Agent Deck (desktop app) is up to date (v0.47.0)." });
+    expect(check.app).toMatchObject({ action: "up-to-date", actionable: false, headline: "DOT Deck (desktop app) is up to date (v0.47.0)." });
     expect(check.cli).toMatchObject({ action: "brew-upgrade", actionable: true, headline: "dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0)" });
   });
 });

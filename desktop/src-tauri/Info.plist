@@ -21,6 +21,6 @@
 <plist version="1.0">
   <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Agent Deck listens only while you hold the microphone open, to turn a spoken command into an action.</string>
+    <string>DOT Deck listens only while you hold the microphone open, to turn a spoken command into an action.</string>
   </dict>
 </plist>

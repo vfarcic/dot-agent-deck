@@ -273,9 +273,9 @@ export function UpgradeDialog({ target, runtime, onClose, autoStart = false }: {
 function ConfirmBody({ target, deck, available, onCancel, onStart }: { target: UpgradeTarget; deck: string; available: boolean; onCancel: () => void; onStart: () => void }) {
   const offer = target.offer?.kind === "offered" ? target.offer : undefined;
   const body = target.kind === "replace"
-    ? "Agent Deck stops the daemon running on this machine and starts the one that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked before anything is stopped."
+    ? "DOT Deck stops the daemon running on this machine and starts the one that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked before anything is stopped."
     : target.kind === "local-upgrade"
-      ? `The daemon on this machine runs ${offer ? displayText(offer.from, DISPLAY_LIMITS.name) : "an older version"}, and this app is ${offer ? displayText(offer.to, DISPLAY_LIMITS.name) : "newer"}. Agent Deck restarts the daemon onto the version that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked before anything is stopped.`
+      ? `The daemon on this machine runs ${offer ? displayText(offer.from, DISPLAY_LIMITS.name) : "an older version"}, and this app is ${offer ? displayText(offer.to, DISPLAY_LIMITS.name) : "newer"}. DOT Deck restarts the daemon onto the version that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked before anything is stopped.`
       : `This installs ${offer ? displayText(offer.to, DISPLAY_LIMITS.name) : "this app's version"} on ${deck}${offer ? ` (its daemon runs ${displayText(offer.from, DISPLAY_LIMITS.name)} now)` : ""} and restarts the daemon onto it. If agents or orchestration roles are running there, you are shown each one and asked before anything is stopped.`;
   return (
     <>
@@ -316,7 +316,7 @@ function DecisionBody({ question, deck, kind, answering, undelivered, onDecide }
         : kind === "local-upgrade"
           ? "Keep current daemon leaves them running on the old version. Press Upgrade when they have finished."
           : "Keep current daemon leaves them running on the old version; the new version stays installed for its next restart."}</p>
-      {undelivered && <p role="alert" data-testid="upgrade-decision-error">Your answer did not reach Agent Deck, so nothing has been stopped or restarted yet. Choose again to retry.</p>}
+      {undelivered && <p role="alert" data-testid="upgrade-decision-error">Your answer did not reach DOT Deck, so nothing has been stopped or restarted yet. Choose again to retry.</p>}
       <div>
         <button className="button secondary" data-testid="upgrade-keep-current" autoFocus onClick={() => onDecide("keep-current")}>Keep current daemon</button>
         <button className="button danger" data-testid="upgrade-restart-now" onClick={() => onDecide("restart-now")}>Restart now</button>

@@ -45,9 +45,19 @@ Regenerate only the images those pages use: `--scenario` and `--client` narrow t
 
 Then build the site, `cargo xtask site <a-new-directory>`, which fails on a broken image or link.
 
+## 2a. Call the product DOT Deck
+
+CLAUDE.md rule 24 is the naming rule; check the page or the landing page against it. The first mention on the page reads "DOT Deck (`dot-agent-deck`)", later prose says "DOT Deck", and commands, file names, the config file, environment variables and the repository stay `dot-agent-deck`. "Agent Deck" on its own is another project's name: find it with
+
+```bash
+grep -nE '(^|[^.])\bAgent Deck\b' <the files you changed> | grep -vE 'Agent Deck\.app|/Volumes/Agent Deck|Agent Deck_'
+```
+
+and rewrite every hit. What the filter lets through is the desktop app's bundle (`Agent Deck.app`), the volume its disk image mounts and the release's file names, which keep that name until the maintainer decides how to migrate it; text that points the user at one of them names it exactly. The landing page's own test (`xtask/site/tests/landing_page_metadata.rs`) fails on the bare name there, so this grep matters most for `docs/`.
+
 ## 3. Report
 
-Say in your report which of the two pages' images you regenerated, or that the change alters none of them.
+Say in your report which of the two pages' images you regenerated, or that the change alters none of them, and whether the naming check found anything.
 
 ## Why a skill and not a hook
 

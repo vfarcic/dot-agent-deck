@@ -60,7 +60,7 @@ use published_docs::{Page, UNPUBLISHED_DIR};
 pub const DEFAULT_BASE_URL: &str = "https://agent-deck.devopstoolkit.ai";
 
 /// The one-paragraph summary at the top of both `llms` files.
-const SUMMARY: &str = "dot-agent-deck is a dashboard for running several AI coding agents in \
+const SUMMARY: &str = "DOT Deck (`dot-agent-deck`) is a dashboard for running several AI coding agents in \
 parallel, in a terminal UI (the `dot-agent-deck` binary) or a desktop app. A background daemon \
 owns the agents, so both clients show and control the same ones.";
 

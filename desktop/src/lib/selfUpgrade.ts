@@ -1,6 +1,6 @@
 /**
  * Issue #1635 — the desktop's half of upgrading this machine's own copies of
- * Agent Deck: the app, and the `dot-agent-deck` CLI installed beside it.
+ * DOT Deck: the app, and the `dot-agent-deck` CLI installed beside it.
  *
  * Nothing here decides anything. How each copy was installed, what can be done
  * for it and every sentence the user reads come from the root crate's
