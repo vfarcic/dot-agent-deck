@@ -31,10 +31,15 @@ use spec::spec;
 /// flow, then wait until it has spawned and auto-focused (PaneInput → the
 /// bottom bar shows `[Command Mode Ctrl+D]`). Mirrors `e2e_dashboard_selection`'s
 /// `spawn_mode` minus the mode-selection Right(s): Ctrl+N → dir-picker (Space
-/// confirms the cwd) → form (Enter past Mode, Enter past the default Name, type
-/// the command, Enter submits). The leading Ctrl+D guarantees we drive the
-/// global Ctrl+N from Normal mode even when a previously spawned pane left us in
-/// PaneInput (and resumes the focused pane when already in Normal mode).
+/// confirms the cwd) → form (Enter past Mode, Enter past the default Name, clear
+/// the Command field, type the command, Enter submits). The leading Ctrl+D
+/// guarantees we drive the global Ctrl+N from Normal mode even when a previously
+/// spawned pane left us in PaneInput (and resumes the focused pane when already
+/// in Normal mode).
+///
+/// The Command field opens pre-filled with the previous spawn's command, and
+/// typing appends to it: without the clear, a second call runs the two commands
+/// run together (`sleep 600sleep 601`), which exits at once.
 fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.send_keys(b"\x04"); // Ctrl+D toggles between PaneInput and Normal
     deck.send_keys(b"\x0e"); // Ctrl+N → directory picker
@@ -43,6 +48,9 @@ fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name (default) → Command
+    // The form has no clear-line key, so the pre-fill is popped with a run of
+    // Backspace (0x7f) bytes; extra pops on an empty field are no-ops.
+    deck.send_keys(&[0x7fu8; 64]);
     deck.send_keys(command.as_bytes());
     deck.send_keys(b"\r"); // submit
     deck.wait_for_string("[Command Mode Ctrl+D]"); // pane spawned & auto-focused
@@ -244,11 +252,13 @@ fn save_004_orchestration_tab_capture_writes_orchestration_metadata() {
 
 /// Scenario: Launch the deck with its session saves held for ten minutes after
 /// each write and the terminal-error fault armed on a sentinel path, create two
-/// dashboard panes (`sleep 600`, then `sleep 601`) and confirm the second one is
-/// not on disk yet; then create the sentinel, so the deck's next wait for
-/// terminal input fails with an I/O error and the deck leaves. The save on the
-/// way out must still run: the snapshot on disk must name `sleep 601`, and the
-/// deck must still report the terminal error.
+/// dashboard panes (`sleep 600`, then `sleep 601`, clearing the form's
+/// pre-filled command before each) and confirm the second one is not on disk
+/// yet; then create the sentinel, so the deck's next wait for terminal input
+/// fails with an I/O error and the deck leaves. The save on the way out must
+/// still run: the snapshot's saved panes must carry exactly the commands
+/// `sleep 600` and `sleep 601`, and the deck must still report the terminal
+/// error.
 #[spec("session/save/006")]
 #[test]
 fn save_006_terminal_io_error_still_runs_the_final_save() {
@@ -293,11 +303,28 @@ fn save_006_terminal_io_error_still_runs_the_final_save() {
         "the deck must leave after its terminal input fails"
     );
 
+    // Read the panes the snapshot holds, by their exact command: a substring
+    // match would also accept the global `last_command`, or a malformed
+    // command that merely contains `sleep 601`.
     let snapshot = std::fs::read_to_string(&session_file).unwrap_or_default();
-    assert!(
-        snapshot.contains("sleep 601"),
-        "a terminal I/O error must still run the save on the way out, so the snapshot must \
-         name the second pane (`sleep 601`), but {session_file:?} holds:\n{snapshot}"
+    let pane_commands: Vec<String> = toml::from_str::<toml::Table>(&snapshot)
+        .ok()
+        .and_then(|table| table.get("panes").and_then(|p| p.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|pane| {
+            pane.get("command")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        pane_commands,
+        ["sleep 600", "sleep 601"],
+        "a terminal I/O error must still run the save on the way out, so the snapshot's \
+         `[[panes]]` must be exactly the two panes created, `sleep 600` then `sleep 601`, \
+         but {session_file:?} holds:\n{snapshot}"
     );
     assert!(
         deck.stream_text()

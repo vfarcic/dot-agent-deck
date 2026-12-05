@@ -9316,8 +9316,8 @@ These entries cover PRD #89 Phase 1: the saved-session snapshot must be kept con
 ##### session/save/006 — A terminal I/O error that ends the render loop still runs the save on the way out.
 - **Layer:** L2 (real-binary PTY; `DOT_AGENT_DECK_SESSION` redirected to a test-owned path; an e2e build's `DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS` holds coalesced saves, and `DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR` makes the render loop's wait for terminal input fail while its sentinel file exists).
 - **Agent:** none (the panes run `sleep 600` and `sleep 601`; no LLM).
-- **Asserts:** with coalesced saves held for ten minutes, a second dashboard pane is not on disk two seconds after it appears; once the sentinel exists the deck leaves, the snapshot on disk names the second pane's `sleep 601`, and the deck's output still reports the terminal error.
-- **Does not assert:** a real terminal failing (the error is injected at the input wait, so the draw's and the event drain's error returns are covered by the same closure, not by this test); a failed save during that exit; the terminal-mode restore on that path.
+- **Asserts:** with coalesced saves held for ten minutes, a second dashboard pane is not on disk two seconds after it appears; once the sentinel exists the deck leaves, the snapshot's parsed `[[panes]]` carry exactly the commands `sleep 600` and `sleep 601`, in that order (each spawn clears the form's pre-filled command before typing, so the second is not appended to the first), and the deck's output still reports the terminal error.
+- **Does not assert:** a real terminal failing (the error is injected at the input wait, so the draw's and the event drain's error returns are covered by the same closure, not by this test); that both panes are still running when the fault fires; a failed save during that exit; the terminal-mode restore on that path.
 - **Platform coverage:** mac+linux.
 
 ### Saved-session schema (orchestration metadata, PRD #89 Phase 2b)

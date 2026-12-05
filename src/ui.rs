@@ -15339,8 +15339,7 @@ fn final_session_snapshot(
     loop {
         process_restart_drops(state, pane, tab_manager, ui);
         // Issue #949 / journal/restore/284: the position is read after the
-        // cleanup, as a frame reads it, so it names no tab or pane the cleanup
-        // just dropped.
+        // cleanup, so it names no tab or pane the cleanup just dropped.
         track_session_focus(ui, tab_manager);
         let session = build_session_snapshot(ui, state, pane, tab_manager);
         // Journal/restore/283: the controller first, then the queue. Only this
@@ -18090,19 +18089,22 @@ fn pop_keyboard_enhancement() {
 }
 
 /// PRD #227 M2: RAII pairing for [`push_keyboard_enhancement`], so the pop
-/// happens on *every* way out of [`run_tui`] rather than only the one that
-/// reaches the explicit teardown.
+/// also happens on the ways out of [`run_tui`] that do not reach the explicit
+/// teardown.
 ///
-/// The teardown at the end of `run_tui` still pops explicitly, because the
-/// ORDER of the escape sequences there is deliberate — the pop must precede
-/// `ratatui::restore()`. But the event loop between the push and that teardown
-/// propagates I/O errors with `?`: a failed `terminal.draw`, `event::read`, or
-/// `event::poll` returns early and skips every line below it, teardown
-/// included. A leaked push is not cosmetic like a leaked mouse-capture — it
-/// outlives the process and corrupts key delivery in the shell the user is
-/// dropped back into. This guard's `Drop` covers the normal return, the
-/// `?`-error returns, and an unwinding panic, which is what makes the
-/// changelog's unconditional "popped on exit, so it cannot leak" wording true.
+/// The teardown at the end of `run_tui` pops explicitly, because the ORDER of
+/// the escape sequences there is deliberate — the pop must precede
+/// `ratatui::restore()`. A terminal I/O error in the event loop (a failed
+/// `terminal.draw`, `event::read` or `event::poll`) reaches that teardown: the
+/// loop runs in a closure, so its `?` ends the closure, and the final save and
+/// the teardown run before the error is returned (fix31). This `Drop` is the
+/// backstop for what skips the teardown, which is an unwinding panic: `run_tui`
+/// has no early return between the push and the loop. A leaked push is not
+/// cosmetic like a leaked mouse-capture — it outlives the process and corrupts
+/// key delivery in the shell the user is dropped back into.
+///
+/// It does not cover the hangup watchdog's forced exit: `std::process::exit`
+/// runs no `Drop`, and by then the terminal it would write to is gone.
 ///
 /// It is also the backstop for the one path the panic hook deliberately skips:
 /// the hook returns early while `in_guarded_parser_feed()` (it must not tear
@@ -18157,17 +18159,18 @@ impl Drop for KeyboardEnhancementGuard {
 ///
 /// **Issue #1162 — the [`ratatui::restore()`] is inside that same test-and-clear
 /// rather than beside it.** #1141 put the three modes behind this guard and left
-/// the restore at the explicit teardown, which the event loop's `?` returns jump
-/// straight past — so an I/O error dropped the user into a shell still in raw
+/// the restore at the explicit teardown, which the event loop's `?` returns
+/// jumped straight past before fix31 ran the loop in a closure that reaches
+/// that teardown — so an I/O error dropped the user into a shell still in raw
 /// mode and still on the alternate screen, with their scrollback replaced by the
 /// TUI's last frame and no echo on the prompt. That is a worse end state than
 /// the mode leak #1141 was filed about and it is reached by exactly the same
 /// paths, so it belongs to the same flag: one clear, one restore, whichever
 /// combination of teardown paths runs. The ORDER the explicit teardown
 /// established is preserved inside `disable` — mode disables first, restore
-/// after — and the keyboard-enhancement pop still precedes both, on the error
-/// path because [`KeyboardEnhancementGuard`] is declared later and so drops
-/// first.
+/// after — and the keyboard-enhancement pop still precedes both, on a path that
+/// skips the explicit teardown because [`KeyboardEnhancementGuard`] is declared
+/// later and so drops first.
 #[derive(Clone)]
 struct TerminalModes {
     on: Arc<std::sync::atomic::AtomicBool>,
@@ -18270,19 +18273,24 @@ impl TerminalModes {
 }
 
 /// RAII half of [`TerminalModes`], for the same reason
-/// [`KeyboardEnhancementGuard`] exists: `run_tui`'s event loop returns early
-/// with `?` on a failed `terminal.draw`, `event::poll` or `event::read`, which
-/// skips its explicit teardown. This guard's `Drop` turns the modes off on
-/// those returns, and on an unwinding panic the hook did not already cover.
+/// [`KeyboardEnhancementGuard`] exists: it turns the modes off on the ways out
+/// of `run_tui` that skip the explicit teardown, which are unwinding panics the
+/// hook did not already cover — among them the startup one, where
+/// `wide_glyph_backend::init` panics because the terminal cannot be set up
+/// after the modes were enabled. A terminal I/O error in the event
+/// loop (a failed `terminal.draw`, `event::poll` or `event::read`) is not one
+/// of them: the loop runs in a closure, so its `?` reaches the final save and
+/// the explicit teardown (fix31). The hangup watchdog's forced exit runs no
+/// `Drop` at all.
 ///
-/// The explicit teardown still calls [`TerminalModes::disable`] itself, because
-/// the ORDER there is deliberate — after the keyboard-enhancement pop, and
-/// before issue #576's session-warning flush, which needs the terminal already
-/// handed back. Once it has, the `Drop` writes nothing and restores nothing.
+/// The explicit teardown calls [`TerminalModes::disable`] itself, because the
+/// ORDER there is deliberate — after the keyboard-enhancement pop, and before
+/// issue #576's session-warning flush, which needs the terminal already handed
+/// back. Once it has, the `Drop` writes nothing and restores nothing.
 ///
 /// Issue #1162: because `disable` now also restores, this `Drop` is what puts
-/// the user's shell back on the main screen and out of raw mode on the `?`
-/// returns — the half #1141 left outside the guard.
+/// the user's shell back on the main screen and out of raw mode on those
+/// skipped-teardown exits — the half #1141 left outside the guard.
 struct TerminalModesGuard<W: std::io::Write> {
     modes: TerminalModes,
     out: W,
@@ -18743,11 +18751,13 @@ fn enter_tui_terminal() -> std::io::Result<(
     // terminal does not report focus, input stands in.
     //
     // Returned as an RAII guard, for the reason `run_tui` holds
-    // `_keyboard_enhancement` as one: the event loop returns early via `?` on
-    // any terminal I/O error, which would skip the explicit teardown and leave
-    // all three modes on in the user's shell. `run_tui` binds it before
-    // `_keyboard_enhancement`, so on those returns it drops after it — the
-    // same order as the explicit teardown.
+    // `_keyboard_enhancement` as one: a way out of `run_tui` that skips the
+    // explicit teardown (an unwinding panic, including `init`'s below when the
+    // terminal cannot be set up) would otherwise leave all three modes on in
+    // the user's shell. A terminal I/O error in the event loop reaches the explicit
+    // teardown (fix31). `run_tui` binds this guard before
+    // `_keyboard_enhancement`, so on a skipped-teardown exit it drops after
+    // it — the same order as the explicit teardown.
     let terminal_modes = terminal_modes.enable(std::io::stdout())?;
 
     let terminal = crate::wide_glyph_backend::init();
