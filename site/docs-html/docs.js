@@ -42,6 +42,7 @@
   var loading = null;
   var selected = -1;
 
+  // A failed fetch is forgotten, so the next focus or keystroke tries again.
   function load() {
     if (!loading) {
       loading = fetch('/docs-search.json')
@@ -63,9 +64,39 @@
               head: (page.t + ' ' + s.h).toLowerCase()
             };
           });
+        })
+        .catch(function (error) {
+          loading = null;
+          throw error;
         });
     }
     return loading;
+  }
+
+  // Results are shown only while the reader is still in the search box, so a
+  // fetch that finishes after Escape or a click elsewhere does not reopen them.
+  function active() {
+    return document.activeElement === input;
+  }
+
+  function setOpen(open) {
+    results.hidden = !open;
+    input.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open) {
+      input.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function showFailure() {
+    if (!active() || !input.value.trim()) {
+      return;
+    }
+    results.textContent = '';
+    var failed = document.createElement('p');
+    failed.className = 'searchEmpty';
+    failed.textContent = 'Search is unavailable right now.';
+    results.appendChild(failed);
+    setOpen(true);
   }
 
   function terms(query) {
@@ -156,16 +187,23 @@
       all[k].setAttribute('aria-selected', k === selected ? 'true' : 'false');
     }
     if (selected >= 0) {
+      input.setAttribute('aria-activedescendant', all[selected].id);
       all[selected].scrollIntoView({ block: 'nearest' });
+    } else {
+      input.removeAttribute('aria-activedescendant');
     }
   }
 
   function render() {
+    if (!active()) {
+      return;
+    }
     var query = input.value.trim();
     results.textContent = '';
     selected = -1;
+    input.removeAttribute('aria-activedescendant');
     if (!query) {
-      results.hidden = true;
+      setOpen(false);
       return;
     }
     var words = terms(query);
@@ -176,40 +214,39 @@
       empty.textContent = index ? 'No page mentions that.' : 'Loading the search index…';
       results.appendChild(empty);
     }
-    hits.forEach(function (hit) {
+    hits.forEach(function (hit, i) {
       var link = document.createElement('a');
       link.href = hit.url;
+      link.id = 'docs-search-option-' + i;
       link.setAttribute('role', 'option');
+      link.setAttribute('aria-selected', 'false');
       var title = document.createElement('strong');
       title.textContent = hit.heading && hit.heading !== hit.page ? hit.page + ' › ' + hit.heading : hit.page;
       link.appendChild(title);
       link.appendChild(excerpt(hit.text, words));
       results.appendChild(link);
     });
-    results.hidden = false;
+    setOpen(true);
   }
 
   input.addEventListener('focus', function () {
-    load().then(render, function () {});
+    load().then(render, showFailure);
   });
   input.addEventListener('input', function () {
     if (index) {
       render();
     } else {
-      load().then(render, function () {
-        results.textContent = '';
-        var failed = document.createElement('p');
-        failed.className = 'searchEmpty';
-        failed.textContent = 'Search is unavailable right now.';
-        results.appendChild(failed);
-        results.hidden = false;
-      });
+      load().then(render, showFailure);
     }
   });
   input.addEventListener('keydown', function (event) {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (event.key === 'ArrowDown') {
       event.preventDefault();
-      select(selected + (event.key === 'ArrowDown' ? 1 : -1));
+      select(selected + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      // From nothing selected, up goes to the last hit.
+      select(selected < 0 ? -1 : selected - 1);
     } else if (event.key === 'Enter') {
       var all = links();
       var target = all[selected >= 0 ? selected : 0];
@@ -218,13 +255,13 @@
         window.location.href = target.href;
       }
     } else if (event.key === 'Escape') {
-      results.hidden = true;
+      setOpen(false);
       input.blur();
     }
   });
   document.addEventListener('click', function (event) {
     if (!box.contains(event.target)) {
-      results.hidden = true;
+      setOpen(false);
     }
   });
   // "/" focuses the search box, unless the reader is typing somewhere.

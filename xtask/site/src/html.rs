@@ -23,10 +23,13 @@ use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use crate::published_docs::Page;
 use crate::{anchor_base, html_escape, normalize};
 
-/// The name the HTML pages give the site, in `<title>`, `og:site_name` and the
-/// header. It is the binary's name, which stays whatever the product is
-/// called; one constant, so a rename is one edit.
-pub const SITE_NAME: &str = "dot-agent-deck";
+/// The product's name, as the HTML pages give it in `og:site_name` and the
+/// header brand: DOT Deck, the maintainer's naming decision on issue #2664.
+pub const SITE_NAME: &str = "DOT Deck";
+
+/// The first mention of the name on a page, its `<title>` suffix: the name
+/// with the binary's, which commands and file names keep.
+pub const SITE_NAME_FIRST: &str = "DOT Deck (dot-agent-deck)";
 
 /// The line at the top of every HTML page, above the content: how to use these
 /// docs, which are written so an AI agent can act on them.
@@ -361,7 +364,7 @@ pub fn page_html(ctx: &Context, page: &Page, content: &str) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — {SITE_NAME}</title>
+<title>{title} — {SITE_NAME_FIRST}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{canonical}">
 <link rel="alternate" type="text/markdown" href="{markdown_abs}" title="This page as Markdown">
@@ -392,7 +395,7 @@ pub fn page_html(ctx: &Context, page: &Page, content: &str) -> String {
       <a href="/llms.txt">llms.txt</a>
     </nav>
     <div class="search" id="docs-search" hidden>
-      <input type="search" id="docs-search-input" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off" spellcheck="false">
+      <input type="search" id="docs-search-input" role="combobox" aria-autocomplete="list" aria-controls="docs-search-results" aria-expanded="false" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off" spellcheck="false">
       <div class="searchResults" id="docs-search-results" role="listbox" hidden></div>
     </div>
     <div class="navbarRight">

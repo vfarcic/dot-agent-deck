@@ -1373,7 +1373,7 @@ fn every_page_has_an_html_page_with_its_manifest_head() {
     let site = build(&fx.config).unwrap();
     let html = site.text("docs/start/index.html").unwrap();
     assert!(html.starts_with("<!doctype html>\n"), "{html}");
-    assert!(html.contains(&format!("<title>Start — {}</title>", html::SITE_NAME)));
+    assert!(html.contains(&format!("<title>Start — {}</title>", html::SITE_NAME_FIRST)));
     assert_eq!(
         attr_after(html, "<meta name=\"description\" content=\""),
         "Begin here."
