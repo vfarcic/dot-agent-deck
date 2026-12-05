@@ -21,9 +21,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
  */
 
 /** The dialog's title, the TUI prompt's. */
-export const STAR_TITLE = "Enjoying dot-agent-deck?";
+export const STAR_TITLE = "Enjoying DOT Deck?";
 /** The invitation's two lines, the TUI prompt's. */
-export const STAR_BODY_FIRST = "If you find dot-agent-deck useful,";
+export const STAR_BODY_FIRST = "If you find DOT Deck useful,";
 export const STAR_BODY_SECOND = "please consider starring the repo!";
 /** The repository, as the prompt shows it and as Star opens it. */
 export const STAR_REPO_DISPLAY = "github.com/vfarcic/dot-agent-deck";

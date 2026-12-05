@@ -275,7 +275,7 @@ function RunBody({ state, onStop, onDecide }: {
               {stopSetLines(state.question.atStake).map((line, index) => <li key={index}>{displayText(line, DISPLAY_LIMITS.message)}</li>)}
             </ul>
             <p className="upgrade-hint">Keep current daemon leaves them running on the old version; the new version stays installed for its next restart.</p>
-            {state.undelivered && <p role="alert" data-testid="upgrade-all-decision-error">Your answer did not reach Agent Deck, so nothing has been stopped or restarted yet. Choose again to retry.</p>}
+            {state.undelivered && <p role="alert" data-testid="upgrade-all-decision-error">Your answer did not reach DOT Deck, so nothing has been stopped or restarted yet. Choose again to retry.</p>}
             <div>
               <button className="button secondary" data-testid="upgrade-all-keep-current" autoFocus disabled={state.answering} onClick={() => onDecide("keep-current")}>Keep current daemon</button>
               <button className="button danger" data-testid="upgrade-all-restart-now" disabled={state.answering} onClick={() => onDecide("restart-now")}>Restart now</button>

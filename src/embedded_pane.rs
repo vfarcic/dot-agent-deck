@@ -4943,7 +4943,7 @@ fn process_agent_output_chunk(
         // about the AGENT's output — and a rebuild has just thrown away every
         // line THIS parser retained, for reasons that are the deck's own
         // (`vt100` 0.16.2 panicking on a wide character in a short pane). Left
-        // counting, the very next scroll would explain Agent Deck's own history
+        // counting, the very next scroll would explain DOT Deck's own history
         // loss as a property of the agent. The counter measures the current
         // parser epoch, so it restarts with the parser.
         bytes_since_spawn.store(0, Ordering::Relaxed);
@@ -6308,7 +6308,7 @@ mod tests {
         // arm the cannot-scroll notice. Its trigger is "at least
         // SCROLL_NOTICE_MIN_SCREENFULS screenfuls fed, and zero retained lines"
         // — and a rebuild leaves a pane with zero retained lines for reasons
-        // that are Agent Deck's own, not the agent's. Without the reset the
+        // that are DOT Deck's own, not the agent's. Without the reset the
         // discarded parser's bytes would still be sitting in the counter and the
         // next scroll would explain the deck's own history loss as a property of
         // the agent.

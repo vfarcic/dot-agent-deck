@@ -16,11 +16,11 @@ pub const REPO_URL: &str = repo_identity::URL;
 pub const REPO_DISPLAY: &str = repo_identity::DISPLAY;
 
 /// The prompt's title, without the TUI border's padding and star.
-pub const TITLE: &str = "Enjoying dot-agent-deck?";
+pub const TITLE: &str = "Enjoying DOT Deck?";
 
 /// The two lines of the invitation.
 pub const BODY: [&str; 2] = [
-    "If you find dot-agent-deck useful,",
+    "If you find DOT Deck useful,",
     "please consider starring the repo!",
 ];
 
