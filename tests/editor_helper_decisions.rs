@@ -230,7 +230,7 @@ fn probe_013_a_learned_generation_falls_back_to_vi() {
     }
 }
 
-/// Scenario: Recognise each agent's export shape in the invocation's last argument: Claude Code's under `<TMPDIR>/claude-<uid>/`, Codex's as `.tmp*.md` directly in `<CODEX_HOME>/editor/`, with `/tmp` and `~/.codex` when those are unset or empty. Another uid, a `..` or `.` on the way, a nested directory, a wrong name, no argument and a learned generation have no shape.
+/// Scenario: Recognise each agent's export shape in the invocation's last argument: Claude Code's under `<TMPDIR>/claude-<uid>/` or the `claude-host-<uid>/` directory observed on 2.1.337, Codex's as `.tmp*.md` directly in `<CODEX_HOME>/editor/`, with `/tmp` and `~/.codex` when those are unset or empty. Another uid, a `..` or `.` on the way, a nested Codex directory, a wrong name, no argument and a learned generation have no shape.
 #[spec("inbox/probe/013")]
 #[test]
 fn probe_013_export_shapes() {
@@ -257,6 +257,32 @@ fn probe_013_export_shapes() {
         &["/tmp/claude-1000/p.md"],
         &[("TMPDIR", "")]
     ));
+    // Captured from the genuine interactive Claude Code 2.1.337 helper:
+    // no TMPDIR, parent equal to the bound agent, one prompt-file argument.
+    let host_export = "/tmp/claude-host-1000/claude-prompt-8909c970-87f3-4ed5-9a75-5fe32f081894.md";
+    for inherited in [&[][..], &[("TMPDIR", "")][..]] {
+        assert!(
+            shaped(CLAUDE, &[host_export], inherited),
+            "Claude Code 2.1.337's host prompt export must have Claude's shape"
+        );
+    }
+    assert!(shaped(
+        CLAUDE,
+        &["/run/t/claude-host-1000/p.md"],
+        &[("TMPDIR", "/run/t/")]
+    ));
+    for wrong in [
+        "/tmp/claude-host-1001/p.md",
+        "/tmp/claude-host-10000/p.md",
+        "/tmp/claude-host-1000",
+        "/tmp/claude-host-1000/../x.md",
+        "/tmp/claude-host-1000/./x.md",
+        "tmp/claude-host-1000/x.md",
+    ] {
+        assert!(!shaped(CLAUDE, &[wrong], &[]), "{wrong}");
+    }
+    assert!(!shaped(CLAUDE, &[host_export], &[("TMPDIR", "/run/t")]));
+    assert!(!shaped(Kind::Learned, &[host_export], &[]));
     assert!(!shaped(CLAUDE, &["/tmp/claude-1001/p.md"], &[]));
     assert!(!shaped(CLAUDE, &["/tmp/claude-1000"], &[]));
     assert!(!shaped(CLAUDE, &["/tmp/claude-1000/../x.md"], &[]));
