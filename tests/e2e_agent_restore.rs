@@ -3808,6 +3808,55 @@ fn journal_restore_264_a_retargeted_symlink_restores_nothing_in_another_project(
     );
 }
 
+/// Scenario: Start a synthetic agent in project A and stop the deck. Delete A's checkout, create and commit a different project B at the same path, and give B the device and inode numbers A's launch record keeps, as a filesystem reusing A's inode would. Ask to restore the agent: the restore is refused `folder-moved` and nothing is started in B, because B is not the directory the agent started in, whatever numbers it reuses.
+#[spec("journal/restore/271")]
+#[test]
+fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_with_a_reused_inode() {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut decks = Decks::start();
+    let original = decks.start_pane("recreated-271");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart();
+    // The removal is confined to this test's own generated checkout.
+    assert!(decks.repo.starts_with(decks._scratch.path()));
+    assert_eq!(decks.repo.file_name().unwrap(), "restore-repo");
+    std::fs::remove_dir_all(&decks.repo).unwrap();
+    std::fs::create_dir(&decks.repo).unwrap();
+    std::fs::set_permissions(&decks.repo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(decks.repo.join("REPLACEMENT-PROJECT-271"), "project B").unwrap();
+    journal::init_repo(&decks.repo);
+    // A filesystem may hand the new directory A's inode number, or not: the
+    // fix20 audit saw it do so twice in a row on a disk-backed checkout. Give
+    // the record B's numbers either way, so B always looks like a reused
+    // inode, and keep everything else the record says of A.
+    let replacement = std::fs::metadata(&decks.repo).unwrap();
+    let recorded = RefCell::new(Value::Null);
+    edit_launch(&decks, &attempt, |record| {
+        assert!(
+            record["cwd_identity"].is_object(),
+            "the launch record keeps its folder's identity: {record}"
+        );
+        record["cwd_identity"]["dev"] = json!(replacement.dev());
+        record["cwd_identity"]["ino"] = json!(replacement.ino());
+        *recorded.borrow_mut() = record["cwd_identity"].clone();
+    });
+    let id = string(&decks.item_for(&attempt), "id");
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert!(
+        reply["interrupted_restore"]["refused"]
+            .as_array()
+            .is_some_and(|refused| refused.len() == 1
+                && refused[0]["attempt"] == attempt
+                && refused[0]["reason"] == "folder-moved")
+            && decks.starts().len() == 1,
+        "a project recreated at the path must not take the agent, even with its old inode \
+         numbers (recorded identity {}); reply: {reply}; starts: {:?}",
+        recorded.borrow(),
+        decks.starts()
+    );
+    assert_eq!(decks.item_for(&attempt)["id"], id, "the agent stays listed");
+}
+
 /// The agent of `role` the daemon runs now, as its stand-in reported it.
 fn current_role(decks: &Decks, role: &str) -> Value {
     let pane = RefCell::new(String::new());

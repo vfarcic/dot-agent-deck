@@ -2237,15 +2237,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L1 `carried_saved_teams` (`src/ui.rs`, `tests`).
 - **Agent:** none (synthetic saved orchestrations).
 - **Asserts:** a start that finds two saved orchestrations alike and one tab of that team the daemon rebuilt carries the second one forward.
-- **Does not assert:** the cold start's own verdict, which claims each rebuilt tab once in the same way (`claim_daemon_tab`), or what the daemon's list says of the second team.
+- **Does not assert:** the cold start's own verdict, which claims each rebuilt tab once in the same way (`SavedTeamDecider`), or what the daemon's list says of the second team (`journal/restore/274`).
 - **Platform coverage:** all.
 
 ##### journal/restore/267 — A tab open at the carry neither hides nor consumes a held team.
 
-- **Layer:** L1 carry, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `own_saved_teams_at_carry`, then `keep_held_trust_restores` and `close_tab_by_index`.
+- **Layer:** L1 carry, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `keep_held_trust_restores` and `close_tab_by_index`.
 - **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
 - **Asserts:** with the rebuilt tab holding one of two alike saved teams and the other carried, a save keeps both, and closing the rebuilt tab leaves the carried team held.
-- **Does not assert:** a tab reopened from its own saved entry later (marked the same way in `restore_orchestration_tab`), or a start-role pane replaced while its tab lives.
+- **Does not assert:** a tab reopened from its own saved entry later (marked the same way in `restore_orchestration_tab`), a start role that stops while the tab lives (`journal/restore/272`), or a start-role pane replaced while its tab lives (`journal/restore/273`).
 - **Platform coverage:** all.
 
 ##### journal/restore/268 — A shell the restart took stands for no held shell.
@@ -2270,6 +2270,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (a synthetic saved shell and card).
 - **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the save holds exactly one shell, under the new name.
 - **Does not assert:** a rename made in the desktop app, or the daemon learning the new name.
+- **Platform coverage:** all.
+
+##### journal/restore/271 — A project created again at the agent's path restores nothing, even with a reused inode.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`): the agent's checkout is deleted between the runs, a different git project is created at its path, and the launch record's device and inode numbers are set to the new directory's, which is what a filesystem reusing the inode produces; the reuse itself is not left to chance, since it does not happen on every run.
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** the restore is refused `folder-moved`, nothing is started in the new project, and the agent stays listed: the directory's birth time or inode generation, which the record keeps beside the numbers, tells the new directory from the deleted one.
+- **Does not assert:** a filesystem that reports neither a birth time nor a generation, where the numbers alone are compared (`launch_records::tests::a_directory_created_again_at_its_path_is_not_the_one_deleted` names it at L1), a record an older deck wrote without them, the forecast, Start over or the automatic restore (they share `verified_folder`), or real agents.
+- **Platform coverage:** mac+linux (Unix); the generation is read on Linux only.
+
+##### journal/restore/272 — A tab whose start role stopped still stands for its own saved team.
+
+- **Layer:** L1 carry, pane closure, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `apply_pane_closure` on the start role, `keep_held_trust_restores` and `close_tab_by_index`.
+- **Agent:** none (synthetic saved orchestrations and a real two-role orchestration tab).
+- **Asserts:** with a rebuilt tab holding one of two alike saved teams and the other carried, after the tab's start role stops while its other role runs on, a save still keeps the carried team, and closing the rest of the tab leaves it held.
+- **Does not assert:** a partial close that stopped the start role but failed to stop a worker (the same tab-level mark decides it), or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/273 — A new start-role pane keeps the tab standing for its own saved team.
+
+- **Layer:** L1 carry and session save (`src/ui.rs`, `tests`): as `journal/restore/272`, with the tab's start role moved to a new pane that carries the tab's saved snapshot, then `keep_held_trust_restores`.
+- **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
+- **Asserts:** a save keeps both the tab, through its new start-role pane, and the carried team.
+- **Does not assert:** how a start role comes to run in a new pane, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/274 — One listed team stands for one of two alike saved teams.
+
+- **Layer:** L1 cold-start verdict and carry (`src/ui.rs`, `saved_restore_tests`): `SavedTeamDecider::verdict` for each saved tab in turn, then `carried_saved_teams`.
+- **Agent:** none (synthetic saved orchestrations and a synthetic Interrupted work list).
+- **Asserts:** with two saved tabs of one team alike, each with its own task, and a list showing that team as one item, the first is left to the daemon and the second is held and carried with its own task; with the team listed as two items, both are left to the daemon and nothing is carried.
+- **Does not assert:** the status-line warning that names the held team, the startup loop's other paths, or an L2 run.
 - **Platform coverage:** all.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.

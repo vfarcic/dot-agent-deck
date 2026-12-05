@@ -1167,7 +1167,7 @@ fn same_recorded_folder(a: &LaunchRecord, b: &LaunchRecord) -> bool {
     a.cwd.is_some()
         && a.cwd == b.cwd
         && match (a.cwd_identity, b.cwd_identity) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => a.same_directory(&b),
             _ => true,
         }
 }
@@ -1697,7 +1697,10 @@ fn verified_folder(
         return Err(RestoreRefusal::FolderUnsafe);
     }
     // The held directory, not the path: what the agent would be started in.
-    if expected.is_some_and(|expected| expected != dir.identity().into()) {
+    // PR #2660 fix22: with its birth time and generation where the
+    // filesystem reports them, so a directory created at the path after the
+    // agent's own was deleted is refused even when it reuses its inode.
+    if expected.is_some_and(|expected| !expected.same_directory(&dir.folder_identity())) {
         return Err(RestoreRefusal::FolderMoved);
     }
     let private = if meta.mode() & 0o020 != 0 {
@@ -3985,8 +3988,8 @@ mod tests {
                 "orchestration_id": null, "ts_ms": 1,
             }))
             .unwrap();
-            record.cwd_identity =
-                identity.map(|(dev, ino)| crate::launch_records::FolderIdentity { dev, ino });
+            record.cwd_identity = identity
+                .map(|(dev, ino)| crate::launch_records::FolderIdentity::of_inode(dev, ino));
             record
         };
         let a = |identity| record(Some("/p/alias/repo"), identity);

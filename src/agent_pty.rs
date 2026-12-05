@@ -1195,21 +1195,32 @@ pub(crate) fn effective_start_dir(cwd: Option<&str>, env: &[(String, String)]) -
     effective_launch_dir(&cmd)
 }
 
-/// The `(device, inode)` of the directory `path` names (symlinks followed,
-/// as a `chdir` follows them), or `None` when it names no directory. Off
+/// The identity of the directory `path` names (symlinks followed, as a
+/// `chdir` follows them), or `None` when it names no directory: its device
+/// and inode numbers, and its birth time and generation where the
+/// filesystem reports them ([`crate::launch_records::FolderIdentity`]). Off
 /// Unix there is no identity to read, so always `None`.
-fn dir_identity(path: &str) -> Option<(u64, u64)> {
+fn dir_identity(path: &str) -> Option<crate::launch_records::FolderIdentity> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = std::fs::metadata(path).ok()?;
-        meta.is_dir().then(|| (meta.dev(), meta.ino()))
+        crate::launch_records::FolderIdentity::of_path(std::path::Path::new(path))
     }
     #[cfg(not(unix))]
     {
         let _ = path;
         None
     }
+}
+
+#[cfg(unix)]
+/// Whether two read identities name one directory
+/// ([`crate::launch_records::FolderIdentity::same_directory`]); `false`
+/// when either is missing.
+fn same_dir(
+    a: Option<crate::launch_records::FolderIdentity>,
+    b: Option<crate::launch_records::FolderIdentity>,
+) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.same_directory(&b))
 }
 
 /// PRD #1790 (PR #2363 review): the launch record's folder for a pathname
@@ -1220,15 +1231,19 @@ fn dir_identity(path: &str) -> Option<(u64, u64)> {
 /// a folder removed or replaced between the two is not where the child
 /// started.
 ///
-/// - The path still names the directory it named before the spawn: that
-///   directory was there throughout, so the child started in it. Recorded.
-/// - Otherwise, on Linux, the child's cwd as `/proc/<pid>/cwd` reports it,
+/// - On Linux, where the child's cwd can be read (`/proc/<pid>/cwd`, kept
 ///   when that link reads as an absolute path naming the same directory the
-///   link itself resolves to (the identity check); this is normally where
-///   the fallback put it. Recorded.
-/// - Otherwise (no child cwd to read, a deleted cwd, off Linux): no folder,
-///   and `resolved` as the folder it was moved or removed from, the same
-///   outcome a prepared start whose directory vanished gets.
+///   link itself resolves to): the directory the child is in decides, always
+///   (PR #2660 fix22, fix20 audit S2). A path that names it now, and named
+///   it before the spawn, is recorded as it is spelled (a symlink kept);
+///   otherwise the child's own cwd is recorded. So a path pointed at
+///   another directory while the child entered it, and back before this
+///   check, does not make the record name a directory the child is not in.
+/// - Otherwise (off Linux, no child cwd to read): the path when it still
+///   names the directory it named before the spawn, which was there
+///   throughout, so the child started in it; with no such directory, no
+///   folder, and `resolved` as the folder it was moved or removed from, the
+///   same outcome a prepared start whose directory vanished gets.
 ///
 /// Off Unix there is no identity to compare, so the pre-spawn folder is
 /// kept as it is.
@@ -1236,11 +1251,19 @@ fn dir_identity(path: &str) -> Option<(u64, u64)> {
 /// The third element is the identity of the directory the recorded folder
 /// named when it was confirmed (PR #2660 fix20), `None` with no folder and
 /// off Unix.
+///
+/// The child's cwd is read once it has started, so a command that changes
+/// its own directory at once can, in that window, be recorded in the
+/// directory it changed to.
 fn confirm_launch_dir(
     resolved: Option<String>,
-    before: Option<(u64, u64)>,
+    before: Option<crate::launch_records::FolderIdentity>,
     child_pid: Option<u32>,
-) -> (Option<String>, Option<String>, Option<(u64, u64)>) {
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<crate::launch_records::FolderIdentity>,
+) {
     #[cfg(not(unix))]
     {
         let _ = (before, child_pid);
@@ -1251,15 +1274,18 @@ fn confirm_launch_dir(
         let Some(path) = resolved else {
             return (None, None, None);
         };
-        if before.is_some() && dir_identity(&path) == before {
-            return (Some(path), None, before);
-        }
         #[cfg(target_os = "linux")]
         if let Some((actual, identity)) = child_pid.and_then(child_cwd) {
+            if same_dir(before, Some(identity)) && same_dir(dir_identity(&path), Some(identity)) {
+                return (Some(path), None, Some(identity));
+            }
             return (Some(actual), None, Some(identity));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = child_pid;
+        if same_dir(dir_identity(&path), before) {
+            return (Some(path), None, before);
+        }
         (None, Some(path), None)
     }
 }
@@ -1269,17 +1295,15 @@ fn confirm_launch_dir(
 /// the link resolves to (a deleted directory reads as `"<path> (deleted)"`,
 /// which names nothing or something else), with that directory's identity.
 #[cfg(target_os = "linux")]
-fn child_cwd(pid: u32) -> Option<(String, (u64, u64))> {
-    use std::os::unix::fs::MetadataExt as _;
+fn child_cwd(pid: u32) -> Option<(String, crate::launch_records::FolderIdentity)> {
     let link = format!("/proc/{pid}/cwd");
-    let actual = std::fs::metadata(&link).ok()?;
+    let identity = dir_identity(&link)?;
     let path = std::fs::read_link(&link).ok()?;
     if !path.is_absolute() {
         return None;
     }
     let path = path.to_str()?.to_string();
-    let identity = (actual.dev(), actual.ino());
-    (dir_identity(&path) == Some(identity)).then_some((path, identity))
+    same_dir(dir_identity(&path), Some(identity)).then_some((path, identity))
 }
 
 #[cfg(test)]
@@ -2440,8 +2464,7 @@ fn spawn_with_dir(
     // directory ([`prepared_launch_folder`]), whose identity is recorded
     // with it.
     #[cfg(unix)]
-    let prepared_identity =
-        verified_dir.map(|dir| crate::launch_records::FolderIdentity::from(dir.identity()));
+    let prepared_identity = verified_dir.map(|dir| dir.folder_identity());
     #[cfg(not(unix))]
     let prepared_identity: Option<crate::launch_records::FolderIdentity> = None;
     let (launch_dir, launch_dir_moved_from, prepared_identity) = match prepared_launch {
@@ -2490,11 +2513,7 @@ fn spawn_with_dir(
     }
     ForkWatch::note(child.process_id());
     let (launch_dir, launch_dir_moved_from, launch_dir_identity) = if pathname_start {
-        let (dir, moved_from, identity) =
-            confirm_launch_dir(launch_dir, launch_identity, child.process_id());
-        let identity =
-            identity.map(|(dev, ino)| crate::launch_records::FolderIdentity { dev, ino });
-        (dir, moved_from, identity)
+        confirm_launch_dir(launch_dir, launch_identity, child.process_id())
     } else {
         (launch_dir, launch_dir_moved_from, prepared_identity)
     };
@@ -27488,6 +27507,56 @@ mod spawn_tests {
         assert_eq!(moved, None);
         assert_eq!(identity, dir_identity(own.to_str().unwrap()));
         assert_eq!(confirm_launch_dir(None, None, None), (None, None, None));
+    }
+
+    /// PR #2660 fix22 (fix20 audit S2): a path that names its pre-spawn
+    /// directory again when the start is confirmed (A, then B while the
+    /// child entered it, then A) does not make the record say A. Where the
+    /// child's cwd can be read, the record names the directory the child
+    /// is in, B, and that directory's identity.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_swapped_back_after_the_spawn_records_where_the_child_is() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let link = root.path().join("project");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let path = link.to_str().unwrap().to_string();
+        let before = dir_identity(&path);
+        assert_eq!(before, dir_identity(a.to_str().unwrap()));
+        // The child entered B (the link led there while it started), and the
+        // link leads to A again by the time the start is confirmed.
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .current_dir(&b)
+            .spawn()
+            .expect("spawn /bin/sleep");
+        let confirmed = confirm_launch_dir(Some(path.clone()), before, Some(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        let (recorded, moved, identity) = confirmed;
+        assert_eq!(
+            std::fs::canonicalize(recorded.expect("the child's cwd is readable")).unwrap(),
+            std::fs::canonicalize(&b).unwrap(),
+            "the record must name the directory the child started in, not the one its path \
+             leads to again"
+        );
+        assert_eq!(moved, None);
+        assert_eq!(identity, dir_identity(b.to_str().unwrap()));
+        // Control: a child that is in the directory its path still names
+        // keeps the path's spelling, the symlink included.
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .current_dir(&a)
+            .spawn()
+            .expect("spawn /bin/sleep");
+        let confirmed = confirm_launch_dir(Some(path.clone()), before, Some(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(confirmed, (Some(path), None, before));
     }
 
     /// A child that writes `marker` into its working directory and exits.

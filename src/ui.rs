@@ -1916,6 +1916,18 @@ struct PendingTrustRestore {
 /// forgotten with the tab without its author doing anything.
 #[derive(Debug, Default)]
 struct OrchestrationTabUi {
+    /// PR #2660 fix20, fix22: this tab stands for a saved team of its own
+    /// rather than for one of [`UiState::held_saved_team_restores`]: it was
+    /// open when that list was made ([`mark_own_saved_team_tabs`]), and so is
+    /// the saved team it was rebuilt or started again from or no saved team
+    /// at all, or it was opened again later from its own saved entry
+    /// ([`restore_orchestration_tab`]). Such a tab neither leaves a held team
+    /// of the same identity out of a save nor consumes one when it closes;
+    /// any other live tab stands for one held team, one for one. Kept on the
+    /// tab rather than on its start-role pane (fix22, fix20 audit B2), so a
+    /// start role that stops while another role runs on, or a new pane for
+    /// it, leaves the tab standing for its own team.
+    own_saved_team: bool,
     /// PRD #1790 Stage 4: which saved team this tab is
     /// ([`SavedTeamIdentity`]), recorded when the tab is opened, restored or
     /// rebuilt from the daemon ([`remember_tab_team`]) and kept for as long
@@ -2056,19 +2068,11 @@ struct UiState {
     /// while a live tab of the same team (project, configuration and title)
     /// is saved instead, and dropped when the person closes that tab
     /// ([`consume_saved_teams_of_closed_tab`]), one held team per tab (PR
-    /// #2660 fix20: [`Self::own_saved_team_panes`]). So a later start whose daemon
+    /// #2660 fix20; a tab that stands for its own saved team,
+    /// [`OrchestrationTabUi::own_saved_team`], stands for none of these). So a
+    /// later start whose daemon
     /// can say it does not have the team starts it from its saved layout.
     held_saved_team_restores: Vec<config::SavedPane>,
-    /// PR #2660 fix20: the start-role panes of the orchestration tabs that
-    /// stand for a saved team of their own rather than for one of
-    /// [`Self::held_saved_team_restores`]: every tab open when that list was
-    /// made ([`own_saved_teams_at_carry`]), which either is the saved team
-    /// it was rebuilt or started again from or is no saved team at all, and
-    /// every tab opened again later from its own saved entry
-    /// ([`restore_orchestration_tab`]). Such a tab neither leaves a held team
-    /// of the same identity out of a save nor consumes one when it closes;
-    /// any other live tab stands for one held team, one for one.
-    own_saved_team_panes: HashSet<String>,
     /// Journal/restore/258: the saved session's panes outside an
     /// orchestration that a start held back because what the daemon runs
     /// could not be listed ([`RunningRelist::Unknown`]): this run never saw
@@ -2974,7 +2978,6 @@ impl UiState {
             pending_trust_restores: std::collections::VecDeque::new(),
             declined_trust_restores: Vec::new(),
             held_saved_team_restores: Vec::new(),
-            own_saved_team_panes: HashSet::new(),
             held_unlisted_saved_panes: Vec::new(),
             held_handover_seen: HashSet::new(),
             held_panes_handed_over: Vec::new(),
@@ -12499,15 +12502,13 @@ fn close_tab_by_index(
     // close stopped the start role, which alone carries the snapshot.
     remember_orchestration_tab_teams(ui, tab_manager);
     let closing_teams: Vec<SavedTeamIdentity> = match tab_manager.tabs().get(idx) {
-        // PR #2660 fix20: a tab that stands for its own saved team consumes
-        // none held.
-        Some(Tab::Orchestration {
-            role_pane_ids,
-            start_role_index,
-            ..
-        }) if role_pane_ids
-            .get(*start_role_index)
-            .is_some_and(|start| ui.own_saved_team_panes.contains(start)) =>
+        // PR #2660 fix20, fix22: a tab that stands for its own saved team
+        // consumes none held, whatever has become of its start role.
+        Some(Tab::Orchestration { id, .. })
+            if ui
+                .orchestration_tabs
+                .get(id)
+                .is_some_and(|tab| tab.own_saved_team) =>
         {
             Vec::new()
         }
@@ -14586,7 +14587,11 @@ fn dispatch_action(
 /// project, config name and title), and so is already saved from that tab,
 /// is left out rather than restored twice: one per such tab, and none for a
 /// tab that stands for a saved team of its own (PR #2660 fix20).
-fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
+fn keep_held_trust_restores(
+    ui: &UiState,
+    own: &HashSet<String>,
+    session: &mut config::SavedSession,
+) {
     let open = ui
         .trust_prompt
         .as_ref()
@@ -14595,16 +14600,17 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
             TrustPromptPurpose::Open { .. } | TrustPromptPurpose::Request { .. } => None,
         });
     // PR #2660 fix20: one live tab stands for one held team. The live
-    // orchestrations the session saves, less those of a tab that stands for
-    // its own saved team ([`UiState::own_saved_team_panes`]), each leave out
-    // one held team of the same identity, and no more.
+    // orchestrations the session saves, less those saved from a pane of a
+    // tab that stands for its own saved team (`own`,
+    // [`own_saved_team_role_panes`]), each leave out one held team of the
+    // same identity, and no more.
     let mut standing: Vec<(&str, &str, &str)> = session
         .panes
         .iter()
         .filter_map(|live| live.orchestration.as_ref().map(saved_team_identity))
         .collect();
     for (pane_id, meta) in &ui.pane_metadata {
-        if ui.own_saved_team_panes.contains(pane_id)
+        if own.contains(pane_id)
             && let Some(orch) = meta.orchestration.as_ref()
         {
             take_one(&mut standing, &saved_team_identity(orch));
@@ -14928,22 +14934,41 @@ fn claim_rebuilt_tab(
     }
 }
 
-/// PR #2660 fix20: the start-role panes of every orchestration tab open
-/// now, as [`UiState::own_saved_team_panes`] keeps them when the carried
-/// list is made: each such tab is the saved team it was rebuilt or started
-/// again from, which the carry has already accounted for, or no saved team.
-fn own_saved_teams_at_carry(tab_manager: &TabManager) -> HashSet<String> {
+/// PR #2660 fix20, fix22: mark every orchestration tab open now as
+/// standing for its own saved team ([`OrchestrationTabUi::own_saved_team`]),
+/// when the carried list is made: each such tab is the saved team it was
+/// rebuilt or started again from, which the carry has already accounted
+/// for, or no saved team.
+fn mark_own_saved_team_tabs(ui: &mut UiState, tab_manager: &TabManager) {
+    for tab in tab_manager.tabs() {
+        if let Tab::Orchestration { id, .. } = tab {
+            ui.orch_tab(*id).own_saved_team = true;
+        }
+    }
+}
+
+/// PR #2660 fix22: the role panes running now in the tabs that stand for
+/// their own saved team ([`OrchestrationTabUi::own_saved_team`]), whichever
+/// of them carries the tab's saved snapshot, for
+/// [`keep_held_trust_restores`].
+fn own_saved_team_role_panes(ui: &UiState, tab_manager: &TabManager) -> HashSet<String> {
     tab_manager
         .tabs()
         .iter()
         .filter_map(|tab| match tab {
             Tab::Orchestration {
-                role_pane_ids,
-                start_role_index,
-                ..
-            } => role_pane_ids.get(*start_role_index).cloned(),
-            Tab::Dashboard { .. } => None,
+                id, role_pane_ids, ..
+            } if ui
+                .orchestration_tabs
+                .get(id)
+                .is_some_and(|tab| tab.own_saved_team) =>
+            {
+                Some(role_pane_ids.iter().filter(|pane| !pane.is_empty()))
+            }
+            _ => None,
         })
+        .flatten()
+        .cloned()
         .collect()
 }
 
@@ -15021,7 +15046,7 @@ fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) 
 /// again what the person closed. PR #2660 fix20: one, as the tab left one
 /// out of a save ([`keep_held_trust_restores`]); a second alike stays held.
 /// The caller passes nothing for a tab that stands for a saved team of its
-/// own ([`UiState::own_saved_team_panes`]).
+/// own ([`OrchestrationTabUi::own_saved_team`]).
 fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[SavedTeamIdentity]) {
     if let Some(index) = ui.held_saved_team_restores.iter().position(|held| {
         held.orchestration
@@ -15060,7 +15085,8 @@ fn flush_session_snapshot_if_due(ui: &mut UiState, state: &SharedState, tab_mana
     // pane-derived snapshot builder cannot know. `track_session_focus` keeps
     // `ui.session_focus` current and is what marked this write dirty.
     session.focus = ui.session_focus.clone();
-    keep_held_trust_restores(ui, &mut session);
+    let own = own_saved_team_role_panes(ui, tab_manager);
+    keep_held_trust_restores(ui, &own, &mut session);
     // PRD #89 review-fix F10: only mark the write as done (clearing the dirty
     // flag via `record_write`) when the persist actually SUCCEEDED. On a
     // transient disk error we leave the coalescer dirty so the next loop
@@ -15709,6 +15735,23 @@ fn saved_team_verdict<'a>(
     tabs: impl Iterator<Item = OpenTeamTab<'a>>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
 ) -> SavedTeamVerdict {
+    saved_team_verdict_claiming(snap, dir, tabs, listed, &mut HashSet::new())
+}
+
+/// [`saved_team_verdict`], one for one across the saved tabs of one start
+/// (PR #2660 fix22, fix20 audit S1): `claimed` holds the items of `listed`
+/// an earlier saved tab was left to, and a listed item that shows this team
+/// is claimed for it. An item another saved tab claimed is no answer for
+/// this one, so a second saved tab alike with no item of its own is held
+/// ([`SavedTeamVerdict::Unknown`]), and carried, rather than left to the
+/// daemon with the first.
+fn saved_team_verdict_claiming<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>>,
+    listed: Option<&crate::interrupted_work::InterruptedList>,
+    claimed: &mut HashSet<crate::work_journal::WorkId>,
+) -> SavedTeamVerdict {
     use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
     if saved_orchestration_rebuilt(snap, dir, tabs) {
         return SavedTeamVerdict::LeftToDaemon;
@@ -15747,7 +15790,13 @@ fn saved_team_verdict<'a>(
             }
             match agent.folder.as_deref() {
                 Some(folder) if folder == dir && named => {
-                    return SavedTeamVerdict::LeftToDaemon;
+                    if claimed.insert(item.id.clone()) {
+                        return SavedTeamVerdict::LeftToDaemon;
+                    }
+                    // Another saved tab's: says nothing of whether the
+                    // daemon holds this one.
+                    unsure = true;
+                    break;
                 }
                 Some(folder) if folder == dir || (item.cut && dir.starts_with(folder)) => {
                     unsure = true;
@@ -15764,6 +15813,50 @@ fn saved_team_verdict<'a>(
         SavedTeamVerdict::Unknown
     } else {
         SavedTeamVerdict::Absent
+    }
+}
+
+/// PR #2660 fix20, fix22: decides, for each saved orchestration tab of a
+/// cold start in turn, whether the attached daemon holds it, one for one: a
+/// tab the daemon rebuilt is left one saved team ([`claim_rebuilt_tab`]),
+/// and so is each team the daemon's list shows, by its item
+/// ([`saved_team_verdict_claiming`]).
+struct SavedTeamDecider<'a> {
+    unclaimed: Vec<OpenTeamTab<'a>>,
+    listed: &'a TeamListing,
+    claimed_items: HashSet<crate::work_journal::WorkId>,
+}
+
+impl<'a> SavedTeamDecider<'a> {
+    fn new(tabs: impl IntoIterator<Item = OpenTeamTab<'a>>, listed: &'a TeamListing) -> Self {
+        Self {
+            unclaimed: tabs.into_iter().collect(),
+            listed,
+            claimed_items: HashSet::new(),
+        }
+    }
+
+    /// The verdict on the saved orchestration tab `snap`, saved from `dir`.
+    fn verdict(&mut self, snap: &config::OrchestrationSnapshot, dir: &str) -> SavedTeamVerdict {
+        if claim_rebuilt_tab(snap, dir, &mut self.unclaimed) {
+            return SavedTeamVerdict::LeftToDaemon;
+        }
+        match self.listed {
+            TeamListing::NotRestored => SavedTeamVerdict::Absent,
+            TeamListing::Listed(list) => saved_team_verdict_claiming(
+                snap,
+                dir,
+                std::iter::empty(),
+                Some(list),
+                &mut self.claimed_items,
+            ),
+            TeamListing::Unknown => saved_team_verdict(snap, dir, std::iter::empty(), None),
+        }
+    }
+
+    /// The daemon's tabs no saved team was left to.
+    fn unclaimed_tabs(&self) -> impl Iterator<Item = OpenTeamTab<'a>> + '_ {
+        self.unclaimed.iter().copied()
     }
 }
 
@@ -15854,6 +15947,76 @@ mod saved_restore_tests {
                 Some(&crate::interrupted_work::InterruptedList::default()),
             ),
             "the hydrated tab's display title must identify the already restored team"
+        );
+    }
+
+    /// Scenario: The deck starts cold with two saved tabs of one team alike (same folder, configuration and title), each with its own task, and the daemon's Interrupted work list shows the team once. One saved tab is left to the daemon's listed team; the other is held and kept in the saved session, rather than also being left to that one listed team and lost.
+    #[spec("journal/restore/274")]
+    #[test]
+    fn journal_restore_274_one_listed_team_stands_for_one_of_two_alike_saved_teams() {
+        let saved_team = |prompt: &str| {
+            let mut snap = team_snapshot();
+            snap.orchestrator_prompt = prompt.into();
+            config::SavedPane {
+                dir: "/work/team".into(),
+                name: "orchestrator".into(),
+                command: "echo orch".into(),
+                mode: None,
+                orchestration: Some(snap),
+            }
+        };
+        let saved = vec![saved_team("task A"), saved_team("task B")];
+        // The verdicts a cold start gives the saved tabs in turn, and what it
+        // carries forward.
+        let decide = |listing: &TeamListing| {
+            let mut decider = SavedTeamDecider::new(std::iter::empty(), listing);
+            let mut decided = HashSet::new();
+            let mut verdicts = Vec::new();
+            for (index, pane) in saved.iter().enumerate() {
+                let verdict = decider.verdict(pane.orchestration.as_ref().unwrap(), &pane.dir);
+                if verdict != SavedTeamVerdict::Unknown {
+                    decided.insert(index);
+                }
+                verdicts.push(verdict);
+            }
+            let carried: Vec<String> =
+                carried_saved_teams(&saved, &decided, decider.unclaimed_tabs())
+                    .iter()
+                    .map(|pane| {
+                        pane.orchestration
+                            .as_ref()
+                            .unwrap()
+                            .orchestrator_prompt
+                            .clone()
+                    })
+                    .collect();
+            (verdicts, carried)
+        };
+        let once = TeamListing::Listed(Box::new(listed_team(None)));
+        assert_eq!(
+            decide(&once),
+            (
+                vec![SavedTeamVerdict::LeftToDaemon, SavedTeamVerdict::Unknown],
+                vec!["task B".to_string()]
+            ),
+            "one listed team stands for one saved tab; the other is held and carried"
+        );
+        // Control: the list shows the team twice, as two items.
+        let mut twice = listed_team(None);
+        let mut second = twice.items[0].clone();
+        second.id =
+            serde_json::from_value(serde_json::json!("w-abcdefgh-0000000000000002")).unwrap();
+        twice.items.push(second);
+        assert_eq!(
+            decide(&TeamListing::Listed(Box::new(twice))),
+            (
+                vec![
+                    SavedTeamVerdict::LeftToDaemon,
+                    SavedTeamVerdict::LeftToDaemon
+                ],
+                Vec::<String>::new()
+            ),
+            "two listed teams stand for both saved tabs"
         );
     }
 
@@ -16564,10 +16727,11 @@ fn restore_orchestration_tab(
     // cursor on the same pane that carries the block.
     ui.pane_metadata
         .insert(role_pane_ids[saved_start_idx].clone(), saved_pane.clone());
-    // PR #2660 fix20: the tab is the saved team it was opened from, not one
-    // held alike.
-    ui.own_saved_team_panes
-        .insert(role_pane_ids[saved_start_idx].clone());
+    // PR #2660 fix20, fix22: the tab is the saved team it was opened from,
+    // not one held alike.
+    if let Some(Tab::Orchestration { id, .. }) = tab_manager.tabs().get(tab_idx) {
+        ui.orch_tab(*id).own_saved_team = true;
+    }
     // PRD #1790 Stage 4: the tab records which team it is now
     // (`journal/restore/231`).
     remember_tab_team(ui, tab_manager, tab_idx);
@@ -18647,19 +18811,9 @@ pub fn run_tui(
                 .iter()
                 .map(|(name, cwd, config)| (name.as_str(), cwd.as_str(), config.as_str()))
         };
-        // PR #2660 fix20: which of them a saved team was left to already, so
-        // each is left one saved team ([`claim_rebuilt_tab`]).
-        let mut daemon_tab_claimed = vec![false; daemon_tabs().count()];
-        let mut claim_daemon_tab = |snap: &config::OrchestrationSnapshot, dir: &str| {
-            let found = daemon_tabs()
-                .zip(daemon_tab_claimed.iter())
-                .position(|(tab, claimed)| {
-                    !claimed && saved_orchestration_rebuilt(snap, dir, std::iter::once(tab))
-                });
-            found
-                .inspect(|&index| daemon_tab_claimed[index] = true)
-                .is_some()
-        };
+        // PR #2660 fix20, fix22: each of them, and each team the daemon's
+        // list shows, is left one saved team ([`SavedTeamDecider`]).
+        let mut decider = SavedTeamDecider::new(daemon_tabs(), &listed_teams);
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -18695,25 +18849,7 @@ pub fn run_tui(
             // path REPLAYS the saved `orchestrator_prompt` to the start role —
             // there is no live agent with the prompt already in scrollback.
             if let Some(ref orch_snap) = saved_pane.orchestration {
-                // PR #2660 fix20: a tab the daemon rebuilt is left one saved
-                // team; a second alike is decided by the daemon's list.
-                let verdict = if claim_daemon_tab(orch_snap, &saved_pane.dir) {
-                    SavedTeamVerdict::LeftToDaemon
-                } else {
-                    match &listed_teams {
-                        TeamListing::NotRestored => SavedTeamVerdict::Absent,
-                        TeamListing::Listed(list) => saved_team_verdict(
-                            orch_snap,
-                            &saved_pane.dir,
-                            std::iter::empty(),
-                            Some(list),
-                        ),
-                        TeamListing::Unknown => {
-                            saved_team_verdict(orch_snap, &saved_pane.dir, std::iter::empty(), None)
-                        }
-                    }
-                };
-                match verdict {
+                match decider.verdict(orch_snap, &saved_pane.dir) {
                     SavedTeamVerdict::LeftToDaemon => continue,
                     SavedTeamVerdict::Unknown => {
                         let title = crate::untrusted_text::escape_control_and_bidi(
@@ -18990,14 +19126,9 @@ pub fn run_tui(
         // PRD #1790 Stage 4: every saved orchestration this start did not
         // decide about stays in the saved session, unless a tab the daemon
         // brought back before the loop shows it holds it.
-        ui.held_saved_team_restores = carried_saved_teams(
-            &saved.panes,
-            &decided_saved_teams,
-            daemon_tabs()
-                .zip(&daemon_tab_claimed)
-                .filter_map(|(tab, claimed)| (!claimed).then_some(tab)),
-        );
-        ui.own_saved_team_panes = own_saved_teams_at_carry(&tab_manager);
+        ui.held_saved_team_restores =
+            carried_saved_teams(&saved.panes, &decided_saved_teams, decider.unclaimed_tabs());
+        mark_own_saved_team_tabs(&mut ui, &tab_manager);
         // PRD #1790 Stage 4: the saved teams held back are named in the
         // running session, not only on exit; the first frame restarts the
         // status line's clock, as it does the startup hook note's.
@@ -19041,7 +19172,7 @@ pub fn run_tui(
             &HashSet::new(),
             open_orchestration_tabs(&tab_manager),
         );
-        ui.own_saved_team_panes = own_saved_teams_at_carry(&tab_manager);
+        mark_own_saved_team_tabs(&mut ui, &tab_manager);
         // Journal/restore/258: one that cannot tell what the daemon runs saw
         // none of the saved panes either, so a quit or a save in this run
         // does not erase them.
@@ -20299,7 +20430,8 @@ pub fn run_tui(
         // move behind.
         track_session_focus(&mut ui, &tab_manager);
         session.focus = ui.session_focus.clone();
-        keep_held_trust_restores(&ui, &mut session);
+        let own = own_saved_team_role_panes(&ui, &tab_manager);
+        keep_held_trust_restores(&ui, &own, &mut session);
         if session.panes.is_empty() && session.last_command.is_none() && session.focus.is_none() {
             if let Err(e) = config::SavedSession::clear() {
                 ui.session_warnings
@@ -50884,7 +51016,7 @@ mod tests {
             panes: vec![held("/p/live", "live").saved_pane],
             ..Default::default()
         };
-        keep_held_trust_restores(&ui, &mut session);
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
         let names: Vec<&str> = session.panes.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["live", "waiting", "open", "declined"]);
     }
@@ -50918,7 +51050,7 @@ mod tests {
             panes: vec![saved("/p/live", "live")],
             ..Default::default()
         };
-        keep_held_trust_restores(&ui, &mut session);
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
         assert_eq!(
             serde_json::to_value(&session.panes).unwrap(),
             serde_json::to_value(vec![saved("/p/live", "live"), saved("/p/held", "held")]).unwrap()
@@ -50954,7 +51086,7 @@ mod tests {
     fn save_now(ui: &mut UiState, live: &HashSet<String>) -> Vec<config::SavedPane> {
         let mut session =
             config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, live);
-        keep_held_trust_restores(ui, &mut session);
+        keep_held_trust_restores(ui, &HashSet::new(), &mut session);
         session.panes
     }
 
@@ -51299,7 +51431,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        keep_held_trust_restores(&ui, &mut session);
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
         let titles: Vec<Option<&str>> = session
             .panes
             .iter()
@@ -51392,7 +51524,7 @@ mod tests {
             panes: vec![titled_saved_team("/p", "team", Some("Live"))],
             ..Default::default()
         };
-        keep_held_trust_restores(&ui, &mut session);
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
         assert_eq!(
             session.panes.len(),
             2,
@@ -51458,8 +51590,11 @@ mod tests {
             &HashSet::new(),
             open_orchestration_tabs(&tab_manager),
         );
-        ui.own_saved_team_panes = own_saved_teams_at_carry(&tab_manager);
-        for pane_id in ui.own_saved_team_panes.clone() {
+        mark_own_saved_team_tabs(&mut ui, &tab_manager);
+        for pane_id in own_saved_team_role_panes(&ui, &tab_manager)
+            .into_iter()
+            .take(1)
+        {
             ui.pane_metadata
                 .insert(pane_id, titled_saved_team("/p", "team", Some("Live")));
         }
@@ -51467,7 +51602,11 @@ mod tests {
             panes: vec![titled_saved_team("/p", "team", Some("Live"))],
             ..Default::default()
         };
-        keep_held_trust_restores(&ui, &mut session);
+        keep_held_trust_restores(
+            &ui,
+            &own_saved_team_role_panes(&ui, &tab_manager),
+            &mut session,
+        );
         assert_eq!(
             session.panes.len(),
             2,
@@ -51480,6 +51619,135 @@ mod tests {
             ui.held_saved_team_restores.len(),
             1,
             "closing the rebuilt tab leaves the carried team held"
+        );
+    }
+
+    /// PR #2660 fix22: a rebuilt two-role tab open at the carry of the
+    /// second of two saved teams alike, as `journal/restore/267` makes it,
+    /// with the saved snapshot on the tab's start-role pane. Returns the
+    /// tab's index and its role panes.
+    fn rebuilt_tab_beside_a_held_alike(
+        ui: &mut UiState,
+        tab_manager: &mut TabManager,
+    ) -> (usize, Vec<String>) {
+        let (tab_idx, _) = tab_manager
+            .open_orchestration_tab(
+                &orch_config_local("team"),
+                "/p",
+                None,
+                Some("Live"),
+                (24, 80),
+            )
+            .expect("open the team's tab");
+        remember_tab_team(ui, tab_manager, tab_idx);
+        let saved = vec![
+            titled_saved_team("/p", "team", Some("Live")),
+            titled_saved_team("/p", "team", Some("Live")),
+        ];
+        ui.held_saved_team_restores = carried_saved_teams(
+            &saved,
+            &HashSet::new(),
+            open_orchestration_tabs(tab_manager),
+        );
+        mark_own_saved_team_tabs(ui, tab_manager);
+        let Some(Tab::Orchestration {
+            role_pane_ids,
+            start_role_index,
+            ..
+        }) = tab_manager.tabs().get(tab_idx)
+        else {
+            panic!("an orchestration tab");
+        };
+        ui.pane_metadata.insert(
+            role_pane_ids[*start_role_index].clone(),
+            titled_saved_team("/p", "team", Some("Live")),
+        );
+        assert_eq!(
+            ui.held_saved_team_restores.len(),
+            1,
+            "precondition: one of the two is carried"
+        );
+        (tab_idx, role_pane_ids.clone())
+    }
+
+    /// Scenario: the tab the daemon rebuilt for the first of two saved teams
+    /// alike is open while the second is carried. The tab's start role stops
+    /// while its other role keeps running: a save still keeps the carried
+    /// team, and closing the rest of the tab leaves it held.
+    #[spec("journal/restore/272")]
+    #[test]
+    fn journal_restore_272_a_tab_whose_start_role_stopped_still_stands_for_its_own_team() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let (tab_idx, role_pane_ids) = rebuilt_tab_beside_a_held_alike(&mut ui, &mut tab_manager);
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        apply_pane_closure(
+            &state,
+            &*pc,
+            &mut tab_manager,
+            &mut ui,
+            &crate::state::PaneClosure {
+                pane_id: role_pane_ids[0].clone(),
+                agent_id: None,
+                queued_at: chrono::Utc::now(),
+            },
+        );
+        assert_eq!(tab_manager.tab_count(), 2, "precondition: the tab stays");
+        let mut session = config::SavedSession::default();
+        keep_held_trust_restores(
+            &ui,
+            &own_saved_team_role_panes(&ui, &tab_manager),
+            &mut session,
+        );
+        assert_eq!(
+            session.panes.len(),
+            1,
+            "with the start role stopped the carried team is still saved"
+        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        assert_eq!(
+            ui.held_saved_team_restores.len(),
+            1,
+            "closing the rest of a tab that stands for its own saved team leaves the carried \
+             one held"
+        );
+    }
+
+    /// Scenario: the tab the daemon rebuilt for the first of two saved teams
+    /// alike is open while the second is carried, and its start role now runs
+    /// in a new pane that carries the tab's saved snapshot. A save keeps both
+    /// the tab and the carried team.
+    #[spec("journal/restore/273")]
+    #[test]
+    fn journal_restore_273_a_new_start_role_pane_keeps_the_tab_standing_for_its_own_team() {
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let (tab_idx, role_pane_ids) = rebuilt_tab_beside_a_held_alike(&mut ui, &mut tab_manager);
+        let snapshot = ui.pane_metadata.remove(&role_pane_ids[0]).unwrap();
+        if let Some(Tab::Orchestration { role_pane_ids, .. }) =
+            tab_manager.tabs_mut().get_mut(tab_idx)
+        {
+            role_pane_ids[0] = "replacement-start".into();
+        }
+        ui.pane_metadata
+            .insert("replacement-start".into(), snapshot);
+        let mut session = config::SavedSession {
+            panes: vec![titled_saved_team("/p", "team", Some("Live"))],
+            ..Default::default()
+        };
+        keep_held_trust_restores(
+            &ui,
+            &own_saved_team_role_panes(&ui, &tab_manager),
+            &mut session,
+        );
+        assert_eq!(
+            session.panes.len(),
+            2,
+            "the tab, through its new start-role pane, and the carried team are both saved"
         );
     }
 
