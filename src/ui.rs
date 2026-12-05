@@ -2265,9 +2265,17 @@ struct UiState {
     /// process, so the pane refused it ([`apply_daemon_label`]). Applied to
     /// the pane once it is attached to that label's agent as that process
     /// accepted it ([`retry_refused_labels`]); replaced by a newer label for
-    /// the pane, and dropped by a rename made here or once its cards no longer
-    /// hold its name.
+    /// the pane, set aside by a rename made here ([`Self::held_labels`]), and
+    /// dropped once its cards no longer hold its name.
     refused_labels: HashMap<String, RefusedLabel>,
+    /// PR #2660 fix47: per pane id, the waiting label ([`Self::refused_labels`])
+    /// a rename shown here set aside while the deck has not answered it
+    /// ([`commit_rename`]). Not retried meanwhile, so a reattach cannot put
+    /// it over the name shown. Dropped when the deck confirms a rename of the
+    /// pane or a newer label for the pane arrives ([`apply_daemon_label`]);
+    /// put back to wait again when the deck refuses the pane's renames and
+    /// they are taken back ([`take_back_rename`]).
+    held_labels: HashMap<String, RefusedLabel>,
     /// Issue #308: maps pane_id → the agent type its config DECLARED
     /// (`agent = "…"` on the role), for panes that made a declaration.
     ///
@@ -3052,6 +3060,7 @@ impl UiState {
             pending_reveal: None,
             renamed_from: HashMap::new(),
             refused_labels: HashMap::new(),
+            held_labels: HashMap::new(),
             pane_declared_agent: HashMap::new(),
             ended_role_slots: HashMap::new(),
             pane_metadata: HashMap::new(),
@@ -11356,9 +11365,12 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
         None if answer.last => take_back_rename(ui, &answer.pane_id),
         None => {}
         Some(_) if answer.last => {
+            // fix47: a confirmed rename is newer than a label it set aside.
+            ui.held_labels.remove(&answer.pane_id);
             ui.renamed_from.remove(&answer.pane_id);
         }
         Some(label) => {
+            ui.held_labels.remove(&answer.pane_id);
             if let Some(entry) = ui.renamed_from.get_mut(&answer.pane_id) {
                 let label = (!label.is_empty()).then_some(label);
                 entry.1 = label.clone();
@@ -11418,6 +11430,7 @@ fn apply_daemon_label(
         // fix37: this label is the pane's newest, so one still waiting for
         // the pane is superseded, applied here or not.
         ui.refused_labels.remove(pane_id);
+        ui.held_labels.remove(pane_id);
         let refused = embedded.is_some_and(|embedded| {
             embedded.rename_from_daemon(pane_id, label, from, name.as_deref())
                 == crate::embedded_pane::DaemonRename::Refused
@@ -11593,6 +11606,11 @@ fn forget_saved_name(ui: &mut UiState, pane_id: &str) -> bool {
 }
 
 fn take_back_rename(ui: &mut UiState, pane_id: &str) {
+    // PR #2660 fix47: a label the refused renames set aside waits for the
+    // pane again, unless a newer one is already waiting.
+    if let Some(held) = ui.held_labels.remove(pane_id) {
+        ui.refused_labels.entry(pane_id.to_string()).or_insert(held);
+    }
     let Some((sid, display, pane_display)) = ui.renamed_from.remove(pane_id) else {
         return;
     };
@@ -13099,12 +13117,17 @@ fn commit_rename(
     {
         match pane.rename_pane(pane_id, new_name) {
             Ok(outcome) => {
-                // PR #2660 fix37/fix45: a rename accepted here is the pane's
-                // newest name, so a label still waiting for the pane does not
-                // overwrite it later. A rejected or failed rename changed
-                // nothing, so the waiting label still reaches the pane.
-                if matches!(outcome, RenameOutcome::Applied(_) | RenameOutcome::Cleared) {
-                    ui.refused_labels.remove(pane_id.as_str());
+                // PR #2660 fix37/fix45/fix47: a rename accepted here is only
+                // shown: the deck has yet to answer it, and may refuse it. So
+                // a label still waiting for the pane is set aside rather than
+                // retried, which would put it over the name shown, and comes
+                // back if the deck refuses the rename ([`settle_rename`]). A
+                // rejected or failed rename changed nothing, so the waiting
+                // label stays where it is.
+                if matches!(outcome, RenameOutcome::Applied(_) | RenameOutcome::Cleared)
+                    && let Some(waiting) = ui.refused_labels.remove(pane_id.as_str())
+                {
+                    ui.held_labels.insert(pane_id.clone(), waiting);
                 }
                 // G-fix7: the names from before the first rename the deck has
                 // not answered yet, not the optimistic name of that rename.
@@ -16902,11 +16925,11 @@ mod saved_restore_tests {
         sync_daemon_labels(ui, Some(embedded), state);
     }
 
-    /// Scenario: A successor's label or cleared name reaches its card before its pane reattaches. A rejected or failed local rename must leave that label available for the pane's dashboard name, saved name and title after reattachment; an accepted local rename or clear supersedes it.
+    /// Scenario: A successor's label or cleared name reaches its card before its pane reattaches. A rejected, failed or optimistically applied local rename later refused by the daemon must leave that label available for the pane's dashboard name, saved name, title and workspace write after reattachment; a confirmed local rename or clear supersedes it.
     #[test]
     fn a_label_refused_before_its_pane_reattaches_is_applied_once_it_does() {
-        // Only the local rename's answer is synthetic: label delivery and
-        // reattachment below use the embedded controller's check-and-set.
+        // The local outcome and daemon answer are synthetic; settlement,
+        // take-back, label delivery and reattachment use production paths.
         struct LocalRename(&'static str);
         impl PaneController for LocalRename {
             fn focus_pane(&self, id: &str) -> Result<(), PaneError> {
@@ -16947,7 +16970,15 @@ mod saved_restore_tests {
         }
 
         let mut missed_names = Vec::new();
-        for local in ["none", "accepted", "cleared", "rejected", "error"] {
+        for local in [
+            "none",
+            "accepted",
+            "cleared",
+            "rejected",
+            "error",
+            "taken-back",
+            "clear-taken-back",
+        ] {
             for name in [Some("successor-renamed"), None] {
                 let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
                 deliver_p1_label(&mut ui, &embedded, &state, "2", name);
@@ -16973,7 +17004,7 @@ mod saved_restore_tests {
                     let snapshot = state.blocking_read().clone();
                     let new_name = match local {
                         "rejected" => "invalid\u{1b}name",
-                        "cleared" => "  ",
+                        "cleared" | "clear-taken-back" => "  ",
                         _ => "local-name",
                     };
                     commit_rename(
@@ -16983,6 +17014,37 @@ mod saved_restore_tests {
                         &snapshot,
                         Some(&sid),
                     );
+                    if matches!(
+                        local,
+                        "accepted" | "cleared" | "taken-back" | "clear-taken-back"
+                    ) {
+                        let confirmed = matches!(local, "accepted" | "cleared");
+                        let expected = (!new_name.trim().is_empty()).then_some(new_name.trim());
+                        assert_eq!(
+                            ui.pane_display_names.get("p1").map(String::as_str),
+                            expected,
+                            "{local}: the rename is shown optimistically before the daemon answers"
+                        );
+                        // This is the render-loop answer delivered after an
+                        // identity refusal (DaemonRestarted/DaemonUnnamed),
+                        // or a confirmation for the accepted controls.
+                        settle_rename(
+                            &mut ui,
+                            crate::embedded_pane::RenameSettled {
+                                pane_id: "p1".into(),
+                                label: confirmed.then(|| new_name.trim().to_string()),
+                                last: true,
+                            },
+                        );
+                        if !confirmed {
+                            assert_eq!(ui.display_names.get(&sid).map(String::as_str), name);
+                            assert_eq!(
+                                ui.pane_display_names.get("p1").map(String::as_str),
+                                Some("old-name"),
+                                "{local}: the refused optimistic rename is taken back"
+                            );
+                        }
+                    }
                 }
                 ui.session_coalescer.record_write(std::time::Duration::ZERO);
                 embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
@@ -17026,7 +17088,7 @@ mod saved_restore_tests {
         }
         assert!(
             missed_names.is_empty(),
-            "a refused daemon label must survive a rejected or failed local rename and reach its reattached pane:\n{}",
+            "a refused daemon label must survive a rejected, failed or taken-back local rename and reach its reattached pane:\n{}",
             missed_names.join("\n")
         );
     }

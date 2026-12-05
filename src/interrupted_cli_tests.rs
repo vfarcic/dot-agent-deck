@@ -117,7 +117,7 @@ fn listed_agent(n: u64) -> crate::interrupted_work::ItemAgent {
     .expect("valid interrupted agent fixture")
 }
 
-/// Scenario: Show an interrupted item while its optional after-restart lookup answers, stalls, fails, has no status, or is unsupported by the daemon. Replace the answering daemon between the item and outcome lookups, with and without outcomes in the replacement: the item still prints, but another process's outcomes must not appear and the unavailable status must be stated.
+/// Scenario: Show an interrupted item while its optional after-restart lookup answers, stalls, fails, has no status, or is unsupported by the daemon. Replace the answering daemon between the item and outcome lookups, with and without outcomes in the replacement, or omit the showing daemon's instance id: the item still prints, but unverified outcomes must not appear and the unavailable status must be stated once.
 #[cfg(unix)]
 #[test]
 fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
@@ -138,6 +138,7 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
         "unsupported",
         "replaced",
         "replaced-absent",
+        "unnamed-show",
     ] {
         let path = dir.path().join(format!("{mode}.sock"));
         let listener = {
@@ -180,7 +181,7 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
                                 AttachResponse::hello(PROTOCOL_VERSION)
                             }
                             "hello" => AttachResponse {
-                                instance_id: Some(instance.into()),
+                                instance_id: (mode != "unnamed-show").then(|| instance.into()),
                                 ..AttachResponse::hello(PROTOCOL_VERSION).with_capabilities()
                             },
                             "show-interrupted" => {
@@ -207,13 +208,15 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
                                 }
                                 AttachResponse {
                                     interrupted_work: Some(InterruptedList {
-                                        auto_restore: matches!(mode, "answered" | "replaced").then(
-                                            || {
-                                                let mut status = restart_outcomes();
-                                                status.process = instance.into();
-                                                status
-                                            },
-                                        ),
+                                        auto_restore: matches!(
+                                            mode,
+                                            "answered" | "replaced" | "unnamed-show"
+                                        )
+                                        .then(|| {
+                                            let mut status = restart_outcomes();
+                                            status.process = instance.into();
+                                            status
+                                        }),
                                         ..Default::default()
                                     }),
                                     ..AttachResponse::ok()
@@ -245,7 +248,7 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
         if !mode.starts_with("replaced") {
             assert_eq!(
                 requested.load(Ordering::SeqCst),
-                mode != "unsupported",
+                !matches!(mode, "unsupported" | "unnamed-show"),
                 "{mode}: fixture must reach ListInterruptedWork only when supported"
             );
         }
@@ -277,13 +280,33 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
             .count();
         let expected = usize::from(matches!(
             mode,
-            "stall" | "error" | "replaced" | "replaced-absent"
+            "stall" | "error" | "replaced" | "replaced-absent" | "unnamed-show"
         ));
         if notices != expected {
             missing_notices.push(format!(
                 "{mode}: expected {expected} unavailable-status line(s), got {notices}; output: {}",
                 out.stdout
             ));
+        }
+        if mode == "unnamed-show" {
+            assert_eq!(
+                out.stdout
+                    .lines()
+                    .filter(|line| line.trim() == "After-restart status could not be read.")
+                    .count(),
+                1,
+                "an unnamed showing daemon must give exactly one unavailable-status line: {out:?}"
+            );
+            for outcome in &restart_outcomes().outcomes {
+                let detail =
+                    words::auto_outcome_detail(Some(&restart_outcomes()), outcome.attempt.as_str());
+                if let Some(detail) = detail {
+                    assert!(
+                        !out.stdout.contains(&detail),
+                        "an unnamed showing daemon must print no outcome lines: {out:?}"
+                    );
+                }
+            }
         }
     }
     assert!(
