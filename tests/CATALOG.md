@@ -2304,6 +2304,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the status-line warning that names the held team, the startup loop's other paths, or an L2 run.
 - **Platform coverage:** all.
 
+##### journal/restore/275 — Another client's close of an unfocused reopened shell stays closed.
+
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_startup_hydration_restart.rs`): the real TUI against the protocol-faithful synthetic startup daemon, whose startup listing fails once; its event stream then draws a shell card, renames it and announces its pane closed (`daemon_pane_closed`), as another client's rename and close reach the TUI, and the TUI quits through its quit dialog.
+- **Agent:** none (a synthetic saved shell and synthetic events; no credentials).
+- **Asserts:** the saved shell is held, the reopened shell's card shows the new name and the saved workspace follows it (the card took the held shell), the close removes the card, and after the quit the saved workspace no longer holds the shell under either name.
+- **Does not assert:** a real desktop app or production daemon producing the close, a rename made in the desktop app (the daemon tells the TUI of none), or a close the TUI is never told of.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/276 — A card that cannot show its command takes no held pane.
+
+- **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with a Claude card.
+- **Agent:** none (synthetic saved panes and card).
+- **Asserts:** with `claude --model opus` and `claude --model haiku` saved alike and held, a Claude card of that folder and name takes neither, and after the person closes it a save holds both commands once each; a held `claude --model opus` alone and a held plain shell also stay held for a Claude card, while a held bare `claude` is taken by it.
+- **Does not assert:** shells of two different commands (`bash` and `zsh`; the same ambiguity rule decides them), a held one-word command the card's pane does not actually run, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/277 — A card that shows its agent later takes the held pane.
+
+- **Layer:** L1 render frames, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with the card's agent changed between two frames.
+- **Agent:** none (a synthetic saved Claude pane and card).
+- **Asserts:** a card first showing no agent does not take a held `claude` pane; once it shows Claude it takes it, and after the person closes it a save holds nothing.
+- **Does not assert:** a card renamed later to look like a held pane (it takes none, `journal/restore/268`'s rule), a real hook identifying the agent, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/278 — A save before the restart cleanup holds the saved shell once.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): `build_session_snapshot`, the builder both the coalesced save and the final save (a terminal hangup's included) use, before the frame's `process_restart_drops`, then the frame and the save as `journal/restore/268`.
+- **Agent:** none (a synthetic saved shell, and a pane, card and record as startup hydration leaves them).
+- **Asserts:** with daemon A's rebuilt shell on screen, the stream already on daemon B and the saved shell held, a save before the restart cleanup holds the saved shell once, and so does the save after it.
+- **Does not assert:** a real terminal hangup, or a PTY run.
+- **Platform coverage:** all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

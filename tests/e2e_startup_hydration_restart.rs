@@ -35,6 +35,13 @@ struct StartupScript {
     /// The next `ListAgents` is refused, as a listing that fails or times
     /// out is: once, then the flag clears.
     fail_startup_list: AtomicBool,
+    /// Journal/restore/275: A's subscription draws its marker card as a
+    /// shell named `shell` in [`Self::repo`] (the saved shell's folder and
+    /// name), then forwards [`Self::injected`] as they are queued.
+    shell_marker: AtomicBool,
+    repo: PathBuf,
+    injected: Mutex<Vec<dot_agent_deck::event::BroadcastMsg>>,
+    injected_notice: tokio::sync::Notify,
     relist_ready: AtomicBool,
     switched: AtomicBool,
     switched_notice: tokio::sync::Notify,
@@ -174,6 +181,10 @@ impl StartupDaemon {
             fail_relist,
             double_restart,
             fail_startup_list: AtomicBool::new(false),
+            shell_marker: AtomicBool::new(false),
+            repo: repo.clone(),
+            injected: Mutex::new(Vec::new()),
+            injected_notice: tokio::sync::Notify::new(),
             relist_ready: AtomicBool::new(false),
             switched: AtomicBool::new(false),
             switched_notice: tokio::sync::Notify::new(),
@@ -355,6 +366,36 @@ async fn surface(stream: &mut UnixStream, pane: &str, id: &str, name: &str) {
         .unwrap();
 }
 
+/// Journal/restore/275: an event on A's marker pane `9`, drawn as a shell in
+/// the repo named `name`; `closed` marks it the daemon's announcement that
+/// the pane is gone, as another client's close is announced.
+fn marker_shell_event(
+    script: &StartupScript,
+    event_type: &str,
+    name: &str,
+    closed: bool,
+) -> dot_agent_deck::event::BroadcastMsg {
+    let mut metadata = json!({ "display_name": name });
+    if closed {
+        metadata[dot_agent_deck::event::DAEMON_PANE_CLOSED_METADATA_KEY] = json!("1");
+    }
+    serde_json::from_value(json!({
+        "kind": "event", "session_id": "startup-shell", "agent_type": "none",
+        "event_type": event_type, "timestamp": chrono::Utc::now(),
+        "pane_id": "9", "agent_id": "9", "cwd": script.repo,
+        "metadata": metadata,
+    }))
+    .unwrap()
+}
+
+impl StartupDaemon {
+    /// Journal/restore/275: put `event` on A's open subscription.
+    fn inject(&self, event: dot_agent_deck::event::BroadcastMsg) {
+        self.script.injected.lock().unwrap().push(event);
+        self.script.injected_notice.notify_one();
+    }
+}
+
 /// The process answering now: 0 for A, 1 for B, 2 for C.
 fn process_now(script: &StartupScript) -> u8 {
     if script.switched_again.load(Ordering::SeqCst) {
@@ -477,14 +518,42 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                     return;
                 }
             } else {
-                // This old-process card gives the first frame a pending restart
-                // drop, as well as proving that A's subscription was learned.
-                surface(&mut stream, "9", "9", "old-stream-marker").await;
+                if script.shell_marker.load(Ordering::SeqCst) {
+                    let shell = marker_shell_event(&script, "session_start", "shell", false);
+                    write_frame(
+                        &mut stream,
+                        KIND_EVENT,
+                        &serde_json::to_vec(&shell).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                } else {
+                    // This old-process card gives the first frame a pending restart
+                    // drop, as well as proving that A's subscription was learned.
+                    surface(&mut stream, "9", "9", "old-stream-marker").await;
+                }
                 if script.restart {
                     while !script.switched.load(Ordering::SeqCst) {
                         script.switched_notice.notified().await;
                     }
                     return;
+                }
+                loop {
+                    tokio::select! {
+                        () = script.injected_notice.notified() => {
+                            let events = std::mem::take(&mut *script.injected.lock().unwrap());
+                            for event in events {
+                                write_frame(&mut stream, KIND_EVENT, &serde_json::to_vec(&event).unwrap())
+                                    .await
+                                    .unwrap();
+                            }
+                        }
+                        frame = read_frame(&mut stream) => {
+                            if !matches!(frame, Ok(Some(_))) {
+                                return;
+                            }
+                        }
+                    }
                 }
             }
             while read_frame(&mut stream).await.ok().flatten().is_some() {}
@@ -871,4 +940,54 @@ fn journal_restore_258_a_quit_after_a_failed_startup_listing_keeps_the_saved_wor
     deck.wait_until_grid(&expected, |grid| {
         shell_card_visible(grid) && daemon.trace().iter().any(|line| line == "start:A:shell")
     });
+}
+
+/// Scenario: Start the real TUI on a saved shell while the daemon's agents cannot be listed, so the shell is held. A shell with that folder and name, opened by another client, reaches the dashboard and is never focused here; another client renames it, which the dashboard shows and the saved workspace follows, and then closes it. After a clean quit the saved workspace no longer holds it.
+#[spec("journal/restore/275")]
+#[test]
+fn journal_restore_275_another_clients_close_of_an_unfocused_reopened_shell_stays_closed() {
+    let daemon = StartupDaemon::new(false, false);
+    daemon.script.shell_marker.store(true, Ordering::SeqCst);
+    daemon
+        .script
+        .fail_startup_list
+        .store(true, Ordering::SeqCst);
+    let mut deck = daemon.launch(true);
+    deck.wait_for_in_grid("Saved workspace not restored");
+    deck.wait_for_in_grid("shell");
+    daemon.inject(marker_shell_event(
+        &daemon.script,
+        "idle",
+        "held-renamed",
+        false,
+    ));
+    deck.wait_for_in_grid("held-renamed");
+    assert!(
+        common::wait_until(Duration::from_secs(10), || {
+            std::fs::read_to_string(daemon.session_path())
+                .is_ok_and(|saved| saved.contains("held-renamed"))
+        }),
+        "precondition: the reopened shell stands for the held one, so the saved workspace follows its new name"
+    );
+    daemon.inject(marker_shell_event(
+        &daemon.script,
+        "session_end",
+        "held-renamed",
+        true,
+    ));
+    deck.wait_until_grid("another client's close removes the card", |grid| {
+        !grid.contains("held-renamed")
+    });
+    deck.send_keys(b"\x03");
+    deck.wait_for_in_grid("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(common::child_boot_budget()),
+        Some(true)
+    );
+    let saved = std::fs::read_to_string(daemon.session_path()).unwrap_or_default();
+    assert!(
+        !saved.contains("held-renamed"),
+        "the shell another client closed must not come back:\n{saved}"
+    );
 }
