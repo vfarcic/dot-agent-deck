@@ -19,12 +19,17 @@ path = "src/lib.rs"
 # by `#[path]`, and `toml` is all it needs. Same major version as the root
 # package's own `toml` dependency, so this adds no crate to Cargo.lock.
 toml = "1.0"
+# Renders each published page's Markdown to the HTML page beside it (issue
+# #2664). Default features off: they add only the `pulldown-cmark` command-line
+# binary's argument parser.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [dev-dependencies]
-# Parses the landing page's JSON-LD in `tests/landing_page_metadata.rs`.
-# Already in Cargo.lock through the root package and the other xtasks.
-serde_json = "1"
 tempfile = "3"
+# Parses the generated search index in the tests, so a malformed one fails
+# `cargo test-fast` rather than the browser, and the landing page's JSON-LD in
+# `tests/landing_page_metadata.rs`. Already in Cargo.lock.
+serde_json = "1"
 
 # /code-cleanup's false positives for cargo-shear (issue #1819). `toml` is used
 # only by the `#[path]`-shared `src/published_docs.rs` (see `[dependencies]`),

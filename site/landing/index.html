@@ -10,6 +10,8 @@
 
     doc:<slug> or doc:<slug>#<anchor>   the URL of that published page
     docs-index                          one <li> per published page
+    base-url                            the site's origin (`cargo xtask site
+                                        --base-url`), for absolute URLs
 
   The site serves the docs as raw Markdown, for agents. A link offered to a
   person outside the "For agents" band goes to the page as GitHub renders it
@@ -48,20 +50,20 @@
   below are for search engines and link previews; the preview image is the
   terminal UI screenshot the showcase below already uses, at its absolute URL. The site build fills in the origin it builds for (its --base-url).
 -->
-<link rel="canonical" href="{{base_url}}/">
+<link rel="canonical" href="{{base-url}}/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="DOT Deck">
 <meta property="og:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
 <meta property="og:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
-<meta property="og:url" content="{{base_url}}/">
-<meta property="og:image" content="{{base_url}}/img/orchestration-tui-home.png">
+<meta property="og:url" content="{{base-url}}/">
+<meta property="og:image" content="{{base-url}}/img/orchestration-tui-home.png">
 <meta property="og:image:width" content="2536">
 <meta property="og:image:height" content="1942">
 <meta property="og:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
 <meta name="twitter:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
-<meta name="twitter:image" content="{{base_url}}/img/orchestration-tui-home.png">
+<meta name="twitter:image" content="{{base-url}}/img/orchestration-tui-home.png">
 <meta name="twitter:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
 <script type="application/ld+json">
 {
@@ -70,8 +72,8 @@
   "name": "DOT Deck",
   "alternateName": "dot-agent-deck",
   "description": "DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.",
-  "url": "{{base_url}}/",
-  "image": "{{base_url}}/img/orchestration-tui-home.png",
+  "url": "{{base-url}}/",
+  "image": "{{base-url}}/img/orchestration-tui-home.png",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows (WSL)",
   "license": "https://opensource.org/licenses/MIT",
@@ -141,7 +143,7 @@
           deck sends it through the docs and lets the user choose next.
         -->
         <div class="promptBox">
-          <pre id="agent-prompt-text">Read https://agent-deck.devopstoolkit.ai/llms.txt, then install dot-agent-deck, set it up for me, and explain what it does and how to use it.</pre>
+          <pre id="agent-prompt-text">Read {{base-url}}/llms.txt, then install dot-agent-deck, set it up for me, and explain what it does and how to use it.</pre>
           <button type="button" class="copyButton" id="copy-prompt" hidden>Copy</button>
         </div>
         <p class="diyLink">Prefer to do it yourself? <a href="https://github.com/vfarcic/dot-agent-deck/blob/main/docs/installation.md">Installation guide →</a></p>
