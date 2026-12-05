@@ -10981,6 +10981,13 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 - **Does not assert:** dashboard-session identity replacement (covered by `prompt/close-confirm/005`).
 - **Platform coverage:** mac+linux.
 
+##### mouse/tabstrip/004 — A digit typed in the same input burst as a tab-header click acts on the clicked tab.
+- **Layer:** L2 (real-binary PTY, one write carrying an SGR press/release on the tab header and the digit).
+- **Agent:** none (synthetic `demo-orch` roles running `cat`).
+- **Asserts:** from the Dashboard (whose card list is empty while the roles live in their tab), a click on the orchestration tab's header followed in the same write by `1` switches tabs and focuses that tab's first card, entering pane input.
+- **Does not assert:** which pane the switch restores before the digit (`tabs/orchestration` focus memory); a keyboard tab switch in the same burst.
+- **Platform coverage:** mac+linux.
+
 #### mouse/dashboard
 
 ##### mouse/dashboard/001 — Single-click selects a card; double-click focuses its pane.

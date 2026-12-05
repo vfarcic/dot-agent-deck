@@ -2073,6 +2073,31 @@ fn card_agent(agent_id: Option<&str>, surfaced: Option<u64>) -> Option<String> {
     }
 }
 
+/// PR #2660 fix30: the pane of `card` when daemon label `label`, from process
+/// `from`, is that card's ([`AppState::apply_agent_label`]): the card's agent
+/// ([`card_agent`]) is the label's, it is on the label's pane where the label
+/// names one (and on it in any case when the card's agent comes from the
+/// pane's surfacing start, `surfaced`), and it was learned from `from`
+/// ([`label_reaches`]).
+fn label_card_pane<'a>(
+    surfaced: &HashMap<String, u64>,
+    card: &'a SessionState,
+    label: &crate::event::AgentLabelUpdate,
+    from: &Incarnation,
+) -> Option<&'a str> {
+    let pane_id = card.pane_id.as_deref()?;
+    let agent = card_agent(card.agent_id.as_deref(), surfaced.get(pane_id).copied());
+    let from_surfacing = agent.is_some() && agent.as_deref() != card.agent_id.as_deref();
+    let on_pane = match label.pane_id.as_deref() {
+        Some(wanted) => wanted == pane_id,
+        None => !from_surfacing,
+    };
+    (agent.as_deref() == Some(label.agent_id.as_str())
+        && on_pane
+        && label_reaches(&card.incarnation, from))
+    .then_some(pane_id)
+}
+
 /// PRD #1790 PR C: the most panes whose restore-warning decision
 /// [`AppState`] remembers for startup hydration to defer to. A pane keeps one
 /// decision, its current agent's, so this counts panes; past it, the pane
@@ -10420,25 +10445,39 @@ impl AppState {
         }
         let surfaced = &self.pane_surfaced_agent_seq;
         for (sid, card) in self.sessions.iter_mut() {
-            let Some(pane_id) = card.pane_id.as_deref() else {
-                continue;
-            };
-            let seq = surfaced.get(pane_id).copied();
-            let agent = card_agent(card.agent_id.as_deref(), seq);
-            let from_surfacing = agent.is_some() && agent.as_deref() != card.agent_id.as_deref();
-            let on_pane = match label.pane_id.as_deref() {
-                Some(wanted) => wanted == pane_id,
-                None => !from_surfacing,
-            };
-            if agent.as_deref() == Some(label.agent_id.as_str())
-                && on_pane
-                && label_reaches(&card.incarnation, from)
+            if let Some(pane_id) = label_card_pane(surfaced, card, label, from).map(str::to_string)
             {
                 card.display_name = name.map(str::to_string);
-                renamed.push((sid.clone(), pane_id.to_string()));
+                renamed.push((sid.clone(), pane_id));
             }
         }
         renamed
+    }
+
+    /// PR #2660 fix37: the session ids of the cards on pane `pane_id` that
+    /// label `label`, from daemon process `from`, would rename
+    /// ([`Self::apply_agent_label`]'s match, read now) and that hold `name`
+    /// as their display name: the cards a label the pane refused was given to
+    /// and that still show it. None once the stream has moved past `from`.
+    pub fn cards_holding_label(
+        &self,
+        label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
+        pane_id: &str,
+        name: Option<&str>,
+    ) -> Vec<String> {
+        if !self.stream_incarnation.is_unnamed() && !self.stream_incarnation.same_process(from) {
+            return Vec::new();
+        }
+        let surfaced = &self.pane_surfaced_agent_seq;
+        self.sessions
+            .iter()
+            .filter(|(_, card)| {
+                label_card_pane(surfaced, card, label, from) == Some(pane_id)
+                    && card.display_name.as_deref() == name
+            })
+            .map(|(sid, _)| sid.clone())
+            .collect()
     }
 
     /// PRD #1401: record how pull request launch `launch` settled, for the

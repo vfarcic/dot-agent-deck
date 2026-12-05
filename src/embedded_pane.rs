@@ -1580,6 +1580,24 @@ impl EmbeddedPaneController {
         self.panes.lock().unwrap().insert(pane_id.into(), pane);
     }
 
+    /// Test-only: reattach pane `pane_id` to agent `agent_id` as daemon process
+    /// `incarnation` accepted it, keeping the pane and its name, as the IO
+    /// worker's auto-reattach does.
+    #[cfg(test)]
+    pub(crate) fn reattach_pane_for_tests(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        incarnation: Option<Incarnation>,
+    ) {
+        let panes = self.panes.lock().unwrap();
+        *panes[pane_id].backend.attached.lock().unwrap() = PaneAttachment {
+            agent_id: agent_id.into(),
+            viewer: None,
+            incarnation,
+        };
+    }
+
     /// Test-only: pane `pane_id`'s name.
     #[cfg(test)]
     pub(crate) fn pane_name_for_tests(&self, pane_id: &str) -> Option<String> {
