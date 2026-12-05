@@ -369,7 +369,7 @@
                 no file is written at all, so enabling the module does not
                 clobber a config you already have.
 
-                See <https://agent-deck.devopstoolkit.ai/docs/configuration>.
+                See <https://deck.devopstoolkit.ai/docs/configuration/>.
               '';
             };
 
@@ -387,7 +387,7 @@
                 actions you list are remapped; everything else keeps its
                 default. Left empty, no file is written.
 
-                See <https://agent-deck.devopstoolkit.ai/docs/keyboard-shortcuts>.
+                See <https://deck.devopstoolkit.ai/docs/keyboard-shortcuts/>.
               '';
             };
           };

@@ -1,0 +1,664 @@
+/*
+ * The docs pages' stylesheet (issue #2664): the HTML rendering of each
+ * published page, which `cargo xtask site` (xtask/site/src/html.rs) builds
+ * beside the Markdown and publishes at /docs.css.
+ *
+ * Section 1, the colour tokens, is a copy of section 1 of
+ * site/landing/landing.css, so the docs look like the landing page in both
+ * themes; `docs_css_carries_the_landing_page_colour_tokens` fails the build
+ * when the two drift. Light is the default; dark applies when the OS prefers
+ * it and nothing explicit is chosen, or when the toggle has set
+ * `data-theme="dark"`.
+ */
+
+/* ---------- 1. colour tokens ---------- */
+
+:root {
+  --c-bg: #ffffff;
+  --c-bg-alt: #f5f7f9;
+  --c-ink: #0e1418;
+  --c-dim: #55636e;
+  --c-line: #e2e7eb;
+  --c-teal: #0a7c73;
+  --c-teal-soft: rgba(15, 156, 144, 0.12);
+  --c-violet: #6248d6;
+  --c-violet-soft: rgba(98, 72, 214, 0.1);
+  --c-amber: #8a5200;
+  --c-amber-soft: rgba(224, 165, 49, 0.14);
+  --c-shadow: 0 30px 70px -30px rgba(14, 20, 24, 0.35);
+  --c-cta-from: #0b7d74;
+  --c-cta-to: #5a3fd0;
+  --c-cta-ink: #ffffff;
+  --c-code-bg: rgba(14, 20, 24, 0.05);
+  --c-code-line: rgba(14, 20, 24, 0.1);
+  --c-nav-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.1);
+  /* The footer is dark in both themes, as the Docusaurus `style: 'dark'` footer was. */
+  --c-footer-bg: #303846;
+  --c-footer-ink: #ebedf0;
+  --c-footer-dim: #c3c7cd;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --c-bg: #0a0e12;
+    --c-bg-alt: #101720;
+    --c-ink: #edf2f6;
+    --c-dim: #9aa8b4;
+    --c-line: #1e2833;
+    --c-teal: #4ecdc4;
+    --c-teal-soft: rgba(78, 205, 196, 0.14);
+    --c-violet: #9d8bff;
+    --c-violet-soft: rgba(157, 139, 255, 0.14);
+    --c-amber: #e0a531;
+    --c-amber-soft: rgba(224, 165, 49, 0.14);
+    --c-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.85);
+    --c-cta-from: #4ecdc4;
+    --c-cta-to: #9d8bff;
+    --c-cta-ink: #07121a;
+    --c-code-bg: rgba(255, 255, 255, 0.08);
+    --c-code-line: rgba(255, 255, 255, 0.1);
+    --c-nav-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.6);
+    color-scheme: dark;
+  }
+}
+
+/* The same dark values, for an explicit choice from the toggle. */
+:root[data-theme='dark'] {
+  --c-bg: #0a0e12;
+  --c-bg-alt: #101720;
+  --c-ink: #edf2f6;
+  --c-dim: #9aa8b4;
+  --c-line: #1e2833;
+  --c-teal: #4ecdc4;
+  --c-teal-soft: rgba(78, 205, 196, 0.14);
+  --c-violet: #9d8bff;
+  --c-violet-soft: rgba(157, 139, 255, 0.14);
+  --c-amber: #e0a531;
+  --c-amber-soft: rgba(224, 165, 49, 0.14);
+  --c-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.85);
+  --c-cta-from: #4ecdc4;
+  --c-cta-to: #9d8bff;
+  --c-cta-ink: #07121a;
+  --c-code-bg: rgba(255, 255, 255, 0.08);
+  --c-code-line: rgba(255, 255, 255, 0.1);
+  --c-nav-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
+}
+
+/* ---------- 2. base ---------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: 4.75rem;
+}
+
+body {
+  margin: 0;
+  background: var(--c-bg);
+  color: var(--c-ink);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, Cantarell,
+    'Noto Sans', sans-serif, BlinkMacSystemFont, Helvetica, Arial,
+    'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol';
+  font-size: 100%;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+a {
+  color: var(--c-teal);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+pre {
+  font-family: SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
+    'Courier New', monospace;
+}
+
+code {
+  font-size: 90%;
+  background: var(--c-code-bg);
+  border: 1px solid var(--c-code-line);
+  border-radius: 0.4rem;
+  padding: 0.05rem 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.skipLink {
+  position: absolute;
+  left: 1rem;
+  top: -3rem;
+  z-index: 10;
+  padding: 0.5rem 0.9rem;
+  border-radius: 6px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-line);
+}
+
+.skipLink:focus {
+  top: 0.5rem;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--c-teal);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* ---------- 3. header ---------- */
+
+.navbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  min-height: 3.75rem;
+  padding: 0.5rem 1rem;
+  background: var(--c-bg-alt);
+  box-shadow: var(--c-nav-shadow);
+}
+
+.navbarInner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 2.75rem;
+  gap: 0.5rem 1.25rem;
+}
+
+.navbarBrand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--c-ink);
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+.navbarBrand:hover {
+  color: var(--c-ink);
+  text-decoration: none;
+}
+
+.navbarBrand img {
+  width: 2rem;
+  height: 2rem;
+}
+
+.navbarLinks,
+.navbarRight {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.navbarRight {
+  margin-left: auto;
+}
+
+.navbarLinks a,
+.navbarRight a {
+  color: var(--c-ink);
+  font-weight: 500;
+}
+
+.navbarLinks a:hover,
+.navbarRight a:hover {
+  color: var(--c-teal);
+  text-decoration: none;
+}
+
+/* "Pages" jumps to the page list, which sits below the content on a narrow
+   screen; beside it, on a wide one, the link is not needed. */
+.pagesLink {
+  display: none;
+}
+
+.themeToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--c-ink);
+  cursor: pointer;
+}
+
+.themeToggle[hidden] {
+  display: none;
+}
+
+.themeToggle:hover {
+  background: var(--c-bg);
+}
+
+/* The toggle shows the theme it will switch TO. */
+.iconSun {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .iconSun {
+    display: block;
+  }
+
+  :root:not([data-theme='light']) .iconMoon {
+    display: none;
+  }
+}
+
+:root[data-theme='dark'] .iconSun {
+  display: block;
+}
+
+:root[data-theme='dark'] .iconMoon {
+  display: none;
+}
+
+/* ---------- 4. search ---------- */
+
+.search {
+  position: relative;
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+.search[hidden] {
+  display: none;
+}
+
+.search input {
+  width: 100%;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: var(--c-bg);
+  color: var(--c-ink);
+  font: inherit;
+  font-size: 0.95rem;
+}
+
+.searchResults {
+  position: absolute;
+  top: calc(100% + 0.4rem);
+  left: 0;
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--c-line);
+  border-radius: 10px;
+  background: var(--c-bg);
+  box-shadow: var(--c-shadow);
+}
+
+.searchResults[hidden] {
+  display: none;
+}
+
+.searchResults a {
+  display: block;
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  color: var(--c-ink);
+}
+
+.searchResults a:hover,
+.searchResults a[aria-selected='true'] {
+  background: var(--c-teal-soft);
+  text-decoration: none;
+}
+
+.searchResults strong {
+  display: block;
+  font-size: 0.95rem;
+}
+
+.searchResults span {
+  display: block;
+  color: var(--c-dim);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.searchResults mark {
+  background: var(--c-amber-soft);
+  color: inherit;
+}
+
+.searchEmpty {
+  margin: 0;
+  padding: 0.5rem 0.65rem;
+  color: var(--c-dim);
+  font-size: 0.9rem;
+}
+
+/* ---------- 5. layout ---------- */
+
+.agentLine {
+  margin: 0;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--c-line);
+  background: var(--c-teal-soft);
+  font-size: 0.92rem;
+  text-align: center;
+}
+
+.docsLayout {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  gap: 2.5rem;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+}
+
+.docsNav {
+  position: sticky;
+  top: 3.75rem;
+  align-self: start;
+  max-height: calc(100vh - 3.75rem);
+  overflow-y: auto;
+  padding: 1.5rem 0;
+  font-size: 0.92rem;
+}
+
+.docsNav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.docsNav a {
+  display: block;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  color: var(--c-dim);
+  line-height: 1.35;
+}
+
+.docsNav a:hover {
+  background: var(--c-bg-alt);
+  color: var(--c-ink);
+  text-decoration: none;
+}
+
+.docsNav a[aria-current='page'] {
+  background: var(--c-teal-soft);
+  color: var(--c-teal);
+  font-weight: 600;
+}
+
+.docsNav .navNested a {
+  padding-left: 1.4rem;
+}
+
+.docsMain {
+  min-width: 0;
+  padding: 1.5rem 0 3rem;
+}
+
+/* ---------- 6. content ---------- */
+
+.docsContent {
+  max-width: 48rem;
+  overflow-wrap: break-word;
+}
+
+.docsContent h1 {
+  font-size: 2.2rem;
+  line-height: 1.2;
+  margin: 0.5rem 0 1rem;
+}
+
+.docsContent h2,
+.docsContent h3,
+.docsContent h4 {
+  line-height: 1.3;
+  margin: 2.2rem 0 0.75rem;
+}
+
+.docsContent h2 {
+  font-size: 1.6rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--c-line);
+}
+
+.docsContent h3 {
+  font-size: 1.25rem;
+}
+
+.docsContent h4 {
+  font-size: 1.05rem;
+}
+
+.headingLink {
+  margin-left: 0.4rem;
+  color: var(--c-dim);
+  font-weight: 400;
+  opacity: 0;
+}
+
+.docsContent :is(h2, h3, h4, h5, h6):hover .headingLink,
+.headingLink:focus-visible {
+  opacity: 1;
+}
+
+.docsContent pre {
+  overflow-x: auto;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--c-code-line);
+  border-radius: 8px;
+  background: var(--c-code-bg);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.docsContent pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  overflow-wrap: normal;
+}
+
+.docsContent blockquote {
+  margin: 1.25rem 0;
+  padding: 0.25rem 1rem;
+  border-left: 4px solid var(--c-teal);
+  background: var(--c-bg-alt);
+  border-radius: 0 6px 6px 0;
+}
+
+.docsContent .markdown-alert-warning,
+.docsContent .markdown-alert-caution {
+  border-left-color: var(--c-amber);
+}
+
+.docsContent table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 1.25rem 0;
+  font-size: 0.92rem;
+}
+
+.docsContent th,
+.docsContent td {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--c-line);
+  vertical-align: top;
+  text-align: left;
+}
+
+.docsContent th {
+  background: var(--c-bg-alt);
+}
+
+.docsContent hr {
+  border: 0;
+  border-top: 1px solid var(--c-line);
+  margin: 2rem 0;
+}
+
+.docsContent li + li {
+  margin-top: 0.25rem;
+}
+
+.pageMeta {
+  max-width: 48rem;
+  margin: 3rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--c-line);
+  color: var(--c-dim);
+  font-size: 0.88rem;
+}
+
+.pager {
+  display: flex;
+  gap: 1rem;
+  max-width: 48rem;
+  margin-top: 1.5rem;
+}
+
+.pager a {
+  flex: 1;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--c-line);
+  border-radius: 8px;
+  color: var(--c-ink);
+  font-weight: 600;
+}
+
+.pager a:hover {
+  border-color: var(--c-teal);
+  text-decoration: none;
+}
+
+.pager span {
+  display: block;
+  color: var(--c-dim);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.pagerNext {
+  margin-left: auto;
+  text-align: right;
+}
+
+/* ---------- 7. footer ---------- */
+
+.footer {
+  background: var(--c-footer-bg);
+  color: var(--c-footer-ink);
+  padding: 2rem 1rem;
+}
+
+.footerInner {
+  max-width: 1140px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem;
+}
+
+.footerTitle {
+  font-weight: 700;
+  margin: 0 0 0.5rem;
+}
+
+.footer ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.footer li {
+  margin: 0.2rem 0;
+}
+
+.footer a {
+  color: var(--c-footer-dim);
+}
+
+.footer a:hover {
+  color: var(--c-footer-ink);
+}
+
+/* The footer is dark in both themes; the dark theme's teal reads on it. */
+.footer a:focus-visible {
+  outline-color: #4ecdc4;
+}
+
+.footerCopyright {
+  text-align: center;
+  margin: 2rem 0 0;
+  color: var(--c-footer-dim);
+  font-size: 0.9rem;
+}
+
+/* ---------- 8. narrow ---------- */
+
+@media (max-width: 900px) {
+  .docsLayout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  /* The page list moves below the content, and "Pages" in the header jumps
+     to it. */
+  .docsNav {
+    position: static;
+    order: 2;
+    max-height: none;
+    padding: 1.5rem 0 2.5rem;
+    border-top: 1px solid var(--c-line);
+  }
+
+  .pagesLink {
+    display: inline;
+  }
+
+  .search {
+    order: 3;
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .docsContent h1 {
+    font-size: 1.8rem;
+  }
+}
+
+@media (max-width: 560px) {
+  .navbarLinks a[href='/llms.txt'] {
+    display: none;
+  }
+
+  .pager {
+    flex-direction: column;
+  }
+}
