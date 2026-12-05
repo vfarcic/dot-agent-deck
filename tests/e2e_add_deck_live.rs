@@ -8,20 +8,36 @@
 //! The test host is a real OpenSSH `sshd` this test starts as the current user
 //! on a free loopback port, with a throwaway host key and an authorized key in
 //! the test's temp root. A sandbox `daemon serve` of the build under test plays
-//! the deck running on that host. What keeps the host off the developer's own
-//! machine state:
+//! the deck running on that host.
+//!
+//! **What this guarantees, and what it does not.** The deck's own CLI calls
+//! on the host (`remote add`'s install probe, download, hook install and,
+//! with `--service`, its service-manager calls) are pointed at fixtures. This
+//! is NOT a sandbox against arbitrary commands: the sshd runs as the
+//! developer's own uid with the developer's filesystem, and the real agent is
+//! allowed `Bash(ssh:*)`, so a command it chose to run with an absolute path
+//! (`/usr/bin/systemctl`), or with its own `XDG_RUNTIME_DIR` or D-Bus address,
+//! would reach the developer's real service manager. No OS-level isolation is
+//! attempted. What the host does:
 //!
 //! - the sshd's `ForceCommand` runs every session's command under `env -i`
 //!   with `HOME` and `XDG_RUNTIME_DIR` pointed at host-side directories in the
 //!   temp root, `DOT_AGENT_DECK_ATTACH_SOCKET` at the sandbox daemon, and a
 //!   `PATH` whose `curl` copies the build under test instead of downloading a
-//!   release and whose `systemctl`, `loginctl`, `launchctl` and `sudo` refuse
-//!   (and log that they were called). So nothing reaches the user's real home,
-//!   service manager, running daemon or the network. This matters beyond
-//!   tidiness: the sshd runs as the developer's own uid, so a `daemon install`
-//!   that reached the real user manager would install a service for the
-//!   developer's real account. The user's answer tells the agent to leave out
-//!   `--service`, and the test asserts that no service manager was called;
+//!   release, whose `brew` has no prefix, and whose `systemctl`, `loginctl`,
+//!   `launchctl` and `sudo` refuse (and log that they were called). That
+//!   intercepts the deck's own calls, which name those tools without a path.
+//!   It matters beyond tidiness: the sshd runs as the developer's own uid, so
+//!   a `daemon install` that reached the real user manager would install a
+//!   service for the developer's real account. The user's answer tells the
+//!   agent to leave out `--service`, and the test asserts that no stub
+//!   service manager was called;
+//! - the wrapper also points the Homebrew prefixes the install probe tries by
+//!   absolute path at paths that do not exist, so a Homebrew dot-agent-deck on
+//!   the developer's machine is not adopted, and the test fails if the probe
+//!   stops naming one or the row records a Homebrew install;
+//! - forwarding is limited to local forwards to the sandbox daemon's socket
+//!   (`PermitOpen`): no TCP destination, no other socket, no remote forward;
 //! - the pane's `PATH` starts with an `ssh` that runs the real client with the
 //!   test key, a pre-seeded `known_hosts` and no agent forced through `-o`,
 //!   because OpenSSH reads `~/.ssh` from the password database, not from
@@ -31,8 +47,9 @@
 //!   takes the same `ssh` through `DOT_AGENT_DECK_E2E_SSH_PROGRAM`, since it
 //!   resolves ssh from a fixed list rather than `PATH`.
 //!
-//! The sshd is stopped by its own pid, and the sandbox daemon by its own
-//! process group, when the test ends.
+//! The sshd runs under a small supervisor that kills it, by its own pid, when
+//! the test drops it, when the test process dies in any way, or after the
+//! deck's lifetime; the sandbox daemon is stopped by its own process group.
 
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_view.rs"]
@@ -159,7 +176,8 @@ fn keygen(path: &Path, comment: &str) {
 /// by this test: the sshd is stopped by its pid on drop, the daemon by its
 /// process group ([`DaemonProc`]'s drop).
 struct TestHost {
-    child: Child,
+    /// Held for its drop, which stops the server.
+    _sshd: Sshd,
     port: u16,
     user: String,
     /// The host side's HOME, where `remote add` installs the deck.
@@ -168,6 +186,9 @@ struct TestHost {
     commands: PathBuf,
     /// Every call to a refused service-manager stub on the host.
     refused: PathBuf,
+    /// What the session wrapper did to each install probe: `rewritten`, and
+    /// `missing <path>` for a Homebrew candidate the probe no longer names.
+    probes: PathBuf,
     /// The pane's `ssh`, and the directory holding it for the deck's `PATH`.
     client_ssh: PathBuf,
     client_bin: PathBuf,
@@ -234,10 +255,45 @@ impl TestHost {
                 ),
             );
         }
+        // `remote add`'s install probe asks `command -v brew` first: this one
+        // answers it, and has no prefix, so no Homebrew on PATH is found.
+        script(
+            &stubs.join("brew"),
+            "#!/bin/sh\necho 'test host: brew is not available on this test machine' >&2\nexit 1\n",
+        );
+        // ...and then tries each of Homebrew's default prefixes by absolute
+        // path, which no PATH or HOME change hides: on a developer machine with
+        // a Homebrew dot-agent-deck, `remote add` would adopt that real binary
+        // instead of installing the build under test. The session wrapper
+        // below points each of them at a path that does not exist, in the
+        // probe command only, as the remote unit fixtures' `SandboxShell`
+        // does, and logs that it did; a probe that no longer names one of
+        // them is logged as `missing`, and the test fails on either.
+        let probes = root.join("host-install-probes.log");
+        let brew_rewrites: String = dot_agent_deck::remote::HOMEBREW_PREFIXES
+            .iter()
+            .enumerate()
+            .map(|(i, prefix)| {
+                let from = format!("{prefix}/bin/brew");
+                let to = root.join(format!("absent-brew-{i}/bin/brew"));
+                format!(
+                    "  case $cmd in *{from_q}*) ;; *) printf 'missing %s\\n' {from_q} >> {log} ;; esac\n  cmd=$(printf '%s\\n' \"$cmd\" | sed -e {sed})\n",
+                    from_q = quoted(Path::new(&from)),
+                    log = quoted(&probes),
+                    sed = quoted(Path::new(&format!(
+                        "s|{}|{}|g",
+                        from.replace('.', "\\."),
+                        to.display()
+                    ))),
+                )
+            })
+            .collect();
 
         // Every session runs its command with the host side's own HOME, PATH
-        // and deck endpoints, so the deck installed there touches none of
-        // this user's real files, service manager or running daemon.
+        // and deck endpoints, so the deck's own calls there reach the
+        // fixtures above rather than this user's real files, service manager
+        // or running daemon. A command naming an absolute path is not
+        // intercepted (see the module comment).
         let wrapper = root.join("host-session.sh");
         let env = [
             ("HOME", home.clone()),
@@ -258,9 +314,10 @@ impl TestHost {
         script(
             &wrapper,
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$SSH_ORIGINAL_COMMAND\" >> {log}\ncd {home} || exit 1\nset -- env -i {env} USER=\"$USER\" LOGNAME=\"$USER\" SHELL=/bin/sh LANG=C.UTF-8 DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS=300 /bin/sh\nif [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec \"$@\" -c \"$SSH_ORIGINAL_COMMAND\"; fi\nexec \"$@\"\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$SSH_ORIGINAL_COMMAND\" >> {log}\ncd {home} || exit 1\ncmd=$SSH_ORIGINAL_COMMAND\ncase $cmd in *'list --formula'*)\n{brew_rewrites}  printf 'rewritten\\n' >> {probes}\nesac\nset -- env -i {env} USER=\"$USER\" LOGNAME=\"$USER\" SHELL=/bin/sh LANG=C.UTF-8 DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS=300 /bin/sh\nif [ -n \"$cmd\" ]; then exec \"$@\" -c \"$cmd\"; fi\nexec \"$@\"\n",
                 log = quoted(&commands),
                 home = quoted(&home),
+                probes = quoted(&probes),
                 env = assignments.join(" "),
             ),
         );
@@ -269,6 +326,18 @@ impl TestHost {
         let ssh_config = root.join("ssh_config");
         let log = root.join("sshd.log");
         let sshd_config = root.join("sshd_config");
+        let supervisor = root.join("sshd-supervisor.sh");
+        script(&supervisor, SSHD_SUPERVISOR);
+        // The one forward the test needs: `remote test`'s tunnel to the
+        // sandbox daemon's attach socket. sshd's `PermitOpen` list covers
+        // Unix-socket forwards as well as TCP ones, and a bracketed path names
+        // exactly one socket, so every other socket and every TCP destination
+        // is refused (measured: `PermitOpen none` refuses this tunnel too).
+        let tunnel = daemon.attach_socket.to_str().unwrap();
+        assert!(
+            !tunnel.contains([']', ' ', '\t', '\n']),
+            "the sandbox daemon's socket must fit sshd's bracketed PermitOpen form: {tunnel}"
+        );
         let host_pub = fs::read_to_string(host_key.with_extension("pub")).unwrap();
         let host_pub: Vec<&str> = host_pub.split_whitespace().take(2).collect();
 
@@ -284,13 +353,14 @@ impl TestHost {
             // `AllowTcpForwarding local`: sshd also gates a session's local
             // stream forwards on the latter, and with `no` it logs "Received
             // request to connect to path …, but the request was denied" (seen
-            // on this test's third lane-2 run). Remote forwards stay off.
-            // ForceCommand does not apply to the tunnel, which opens no
-            // session.
+            // on this test's third lane-2 run). `PermitOpen` then narrows
+            // those local forwards to the sandbox daemon's socket alone.
+            // Remote forwards stay off. ForceCommand does not apply to the
+            // tunnel, which opens no session.
             fs::write(
                 &sshd_config,
                 format!(
-                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {host_key}\nPidFile {pid}\nAuthorizedKeysFile {keys}\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nAllowUsers {user}\nForceCommand {wrapper}\nAllowTcpForwarding local\nAllowStreamLocalForwarding local\nPermitListen none\nAllowAgentForwarding no\nX11Forwarding no\nPermitTunnel no\nPermitUserEnvironment no\nPrintMotd no\nLogLevel VERBOSE\n",
+                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {host_key}\nPidFile {pid}\nAuthorizedKeysFile {keys}\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nAllowUsers {user}\nForceCommand {wrapper}\nAllowTcpForwarding local\nAllowStreamLocalForwarding local\nPermitOpen [{tunnel}]:*\nPermitListen none\nAllowAgentForwarding no\nX11Forwarding no\nPermitTunnel no\nPermitUserEnvironment no\nPrintMotd no\nLogLevel VERBOSE\n",
                     host_key = host_key.display(),
                     pid = root.join("sshd.pid").display(),
                     keys = root.join("authorized_keys").display(),
@@ -298,24 +368,15 @@ impl TestHost {
                 ),
             )
             .unwrap();
-            let child = Command::new(sshd_binary().unwrap())
-                .arg("-D")
-                .arg("-e")
-                .arg("-f")
-                .arg(&sshd_config)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(fs::File::create(&log).unwrap())
-                .spawn()
-                .expect("start the test host's sshd");
-            let child = RefCell::new(child);
-            let exited = || child.borrow_mut().try_wait().ok().flatten().is_some();
+            let sshd = Sshd::spawn(&supervisor, &sshd_config, &log);
+            let exited = RefCell::new(sshd);
+            let gone = || exited.borrow_mut().exited();
             common::wait_until(Duration::from_secs(15), || {
-                exited() || fs::read_to_string(&log).is_ok_and(|l| l.contains("Server listening"))
+                gone() || fs::read_to_string(&log).is_ok_and(|l| l.contains("Server listening"))
             });
             let listening =
-                fs::read_to_string(&log).is_ok_and(|l| l.contains("Server listening")) && !exited();
-            let mut child = child.into_inner();
+                fs::read_to_string(&log).is_ok_and(|l| l.contains("Server listening")) && !gone();
+            let sshd = exited.into_inner();
             if listening {
                 fs::write(
                     &known_hosts,
@@ -339,12 +400,13 @@ impl TestHost {
                     ),
                 );
                 let host = Self {
-                    child,
+                    _sshd: sshd,
                     port,
                     user,
                     home,
                     commands,
                     refused,
+                    probes,
                     client_ssh,
                     client_bin,
                     log,
@@ -354,8 +416,7 @@ impl TestHost {
                 host.assert_reachable();
                 return host;
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(sshd);
             eprintln!(
                 "test host sshd attempt {attempt} on port {port} did not listen: {}",
                 fs::read_to_string(&log).unwrap_or_default()
@@ -398,15 +459,110 @@ impl TestHost {
     fn refused_calls(&self) -> String {
         fs::read_to_string(&self.refused).unwrap_or_default()
     }
+
+    fn probes(&self) -> String {
+        fs::read_to_string(&self.probes).unwrap_or_default()
+    }
 }
 
-impl Drop for TestHost {
+/// Runs the test host's sshd and bounds its life (review R4 of issue #2663).
+///
+/// `$1` is the most seconds the server may live; the rest is its command. The
+/// supervisor's stdin is a pipe whose only write end the test process holds,
+/// so it reads end-of-file the moment the test drops it or dies in any way,
+/// `SIGKILL` included, and then kills the server. It also kills the server
+/// when the lifetime runs out, and prints the server's pid first on stdout.
+/// Every kill names the server's own pid, which cannot be reused while this
+/// script, its parent, has not reaped it.
+const SSHD_SUPERVISOR: &str = r#"#!/bin/sh
+max=$1
+shift
+exec 3<&0
+"$@" </dev/null >/dev/null 3<&- &
+server=$!
+printf '%s\n' "$server"
+exec >/dev/null
+( read -r _ <&3; kill -9 "$server" 2>/dev/null ) &
+lifeline=$!
+exec 3<&-
+( trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$max" & nap=$!; wait "$nap"; kill -9 "$server" 2>/dev/null ) &
+timer=$!
+wait "$server"
+kill "$lifeline" "$timer" 2>/dev/null
+"#;
+
+/// The test host's sshd under [`SSHD_SUPERVISOR`], held from the moment it is
+/// spawned: dropping it, on any path including a panic before [`TestHost`]
+/// exists, stops that server and reaps the supervisor.
+struct Sshd {
+    supervisor: Child,
+    /// The write end of the supervisor's lifeline; dropping it stops the server.
+    lifeline: Option<std::process::ChildStdin>,
+    /// The sshd's own pid, as the supervisor reported it.
+    server: Option<libc::pid_t>,
+}
+
+impl Sshd {
+    fn spawn(supervisor: &Path, config: &Path, log: &Path) -> Self {
+        let mut child = Command::new("/bin/sh")
+            .arg(supervisor)
+            .arg(DECK_LIFETIME_SECS)
+            .arg(sshd_binary().unwrap())
+            .args(["-D", "-e", "-f"])
+            .arg(config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(log).unwrap())
+            .spawn()
+            .expect("start the test host's sshd supervisor");
+        let lifeline = child.stdin.take();
+        let stdout = child.stdout.take();
+        let mut sshd = Self {
+            supervisor: child,
+            lifeline,
+            server: None,
+        };
+        let mut first = String::new();
+        if let Some(stdout) = stdout {
+            use std::io::BufRead;
+            let _ = std::io::BufReader::new(stdout).read_line(&mut first);
+        }
+        sshd.server = first.trim().parse().ok();
+        assert!(
+            sshd.server.is_some(),
+            "the sshd supervisor must report the server's pid, got {first:?}"
+        );
+        sshd
+    }
+
+    /// Whether the server has gone: the supervisor exits right after it.
+    fn exited(&mut self) -> bool {
+        self.supervisor.try_wait().ok().flatten().is_some()
+    }
+}
+
+impl Drop for Sshd {
     fn drop(&mut self) {
-        // By this sshd's own pid only, never a pattern another sshd could match.
-        // The sandbox daemon goes with its `DaemonProc` field, by its own
-        // process group.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // By this server's own pid only, never a pattern another sshd could
+        // match. Closing the lifeline has the supervisor kill it; a supervisor
+        // that has not finished in time is killed with it, both by pid, before
+        // the supervisor is reaped (so the server's pid is not yet reusable).
+        drop(self.lifeline.take());
+        let supervisor = RefCell::new(&mut self.supervisor);
+        let gone = common::wait_until(Duration::from_secs(10), || {
+            supervisor.borrow_mut().try_wait().ok().flatten().is_some()
+        });
+        if !gone {
+            if let Some(pid) = self.server {
+                // SAFETY: kill(2) on the pid our own supervisor child started.
+                // The supervisor reaps it only in its last two steps, so while
+                // the supervisor runs the pid is the server's, but for that
+                // instant.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            let _ = self.supervisor.kill();
+        }
+        let _ = self.supervisor.wait();
     }
 }
 
@@ -441,13 +597,14 @@ fn add_deck_agent(deck: &TuiDeck) -> Option<(String, String)> {
 
 fn diagnostics(deck: &TuiDeck, host: &TestHost, agent: &str) -> String {
     format!(
-        "=== agent pane ===\n{}\n=== deck grid ===\n{}\n=== remote list ===\n{}\n=== remotes row ===\n{:?}\n=== host commands ===\n{}\n=== refused service-manager calls ===\n{}\n=== sshd log ===\n{}",
+        "=== agent pane ===\n{}\n=== deck grid ===\n{}\n=== remote list ===\n{}\n=== remotes row ===\n{:?}\n=== host commands ===\n{}\n=== install probes ===\n{}\n=== refused service-manager calls ===\n{}\n=== sshd log ===\n{}",
         common::pane_search_key_on(deck.attach_socket_path(), agent),
         deck.snapshot_grid(),
         remote_list(deck),
         fs::read_to_string(deck.home_dir().join(".config/dot-agent-deck/remotes.toml"))
             .unwrap_or_default(),
         host.commands(),
+        host.probes(),
         host.refused_calls(),
         fs::read_to_string(&host.log).unwrap_or_default(),
     )
@@ -663,6 +820,24 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
         host.home.join(".local/bin/dot-agent-deck").is_file(),
         "the deck must be installed in the host's ~/.local/bin"
     );
+    // Not through a Homebrew install on the machine running the test: the
+    // install probe ran with every Homebrew candidate pointed away, and the
+    // row records the ~/.local/bin install rather than a Homebrew binary.
+    let probes = host.probes();
+    assert!(
+        probes.contains("rewritten") && !probes.contains("missing"),
+        "remote add's install probe must reach the host with every Homebrew prefix pointed away; a `missing` line means the probe stopped naming one:\n{probes}\nhost commands:\n{commands}"
+    );
+    let row = remote_row(&deck, &name).expect("the row the agent registered");
+    assert_eq!(
+        row.get("install").and_then(|v| v.as_str()),
+        Some(dot_agent_deck::remote::INSTALL_LOCAL_BIN),
+        "remote add must have installed the build under test, not adopted a Homebrew deck: {row:?}"
+    );
+    assert!(
+        row.get("binary").is_none(),
+        "a ~/.local/bin install records no other binary path: {row:?}"
+    );
 
     // The briefing's finish: `remote test` reaches the deck's daemon on the
     // host through an ssh tunnel, reports Reachable, and records where that
@@ -717,8 +892,9 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
         String::from_utf8_lossy(&verdict.stderr)
     );
 
-    // The sandbox held: no `--service`, so no `daemon install` ran on the host,
-    // and nothing on the host ever reached for a service manager or sudo.
+    // No `--service`, so no `daemon install` ran on the host, and no session
+    // called the stub service managers or sudo on PATH. (A call by absolute
+    // path would not show here; see the module comment.)
     let commands = host.commands();
     assert!(
         !commands.contains("daemon install"),
@@ -727,6 +903,6 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
     assert_eq!(
         host.refused_calls(),
         "",
-        "nothing on the test host may call systemctl, loginctl, launchctl or sudo"
+        "no session on the test host may call the PATH's systemctl, loginctl, launchctl or sudo"
     );
 }
