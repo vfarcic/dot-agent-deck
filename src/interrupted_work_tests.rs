@@ -318,6 +318,35 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
                 serde_json::json!({"kind": "none", "reason": "role-seat-unknown"})
             };
             assert_eq!(restore_verdict(agent), expected, "{launch:?}");
+            // PR #2660 fix24: the instance the role served, from its
+            // launch record, so a client can match it to an open tab.
+            assert_eq!(
+                agent.orchestration_id.as_deref(),
+                seated.then_some("team-instance"),
+                "{launch:?}"
+            );
+        }
+        if seated {
+            // An identity is not cut to fit: one too long is left out.
+            let mut long = list.clone();
+            long.items[0].agents[0].orchestration_id = Some("o".repeat(MAX_FIELD_BYTES + 1));
+            fit_list(&mut long, MAX_REPLY_BYTES, 0);
+            assert_eq!(long.items[0].agents[0].orchestration_id, None);
+            assert_eq!(
+                long.items[0].agents[1].orchestration_id.as_deref(),
+                Some("team-instance")
+            );
+            let wire = serde_json::to_value(&list.items[0].agents[0]).unwrap();
+            assert_eq!(wire["orchestration_id"], "team-instance");
+            let unseated = serde_json::to_value(ItemAgent {
+                orchestration_id: None,
+                ..list.items[0].agents[0].clone()
+            })
+            .unwrap();
+            assert!(
+                unseated.get("orchestration_id").is_none(),
+                "absent from the wire when unknown, as an older daemon sends it"
+            );
         }
     }
 

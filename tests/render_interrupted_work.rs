@@ -2468,6 +2468,7 @@ fn restore_fixture(id: &str, attempt: &str, name: &str, resume: bool) -> Interru
         }),
         role: None,
         folder: listed.worktree.clone(),
+        orchestration_id: None,
         restore: if resume {
             RestoreVerdict::Resume
         } else {

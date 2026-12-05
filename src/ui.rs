@@ -15825,7 +15825,76 @@ fn saved_team_verdict<'a>(
     tabs: impl Iterator<Item = OpenTeamTab<'a>>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
 ) -> SavedTeamVerdict {
-    saved_team_verdict_claiming(snap, dir, tabs, listed, &mut HashSet::new())
+    saved_team_verdict_claiming(snap, dir, tabs, listed, &[], &mut HashSet::new())
+}
+
+/// PR #2660 fix24 (fix22 audit S1): what a listed item that may be the saved
+/// team `snap`, saved from `dir`, is to the tabs the daemon rebuilt in that
+/// folder ([`item_of_rebuilt_tab`]). A team the daemon brought partly back
+/// has both a tab and an item, for its unreturned roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListedTeamTab {
+    /// No rebuilt tab is its team: the item is a team of its own.
+    None,
+    /// It is the team of a rebuilt tab that does not show `snap` (another
+    /// title or configuration): it says nothing of `snap`.
+    Other,
+    /// It is the team of a rebuilt tab that shows `snap`, which another
+    /// saved tab alike took: no answer for this one.
+    Alike,
+    /// It may be a rebuilt tab's team: an orchestration instance is missing
+    /// on one side (a daemon or a launch record from before it was listed).
+    Unsure,
+}
+
+/// PR #2660 fix24: [`ListedTeamTab`] for `item`, by the orchestration
+/// instance its roles' launch records name and the one `rebuilt`'s roles
+/// carry. Roles whose seat is unknown are left out, as the verdict leaves
+/// them out.
+fn item_of_rebuilt_tab(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    item: &crate::interrupted_work::InterruptedItem,
+    rebuilt: &[DaemonTeamTab<'_>],
+) -> ListedTeamTab {
+    use crate::interrupted_work::{RestoreReason, RestoreVerdict};
+    let here: Vec<&DaemonTeamTab<'_>> = rebuilt
+        .iter()
+        .filter(|((_, cwd, _), _)| *cwd == dir)
+        .collect();
+    if here.is_empty() {
+        return ListedTeamTab::None;
+    }
+    let instances: Vec<Option<&str>> = item
+        .agents
+        .iter()
+        .filter(|agent| {
+            agent.restore
+                != (RestoreVerdict::NotRestorable {
+                    reason: RestoreReason::RoleSeatUnknown,
+                })
+        })
+        .map(|agent| agent.orchestration_id.as_deref())
+        .collect();
+    if let Some((tab, _)) = here
+        .iter()
+        .find(|(_, tab_id)| tab_id.is_some() && instances.contains(tab_id))
+    {
+        return if saved_orchestration_rebuilt(snap, dir, std::iter::once(*tab)) {
+            ListedTeamTab::Alike
+        } else {
+            ListedTeamTab::Other
+        };
+    }
+    if instances.is_empty()
+        || item.agents_omitted > 0
+        || instances.contains(&None)
+        || here.iter().any(|(_, tab_id)| tab_id.is_none())
+    {
+        ListedTeamTab::Unsure
+    } else {
+        ListedTeamTab::None
+    }
 }
 
 /// [`saved_team_verdict`], one for one across the saved tabs of one start
@@ -15835,11 +15904,18 @@ fn saved_team_verdict<'a>(
 /// this one, so a second saved tab alike with no item of its own is held
 /// ([`SavedTeamVerdict::Unknown`]), and carried, rather than left to the
 /// daemon with the first.
+///
+/// PR #2660 fix24 (fix22 audit S1): nor is the item of a team whose tab the
+/// daemon rebuilt (`rebuilt`, claimed or not): a team brought partly back is
+/// one team, so its tab and its listed roles stand for one saved tab
+/// between them. An item that cannot be told apart from such a tab's
+/// ([`ListedTeamTab::Unsure`]) holds this saved tab rather than taking it.
 fn saved_team_verdict_claiming<'a>(
     snap: &config::OrchestrationSnapshot,
     dir: &str,
     tabs: impl Iterator<Item = OpenTeamTab<'a>>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
+    rebuilt: &[DaemonTeamTab<'_>],
     claimed: &mut HashSet<crate::work_journal::WorkId>,
 ) -> SavedTeamVerdict {
     use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
@@ -15870,6 +15946,15 @@ fn saved_team_verdict_claiming<'a>(
         if !may_be_named {
             continue;
         }
+        let of_tab = item_of_rebuilt_tab(snap, dir, item, rebuilt);
+        match of_tab {
+            ListedTeamTab::Other => continue,
+            ListedTeamTab::Alike => {
+                unsure = true;
+                continue;
+            }
+            ListedTeamTab::None | ListedTeamTab::Unsure => {}
+        }
         for agent in &item.agents {
             if agent.restore
                 == (RestoreVerdict::NotRestorable {
@@ -15880,11 +15965,11 @@ fn saved_team_verdict_claiming<'a>(
             }
             match agent.folder.as_deref() {
                 Some(folder) if folder == dir && named => {
-                    if claimed.insert(item.id.clone()) {
+                    if of_tab == ListedTeamTab::None && claimed.insert(item.id.clone()) {
                         return SavedTeamVerdict::LeftToDaemon;
                     }
-                    // Another saved tab's: says nothing of whether the
-                    // daemon holds this one.
+                    // Another saved tab's, or perhaps a rebuilt tab's:
+                    // says nothing of whether the daemon holds this one.
                     unsure = true;
                     break;
                 }
@@ -15913,14 +15998,23 @@ fn saved_team_verdict_claiming<'a>(
 /// ([`saved_team_verdict_claiming`]).
 struct SavedTeamDecider<'a> {
     unclaimed: Vec<OpenTeamTab<'a>>,
+    /// Every tab the daemon rebuilt, claimed or not, with its instance.
+    rebuilt: Vec<DaemonTeamTab<'a>>,
     listed: &'a TeamListing,
     claimed_items: HashSet<crate::work_journal::WorkId>,
 }
 
+/// PR #2660 fix24: an orchestration tab rebuilt from the daemon's panes
+/// ([`OpenTeamTab`]) and the orchestration instance its roles carry
+/// (`orchestration_id`), `None` when it has none.
+type DaemonTeamTab<'a> = (OpenTeamTab<'a>, Option<&'a str>);
+
 impl<'a> SavedTeamDecider<'a> {
-    fn new(tabs: impl IntoIterator<Item = OpenTeamTab<'a>>, listed: &'a TeamListing) -> Self {
+    fn new(tabs: impl IntoIterator<Item = DaemonTeamTab<'a>>, listed: &'a TeamListing) -> Self {
+        let rebuilt: Vec<DaemonTeamTab<'a>> = tabs.into_iter().collect();
         Self {
-            unclaimed: tabs.into_iter().collect(),
+            unclaimed: rebuilt.iter().map(|(tab, _)| *tab).collect(),
+            rebuilt,
             listed,
             claimed_items: HashSet::new(),
         }
@@ -15938,6 +16032,7 @@ impl<'a> SavedTeamDecider<'a> {
                 dir,
                 std::iter::empty(),
                 Some(list),
+                &self.rebuilt,
                 &mut self.claimed_items,
             ),
             TeamListing::Unknown => saved_team_verdict(snap, dir, std::iter::empty(), None),
@@ -16107,6 +16202,85 @@ mod saved_restore_tests {
                 Vec::<String>::new()
             ),
             "two listed teams stand for both saved tabs"
+        );
+    }
+
+    /// Scenario: The deck starts cold with two saved tabs of one team alike, each with its own task, while the daemon brought one team partly back: its tab is open and its unreturned role is still listed in Interrupted work. One saved tab is left to that team; the other is held and kept in the saved session, rather than being left to the same team's listed role.
+    #[spec("journal/restore/279")]
+    #[test]
+    fn journal_restore_279_a_partly_restored_team_stands_for_one_of_two_alike_saved_teams() {
+        let saved_team = |prompt: &str| {
+            let mut snap = team_snapshot();
+            snap.orchestrator_prompt = prompt.into();
+            config::SavedPane {
+                dir: "/work/team".into(),
+                name: "orchestrator".into(),
+                command: "echo orch".into(),
+                mode: None,
+                orchestration: Some(snap),
+            }
+        };
+        let saved = vec![saved_team("task A"), saved_team("task B")];
+        // The team the daemon brought partly back: its tab, under the
+        // instance its roles were started with, and its listed item.
+        let decide = |listing: &TeamListing| {
+            let mut decider =
+                SavedTeamDecider::new([(("team", "/work/team", "team"), Some("orch-x"))], listing);
+            let mut decided = HashSet::new();
+            let mut verdicts = Vec::new();
+            for (index, pane) in saved.iter().enumerate() {
+                let verdict = decider.verdict(pane.orchestration.as_ref().unwrap(), &pane.dir);
+                if verdict != SavedTeamVerdict::Unknown {
+                    decided.insert(index);
+                }
+                verdicts.push(verdict);
+            }
+            let carried: Vec<String> =
+                carried_saved_teams(&saved, &decided, decider.unclaimed_tabs())
+                    .iter()
+                    .map(|pane| {
+                        pane.orchestration
+                            .as_ref()
+                            .unwrap()
+                            .orchestrator_prompt
+                            .clone()
+                    })
+                    .collect();
+            (verdicts, carried)
+        };
+        // The listed item, its unreturned role naming `instance`.
+        let listed = |instance: Option<&str>| {
+            let mut list = listed_team(None);
+            list.items[0].agents[0].orchestration_id = instance.map(str::to_owned);
+            TeamListing::Listed(Box::new(list))
+        };
+        let held = (
+            vec![SavedTeamVerdict::LeftToDaemon, SavedTeamVerdict::Unknown],
+            vec!["task B".to_string()],
+        );
+        assert_eq!(
+            decide(&listed(Some("orch-x"))),
+            held,
+            "the partly restored team's tab and its listed role are one team: it stands for \
+             one saved tab, and the other is held and carried with its own task"
+        );
+        assert_eq!(
+            decide(&listed(None)),
+            held,
+            "a listed role that does not say which team it served may be the open tab's: the \
+             second saved tab is held, not left to it"
+        );
+        // Control: the listed team is another one, fully interrupted.
+        assert_eq!(
+            decide(&listed(Some("orch-y"))),
+            (
+                vec![
+                    SavedTeamVerdict::LeftToDaemon,
+                    SavedTeamVerdict::LeftToDaemon
+                ],
+                Vec::<String>::new()
+            ),
+            "a listed team of another instance stands for the second saved tab"
         );
     }
 
@@ -18893,16 +19067,37 @@ pub fn run_tui(
         // alone prove it holds a saved team. A tab this loop opens proves only
         // that its own saved entry (by index, in `decided_saved_teams`) was
         // started again, not that another entry under the same title was.
-        let daemon_tabs: Vec<(String, String, String)> = open_orchestration_tabs(&tab_manager)
-            .map(|(name, cwd, config)| (name.to_owned(), cwd.to_owned(), config.to_owned()))
+        // PR #2660 fix24: each with the orchestration instance its roles
+        // carry, which tells its own listed roles from another team's.
+        let daemon_tabs: Vec<(String, String, String, Option<String>)> = tab_manager
+            .tabs()
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Orchestration {
+                    name,
+                    cwd,
+                    config,
+                    orchestration_id,
+                    ..
+                } => Some((
+                    name.clone(),
+                    cwd.clone(),
+                    config.name.clone(),
+                    orchestration_id.clone(),
+                )),
+                Tab::Dashboard { .. } => None,
+            })
             .collect();
         let daemon_tabs = || {
-            daemon_tabs
-                .iter()
-                .map(|(name, cwd, config)| (name.as_str(), cwd.as_str(), config.as_str()))
+            daemon_tabs.iter().map(|(name, cwd, config, instance)| {
+                (
+                    (name.as_str(), cwd.as_str(), config.as_str()),
+                    instance.as_deref(),
+                )
+            })
         };
-        // PR #2660 fix20, fix22: each of them, and each team the daemon's
-        // list shows, is left one saved team ([`SavedTeamDecider`]).
+        // PR #2660 fix20, fix22, fix24: each of them, and each team the
+        // daemon's list shows, is left one saved team ([`SavedTeamDecider`]).
         let mut decider = SavedTeamDecider::new(daemon_tabs(), &listed_teams);
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.

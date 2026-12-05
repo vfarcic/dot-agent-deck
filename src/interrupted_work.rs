@@ -167,6 +167,15 @@ pub struct ItemAgent {
     /// The folder it ran in, from its launch record; not checked to exist.
     #[serde(default)]
     pub folder: Option<String>,
+    /// PR #2660 fix24: the orchestration instance it served as a role, from
+    /// its launch record ([`crate::agent_pty::TabMembership::Orchestration`]'s
+    /// `orchestration_id`, which a restored role keeps), so a client can tell
+    /// whether an open orchestration tab is this item's team. Left out when
+    /// it is unknown, or longer than [`MAX_FIELD_BYTES`] (an identity is not
+    /// cut). Additive: absent from an older daemon, ignored by an older
+    /// client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_id: Option<String>,
     /// Whether it can be restored, from the journal and the launch records
     /// alone: the folder, the old process and the saved task are checked
     /// when a restore or start-over is asked for.
@@ -2520,6 +2529,14 @@ fn cut_fields(item: &mut InterruptedItem) {
         {
             cut |= cut_to(field, MAX_FIELD_BYTES);
         }
+        // An identity cut short would name another instance: left out.
+        if agent
+            .orchestration_id
+            .as_ref()
+            .is_some_and(|id| id.len() > MAX_FIELD_BYTES)
+        {
+            agent.orchestration_id = None;
+        }
     }
     for report in &mut item.reports {
         for field in [&mut report.task_id, &mut report.unit_id]
@@ -3422,6 +3439,7 @@ impl<'a> Index<'a> {
                 .and_then(|r| r.role.clone())
                 .or_else(|| self.role_of.get(attempt).map(|role| (*role).clone())),
             folder: record.and_then(|r| r.cwd.clone()),
+            orchestration_id: record.and_then(|r| r.orchestration_id.clone()),
             restore,
         };
         (agent, resumed)

@@ -120,6 +120,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         agent_type: launch.agent_type.clone(),
         role: None,
         folder: launch.cwd.clone(),
+        orchestration_id: None,
         restore: RestoreVerdict::Resume,
     }];
 

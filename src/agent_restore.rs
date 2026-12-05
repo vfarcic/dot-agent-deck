@@ -1697,9 +1697,11 @@ fn verified_folder(
         return Err(RestoreRefusal::FolderUnsafe);
     }
     // The held directory, not the path: what the agent would be started in.
-    // PR #2660 fix22: with its birth time and generation where the
+    // PR #2660 fix22, fix24: with its birth time and generation where the
     // filesystem reports them, so a directory created at the path after the
-    // agent's own was deleted is refused even when it reuses its inode.
+    // agent's own was deleted is refused even when it reuses its inode, as
+    // long as every one of them both identities carry differs
+    // ([`crate::launch_records::FolderIdentity::same_directory`]).
     if expected.is_some_and(|expected| !expected.same_directory(&dir.folder_identity())) {
         return Err(RestoreRefusal::FolderMoved);
     }

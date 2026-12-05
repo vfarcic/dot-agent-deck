@@ -3481,6 +3481,7 @@ mod tests {
             agent_type: Some(AgentType::ClaudeCode),
             role: None,
             folder: Some("/w".into()),
+            orchestration_id: None,
             restore: RestoreVerdict::Resume,
         };
         assert_eq!(

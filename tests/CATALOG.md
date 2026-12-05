@@ -2336,6 +2336,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real terminal hangup, or a PTY run.
 - **Platform coverage:** all.
 
+##### journal/restore/279 — A partly restored team stands for one of two alike saved teams.
+
+- **Layer:** L1 cold-start verdict and carry (`src/ui.rs`, `saved_restore_tests`): as `journal/restore/274`, with one tab rebuilt from the daemon under an orchestration instance and the list's item naming an instance on its role.
+- **Agent:** none (synthetic saved orchestrations, a synthetic rebuilt tab and a synthetic Interrupted work list).
+- **Asserts:** with two saved tabs of one team alike, each with its own task, the team's tab open and its unreturned role listed under the same instance, the first saved tab is left to the daemon and the second is held and carried with its own task; the same when the listed role names no instance (an older daemon); with the listed role naming another instance, both are left to the daemon and nothing is carried.
+- **Does not assert:** the status-line warning that names the held team, the daemon's list carrying the instance (`journal/restore/002`'s seated case does), or an L2 run.
+- **Platform coverage:** all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

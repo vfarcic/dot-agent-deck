@@ -233,20 +233,28 @@ impl FolderIdentity {
     }
 
     /// Whether `self` and `other` name the same directory: the same device
-    /// and inode numbers, and the same birth time and generation wherever
-    /// both carry one. A side without one, a record from an older deck or a
-    /// filesystem that reports neither, is compared by the numbers alone.
+    /// and inode numbers, and, of the birth time and the generation, at
+    /// least one that both sides carry agrees. So it is another directory
+    /// only when every one of them both sides carry differs: a directory
+    /// deleted and made again at the path, whose inode number was reused,
+    /// differs in both where the filesystem keeps both (ext4), while one
+    /// whose generation (`chattr -v`) or birth time (settable on macOS) was
+    /// edited in place still agrees in the other (PR #2660 fix24, fix22
+    /// audit S2). Where both sides carry only one of them, that one decides;
+    /// where they carry neither, a record from an older deck or a
+    /// filesystem that reports neither, the numbers alone do.
     pub fn same_directory(&self, other: &Self) -> bool {
-        fn agree<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
-            match (a, b) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
+        /// `Some(agreed)` when both carry the field.
+        fn compare<T: PartialEq>(a: Option<T>, b: Option<T>) -> Option<bool> {
+            Some(a? == b?)
         }
+        let compared = [
+            compare(self.born, other.born),
+            compare(self.generation, other.generation),
+        ];
         self.dev == other.dev
             && self.ino == other.ino
-            && agree(self.born, other.born)
-            && agree(self.generation, other.generation)
+            && (compared.iter().all(Option::is_none) || compared.contains(&Some(true)))
     }
 
     /// The identity of the directory `file` holds open, `None` when it is no
@@ -983,11 +991,11 @@ mod tests {
         assert_eq!(serde_json::from_value::<LaunchRecord>(json).unwrap(), born);
     }
 
-    /// PR #2660 fix22 (fix20 audit B1): two identities with the same device
-    /// and inode numbers are one directory only when their birth time and
-    /// generation agree wherever both carry them; a side without them (a
-    /// fix20 record, a filesystem that reports neither) is compared by the
-    /// numbers alone.
+    /// PR #2660 fix22 (fix20 audit B1), fix24 (fix22 audit S2): two
+    /// identities with the same device and inode numbers are another
+    /// directory only when every one of the birth time and the generation
+    /// that both carry differs; a side without them (a fix20 record, a
+    /// filesystem that reports neither) is compared by the numbers alone.
     #[test]
     fn a_reused_inode_number_is_another_directory_where_the_birth_or_generation_differs() {
         let plain = FolderIdentity::of_inode(7, 42);
@@ -999,13 +1007,27 @@ mod tests {
         assert!(plain.same_directory(&plain));
         assert!(!plain.same_directory(&FolderIdentity::of_inode(7, 43)));
         assert!(!plain.same_directory(&FolderIdentity::of_inode(8, 42)));
-        assert!(at(Some((1, 2)), Some(3)).same_directory(&at(Some((1, 2)), Some(3))));
+        let both = at(Some((1, 2)), Some(3));
+        assert!(both.same_directory(&both));
+        // Another number is another directory, whatever else agrees.
+        assert!(!both.same_directory(&FolderIdentity { ino: 43, ..both }));
+        // Created again at the path with the inode number reused: both differ.
+        assert!(!both.same_directory(&at(Some((1, 3)), Some(4))));
+        // Edited in place: the generation alone (`chattr -v`), or the birth
+        // time alone (settable on macOS); the other still agrees.
+        assert!(both.same_directory(&at(Some((1, 2)), Some(4))));
+        assert!(both.same_directory(&at(Some((1, 3)), Some(3))));
+        // Only one field carried by both sides: it decides.
         assert!(!at(Some((1, 2)), None).same_directory(&at(Some((1, 3)), None)));
         assert!(!at(None, Some(3)).same_directory(&at(None, Some(4))));
-        assert!(!at(Some((1, 2)), Some(3)).same_directory(&at(Some((1, 2)), Some(4))));
-        // Only one side knows: the numbers decide.
-        assert!(plain.same_directory(&at(Some((1, 2)), Some(3))));
-        assert!(at(Some((1, 2)), Some(3)).same_directory(&plain));
+        assert!(at(None, Some(3)).same_directory(&at(None, Some(3))));
+        assert!(!both.same_directory(&at(None, Some(4))));
+        assert!(both.same_directory(&at(Some((1, 2)), None)));
+        assert!(!at(Some((1, 2)), Some(3)).same_directory(&at(Some((1, 3)), None)));
+        // One side missing a field the other carries, and none carried by
+        // both: the numbers decide.
+        assert!(plain.same_directory(&both));
+        assert!(both.same_directory(&plain));
         assert!(at(Some((1, 2)), None).same_directory(&at(None, Some(3))));
     }
 

@@ -1239,9 +1239,11 @@ fn same_dir(
 ///   otherwise the child's own cwd is recorded. So a path pointed at
 ///   another directory while the child entered it, and back before this
 ///   check, does not make the record name a directory the child is not in.
-/// - Otherwise (off Linux, no child cwd to read): the path when it still
-///   names the directory it named before the spawn, which was there
-///   throughout, so the child started in it; with no such directory, no
+/// - Otherwise (off Linux, no child cwd to read): the path when it names,
+///   after the spawn, the directory it named before it. Only the two ends
+///   are compared, so a path pointed at another directory and back while
+///   the child started (A, B, A) is not told apart here, and the child may
+///   have started in B; with no such directory, no
 ///   folder, and `resolved` as the folder it was moved or removed from, the
 ///   same outcome a prepared start whose directory vanished gets.
 ///
