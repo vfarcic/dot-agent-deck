@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Agent Deck lockups (symbol + wordmark) from the master symbol.
+"""Build the DOT Deck lockups (symbol + wordmark) from the master symbol.
 
     python3 scripts/brand-lockups.py <path/to/InterVariable.ttf>
 
@@ -22,7 +22,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 
 ROOT = Path(__file__).resolve().parent.parent
 BRAND = ROOT / "assets" / "brand"
-WORDMARK = "Agent Deck"
+WORDMARK = "DOT Deck"
 SIZE = 290          # font size, in symbol units (the symbol is 512 tall)
 TRACKING = -0.02    # em; Inter reads better slightly tight at display sizes
 GAP = 72            # between the symbol and the wordmark
@@ -67,7 +67,7 @@ def main():
     for theme, ink in INK.items():
         (BRAND / f"lockup-{theme}.svg").write_text(
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 512">\n'
-            f"  <title>Agent Deck</title>\n  {inner}\n"
+            f"  <title>DOT Deck</title>\n  {inner}\n"
             f'  <path fill="{ink}" d="{d}"/>\n</svg>\n')
     print(f"wrote lockup-light.svg and lockup-dark.svg ({width}x512)")
 

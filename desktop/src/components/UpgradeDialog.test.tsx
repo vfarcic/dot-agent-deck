@@ -207,7 +207,7 @@ describe("UpgradeDialog", () => {
     expect(screen.getByTestId("upgrade-stage-restarting")).toHaveAttribute("data-state", "active");
   });
 
-  /** Scenario: Restart now does not reach Agent Deck; the question stays with a plain message saying so, and pressing Restart now again delivers it. */
+  /** Scenario: Restart now does not reach DOT Deck; the question stays with a plain message saying so, and pressing Restart now again delivers it. */
   it("says so when an answer does not arrive, and lets it be sent again", async () => {
     const { runtime, emit } = controlledRuntime();
     runtime.decideUpgrade.mockImplementationOnce(() => Promise.reject(new Error("ipc: channel closed")));
@@ -218,7 +218,7 @@ describe("UpgradeDialog", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("upgrade-restart-now")); });
     expect(screen.getByTestId("upgrade-decision")).toBeInTheDocument();
     const error = screen.getByTestId("upgrade-decision-error");
-    expect(error).toHaveTextContent("Your answer did not reach Agent Deck, so nothing has been stopped or restarted yet. Choose again to retry.");
+    expect(error).toHaveTextContent("Your answer did not reach DOT Deck, so nothing has been stopped or restarted yet. Choose again to retry.");
     expect(error).not.toHaveTextContent("ipc");
     expect(screen.getByTestId("upgrade-at-stake")).toHaveTextContent("Agent coder");
 
@@ -449,7 +449,7 @@ describe("UpgradeDialog", () => {
     const { runtime, emit, finish } = controlledRuntime();
     render(<UpgradeDialog target={LOCAL_TARGET} runtime={runtime} onClose={vi.fn()} />);
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Upgrade the daemon on this machine?");
-    expect(screen.getByTestId("upgrade-confirm-body")).toHaveTextContent("The daemon on this machine runs 0.44.0, and this app is 0.45.0. Agent Deck restarts the daemon onto the version that came with this app.");
+    expect(screen.getByTestId("upgrade-confirm-body")).toHaveTextContent("The daemon on this machine runs 0.44.0, and this app is 0.45.0. DOT Deck restarts the daemon onto the version that came with this app.");
     expect(screen.getByTestId("upgrade-start")).toHaveTextContent("Upgrade");
     fireEvent.click(screen.getByTestId("upgrade-start"));
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Upgrading the daemon on this machine…");

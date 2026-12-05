@@ -327,7 +327,7 @@ fn cli_upgrade_001_check_prints_the_plan_and_changes_nothing() {
         "the sandbox PATH holds no gh, whatever the host has\n{stdout}"
     );
     assert!(
-        !stdout.contains("Agent Deck (desktop app)"),
+        !stdout.contains("DOT Deck (desktop app)"),
         "no desktop app is found outside the sandbox\n{stdout}"
     );
     assert_eq!(std::fs::read(&exe).unwrap(), old, "--check changes nothing");
@@ -541,12 +541,12 @@ fn cli_upgrade_005_the_other_copy_is_looked_for_inside_the_sandbox() {
     );
     assert!(
         stdout.contains(&format!(
-            "Agent Deck (desktop app): update available: v{version} (current: v{OLD_VERSION})"
+            "DOT Deck (desktop app): update available: v{version} (current: v{OLD_VERSION})"
         )),
         "{stdout}"
     );
     assert!(
-        stdout.contains("Installed from the Agent Deck `.deb`"),
+        stdout.contains("Installed from the DOT Deck `.deb`"),
         "{stdout}"
     );
 }

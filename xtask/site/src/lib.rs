@@ -31,8 +31,9 @@
 //!   ([`robots_txt`]), which allows everything and names the sitemap's
 //!   absolute URL.
 //! - `_redirects` and `_headers`, which Netlify reads from the published
-//!   directory: the Docusaurus URLs that no longer have a page of their own
-//!   redirect to a successor ([`redirects`]), and `.md`, `llms`, `robots.txt`
+//!   directory: every path on an old domain redirects to the same path on the
+//!   base URL ([`alias_domain_redirects`]), the Docusaurus URLs that no longer
+//!   have a page of their own redirect to a successor ([`redirects`]), and `.md`, `llms`, `robots.txt`
 //!   and `sitemap.xml` get a readable `Content-Type`.
 //! - separately from the published tree, the same redirects as an nginx
 //!   `include` ([`nginx_redirects`]), written only when `--nginx-redirects` asks
@@ -92,7 +93,7 @@ pub(crate) fn strip_site_origin<'a>(target: &'a str, base_url: &str) -> Option<&
 }
 
 /// The one-paragraph summary at the top of both `llms` files.
-pub(crate) const SUMMARY: &str = "dot-agent-deck is a dashboard for running several AI coding agents in \
+pub(crate) const SUMMARY: &str = "DOT Deck (`dot-agent-deck`) is a dashboard for running several AI coding agents in \
 parallel, in a terminal UI (the `dot-agent-deck` binary) or a desktop app. A background daemon \
 owns the agents, so both clients show and control the same ones.";
 
@@ -306,7 +307,7 @@ pub fn build_dated(config: &SiteConfig, lastmod: &Lastmod) -> Result<Site, Strin
     let table = redirects(&pages);
     site.insert(
         "_redirects".to_string(),
-        netlify_redirects(&table).into_bytes(),
+        netlify_redirects(&config.base_url, &table).into_bytes(),
     )?;
     site.insert("_headers".to_string(), netlify_headers(&pages).into_bytes())?;
     site.nginx_redirects = nginx_redirects(&table);
@@ -367,12 +368,14 @@ fn html_pages(
 /// The landing page and its stylesheet (PRD #1419, Decisions 1 and 2).
 ///
 /// `index.html` is rendered from `<landing_dir>/index.html`, a template with
-/// two placeholders: `{{doc:<slug>}}` (optionally `{{doc:<slug>#<anchor>}}`)
+/// three placeholders: `{{doc:<slug>}}` (optionally `{{doc:<slug>#<anchor>}}`)
 /// becomes that page's URL, and fails the build unless `<slug>` is in the
 /// manifest and `<anchor>` names one of its headings; `{{docs-index}}` becomes
-/// one `<li>` per published page, in manifest order. So every docs link on the
-/// page is a plain `<a href>` in the served HTML, and cannot point at a page
-/// that is not published. `landing.css` is copied as is. Everything returned
+/// one `<li>` per published page, in manifest order; and `{{base-url}}` becomes
+/// [`SiteConfig::base_url`], so the canonical link, the link-preview tags, the
+/// JSON-LD and the agent prompt name the origin the site is built for. So every
+/// docs link on the page is a plain `<a href>` in the served HTML, and cannot
+/// point at a page that is not published. `landing.css` is copied as is. Everything returned
 /// goes through [`Site::insert`], so the `docs/develop/` guard applies.
 pub fn landing_page(
     config: &SiteConfig,
@@ -563,11 +566,46 @@ pub fn redirects(pages: &[Page]) -> Vec<Redirect> {
     out
 }
 
-/// The redirects in Netlify's `_redirects` format. `301!` forces each one, so
-/// a file Netlify might otherwise find at the old path never shadows it.
-pub fn netlify_redirects(table: &[Redirect]) -> String {
+/// The domain-level rules that send every path on an [`ALIAS_BASE_URLS`]
+/// origin to the same path on `base_url`, one per scheme, in Netlify's
+/// `_redirects` syntax. Netlify serves a domain alias as a second copy of the
+/// site and redirects only a `www` alias by itself, so without these an old
+/// link answers `200` on the old domain instead of moving to the new one. An
+/// alias that is `base_url` itself (a build for the old origin) gets none,
+/// which would loop.
+pub fn alias_domain_redirects(base_url: &str) -> Vec<String> {
+    let base = base_url.trim_end_matches('/');
+    let host = |url: &str| {
+        url.split_once("://")
+            .map_or(url, |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let mut out = Vec::new();
+    for alias in ALIAS_BASE_URLS {
+        let alias_host = host(alias);
+        if alias_host == host(base) {
+            continue;
+        }
+        for scheme in ["https", "http"] {
+            out.push(format!("{scheme}://{alias_host}/* {base}/:splat 301!"));
+        }
+    }
+    out
+}
+
+/// The redirects in Netlify's `_redirects` format: first the
+/// [`alias_domain_redirects`], since Netlify applies the first rule that
+/// matches and a path rule above them would answer an old-domain request on
+/// the old domain, then `table`. `301!` forces each one, so a file Netlify
+/// might otherwise find at the old path never shadows it.
+pub fn netlify_redirects(base_url: &str, table: &[Redirect]) -> String {
     let mut out =
         String::from("# Generated by `cargo xtask site` from docs/published.toml. Do not edit.\n");
+    for line in alias_domain_redirects(base_url) {
+        out.push_str(&line);
+        out.push('\n');
+    }
     for r in table {
         out.push_str(&format!("{} {} 301!\n", r.from, r.to));
     }
