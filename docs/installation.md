@@ -1,6 +1,6 @@
 # Installation
 
-dot-agent-deck is one binary, `dot-agent-deck`, which is the TUI, the background daemon and the CLI. The [desktop app](desktop/index.md) is a separate, optional download and a second client of the same daemon. Install the binary first; the desktop app is a client of a daemon, and can start one (see [How the desktop app gets a daemon](#how-the-desktop-app-gets-a-daemon)).
+DOT Deck (`dot-agent-deck`) has two clients: the [desktop app](desktop/index.md), and the terminal UI (TUI) in the `dot-agent-deck` binary, which is also the background daemon and the CLI. Which of them to install is the first choice to make: see [Choose a client](#choose-a-client).
 
 After installing, `dot-agent-deck docs` lists the documentation built into the binary, and `dot-agent-deck docs <topic>` prints one page. That copy always matches the installed version, so prefer it over the website when the two might differ. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [agent-deck.devopstoolkit.ai/llms.txt](https://agent-deck.devopstoolkit.ai/llms.txt) instead, keeping in mind that the website follows the latest release rather than your installed version.
 
@@ -15,7 +15,28 @@ After installing, `dot-agent-deck docs` lists the documentation built into the b
 | Windows via WSL | Yes, install the Linux binary inside WSL | No |
 | Windows native | No ([#164](https://github.com/vfarcic/dot-agent-deck/issues/164)) | No |
 
+## Choose a client
+
+DOT Deck has two clients, and both show and control the same agents. Choose before installing. If you are an agent installing DOT Deck for someone, ask them whether they want the desktop app, the terminal UI, or both.
+
+| | Desktop app (alpha) | Terminal UI |
+|---|---|---|
+| What it is | A native window: one dashboard over the agents of several daemons at once, this machine's and remote ones, with each agent's terminal a click away, and voice control | The `dot-agent-deck` binary in the terminal you already use: agent cards beside their live panes, keyboard first. It attaches to one daemon at a time. The same binary is the daemon and the CLI |
+| Platforms | macOS on Apple silicon (`.dmg`), Linux amd64 (`.deb`) | macOS (Apple silicon and Intel), Linux (amd64 and arm64), Windows through WSL |
+| Status | Alpha: its downloads are named `dot-agent-deck-desktop-alpha-*` and are not covered by the CLI's support expectations | Stable releases, with [beta](#beta-and-stable) pre-releases |
+| How to install | [Desktop app](#desktop-app) | [Choose an install method](#choose-an-install-method) |
+
+What each choice gives you:
+
+- **The desktop app alone** needs no other DOT Deck install: it carries its own copy of the `dot-agent-deck` binary and starts the daemon on this machine from it when you press **Start daemon** on its Dashboard ([How the desktop app gets a daemon](#how-the-desktop-app-gets-a-daemon)). The rest depends on the platform:
+  - On Linux, the `.deb` also installs `/usr/bin/dot-agent-deck`, the same binary as the CLI downloads, so the terminal UI and the CLI come with it.
+  - On macOS, the app's copy is not on your `PATH`, so you get no terminal UI and no `dot-agent-deck` command in a terminal. Install the CLI too when you want either, for example to run `dot-agent-deck remote add`, which installs the deck on a remote host.
+- **The terminal UI alone** is the `dot-agent-deck` binary from any [install method](#choose-an-install-method): the TUI, the daemon and the CLI, without the desktop app.
+- **Both**: on Linux, the `.deb` gives you both. On macOS, install the CLI and the desktop app at the same release; whichever of them you upgrade from offers to upgrade the other ([Keep the CLI and the desktop app on the same release](#keep-the-cli-and-the-desktop-app-on-the-same-release)).
+
 ## Choose an install method
+
+These methods install the `dot-agent-deck` binary: the terminal UI, the daemon and the CLI. The desktop app is installed from its own package: see [Desktop app](#desktop-app).
 
 | Method | Use it when |
 |---|---|

@@ -808,7 +808,7 @@ code {
  * terminal's text nor the dashboard's rows can be read.
  *
  * The text keeps a reading measure and sits at the row's left edge, over the
- * first frame, so the eye runs text -> TUI frame -> desktop frame in one pass.
+ * first frame, so the eye runs text -> desktop frame -> TUI frame in one pass.
  */
 .storyRow {
   display: flex;
@@ -903,8 +903,9 @@ code {
 
 /*
  * Below the site's desktop breakpoint two half-width frames get too small to
- * read, so they stack, each at the full width, in the same order: terminal UI
- * first, then the desktop app. The single frame of row 05 goes full width too.
+ * read, so they stack, each at the full width, in the same order: the desktop
+ * app first, then the terminal UI. The single frame of row 05 goes full width
+ * too.
  */
 @media (max-width: 996px) {
   .storyFigures {

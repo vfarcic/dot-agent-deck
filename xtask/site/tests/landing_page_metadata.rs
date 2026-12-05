@@ -142,7 +142,7 @@ fn the_landing_page_metadata_follows_the_base_url() {
     );
     assert_eq!(
         meta(html, "property", "og:image"),
-        "https://staging.example.test/img/orchestration-tui-home.png"
+        "https://staging.example.test/img/orchestration-desktop-home.png"
     );
     let head = &html[..html.find("</head>").expect("no </head>")];
     assert!(
