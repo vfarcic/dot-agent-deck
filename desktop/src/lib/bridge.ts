@@ -5432,11 +5432,17 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private lastEndpoints?: string;
   /**
-   * Issue #2663: the newest settings revision this bridge has seen, from a
-   * load, a save, a rename or a deck-list event. A deck-list event no newer
+   * Issue #2663: the newest settings revision this bridge has seen from a
+   * write — a save, a rename, or a deck-list event. A deck-list event no newer
    * than it was read before a write this bridge already handled, so it is
    * dropped before it can record its endpoints as the baseline or
    * re-establish the fleet; the hook drops it again after the async work.
+   *
+   * A load does not move it (review R1): the window may decline to show a
+   * load (the user already edited), and an event read between that edit's
+   * save and the load would then be dropped here with nothing on screen
+   * holding what it carried. The hook orders a delivered event against the
+   * document it actually shows.
    */
   private lastSettingsRevision?: number;
   /**
@@ -6628,7 +6634,6 @@ export class TauriDeckBridge implements DeckBridge {
   async getSettings(): Promise<DesktopSettingsSnapshotDto> {
     const invoke = await this.getInvoke();
     const snapshot = normalizeDesktopSettingsSnapshot(await invoke<DesktopSettingsSnapshotDto>("desktop_get_settings"));
-    this.lastSettingsRevision = newestSettingsRevision(this.lastSettingsRevision, snapshot.settings);
     this.lastEndpoints = endpointsFingerprint(snapshot.settings);
     return snapshot;
   }

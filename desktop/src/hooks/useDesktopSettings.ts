@@ -180,12 +180,19 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // after a newer event — so it is not shown over the newer one, whatever
   // order the deliveries, and the bridge's async work behind them, took.
   // Documents without a revision are unordered and keep the rules below.
+  //
+  // The watermark of what was ADOPTED, not of what was merely observed (issue
+  // #2663 review R1). A document the hook decides not to show — a first load
+  // answered after the user edited, a superseded save or rename reply — does
+  // not advance it: otherwise a load stamped after a save, but refused by the
+  // edit gate, would make that save's own reply look older on arrival, and the
+  // optimistic document would stay on screen without what the save merged in.
   const revision = useRef<number | undefined>(undefined);
-  /** Show `next` unless it is older than what was taken; record it either way. */
+  /** Show `next` when `show` and it is no older than what was shown; only a shown document moves the watermark. */
   const takeNewer = useCallback((next: DesktopSettingsDto, show: boolean) => {
-    const older = isOlderSettings(next, revision.current);
+    if (!show || isOlderSettings(next, revision.current)) return;
     revision.current = newestSettingsRevision(revision.current, next);
-    if (show && !older) setSettings(next);
+    setSettings(next);
   }, []);
 
   useEffect(() => {

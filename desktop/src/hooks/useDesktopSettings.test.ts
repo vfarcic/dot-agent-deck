@@ -517,6 +517,55 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
   });
 
+  /// Scenario: The user picks Dark before the first settings read answers. The backend saves it, merging a deck and a zoom choice already on disk, but that reply is slow; the first read, taken after the write, answers first and is not shown because the user already edited. The save's reply must still be shown, so the merged deck and zoom appear and Dark stays.
+  it("desktop/add-deck/006: an undisplayed newer initial load does not hide the save's merged reply", async () => {
+    let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
+    const { pending, saveSettings } = deferredSaves();
+    const { value, listeners } = withDeckList(saveSettings, getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    // Edited before the first read answers: the screen holds the optimistic
+    // document, built from the seeded defaults.
+    await act(async () => { hook.result.current.save(withMode("dark")); });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    expect(hook.result.current.settings).toEqual(withMode("dark"));
+
+    // The backend merged the deck and another window's zoom already on disk,
+    // and stamped the write revision 1. The first read was stamped after it.
+    const merged = { ...withNewDeck(withMode("dark")), zoom: { level: 1.25 } };
+    await act(async () => { resolveLoad({ settings: { ...merged, revision: 2 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.loaded).toBe(true);
+    // Not shown over the edit, as before.
+    expect(hook.result.current.settings.endpoints).toBeUndefined();
+
+    await act(async () => { pending[0].resolve({ ...merged, revision: 1 }); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(hook.result.current.settings.zoom).toEqual({ level: 1.25 });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+  });
+
+  /// Scenario: As above, but the save is refused as partial because the deck list changed outside the app; the refusal's disk document, stamped before the undisplayed first read, is still shown along with the refusal.
+  it("desktop/add-deck/006: an undisplayed newer initial load does not hide a partial save's disk document", async () => {
+    let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
+    const { pending, saveSettings } = deferredSaves();
+    const { value, listeners } = withDeckList(saveSettings, getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    await act(async () => { hook.result.current.save(withMode("dark")); });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    const disk = withNewDeck(withMode("dark"));
+    await act(async () => { resolveLoad({ settings: { ...disk, revision: 2 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.endpoints).toBeUndefined();
+
+    await act(async () => { pending[0].reject(new PartialSettingsSaveError("The deck list changed outside this window.", { ...disk, revision: 1 })); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(hook.result.current.saveError).toBe("The deck list changed outside this window.");
+  });
+
   /// Scenario: The window unmounts; the deck-list subscription is ended.
   it("unsubscribes on unmount", async () => {
     const { value, listeners, unsubscribe } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings));

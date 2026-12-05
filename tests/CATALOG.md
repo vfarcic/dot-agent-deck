@@ -18808,7 +18808,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/006 — A deck-list event is ordered with the window's own saves.
 - **Layer:** desktop jsdom Vitest (`desktop/src/hooks/useDesktopSettings.test.ts`).
 - **Agent:** none; deferred saves the test settles by hand.
-- **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save is dropped in favour of that save's reply; an older document delivered after a completed save does not undo that save; an older initial settings reply completes loading and supplies the file path without hiding a deck delivered by a newer event; the subscription ends on unmount.
+- **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save is dropped in favour of that save's reply; an older document delivered after a completed save does not undo that save; an older initial settings reply completes loading and supplies the file path without hiding a deck delivered by a newer event; a newer initial reply that is not shown because the user already edited does not make that edit's save reply, or a partial save's disk document, look older, so what the save merged in still appears; the bridge does not drop a deck-list event because a load stamped after it was answered (`desktop/src/lib/bridge.test.ts`); the subscription ends on unmount.
 - **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 

@@ -3989,6 +3989,24 @@ describe("desktop settings (PRD 803)", () => {
     await bridge.dispose();
   });
 
+  /// Scenario: The first settings read is stamped after a deck-list event that has not been delivered yet. The window may not show that read (the user already edited), so the bridge still hands the older event on and leaves ordering it to the window.
+  it("desktop/add-deck/006: a load does not make the bridge drop an event read before it", async () => {
+    const { TauriDeckBridge, DEFAULT_DESKTOP_SETTINGS } = await import("./bridge");
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "desktop_get_settings") return { settings: DEFAULT_DESKTOP_SETTINGS, path: "/tmp/desktop.toml", revision: 3 };
+      return { ok: true };
+    });
+    const bridge = new TauriDeckBridge();
+    expect((await bridge.getSettings()).settings.revision).toBe(3);
+
+    const heard: unknown[] = [];
+    await bridge.subscribeDeckList((settings) => heard.push(settings));
+    listeners.get("desktop://deck-list-changed")!({ payload: { ...DEFAULT_DESKTOP_SETTINGS, revision: 2 } });
+    await vi.waitFor(() => expect(heard).toHaveLength(1));
+    expect(heard[0]).toMatchObject({ revision: 2 });
+    await bridge.dispose();
+  });
+
   it("coerces an unreadable stored document back to defaults", async () => {
     const { createDeckBridge, DEFAULT_DESKTOP_SETTINGS, FIXTURE_SETTINGS_KEY, normalizeDesktopSettings } = await import("./bridge");
     window.localStorage.setItem(FIXTURE_SETTINGS_KEY, "{not json");
