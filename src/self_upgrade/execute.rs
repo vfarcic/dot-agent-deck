@@ -343,7 +343,7 @@ impl Outcome {
     pub fn app_relaunch_notice(&self) -> Option<String> {
         match self {
             Self::AppReplaced { version, .. } | Self::Installed { version, .. } => Some(format!(
-                "Agent Deck v{version} is installed. Relaunch to run it."
+                "DOT Deck v{version} is installed. Relaunch to run it."
             )),
             _ => None,
         }
@@ -449,7 +449,7 @@ impl Outcome {
             } => {
                 let mut lines = vec![
                     text(format!(
-                        "Replaced {} with v{version}. Quit and reopen Agent Deck to run it.",
+                        "Replaced {} with v{version}. Quit and reopen DOT Deck to run it.",
                         app.display()
                     )),
                     text(provenance.message()),
@@ -1745,7 +1745,7 @@ mod tests {
         );
         assert!(
             err.to_string()
-                .starts_with("The new Agent Deck app failed a check"),
+                .starts_with("The new DOT Deck app failed a check"),
             "{err}"
         );
         let fallback = plan::render_lines(&err.fallback()).join("\n");

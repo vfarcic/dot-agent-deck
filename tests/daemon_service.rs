@@ -135,7 +135,7 @@ fn unit_line<'a>(unit: &'a str, prefix: &str) -> Vec<&'a str> {
     unit.lines().filter(|l| l.starts_with(prefix)).collect()
 }
 
-/// Scenario: With the deck installed at `~/.local/bin` in an isolated home, a stand-in `systemctl` that reports the service already active, and sandbox socket and doorbell overrides set, run `dot-agent-deck daemon install`. It writes the unit under `$XDG_CONFIG_HOME/systemd/user/` running that installed path with the idle shutdown off and the socket and doorbell overrides carried, enables it without starting or restarting anything, and prints the lingering advice the stand-in `loginctl` calls for. Reinstalling without the doorbell variables removes their saved overrides without restarting the service.
+/// Scenario: With the deck installed at `~/.local/bin` in an isolated home, a stand-in `systemctl` that reports the service already active, and sandbox socket and doorbell overrides set, run `dot-agent-deck daemon install`. It writes the unit under `$XDG_CONFIG_HOME/systemd/user/` running that installed path with the idle shutdown off, the socket and doorbell overrides carried and `OOMPolicy=continue`, enables it without starting or restarting anything, says the OOM policy already applies to the running service, and prints the lingering advice the stand-in `loginctl` calls for. Reinstalling without the doorbell variables removes their saved overrides without restarting the service.
 #[spec("daemon/service/001")]
 #[test]
 fn daemon_service_001_install_writes_the_unit_and_leaves_a_running_service_running() {
@@ -201,6 +201,9 @@ fn daemon_service_001_install_writes_the_unit_and_leaves_a_running_service_runni
         "the idle setting and the shell's endpoint, directory and doorbell overrides: {env:?}"
     );
     assert_eq!(unit_line(&unit, "Restart="), vec!["Restart=on-failure"]);
+    // Issue #2665: one OOM-killed build must not stop the unit and with it
+    // every agent.
+    assert_eq!(unit_line(&unit, "OOMPolicy="), vec!["OOMPolicy=continue"]);
     assert_eq!(
         unit_line(&unit, "WantedBy="),
         vec!["WantedBy=default.target"]
@@ -217,6 +220,8 @@ fn daemon_service_001_install_writes_the_unit_and_leaves_a_running_service_runni
     );
     assert_never_stops(&calls);
     assert!(stdout.contains("already running"), "{stdout}");
+    // `daemon-reload` alone applies the OOM policy to the running service.
+    assert!(stdout.contains("its OOMPolicy applies now"), "{stdout}");
     assert!(stdout.contains("enable-linger"), "{stdout}");
 
     let again = sandbox.run("install", true, &[]);

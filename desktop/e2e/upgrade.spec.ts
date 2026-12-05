@@ -184,11 +184,11 @@ test.describe("Upgrade the app and the CLI from the app's notice (issue #2062)",
       await page.getByTestId(entry === "banner" ? "self-upgrade-banner-open" : "self-upgrade-rail").click();
       const dialog = page.getByTestId("self-upgrade-dialog");
       await expect(dialog).toHaveAttribute("data-phase", "confirm");
-      await expect(page.getByTestId("self-upgrade-plan-app")).toContainText("Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)");
+      await expect(page.getByTestId("self-upgrade-plan-app")).toContainText("DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)");
       await expect(page.getByTestId("self-upgrade-plan-cli")).toContainText("dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0)");
-      await expect(page.getByTestId("self-upgrade-question")).toHaveText("Upgrade Agent Deck (desktop app) to v0.47.0?");
+      await expect(page.getByTestId("self-upgrade-question")).toHaveText("Upgrade DOT Deck (desktop app) to v0.47.0?");
       await page.getByTestId("self-upgrade-start").click();
-      await expect(page.getByTestId("self-upgrade-result-app")).toContainText("Quit and reopen Agent Deck");
+      await expect(page.getByTestId("self-upgrade-result-app")).toContainText("Quit and reopen DOT Deck");
 
       await expect(page.getByTestId("self-upgrade-question")).toHaveText("Upgrade dot-agent-deck CLI to v0.47.0?");
       await page.getByTestId("self-upgrade-start").click();

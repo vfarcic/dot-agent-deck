@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the Agent Deck master symbol, assets/brand/logo.svg.
+"""Draw the DOT Deck master symbol, assets/brand/logo.svg.
 
     python3 scripts/brand-logo.py
 

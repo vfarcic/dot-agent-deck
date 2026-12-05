@@ -2752,7 +2752,7 @@ describe("DeckShell", () => {
    */
   it("shows the project mark at the top of the rail on both the deck and the overview", () => {
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} />);
-    const markIn = () => within(screen.getByRole("complementary", { name: "Primary navigation" })).getByRole("img", { name: "Agent Deck" });
+    const markIn = () => within(screen.getByRole("complementary", { name: "Primary navigation" })).getByRole("img", { name: "DOT Deck" });
 
     expect(markIn()).toHaveAttribute("src", logoUrl);
     expect(screen.queryByText("AD")).not.toBeInTheDocument();

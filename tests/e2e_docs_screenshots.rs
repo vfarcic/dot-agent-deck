@@ -1296,7 +1296,7 @@ fn docs_screenshot_star_prompt() {
         builder.with_env("DOT_AGENT_DECK_STAR_PROMPT", path.to_string_lossy())
     });
     capture(&deck, "star-prompt", |grid| {
-        grid.contains("Enjoying dot-agent-deck?")
+        grid.contains("Enjoying DOT Deck?")
             && grid.contains("s Star  l Later  d Don't ask again")
             && grid.contains("[Dismiss]")
     });
