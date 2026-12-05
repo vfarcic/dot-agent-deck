@@ -7573,6 +7573,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xtask-docs-eval"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "xtask-site",
+]
+
+[[package]]
 name = "xtask-linkage-check"
 version = "0.0.0"
 dependencies = [
@@ -7586,6 +7599,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
  "xtask-docs",
+ "xtask-docs-eval",
  "xtask-site",
  "yaml-rust2",
 ]

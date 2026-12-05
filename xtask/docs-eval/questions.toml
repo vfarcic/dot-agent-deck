@@ -1,0 +1,887 @@
+# The docs eval's question set (issue #2664): `cargo xtask docs-eval` asks a
+# model each question with only the built docs site in front of it, and grades
+# the answer mechanically. docs/develop/docs-eval.md is the maintainer page.
+#
+# FROZEN since the baseline: a question that starts failing after a docs change
+# is fixed in the docs, not here. `page` is reporting metadata and follows the
+# answer when a page is split or renamed; `question` and the expectations stay.
+#
+# Grading: the answer has backticks removed, whitespace collapsed and is
+# lowercased; each expectation is normalized the same way.
+#   all   - every string must appear
+#   any   - when non-empty, at least one must appear
+#   none  - none may appear
+#   regex - every pattern must match the normalized answer
+
+[[question]]
+id = "troubleshooting-01"
+page = "troubleshooting"
+question = "Which environment variable do I set to make dot-agent-deck write a debug log file?"
+all = ["DOT_AGENT_DECK_LOG"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "troubleshooting-02"
+page = "troubleshooting"
+question = "A new agent pane fails with \"Unable to spawn claude because it doesn't exist on the filesystem and was not found in PATH\". What command should I run to check whether my login shell can find claude?"
+all = ["command -v claude"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "troubleshooting-03"
+page = "troubleshooting"
+question = "I run dot-agent-deck inside tmux and Shift+Enter sends the message instead of inserting a new line. What tmux setting should I try?"
+all = ["extended-keys"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "troubleshooting-04"
+page = "troubleshooting"
+question = "I copy text in the dot-agent-deck TUI inside tmux, the status line says \"Sent to terminal clipboard (OSC 52)\", but pasting gives nothing. What do I need to add to my tmux config?"
+all = ["set-clipboard on"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "troubleshooting-05"
+page = "troubleshooting"
+question = "My dot-agent-deck schedule uses 1-5 in the day-of-week field to mean weekdays, but it runs on the wrong days. What should I write in that field instead?"
+all = ["MON-FRI"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "installation-01"
+page = "installation"
+question = "How do I install the pre-release (beta) build of dot-agent-deck with Homebrew?"
+all = ["dot-agent-deck-beta"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "installation-02"
+page = "installation"
+question = "I installed Codex after setting up dot-agent-deck. What command installs the deck's hooks for Codex by hand?"
+all = ["dot-agent-deck hooks install --agent codex"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "installation-03"
+page = "installation"
+question = "How can I see what a dot-agent-deck upgrade would do without changing anything?"
+all = ["dot-agent-deck upgrade --check"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "installation-04"
+page = "installation"
+question = "On macOS, the downloaded dot-agent-deck binary is refused because it came from the internet. What command fixes that?"
+all = ["com.apple.quarantine"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "installation-05"
+page = "installation"
+question = "I want a script to read which agents the local dot-agent-deck daemon is running and their statuses. Which command gives me machine-readable output?"
+all = ["dot-agent-deck daemon status --json"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "keyboard-shortcuts-01"
+page = "keyboard-shortcuts"
+question = "In the dot-agent-deck TUI, which key switches to the next tab even while I'm typing in a pane?"
+all = []
+any = []
+none = []
+regex = ['ctrl\s*[+-]\s*page\s*-?\s*down']
+
+[[question]]
+id = "keyboard-shortcuts-02"
+page = "keyboard-shortcuts"
+question = "On an orchestration tab in the dot-agent-deck TUI, which key toggles the sidebar/pane split between 34/66 and 25/75?"
+all = []
+any = []
+none = []
+regex = ['ctrl\s*[+-]\s*l\b']
+
+[[question]]
+id = "keyboard-shortcuts-03"
+page = "keyboard-shortcuts"
+question = "Which environment variable tells the dot-agent-deck TUI to read its keybindings from a different file?"
+all = ["DOT_AGENT_DECK_KEYBINDINGS"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "keyboard-shortcuts-04"
+page = "keyboard-shortcuts"
+question = "In keybindings.toml, what action name do I set to move the dot-agent-deck pane zoom off Ctrl+Z?"
+all = ["toggle_zoom"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "getting-started-01"
+page = "getting-started"
+question = "How do I read the dot-agent-deck documentation that matches the version I have installed, from the terminal?"
+all = ["dot-agent-deck docs"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "getting-started-02"
+page = "getting-started"
+question = "How do I quit the dot-agent-deck TUI but leave my agents running?"
+all = ["detach"]
+any = []
+none = []
+regex = ['ctrl\s*[+-]\s*c\b']
+
+[[question]]
+id = "getting-started-03"
+page = "getting-started"
+question = "The dot-agent-deck daemon exits by itself about 30 seconds after the last client disconnects. Which environment variable changes that window?"
+all = ["DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-recipes-01"
+page = "remote-recipes"
+question = "I've bootstrapped a Linux VM. What command registers it with dot-agent-deck as a remote?"
+all = ["dot-agent-deck remote add"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-recipes-02"
+page = "remote-recipes"
+question = "I set up a reverse SOCKS tunnel on port 1080 so my dot-agent-deck remote host can reach my laptop's corporate network. What git setting do I run on the host so git uses it?"
+all = ["socks5h://127.0.0.1:1080"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-recipes-03"
+page = "remote-recipes"
+question = "Which dot-agent-deck command checks a registered remote host and my ssh tunnel setup read-only, reporting PASS, WARN, FAIL or UNKNOWN for each check?"
+all = ["dot-agent-deck remote doctor"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "daemon-service-01"
+page = "daemon-service"
+question = "How do I make the dot-agent-deck daemon start automatically when I log in?"
+all = ["dot-agent-deck daemon install"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "daemon-service-02"
+page = "daemon-service"
+question = "On Linux, the dot-agent-deck daemon service only starts when I log in. What do I run so it starts at boot without a login?"
+all = ["loginctl enable-linger"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "daemon-service-03"
+page = "daemon-service"
+question = "On Linux, agents started by the dot-agent-deck daemon service don't see my ANTHROPIC_API_KEY. What command opens a drop-in where I can add it?"
+all = ["systemctl --user edit dot-agent-deck.service"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-settings-01"
+page = "desktop/settings"
+question = "Which environment variable makes the dot-agent-deck desktop app store its settings in a different file?"
+all = ["DOT_AGENT_DECK_DESKTOP_CONFIG"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-settings-02"
+page = "desktop/settings"
+question = "In the dot-agent-deck desktop app on Linux, which key pastes into an agent's terminal?"
+all = []
+any = []
+none = []
+regex = ['ctrl\s*[+-]\s*shift\s*[+-]\s*v']
+
+[[question]]
+id = "license-01"
+page = "license"
+question = "What license is dot-agent-deck released under?"
+all = []
+any = []
+none = []
+regex = ['\bmit\b']
+
+[[question]]
+id = "orchestration-01"
+page = "orchestration"
+question = "How do I start an orchestration with two roles, a coordinator and a coder? What do I put in which config file, and how do I mark which role is the coordinator?"
+all = [".dot-agent-deck.toml", "[[orchestrations]]", "[[orchestrations.roles]]"]
+any = []
+none = []
+regex = ['start\s*=\s*true']
+
+[[question]]
+id = "orchestration-02"
+page = "orchestration"
+question = "My orchestration is already running and I just added a new role to the config file. How do I get that role started without restarting the whole team?"
+all = ["dot-agent-deck pane spawn"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "orchestration-03"
+page = "orchestration"
+question = "A worker in my orchestration looks hung but its agent hasn't exited, and restarting it is refused with a message that it has not crashed. What command restarts it anyway?"
+all = ["dot-agent-deck pane restart", "--force"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "orchestration-04"
+page = "orchestration"
+question = "Since a Codex update, the line the deck types into my Codex pane to wake it lands in the wrong place. How do I stop the deck typing that into Codex agents?"
+all = []
+any = ["doorbell.codex", "DOT_AGENT_DECK_DOORBELL_CODEX"]
+none = []
+regex = ['\b(false|0)\b']
+
+[[question]]
+id = "orchestration-05"
+page = "orchestration"
+question = "My project's config defines several orchestrations. How do I control which one a schedule opens when the schedule doesn't name one?"
+all = []
+any = []
+none = []
+regex = ['default\s*=\s*true']
+
+[[question]]
+id = "orchestration-06"
+page = "orchestration"
+question = "From an agent outside a team, how do I send a message to the orchestrator of the orchestration running in /home/me/shop?"
+all = ["dot-agent-deck inbox send", "--folder"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "interrupted-work-01"
+page = "interrupted-work"
+question = "After the daemon restarts, the deck brings my agents back by itself. How do I turn that off so they stay listed for me to restore by hand?"
+all = []
+any = ["restore_after_restart", "DOT_AGENT_DECK_AUTO_RESTORE"]
+none = []
+regex = []
+
+[[question]]
+id = "interrupted-work-02"
+page = "interrupted-work"
+question = "A dispatched unit was started over after a daemon restart and never got its task. From a shell, how do I send it the task it was saved with?"
+all = ["dot-agent-deck send-saved-task"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "interrupted-work-03"
+page = "interrupted-work"
+question = "From a shell, how do I remove the worktree of a unit that a daemon restart interrupted, while keeping its branch?"
+all = ["dot-agent-deck interrupted reclaim"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "interrupted-work-04"
+page = "interrupted-work"
+question = "From the command line, how do I bring back an interrupted agent with its conversation and let it carry on working straight away?"
+all = ["dot-agent-deck interrupted restore", "--continue"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "dispatcher-mode-01"
+page = "dispatcher-mode"
+question = "My dispatcher runs Claude Code, but I want one unit to run on OpenCode. What does the dispatch command need for that?"
+all = ["--agent opencode"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "dispatcher-mode-02"
+page = "dispatcher-mode"
+question = "Instead of a fresh copy of the repo, I want a dispatched team to continue in the directory where my agent already has its branch and uncommitted files. Which dispatch option does that?"
+all = ["--dir"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "dispatcher-mode-03"
+page = "dispatcher-mode"
+question = "Dispatching a unit is refused because a branch from an earlier dispatch with the same name already exists. What do I delete so I can reuse the name?"
+all = ["git branch -D agent/dispatch-"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "dispatcher-mode-04"
+page = "dispatcher-mode"
+question = "How do I clean up the leftover worktrees of dispatched units whose pull requests have already merged?"
+all = ["dot-agent-deck worktree reclaim"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "closing-agents-01"
+page = "closing-agents"
+question = "From a shell, how do I close the dispatched unit fix-auth-bug even though it hasn't reported back yet?"
+all = ["dot-agent-deck close", "--force"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "closing-agents-02"
+page = "closing-agents"
+question = "I want to stop a dispatched unit from a shell so I can upgrade the deck and start it again in the same directory, without its worktree being deleted. What flag do I add?"
+all = ["--keep-worktree"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "closing-agents-03"
+page = "closing-agents"
+question = "Closing a unit by name is refused as ambiguous because units with that name run in two repositories. How do I close the one I mean?"
+all = ["--unit-id"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "idle-workers-and-notifications-01"
+page = "idle-workers-and-notifications"
+question = "Which setting turns off the report the orchestrator gets when a worker hasn't sent work-done for a long time?"
+all = ["worker_response_timeout_minutes"]
+any = []
+none = []
+regex = ['\b0\b']
+
+[[question]]
+id = "idle-workers-and-notifications-02"
+page = "idle-workers-and-notifications"
+question = "How do I stop the orchestrator being told that a worker is waiting for input or stopped on an error?"
+all = ["DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS"]
+any = []
+none = []
+regex = ['debounce_ms.{0,40}\b0\b']
+
+[[question]]
+id = "idle-workers-and-notifications-03"
+page = "idle-workers-and-notifications"
+question = "I added worker_response_timeout_minutes = 45 at the end of my .dot-agent-deck.toml. validate says the config is valid, but workers still get 120 minutes. Where does the key have to go?"
+all = []
+any = []
+none = []
+regex = ['(top-level|top level|(above|before) (the first|every|any|all))']
+
+[[question]]
+id = "project-trust-01"
+page = "project-trust"
+question = "I cloned a repo with an orchestration. How do I approve its commands and prompts from my own terminal instead of the TUI or the desktop app?"
+all = ["dot-agent-deck trust approve"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "project-trust-02"
+page = "project-trust"
+question = "I approved a project's orchestration commands by mistake. What command takes that approval back?"
+all = ["dot-agent-deck trust revoke"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "project-trust-03"
+page = "project-trust"
+question = "My schedule was refused because its orchestration wasn't approved. I've approved it now; how do I make the schedule run right away instead of waiting for its next fire?"
+all = ["dot-agent-deck schedule run-now"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-voice-01"
+page = "desktop/voice"
+question = "I want to use voice control in the desktop app with the default local speech service. Which port does that local speech container listen on by default?"
+all = ["18000"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-voice-02"
+page = "desktop/voice"
+question = "In the desktop app's voice typing mode, what do I say to remove the words I just dictated without clearing the rest of the prompt?"
+all = []
+any = ["scratch that", "scratch it", "delete that", "undo that"]
+none = []
+regex = []
+
+[[question]]
+id = "desktop-voice-03"
+page = "desktop/voice"
+question = "If I switch the voice Commands service to the Anthropic API, which model does the desktop app fill in by default?"
+all = ["claude-haiku-4-5"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-voice-04"
+page = "desktop/voice"
+question = "With voice Reading turned on, what is the maximum number of agents a single daemon lets be read aloud at once?"
+all = []
+any = []
+none = []
+regex = ['\b32\b']
+
+[[question]]
+id = "desktop-voice-05"
+page = "desktop/voice"
+question = "What can I say on the desktop dashboard to open a daemon's host figures (disk, load, memory) by voice?"
+all = []
+any = ["show host", "open host info", "show resource usage"]
+none = []
+regex = []
+
+[[question]]
+id = "desktop-agent-cards-01"
+page = "desktop/agent-cards"
+question = "What command does an agent run to publish its agent card to the deck?"
+all = ["dot-agent-deck card publish"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-agent-cards-02"
+page = "desktop/agent-cards"
+question = "I want to add my own card action by editing my user config file instead of using the editor. What TOML table header do I use for each action?"
+all = ["[[catalog.actions]]"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-agent-cards-03"
+page = "desktop/agent-cards"
+question = "Which card actions does the deck's default catalog offer?"
+all = ["Go ahead", "Merge it"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-agent-cards-04"
+page = "desktop/agent-cards"
+question = "From a shell (for example from the TUI side), which command presses one action on an agent's card?"
+all = []
+any = []
+none = []
+regex = ['dot-agent-deck card act\b']
+
+[[question]]
+id = "fleet-view-01"
+page = "fleet-view"
+question = "Which command does a dispatcher run to send its fleet view to the deck?"
+all = ["dot-agent-deck fleet send"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "fleet-view-02"
+page = "fleet-view"
+question = "Which environment variable do I set when starting the desktop app so the Fleet view shows up?"
+all = ["DOT_AGENT_DECK_EXPERIMENTAL"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "fleet-view-03"
+page = "fleet-view"
+question = "How do I tell the dispatchers in my repository what their fleet views should show? Which table and key go in .dot-agent-deck.toml?"
+all = ["fleet_view", "guidance"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "fleet-view-04"
+page = "fleet-view"
+question = "My Codex dispatcher runs in Codex's workspace-write sandbox and fleet send cannot reach the deck. What option do I start Codex with?"
+all = ["sandbox_workspace_write.network_access=true"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-dashboard-01"
+page = "desktop/dashboard"
+question = "In the desktop app on Linux, which key combination copies text I highlighted in an agent's terminal pane?"
+all = []
+any = []
+none = []
+regex = ['ctrl\s*[+-]\s*shift\s*[+-]\s*c\b']
+
+[[question]]
+id = "desktop-dashboard-02"
+page = "desktop/dashboard"
+question = "When an agent on the desktop dashboard shows NEEDS INPUT with a question, how long does it wait before the app sends a notification?"
+all = []
+any = []
+none = []
+regex = ['(10|ten) minutes']
+
+[[question]]
+id = "desktop-dashboard-03"
+page = "desktop/dashboard"
+question = "After closing an orchestration, the desktop app says it cannot confirm some roles stopped. Which command can I run on the daemon's host to see what is still there?"
+all = ["dot-agent-deck daemon status"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-daemons-01"
+page = "desktop/daemons"
+question = "Which file does the desktop app share with the CLI for its list of remote daemons?"
+all = ["remotes.toml"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-daemons-02"
+page = "desktop/daemons"
+question = "How do I run a daemon on a remote host so it doesn't shut itself down when idle? Which environment variable and value?"
+all = ["DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-daemons-03"
+page = "desktop/daemons"
+question = "Upgrading a remote daemon from the desktop app failed. Which command diagnoses the ssh setup and install of that host?"
+all = ["dot-agent-deck remote doctor"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-index-01"
+page = "desktop/index"
+question = "What keyboard shortcut opens New agent in the desktop app?"
+all = []
+any = []
+none = []
+regex = ['(ctrl|⌘|cmd|command)\s*[+-]?\s*n\b']
+
+[[question]]
+id = "desktop-index-02"
+page = "desktop/index"
+question = "How often does the desktop app check for a newer release while it is running?"
+all = []
+any = []
+none = []
+regex = ['(6|six) hours']
+
+[[question]]
+id = "desktop-index-03"
+page = "desktop/index"
+question = "Besides DOT_AGENT_DECK_EXPERIMENTAL, which environment variable lets the desktop app read the experimental flag from a .dot-agent-deck.toml file?"
+all = ["DOT_AGENT_DECK_FEATURES_CONFIG"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "desktop-new-agent-01"
+page = "desktop/new-agent"
+question = "In the desktop New agent dialog's directory browser, which key uses the directory currently being shown?"
+all = []
+any = []
+none = []
+regex = ['\bspace\b']
+
+[[question]]
+id = "desktop-new-agent-02"
+page = "desktop/new-agent"
+question = "In the desktop New agent form, how do I start an orchestration from a project directory? Which Mode chip do I pick and which button do I press?"
+all = ["Orch:", "Activate orchestration"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "telemetry-01"
+page = "telemetry"
+question = "I exported the OpenTelemetry variables in my shell, but the dot-agent-deck daemon that was already running still sends nothing. What command do I run so the next daemon starts with my new telemetry settings?"
+all = ["dot-agent-deck daemon stop"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "telemetry-02"
+page = "telemetry"
+question = "In my telemetry backend, which attribute on a dot-agent-deck agent.run span tells me whether the run ended because the agent exited by itself, its pane was closed, or the daemon shut down?"
+all = ["deck.run.end_reason"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "telemetry-03"
+page = "telemetry"
+question = "With dot-agent-deck telemetry on, I want the deck to keep sending its own spans but stop Claude Code from sending its own metrics and events. What do I set in the daemon's environment?"
+all = ["CLAUDE_CODE_ENABLE_TELEMETRY"]
+any = []
+none = []
+regex = ['claude_code_enable_telemetry\W{0,3}(to\W{0,3})?0']
+
+[[question]]
+id = "telemetry-04"
+page = "telemetry"
+question = "The dot-agent-deck daemon sends its own warnings and errors to my backend as OTLP log records. Which environment variable setting stops just those log records while the traces keep flowing?"
+all = ["OTEL_LOGS_EXPORTER"]
+any = []
+none = []
+regex = ['otel_logs_exporter\W{0,3}(to\W{0,3})?none']
+
+[[question]]
+id = "telemetry-05"
+page = "telemetry"
+question = "How can I see what dot-agent-deck's per-run CPU/memory/disk collector would send, by taking one sample and printing it instead of sending it to my backend?"
+all = ["dot-agent-deck-collector", "--once", "--stdout"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "configuration-01"
+page = "configuration"
+question = "What do I put in a project's .dot-agent-deck.toml to turn on dot-agent-deck's experimental features?"
+all = ["[features]"]
+any = []
+none = []
+regex = ['experimental\s*=\s*true']
+
+[[question]]
+id = "configuration-02"
+page = "configuration"
+question = "What CLI command sets the command that dot-agent-deck's New Agent form pre-fills, for example so it always suggests claude?"
+all = ["dot-agent-deck config set default_command"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "configuration-03"
+page = "configuration"
+question = "After a Codex update, the doorbell line dot-agent-deck types into an idle Codex misbehaves. Which config.toml key turns the doorbell off for Codex?"
+all = ["doorbell.codex"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "configuration-04"
+page = "configuration"
+question = "Which environment variable turns on dot-agent-deck's log file?"
+all = ["DOT_AGENT_DECK_LOG"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-environments-01"
+page = "remote-environments"
+question = "How do I register a new remote machine, say deck@198.51.100.10, with dot-agent-deck so I can later connect to it?"
+all = ["dot-agent-deck remote add"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-environments-02"
+page = "remote-environments"
+question = "Which dot-agent-deck command runs read-only checks of a registered remote's ssh, install and protocol compatibility?"
+all = ["dot-agent-deck remote doctor"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-environments-03"
+page = "remote-environments"
+question = "From the CLI, how do I upgrade every registered remote whose daemon runs an older release than my local dot-agent-deck, in one command?"
+all = ["dot-agent-deck remote upgrade --all"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-environments-04"
+page = "remote-environments"
+question = "I installed OpenCode on my remote host after registering it with dot-agent-deck. What command, run on the host, installs the deck's hooks for OpenCode there?"
+all = ["hooks install --agent opencode"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "session-management-01"
+page = "session-management"
+question = "What status does a dot-agent-deck agent card show when the agent's provider refused it because a usage limit or credit pool is exhausted?"
+all = ["Blocked"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "session-management-02"
+page = "session-management"
+question = "The dot-agent-deck TUI notifies me after an agent's question has waited 10 minutes. Which config key changes that wait, or turns the notification off?"
+all = ["notifications.question_after_minutes"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "session-management-03"
+page = "session-management"
+question = "Under which table in config.toml do I change the warning and critical limits (disk free, memory available, load per core) for a deck's host figures?"
+all = ["host_metrics"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "session-management-04"
+page = "session-management"
+question = "How do I make the next dot-agent-deck TUI launch start from an empty dashboard instead of restoring my saved workspace?"
+all = ["dot-agent-deck snapshot clear"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "scheduled-tasks-01"
+page = "scheduled-tasks"
+question = "What's the dot-agent-deck command to list my schedules with their next run times?"
+all = ["dot-agent-deck schedule list"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "scheduled-tasks-02"
+page = "scheduled-tasks"
+question = "My schedule's working directory defines orchestrations, but I want each run to open just one agent running the schedule's command. What do I set?"
+all = []
+any = []
+none = []
+regex = ['shape\W{0,4}single']
+
+[[question]]
+id = "scheduled-tasks-03"
+page = "scheduled-tasks"
+question = "By default a dot-agent-deck schedule sends each run's prompt into the tab the previous run opened. Which schedule key makes every run open a new tab instead?"
+all = ["new_tab_per_fire"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "scheduled-tasks-04"
+page = "scheduled-tasks"
+question = "In a dot-agent-deck schedule's cron expression I wrote 1-5 in the day-of-week field, expecting Monday to Friday. Which days does it actually run on?"
+all = ["Sunday", "Thursday"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-requirements-01"
+page = "remote-requirements"
+question = "On a remote host, the dot-agent-deck daemon exits about 30 seconds after the last client disconnects when it has no agents. Which environment variable setting keeps it running?"
+all = ["DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS"]
+any = []
+none = []
+regex = ['dot_agent_deck_idle_shutdown_secs\W{0,3}(to\W{0,3})?0']
+
+[[question]]
+id = "remote-requirements-02"
+page = "remote-requirements"
+question = "On a Linux remote host, what two commands make the dot-agent-deck daemon start at boot, without anyone logging in?"
+all = ["daemon install", "enable-linger"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-requirements-03"
+page = "remote-requirements"
+question = "I'm using a Mac as a dot-agent-deck remote host. What command stops it from going into system sleep, which would suspend the agents?"
+all = ["pmset", "sleep 0"]
+any = []
+none = []
+regex = []
