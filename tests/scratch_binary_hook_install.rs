@@ -612,7 +612,7 @@ fn install_016_a_temporary_path_copy_does_not_take_over() {
 
 /// Scenario: Start the only deck from an AppTranslocation bundle-shaped path
 /// with no installed fallback. Automatic startup writes no Claude settings and
-/// tells the user to move Agent Deck to /Applications.
+/// tells the user to move DOT Deck to /Applications.
 #[spec("hooks/install/017")]
 #[test]
 fn install_017_a_translocated_copy_does_not_install_hooks() {

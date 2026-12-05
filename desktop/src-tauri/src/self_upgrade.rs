@@ -231,15 +231,15 @@ pub(crate) const NOT_CHECKED: &str =
 pub(crate) const ALREADY_RUNNING: &str = "An upgrade is already running.";
 /// What it reads when it asks to relaunch before the app was replaced.
 pub(crate) const NOTHING_TO_RELAUNCH: &str =
-    "Agent Deck was not replaced, so there is nothing new to relaunch into.";
+    "DOT Deck was not replaced, so there is nothing new to relaunch into.";
 /// What it reads when the check its dialog shows is no longer kept.
 pub(crate) const PLAN_GONE: &str = "The upgrade plan this dialog shows is no longer current, so nothing was changed. Close the dialog and open it again to see the current plan.";
 /// What it reads, and what that copy's plan says, after an upgrade of the
 /// copy did not finish and may still be running.
-pub(crate) const INSTALL_MAY_BE_RUNNING: &str = "An earlier upgrade of this copy did not finish and may still be running, so it is not started again. Check which version is installed, and restart Agent Deck to upgrade it again.";
+pub(crate) const INSTALL_MAY_BE_RUNNING: &str = "An earlier upgrade of this copy did not finish and may still be running, so it is not started again. Check which version is installed, and restart DOT Deck to upgrade it again.";
 /// What it reads when it asks to upgrade the app again before relaunching.
 pub(crate) const APP_ALREADY_INSTALLED: &str =
-    "Agent Deck was already upgraded. Relaunch it to run the new version.";
+    "DOT Deck was already upgraded. Relaunch it to run the new version.";
 
 impl SelfUpgradeState {
     /// The login shell's `PATH`, captured on first use. Blocking.
@@ -993,7 +993,7 @@ mod tests {
         assert!(dto.app.actionable);
         assert_eq!(
             dto.app.confirm_question.as_deref(),
-            Some("Upgrade Agent Deck (desktop app) to v0.47.0?")
+            Some("Upgrade DOT Deck (desktop app) to v0.47.0?")
         );
         let text = texts(&dto.app.lines).join("\n");
         assert!(text.contains("asks for your password"), "{text}");
@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(dto.app.action, "up-to-date");
         assert_eq!(
             texts(&dto.app.lines),
-            vec!["Agent Deck (desktop app) is up to date (v0.47.0)."]
+            vec!["DOT Deck (desktop app) is up to date (v0.47.0)."]
         );
     }
 
@@ -1088,7 +1088,7 @@ mod tests {
         assert!(dto.update_available);
         assert_eq!(
             dto.notice.as_deref(),
-            Some("Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)")
+            Some("DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)")
         );
         assert_eq!(dto.notice.as_deref(), Some(dto.app.headline.as_str()));
         assert_eq!(dto.latest, "0.47.0");
@@ -1266,7 +1266,7 @@ mod tests {
         assert!(replaced.relaunch);
         assert_eq!(
             replaced.lines[0].text,
-            "Replaced /Applications/Agent Deck.app with v0.47.0. Quit and reopen Agent Deck to run it."
+            "Replaced /Applications/Agent Deck.app with v0.47.0. Quit and reopen DOT Deck to run it."
         );
 
         // The `.deb` installed behind the password prompt replaces the
@@ -1568,7 +1568,7 @@ mod tests {
         assert!(!answer.update_available);
         assert_eq!(
             answer.notice.as_deref(),
-            Some("Agent Deck v0.47.0 is installed. Relaunch to run it.")
+            Some("DOT Deck v0.47.0 is installed. Relaunch to run it.")
         );
         assert_eq!(
             answer.cli.as_ref().map(|cli| cli.actionable),
@@ -1587,7 +1587,7 @@ mod tests {
         assert!(!answer.update_available);
         assert_eq!(
             answer.notice.as_deref(),
-            Some("Agent Deck v0.47.0 is installed. Relaunch to run it.")
+            Some("DOT Deck v0.47.0 is installed. Relaunch to run it.")
         );
         assert!(state.relaunch_ready());
         let json = serde_json::to_value(&answer).unwrap();

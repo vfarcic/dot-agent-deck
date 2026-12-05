@@ -10,7 +10,7 @@ test.describe("the star reminder", () => {
   /** Scenario: the app starts on a due launch. The reminder is up over the dashboard, whole on screen, with the TUI's words; `l` closes it and the dashboard is usable again. */
   test("shows at startup on a due launch, and l closes it", async ({ page }) => {
     await page.goto("/?fixture=1&star=1");
-    const dialog = page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" });
+    const dialog = page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("please consider starring the repo!");
     await expect(dialog).toContainText("github.com/vfarcic/dot-agent-deck");
@@ -25,9 +25,9 @@ test.describe("the star reminder", () => {
   /** Scenario: the user clicks Star. The reminder closes and the app thanks them, as the TUI's status line does. */
   test("thanks the user after Star", async ({ page }) => {
     await page.goto("/?fixture=1&star=1");
-    await page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" }).getByRole("button", { name: "s Star" }).click();
+    await page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" }).getByRole("button", { name: "s Star" }).click();
     await expect(page.getByTestId("star-toast")).toContainText("Thanks for starring!");
-    await expect(page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" })).toBeHidden();
+    await expect(page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" })).toBeHidden();
   });
 
   /** Scenario: the app starts on a launch that is not due. No reminder shows. */
