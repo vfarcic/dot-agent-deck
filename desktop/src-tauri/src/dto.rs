@@ -1760,7 +1760,32 @@ pub struct DesktopPartialSettingsSave {
     /// The whole error, naming which half was saved, through [`safe_message`].
     pub message: String,
     /// The settings re-read from disk after the failure.
-    pub written: crate::settings::DesktopSettings,
+    pub written: RevisedSettings,
+}
+
+/// Issue #2663: a settings document as the app hands it to its window, with
+/// the revision it was read or put into force at
+/// ([`crate::settings::next_settings_revision`]): a save's and a rename's
+/// reply, a failed save's re-read, and the deck-list event. Flattened, so the
+/// wire is the document with one more key, `revision`, which the window reads
+/// to drop a snapshot older than one it already holds. The document's own
+/// deserializer ignores the key, so a document the window sends back with it
+/// is read as before.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RevisedSettings {
+    #[serde(flatten)]
+    pub settings: crate::settings::DesktopSettings,
+    pub revision: u64,
+}
+
+impl RevisedSettings {
+    /// `settings`, stamped with the next revision now.
+    pub fn stamp(settings: crate::settings::DesktopSettings) -> Self {
+        Self {
+            settings,
+            revision: crate::settings::next_settings_revision(),
+        }
+    }
 }
 
 impl From<String> for DesktopSettingsSaveError {
@@ -6989,17 +7014,24 @@ mod tests {
             serde_json::json!("disk full")
         );
         let written = crate::settings::DesktopSettings::default();
+        let mut expected = serde_json::to_value(&written).unwrap();
+        // Issue #2663: the re-read carries its revision beside the document's
+        // own keys.
+        expected["revision"] = serde_json::json!(7);
         assert_eq!(
             serde_json::to_value(DesktopSettingsSaveError::Partial(Box::new(
                 DesktopPartialSettingsSave {
                     message: "the deck list was saved".into(),
-                    written: written.clone(),
+                    written: RevisedSettings {
+                        settings: written.clone(),
+                        revision: 7,
+                    },
                 }
             )))
             .unwrap(),
             serde_json::json!({
                 "message": "the deck list was saved",
-                "written": serde_json::to_value(&written).unwrap(),
+                "written": expected,
             })
         );
     }

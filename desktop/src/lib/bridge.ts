@@ -655,6 +655,34 @@ export interface DesktopSettingsDto {
    * Readers take `questionNotifyAfterMinutes(settings)`.
    */
   questions?: QuestionSettingsDto;
+  /**
+   * Issue #2663: where this document stands in the backend's order of
+   * settings snapshots — a number the app's core assigns, rising, each time it
+   * reads the document for the window or puts one into force (a load, a save,
+   * a rename, a deck list changed outside the app). Not a setting, and never
+   * written to `desktop.toml`: the core ignores it on the way in.
+   *
+   * It is what lets a window tell an OLDER snapshot that arrives late — a
+   * deck-list event read before a save, a first load answered after a newer
+   * event — from a newer one, whatever order their deliveries took
+   * (`useDesktopSettings`). Absent from a document no core stamped (the
+   * browser preview, a hand-built one in a test), which is then unordered.
+   */
+  revision?: number;
+}
+
+/**
+ * Whether `next` is a snapshot no newer than revision `seen` (issue #2663).
+ * A document without a revision, or with nothing seen yet, is never older.
+ */
+export function isOlderSettings(next: Pick<DesktopSettingsDto, "revision">, seen: number | undefined): boolean {
+  return next.revision !== undefined && seen !== undefined && next.revision <= seen;
+}
+
+/** The higher of `seen` and `next`'s revision (issue #2663). */
+export function newestSettingsRevision(seen: number | undefined, next: Pick<DesktopSettingsDto, "revision">): number | undefined {
+  if (next.revision === undefined) return seen;
+  return seen === undefined ? next.revision : Math.max(seen, next.revision);
 }
 
 /**
@@ -1667,7 +1695,13 @@ export function normalizeDesktopSettings(value: unknown): DesktopSettingsDto {
     voice: normalizeVoiceSettings(record.voice),
     zoom: { level: clampZoom(zoom.level) },
     questions: normalizeQuestionSettings(record.questions),
+    revision: settingsRevision(record.revision),
   };
+}
+
+/** A revision the core stamped, kept only when it is one (issue #2663). */
+function settingsRevision(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /**
@@ -2009,8 +2043,11 @@ export interface EndpointTestReportDto {
 /** Coerce a `desktop_get_settings` reply into a valid snapshot. */
 function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const settings = normalizeDesktopSettings(record.settings);
   return {
-    settings: normalizeDesktopSettings(record.settings),
+    // Issue #2663: the core stamps a load's revision on the snapshot; the
+    // window reads it off the document, as every other reply carries it.
+    settings: settings.revision === undefined ? { ...settings, revision: settingsRevision(record.revision) } : settings,
     path: typeof record.path === "string" && record.path ? record.path : undefined,
     problem: typeof record.problem === "string" && record.problem ? record.problem : undefined,
   };
@@ -5395,6 +5432,14 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private lastEndpoints?: string;
   /**
+   * Issue #2663: the newest settings revision this bridge has seen, from a
+   * load, a save, a rename or a deck-list event. A deck-list event no newer
+   * than it was read before a write this bridge already handled, so it is
+   * dropped before it can record its endpoints as the baseline or
+   * re-establish the fleet; the hook drops it again after the async work.
+   */
+  private lastSettingsRevision?: number;
+  /**
    * PRD #882 — the geometry the daemon has applied per agent, and who wants to
    * hear about it changing.
    *
@@ -6583,6 +6628,7 @@ export class TauriDeckBridge implements DeckBridge {
   async getSettings(): Promise<DesktopSettingsSnapshotDto> {
     const invoke = await this.getInvoke();
     const snapshot = normalizeDesktopSettingsSnapshot(await invoke<DesktopSettingsSnapshotDto>("desktop_get_settings"));
+    this.lastSettingsRevision = newestSettingsRevision(this.lastSettingsRevision, snapshot.settings);
     this.lastEndpoints = endpointsFingerprint(snapshot.settings);
     return snapshot;
   }
@@ -6608,9 +6654,14 @@ export class TauriDeckBridge implements DeckBridge {
   async subscribeDeckList(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe> {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<unknown>("desktop://deck-list-changed", (event) => {
+      const disk = normalizeDesktopSettings(event.payload);
+      // Read before a write this bridge already handled: older than what the
+      // window holds, so neither its endpoints nor its document are taken.
+      if (isOlderSettings(disk, this.lastSettingsRevision)) return;
+      this.lastSettingsRevision = newestSettingsRevision(this.lastSettingsRevision, disk);
       // The backend wrote nothing here, but the deck section on disk moved, so
       // it is recorded and the fleet re-established as after a save.
-      void this.afterSettingsWrite(normalizeDesktopSettings(event.payload)).then(listener, () => undefined);
+      void this.afterSettingsWrite(disk).then(listener, () => undefined);
     });
   }
 
@@ -6620,6 +6671,7 @@ export class TauriDeckBridge implements DeckBridge {
    * when it moved.
    */
   private async afterSettingsWrite(written: DesktopSettingsDto): Promise<DesktopSettingsDto> {
+    this.lastSettingsRevision = newestSettingsRevision(this.lastSettingsRevision, written);
     const fingerprint = endpointsFingerprint(written);
     // An unspecified section is not a change and must not become the baseline
     // either: recording the sentinel would make the NEXT real edit compare

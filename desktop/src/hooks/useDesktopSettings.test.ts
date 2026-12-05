@@ -469,8 +469,10 @@ describe("useDesktopSettings deck-list event", () => {
 
     // Capture the backend's document BEFORE the save. Delivery is deferred
     // independently, as when applying its deck work awaits a connection.
-    const olderEvent = withNewDeck(withMode("system"));
-    const saved = withNewDeck(withMode("dark"));
+    // Issue #2663's contract: the core stamps each snapshot with the revision
+    // it was read or published at, so the event read first carries the lower.
+    const olderEvent = { ...withNewDeck(withMode("system")), revision: 1 };
+    const saved = { ...withNewDeck(withMode("dark")), revision: 2 };
     await act(async () => { hook.result.current.save(withMode("dark")); });
     await act(async () => { pending[0].resolve(saved); });
     expect(hook.result.current.settings).toEqual(saved);
@@ -506,9 +508,10 @@ describe("useDesktopSettings deck-list event", () => {
     const hook = renderHook(() => useDesktopSettings(value));
     await waitFor(() => expect(listeners).toHaveLength(1));
 
-    await act(async () => { fire(withNewDeck()); });
+    // Issue #2663's contract: the initial read was stamped before the event's.
+    await act(async () => { fire({ ...withNewDeck(), revision: 2 }); });
     expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
-    await act(async () => { resolveLoad({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: "/tmp/desktop.toml" }); });
+    await act(async () => { resolveLoad({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 }, path: "/tmp/desktop.toml" }); });
     expect(hook.result.current.loaded).toBe(true);
     expect(hook.result.current.path).toBe("/tmp/desktop.toml");
     expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);

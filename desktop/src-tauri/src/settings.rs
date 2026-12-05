@@ -2857,6 +2857,28 @@ pub struct DesktopSettingsSnapshot {
     /// this state needs to know before they start changing things, not after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Issue #2663: where this read stands in the order of the snapshots the
+    /// app hands its window ([`next_settings_revision`]). Set by the command
+    /// that serves the window; `None` for the startup read, which no window
+    /// receives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+/// Issue #2663: the order of the settings snapshots the app hands its window.
+static SETTINGS_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// The next settings revision: rising, and never 0.
+///
+/// The window shows a snapshot only when its revision is higher than every
+/// one it has taken, so whoever stamps one decides what it orders against.
+/// A write (a save, a rename) and the deck-list watch stamp theirs while they
+/// hold the saves' order, which those all take, after their read or write:
+/// their revisions follow the order their documents reached the disk in. A
+/// load holds no lock, so it stamps BEFORE it reads: every write stamped
+/// lower had finished, and is in what it reads.
+pub(crate) fn next_settings_revision() -> u64 {
+    SETTINGS_REVISION.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// [`load_document`] against [`settings_path`], plus that path and the reason
@@ -2915,7 +2937,29 @@ pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSn
         // The public half and only the public half: this struct is serialised
         // straight to the webview.
         problem: problem.map(|problem| problem.public().to_string()),
+        revision: None,
     }
+}
+
+/// Issue #2663: [`load_snapshot_at`] for a caller that must not put a
+/// fabricated document into force: the deck-list watch.
+///
+/// [`load_snapshot_at`] answers an unreadable `desktop.toml` with what it
+/// could read and the defaults for the rest, plus the `problem` the startup
+/// UI shows, and an unreadable `remotes.toml` with no remote decks. Either is
+/// right for a window that must come up, and wrong to publish over the
+/// settings already in force. So this keeps both failures: `Err` carries the
+/// first one, for the log (it may name a path), and nothing else is read.
+/// A missing file is not a failure, as in the load: it is an empty document
+/// or an empty deck list.
+pub(crate) fn try_load_snapshot_at(path: &Path, remotes: &Path) -> Result<DesktopSettings, String> {
+    let (mut settings, problem) = load_document(path);
+    if let Some(problem) = problem {
+        return Err(problem.detail().to_string());
+    }
+    let rows = crate::decks::load_rows(remotes).map_err(|error| error.to_string())?;
+    set_deck_rows(&mut settings, rows);
+    Ok(settings)
 }
 
 /// A settings write failure, split so a filesystem path never reaches the
@@ -3896,6 +3940,11 @@ fn attach_deck_rows(settings: &mut DesktopSettings, remotes: &Path) {
             Vec::new()
         }
     };
+    set_deck_rows(settings, rows);
+}
+
+/// Put `rows`, read from the deck list, into `settings` as its remote decks.
+fn set_deck_rows(settings: &mut DesktopSettings, rows: Vec<RemoteEndpointSettings>) {
     match &mut settings.endpoints {
         Some(endpoints) => endpoints.remote = rows,
         None if rows.is_empty() => {}
@@ -9677,6 +9726,7 @@ forms it is.";
             // — it is built from a locator rather than from a loaded document,
             // so it cannot be reached from a `DesktopSettings`.
             problem: None,
+            revision: Some(1),
         };
         assert_free_of_sentinel(
             &format!("{what}: the `desktop_get_settings` snapshot"),

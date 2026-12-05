@@ -9,7 +9,7 @@
  * changing at all.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type DesktopSettingsDto } from "../lib/bridge";
 import { PartialSettingsSaveError } from "../lib/settingsError";
 import type { SaveOutcome } from "../lib/settingsContract";
 import type { DeckRuntimeState } from "../types";
@@ -173,6 +173,20 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // a save just proved usable (issue #829 review). A counter rather than a flag,
   // so a load that STARTS after the save still reports what it finds.
   const accepted = useRef(0);
+  // Issue #2663: the newest settings revision this window has taken from the
+  // core (`DesktopSettingsDto.revision`). A document the core stamped no newer
+  // than it was read or published before one already taken — a deck-list
+  // event read before a save that has since come back, a first load answered
+  // after a newer event — so it is not shown over the newer one, whatever
+  // order the deliveries, and the bridge's async work behind them, took.
+  // Documents without a revision are unordered and keep the rules below.
+  const revision = useRef<number | undefined>(undefined);
+  /** Show `next` unless it is older than what was taken; record it either way. */
+  const takeNewer = useCallback((next: DesktopSettingsDto, show: boolean) => {
+    const older = isOlderSettings(next, revision.current);
+    revision.current = newestSettingsRevision(revision.current, next);
+    if (show && !older) setSettings(next);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -189,7 +203,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
         // side is about to refuse to save. A save ACCEPTED while it was in
         // flight does make it stale, which is what `accepted` is for.
         if (accepted.current === generation) setDocumentProblem(snapshot.problem);
-        if (!edited.current) setSettings(snapshot.settings);
+        takeNewer(snapshot.settings, !edited.current);
         setRead(true);
       })
       // Swallowed, and `settings` keeps the defaults it was seeded with — a
@@ -210,7 +224,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       .catch(() => undefined)
       .finally(() => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
-  }, [getSettings]);
+  }, [getSettings, takeNewer]);
 
   // Issue #2663: a deck list changed outside this app — a deck registered from
   // a terminal or by the Add a deck agent, a socket `remote test` recorded —
@@ -219,7 +233,9 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // overwritten by its reply, and dropped when a save or write was made after
   // it arrived: that write's reply is the newer file. Not an edit, so it does
   // not set `edited`; a save's base (issue #828) keeps a row this window had
-  // not seen from being deleted by a later save either way.
+  // not seen from being deleted by a later save either way. Dropped too when
+  // its revision is no newer than a document already taken: it was read
+  // before that one, however late it was delivered.
   useEffect(() => {
     if (!subscribeDeckList) return;
     let cancelled = false;
@@ -228,8 +244,8 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       if (cancelled) return;
       const ticket = newest.current;
       queue.current = queue.current.then(() => {
-        if (cancelled || newest.current !== ticket) return;
-        setSettings(disk);
+        if (cancelled || newest.current !== ticket || isOlderSettings(disk, revision.current)) return;
+        takeNewer(disk, true);
         setRead(true);
       });
     })
@@ -242,7 +258,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       cancelled = true;
       stop?.();
     };
-  }, [subscribeDeckList]);
+  }, [subscribeDeckList, takeNewer]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change
@@ -282,7 +298,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // older document, and the user has already moved past it. The newest
           // one is the file as written, so applying it also shows what another
           // window saved meanwhile (issue #828).
-          if (newest.current === ticket) setSettings(written);
+          takeNewer(written, newest.current === ticket);
           return { saved: true };
         })
         .catch((cause: unknown): SaveOutcome => {
@@ -301,8 +317,8 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
             // there does not count it stored. The newer save was diffed against
             // a base that already held that row, so it would not write it
             // either (Qodo, PR #2319).
+            takeNewer(cause.written, newest.current === ticket);
             if (newest.current !== ticket) return { saved: false, disk: cause.written };
-            setSettings(cause.written);
             setSaveFailure(cause.message);
             return { saved: false, disk: cause.written };
           }
@@ -328,7 +344,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     });
     queue.current = outcome.then(() => undefined);
     return outcome;
-  }, [saveSettings]);
+  }, [saveSettings, takeNewer]);
 
   const apply = useCallback((write: () => Promise<DesktopSettingsDto>) => {
     const ticket = newest.current + 1;
@@ -338,18 +354,18 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       accepted.current += 1;
       setDocumentProblem(undefined);
       setSaveFailure(undefined);
-      if (newest.current === ticket) setSettings(written);
+      takeNewer(written, newest.current === ticket);
       return written;
     }, (cause: unknown) => {
       // Issue #1426: the rename's deck changed elsewhere, so nothing was
       // written and the window's list is stale — show the list as it is.
-      if (cause instanceof PartialSettingsSaveError && newest.current === ticket) setSettings(cause.written);
+      if (cause instanceof PartialSettingsSaveError) takeNewer(cause.written, newest.current === ticket);
       throw cause;
     });
     // The queue carries on whatever this write did; the caller hears about it.
     queue.current = done.then(() => undefined, () => undefined);
     return done;
-  }, []);
+  }, [takeNewer]);
 
   // `edited` is a ref, and this reads it during render — safe here, and only
   // here, because it is monotonic (false to true, never back) and every write

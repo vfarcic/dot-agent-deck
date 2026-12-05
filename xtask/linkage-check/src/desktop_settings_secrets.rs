@@ -579,7 +579,7 @@ const KEYLESS_MEMBERS: [&str; 3] = ["clear", "key", "length"];
 /// name scan on this side would repeat the mistake #827 is about: `endpoint:
 /// string` passes any name check and is a free-text field. A diff here is the
 /// review prompt.
-const PINNED_TS_FIELDS: [(&str, &str, &str); 37] = [
+const PINNED_TS_FIELDS: [(&str, &str, &str); 38] = [
     ("DesktopSettingsDto", "version", "number"),
     (
         "DesktopSettingsDto",
@@ -599,6 +599,11 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 37] = [
     ("DesktopSettingsDto", "voice?", "VoiceSettingsDto"),
     ("DesktopSettingsDto", "zoom", "{ level: number }"),
     ("DesktopSettingsDto", "questions?", "QuestionSettingsDto"),
+    // Issue #2663: the order the core stamps on each settings snapshot it hands
+    // the window, so a late, older one is not shown over a newer one. A number
+    // cannot carry a credential, and the core ignores it on the way in, so it
+    // never reaches `desktop.toml`.
+    ("DesktopSettingsDto", "revision?", "number"),
     // The two nested interfaces are scanned as well, and that is the point of
     // adding them rather than letting `EndpointSettingsDto` be an opaque name:
     // a credential riding into the document through a nested shape would
@@ -1696,6 +1701,7 @@ pub struct VoiceSettings {
                 "appearance",
                 "endpoints",
                 "questions",
+                "revision",
                 "version",
                 "voice",
                 "zoom"

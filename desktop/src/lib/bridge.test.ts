@@ -3967,6 +3967,28 @@ describe("desktop settings (PRD 803)", () => {
     await bridge.dispose();
   });
 
+  /// Scenario: The core stamps each settings reply with a revision. The bridge keeps it on the document for the load, a save and the deck-list event, and drops a deck-list event no newer than a save it already handled, so that older event never reaches the window.
+  it("desktop/add-deck/006: carries the core's settings revision and drops an older deck-list event", async () => {
+    const { TauriDeckBridge, DEFAULT_DESKTOP_SETTINGS } = await import("./bridge");
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "desktop_get_settings") return { settings: DEFAULT_DESKTOP_SETTINGS, path: "/tmp/desktop.toml", revision: 3 };
+      if (command === "desktop_set_settings") return { ...DEFAULT_DESKTOP_SETTINGS, appearance: { mode: "dark" }, revision: 5 };
+      return { ok: true };
+    });
+    const bridge = new TauriDeckBridge();
+    expect((await bridge.getSettings()).settings.revision).toBe(3);
+    expect((await bridge.saveSettings({ ...DEFAULT_DESKTOP_SETTINGS, appearance: { mode: "dark" } })).revision).toBe(5);
+
+    const heard: unknown[] = [];
+    await bridge.subscribeDeckList((settings) => heard.push(settings));
+    const fire = listeners.get("desktop://deck-list-changed")!;
+    fire({ payload: { ...DEFAULT_DESKTOP_SETTINGS, revision: 4 } });
+    fire({ payload: { ...DEFAULT_DESKTOP_SETTINGS, appearance: { mode: "light" }, revision: 6 } });
+    await vi.waitFor(() => expect(heard).toHaveLength(1));
+    expect(heard[0]).toMatchObject({ appearance: { mode: "light" }, revision: 6 });
+    await bridge.dispose();
+  });
+
   it("coerces an unreadable stored document back to defaults", async () => {
     const { createDeckBridge, DEFAULT_DESKTOP_SETTINGS, FIXTURE_SETTINGS_KEY, normalizeDesktopSettings } = await import("./bridge");
     window.localStorage.setItem(FIXTURE_SETTINGS_KEY, "{not json");
@@ -4196,6 +4218,8 @@ describe("desktop settings hold no credential (issue 827)", () => {
       { zoom: { level: 1.25, token: SENTINEL } },
       // Issue #2075: the `[questions]` section is rebuilt field by field too.
       { questions: { notify: 7, token: SENTINEL } },
+      // Issue #2663: the core's revision is a number or nothing.
+      { revision: SENTINEL },
       { version: SENTINEL },
       { appearance: { mode: SENTINEL } },
       [SENTINEL],
@@ -4214,8 +4238,9 @@ describe("desktop settings hold no credential (issue 827)", () => {
       // `Option<EndpointSettings>` reads as `None`, because `JSON.stringify`
       // drops an `undefined` value on the way to the bridge. The assertion
       // below pins that it carries no *value*.
-      expect(Object.keys(normalized).sort()).toEqual(["appearance", "endpoints", "questions", "version", "voice", "zoom"]);
+      expect(Object.keys(normalized).sort()).toEqual(["appearance", "endpoints", "questions", "revision", "version", "voice", "zoom"]);
       expect(normalized.endpoints).toBeUndefined();
+      expect(normalized.revision).toBeUndefined();
       expect(JSON.parse(JSON.stringify(normalized))).not.toHaveProperty("endpoints");
       // PRD #802 M4's `voice` takes the same shape for the same reason, and the
       // `{ voice: { api_key, endpoint } }` payload above is the one that

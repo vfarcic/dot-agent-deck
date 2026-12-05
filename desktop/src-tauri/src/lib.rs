@@ -3890,7 +3890,12 @@ async fn desktop_get_settings(
     webview: Webview,
 ) -> Result<settings::DesktopSettingsSnapshot, String> {
     ensure_main_webview(&webview)?;
-    Ok(settings::load_snapshot())
+    // Issue #2663: stamped before the read, which holds no lock — see
+    // `next_settings_revision`.
+    let revision = settings::next_settings_revision();
+    let mut snapshot = settings::load_snapshot();
+    snapshot.revision = Some(revision);
+    Ok(snapshot)
 }
 
 /// Persist the desktop app's settings document and return what was written.
@@ -3955,7 +3960,7 @@ async fn desktop_set_settings(
     voice_state: State<'_, VoiceState>,
     settings: DesktopSettings,
     base: Option<DesktopSettings>,
-) -> Result<DesktopSettings, crate::dto::DesktopSettingsSaveError> {
+) -> Result<crate::dto::RevisedSettings, crate::dto::DesktopSettingsSaveError> {
     ensure_main_webview(&webview)?;
     // Held from the write until its voice settings are in force, so the saves
     // put them in force in the order they were written and an older save
@@ -3975,13 +3980,15 @@ async fn desktop_set_settings(
     })?;
     let failure = match saved {
         Ok(written) => {
+            // Issue #2663: stamped while `order` is held, after the write.
+            let written = crate::dto::RevisedSettings::stamp(written);
             // Issue #1620: published while `order` is still held, so the
             // newest deck list `apply_selection` can find is the newest write.
-            state.saved_selections.publish(&written);
+            state.saved_selections.publish(&written.settings);
             voice_state
                 .put_saved_in_force(
                     order,
-                    &written,
+                    &written.settings,
                     |consented| {
                         if consented {
                             emit_reading_consent_on(&app)
@@ -4012,7 +4019,8 @@ async fn desktop_set_settings(
     let Some(disk) = load_disk_settings().await else {
         return Err(message.into());
     };
-    put_settings_in_force(&app, &state, &voice_state, order, &disk).await;
+    let disk = crate::dto::RevisedSettings::stamp(disk);
+    put_settings_in_force(&app, &state, &voice_state, order, &disk.settings).await;
     Err(crate::dto::DesktopSettingsSaveError::Partial(Box::new(
         crate::dto::DesktopPartialSettingsSave {
             message,
@@ -4091,7 +4099,7 @@ async fn desktop_rename_deck(
     voice_state: State<'_, VoiceState>,
     deck: crate::settings::RemoteEndpointSettings,
     name: String,
-) -> Result<DesktopSettings, crate::dto::DesktopSettingsSaveError> {
+) -> Result<crate::dto::RevisedSettings, crate::dto::DesktopSettingsSaveError> {
     use dot_agent_deck::deck_list::RenameDeckError;
     ensure_main_webview(&webview)?;
     // Bounded before it is handed on: nothing longer can be a valid name.
@@ -4126,7 +4134,8 @@ async fn desktop_rename_deck(
             else {
                 return Err(message.into());
             };
-            state.saved_selections.publish(&disk);
+            let disk = crate::dto::RevisedSettings::stamp(disk);
+            state.saved_selections.publish(&disk.settings);
             drop(order);
             apply_selection(&app, &state).await;
             return Err(crate::dto::DesktopSettingsSaveError::Partial(Box::new(
@@ -4138,7 +4147,8 @@ async fn desktop_rename_deck(
         }
         Err(error) => return Err(rename_error_message(error).into()),
     };
-    state.saved_selections.publish(&written);
+    let written = crate::dto::RevisedSettings::stamp(written);
+    state.saved_selections.publish(&written.settings);
     drop(order);
     apply_selection(&app, &state).await;
     refresh_and_emit(&app, &state.daemon).await;
@@ -8728,10 +8738,7 @@ pub fn run() {
             // Issue #2663: a deck list changed outside the app (`remote add`,
             // `remote test`, `remote remove` in a terminal, or the Add a deck
             // agent) goes into force within a poll, without a restart.
-            tauri::async_runtime::spawn(deck_list_watch::run(
-                app.handle().clone(),
-                deck_list_watch::rows_of(&stored),
-            ));
+            deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
                 // PRD #1105 M11: seed the focus state, in case the window came up
