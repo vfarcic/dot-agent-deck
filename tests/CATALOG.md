@@ -2256,19 +2256,19 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the startup path that reaches that state through a real restart (`journal/restore/223` covers it at L2), or a restart that takes a pane later in the run, after it took a held entry (it goes as any pane the restart takes).
 - **Platform coverage:** all.
 
-##### journal/restore/269 — A held shell reopened elsewhere and closed stays closed.
+##### journal/restore/269 — A held shell reopened elsewhere stays saved once after its close.
 
 - **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): a card that reaches the dashboard without a New agent form submission, one frame's `hand_over_held_saved_panes`, the Ctrl+W close and its confirmation through `dispatch_action`, then the save as `journal/restore/268`.
 - **Agent:** none (synthetic saved shells and card).
-- **Asserts:** with two alike saved shells held back by a failed listing and one of them reopened elsewhere, a save holds both (the open one and the held one); after the person closes the reopened card, the save holds one.
-- **Does not assert:** which client or path opened the pane (the desktop app, the Interrupted list, a schedule and the CLI all reach the TUI as such a card), or an L2 run.
+- **Asserts:** with two alike saved shells held back by a failed listing and one of them reopened elsewhere, the pane takes neither: a save holds the two saved shells once each, and not the open one beside them; after the person closes the reopened card, the save still holds the two saved shells.
+- **Does not assert:** which client or path opened the pane (the desktop app, the Interrupted list, a schedule and the CLI all reach the TUI as such a card), or an L2 run (`journal/restore/275` is one).
 - **Platform coverage:** all.
 
-##### journal/restore/270 — A held shell reopened elsewhere and renamed is saved once.
+##### journal/restore/270 — A held shell reopened elsewhere and renamed is saved once, as it was.
 
 - **Layer:** L1 render frame, rename and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with `commit_rename` on the card instead of the close.
 - **Agent:** none (a synthetic saved shell and card).
-- **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the save holds exactly one shell, under the new name.
+- **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the save holds exactly one shell, the saved one under its saved name.
 - **Does not assert:** a rename made in the desktop app, or the daemon learning the new name.
 - **Platform coverage:** all.
 
@@ -2304,28 +2304,28 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the status-line warning that names the held team, the startup loop's other paths, or an L2 run.
 - **Platform coverage:** all.
 
-##### journal/restore/275 — Another client's close of an unfocused reopened shell stays closed.
+##### journal/restore/275 — Another client's rename and close of a reopened shell keep the held shell saved once.
 
-- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_startup_hydration_restart.rs`): the real TUI against the protocol-faithful synthetic startup daemon, whose startup listing fails once; its event stream then draws a shell card, renames it and announces its pane closed (`daemon_pane_closed`), as another client's rename and close reach the TUI, and the TUI quits through its quit dialog.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_startup_hydration_restart.rs`): the real TUI against the protocol-faithful synthetic startup daemon, whose startup listing fails once; its event stream then draws a shell card in the held shell's folder under its name, renames it and announces its pane closed (`daemon_pane_closed`), as another client's rename and close reach the TUI, and the TUI quits through its quit dialog.
 - **Agent:** none (a synthetic saved shell and synthetic events; no credentials).
-- **Asserts:** the saved shell is held, the reopened shell's card shows the new name and the saved workspace follows it (the card took the held shell), the close removes the card, and after the quit the saved workspace no longer holds the shell under either name.
-- **Does not assert:** a real desktop app or production daemon producing the close, a rename made in the desktop app itself (`dashboard/rename/003` covers one sent through the daemon by another client), or a close the TUI is never told of.
+- **Asserts:** the saved shell is held, the reopened shell's card shows the new name, the close removes the card, and after the quit the saved workspace holds exactly one pane, the saved shell under its saved name.
+- **Does not assert:** a real desktop app or production daemon producing the close, the coalesced save between the events (`journal/restore/269` covers the save at L1), or a close the TUI is never told of.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/276 — A card that cannot show its command takes no held pane.
+##### journal/restore/276 — A pane the TUI keeps no record of takes no held pane.
 
 - **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with a Claude card.
 - **Agent:** none (synthetic saved panes and card).
-- **Asserts:** with `claude --model opus` and `claude --model haiku` saved alike and held, a Claude card of that folder and name takes neither, and after the person closes it a save holds both commands once each; a held `claude --model opus` alone and a held plain shell also stay held for a Claude card, while a held bare `claude` is taken by it.
-- **Does not assert:** shells of two different commands (`bash` and `zsh`; the same ambiguity rule decides them), a held one-word command the card's pane does not actually run, or an L2 run.
+- **Asserts:** with saved panes of one folder and name held (`claude --model opus` and `claude --model haiku`; `claude --model opus` alone; a plain shell; a bare `claude`), a Claude card of that folder and name opened outside the New agent form takes none of them, a save holds each held pane once, and so does a save after the person closes the card.
+- **Does not assert:** a pane opened from the New agent form (`journal/restore/260`-`262` cover it), or an L2 run.
 - **Platform coverage:** all.
 
-##### journal/restore/277 — A card that shows its agent later takes the held pane.
+##### journal/restore/277 — A card that shows its agent later takes no held pane.
 
 - **Layer:** L1 render frames, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with the card's agent changed between two frames.
 - **Agent:** none (a synthetic saved Claude pane and card).
-- **Asserts:** a card first showing no agent does not take a held `claude` pane; once it shows Claude it takes it, and after the person closes it a save holds nothing.
-- **Does not assert:** a card renamed later to look like a held pane (it takes none, `journal/restore/268`'s rule), a real hook identifying the agent, or an L2 run.
+- **Asserts:** a card opened outside the New agent form takes a held `claude` pane neither while it shows no agent nor once it shows Claude, and after the person closes it a save holds the saved `claude` pane once, as it was.
+- **Does not assert:** a real hook identifying the agent, or an L2 run.
 - **Platform coverage:** all.
 
 ##### journal/restore/278 — A save before the restart cleanup holds the saved shell once.
@@ -2342,6 +2342,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (synthetic saved orchestrations, a synthetic rebuilt tab and a synthetic Interrupted work list).
 - **Asserts:** with two saved tabs of one team alike, each with its own task, the team's tab open and its unreturned role listed under the same instance, the first saved tab is left to the daemon and the second is held and carried with its own task; the same when the listed role names no instance (an older daemon); with the listed role naming another instance, both are left to the daemon and nothing is carried.
 - **Does not assert:** the status-line warning that names the held team, the daemon's list carrying the instance (`journal/restore/002`'s seated case does), or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/280 — A save before the restart cleanup keeps a pane the cleanup keeps.
+
+- **Layer:** L1 session save and restart cleanup (`src/ui.rs`, `tests`): `build_session_snapshot` before the frame's `process_restart_drops` and after it, with a pane controller that reports the pane's attachment and the process it is on; both read the cleanup's one plan (`plan_restart_cleanup`).
+- **Agent:** none (a synthetic recorded Claude pane, a card from daemon A, and a held placeholder from daemon C).
+- **Asserts:** with A's card on the pane dropped when the stream moved to daemon B, and the pane already attached to an agent of daemon C whose card is held for the stream, the restart cleanup keeps the pane's record, and a save before the cleanup and a save after it each hold the pane once.
+- **Does not assert:** three real daemon processes, or a PTY run.
 - **Platform coverage:** all.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
@@ -3329,7 +3337,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket lists the agents and sends `SetAgentLabel`, as the desktop app's Rename does.
 - **Agent:** none (a `sleep 600` pane; no credentials).
 - **Asserts:** with no key pressed in the TUI, its card shows the name the other client set, and the saved workspace (`DOT_AGENT_DECK_SESSION`) holds the pane under that name.
-- **Does not assert:** the desktop app itself sending the rename, a held saved pane handed over to the renamed pane (its saved name follows `pane_display_names` each frame, which this updates), a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), or a daemon too old to send label changes (the TUI then learns the name at its next reconnect, as before).
+- **Does not assert:** the desktop app itself sending the rename, the saved workspace's name for the pane (a save reads it from `pane_display_names`, which this updates), a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), or a daemon too old to send label changes (the TUI then learns the name at its next reconnect, as before).
 - **Platform coverage:** mac+linux.
 
 ##### dashboard/rename/004 — Label changes reach only the event subscriptions that asked for them, in the wire shape older peers read.

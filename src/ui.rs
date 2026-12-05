@@ -2079,33 +2079,24 @@ struct UiState {
     /// them, so it neither started them nor let the person close them. Like
     /// [`Self::held_saved_team_restores`], each stays in the saved session
     /// unchanged ([`keep_held_trust_restores`]), so a later start whose
-    /// listing works decides about it. A live pane with the same folder,
-    /// name and command takes one entry off this list, one for one: one the
-    /// person opens from the New agent form ([`adopt_opened_plain_pane`]),
-    /// and one the render loop finds on the daemon process the event stream
-    /// is on whose card shows which held entry it is
-    /// ([`hand_over_held_saved_panes`], [`card_stands_for`]). From then on
-    /// that live pane alone stands for it, so closing it drops it and
-    /// renaming it saves the new name only.
+    /// listing works decides about it. A live pane this run keeps a record
+    /// of ([`Self::pane_metadata`]) with the same folder, name and command
+    /// takes one entry off this list, one for one: one the person opens from
+    /// the New agent form ([`adopt_opened_plain_pane`]), and one startup
+    /// hydration rebuilt that the render loop finds on the daemon process the
+    /// event stream is on ([`hand_over_held_saved_panes`]). From then on that
+    /// pane's record alone stands for it, so closing the pane drops it and
+    /// renaming it saves the new name only. A pane this run keeps no record
+    /// of, such as one opened in the desktop app, from the Interrupted list,
+    /// by a schedule or the CLI, takes no entry (journal/restore/269, 270,
+    /// 275-277): the entry stays held and is saved once, as it was.
     held_unlisted_saved_panes: Vec<config::SavedPane>,
-    /// Journal/restore/268, 277: the panes [`hand_over_held_saved_panes`] or
+    /// Journal/restore/268: the panes [`hand_over_held_saved_panes`] or
     /// [`adopt_opened_plain_pane`] has matched against
-    /// [`Self::held_unlisted_saved_panes`] already. `None` marks a pane
-    /// matched for good: one that took an entry, or one with a record. So a
-    /// pane renamed later to look like a held entry does not take it.
-    /// `Some(agent)` marks a card that took none while it showed `agent`;
-    /// it is matched again once its card shows another agent, such as a
-    /// shell in which Claude starts.
-    held_handover_seen: HashMap<String, Option<AgentType>>,
-    /// Journal/restore/269, 270, 275: the held entries handed over to a live
-    /// pane this run keeps no [`Self::pane_metadata`] for (such as one opened
-    /// by the desktop app, the Interrupted list, a schedule or the CLI), by
-    /// pane id.
-    /// A save writes each under the name its card shows
-    /// ([`keep_held_trust_restores`]); every closure of the pane this TUI
-    /// is told of, whoever closed it, and a restart taking it, drop the entry
-    /// ([`UiState::forget_held_pane_handover`]).
-    held_panes_handed_over: Vec<(String, config::SavedPane)>,
+    /// [`Self::held_unlisted_saved_panes`] already, each matched once, so a
+    /// pane renamed later to look like a held entry does not take it. A pane
+    /// leaves it with its record ([`UiState::forget_held_pane_match`]).
+    held_handover_seen: HashSet<String>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
     /// once ([`poll_trust_requests`]).
@@ -2985,8 +2976,7 @@ impl UiState {
             declined_trust_restores: Vec::new(),
             held_saved_team_restores: Vec::new(),
             held_unlisted_saved_panes: Vec::new(),
-            held_handover_seen: HashMap::new(),
-            held_panes_handed_over: Vec::new(),
+            held_handover_seen: HashSet::new(),
             trust_requests_seen: std::collections::BTreeSet::new(),
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
@@ -3114,11 +3104,10 @@ impl UiState {
         self.session_coalescer.mark_dirty();
     }
 
-    /// Journal/restore/269: the pane `pane_id` is gone (closed, or taken by
-    /// a restart), so a held entry handed over to it goes with it, and a pane
-    /// the daemon later starts under the same id is matched anew.
-    fn forget_held_pane_handover(&mut self, pane_id: &str) {
-        self.held_panes_handed_over.retain(|(id, _)| id != pane_id);
+    /// Journal/restore/268: the record of the pane `pane_id` is gone (the
+    /// pane closed, or a restart took it), so a pane later recorded under the
+    /// same id is matched against the held saved panes anew.
+    fn forget_held_pane_match(&mut self, pane_id: &str) {
         self.held_handover_seen.remove(pane_id);
     }
 
@@ -5310,10 +5299,6 @@ fn apply_pane_closure(
     {
         ui.forget_closed_orchestration_tabs(tab_manager);
     }
-    // Journal/restore/275: a held entry handed over to this pane goes with
-    // it, also when this TUI never focused or named the pane, which the
-    // guard below returns for (one another client opened and closed).
-    ui.forget_held_pane_handover(pane_id);
     let known = forgot_attachment
         || tab_outcome.is_some()
         || ui.pane_metadata.contains_key(pane_id)
@@ -5367,6 +5352,7 @@ fn apply_pane_closure(
         }
     }
     ui.pane_metadata.remove(pane_id);
+    ui.forget_held_pane_match(pane_id);
     ui.pane_declared_agent.remove(pane_id);
     ui.pane_display_names.remove(pane_id);
     ui.pane_names.remove(pane_id);
@@ -5384,6 +5370,82 @@ fn apply_pane_closure(
         ));
     }
     ui.mark_session_dirty();
+}
+
+/// What the render loop's restart cleanup ([`process_restart_drops`]) drops,
+/// read from the state and the pane controller before it drops anything
+/// ([`plan_restart_cleanup`]).
+struct RestartCleanup {
+    /// The cards on a pane lost to the restart that go with it, by key.
+    lost_cards: Vec<String>,
+    /// The local panes whose attachments go, in order: each lost to the
+    /// restart, and each a dropped card was attached through.
+    panes: Vec<String>,
+    /// The panes whose records go: saved metadata, declared agent and names.
+    records: HashSet<String>,
+}
+
+/// Journal/restore/278, 280: what [`process_restart_drops`] will drop, given
+/// `lost_panes`, the panes the controller reports lost to a restart. The
+/// cleanup drops exactly this, and a save made before the cleanup leaves out
+/// exactly [`RestartCleanup::records`] ([`panes_left_to_restart_cleanup`]).
+fn plan_restart_cleanup(
+    st: &AppState,
+    pane: &dyn PaneController,
+    lost_panes: &[(String, Option<crate::daemon_client::Incarnation>)],
+) -> RestartCleanup {
+    let mut lost_cards = Vec::new();
+    let mut panes: Vec<String> = Vec::new();
+    // The pane and process of each card the cleanup drops: those the event
+    // subscriber queued, then those on a lost pane.
+    let mut dropped: Vec<(Option<&str>, &crate::daemon_client::Incarnation)> = st
+        .pending_restart_drops
+        .iter()
+        .map(|card| (card.pane_id.as_deref(), &card.incarnation))
+        .collect();
+    for (pane_id, attached_on) in lost_panes {
+        panes.push(pane_id.clone());
+        // A card on the lost pane that the subscriber kept — learned from no
+        // named process — or that is still the lost attachment's own is
+        // that agent's card, and goes with it.
+        for (key, card) in st.sessions.iter().filter(|(_, card)| {
+            card.pane_id.as_deref() == Some(pane_id.as_str())
+                && (card.incarnation.is_unnamed()
+                    || attached_on
+                        .as_ref()
+                        .is_some_and(|process| card.incarnation.same_process(process)))
+        }) {
+            lost_cards.push(key.clone());
+            dropped.push((card.pane_id.as_deref(), &card.incarnation));
+        }
+    }
+    // A dropped card's own process's pane under its pane id goes with it.
+    for (pane_id, process) in &dropped {
+        if let Some(pane_id) = pane_id
+            && !panes.iter().any(|p| p == pane_id)
+            && pane
+                .pane_incarnation(pane_id)
+                .is_some_and(|attached| process.same_process(&attached))
+        {
+            panes.push((*pane_id).to_string());
+        }
+    }
+    // A local pane still under the id after the drop is the restarted deck's
+    // (or a newer one's), and keeps its own.
+    let records = panes
+        .iter()
+        .map(String::as_str)
+        .chain(dropped.iter().filter_map(|(pane_id, _)| *pane_id))
+        .filter(|pane_id| {
+            panes.iter().any(|p| p == pane_id) || pane.pane_agent_id(pane_id).is_none()
+        })
+        .map(str::to_string)
+        .collect();
+    RestartCleanup {
+        lost_cards,
+        panes,
+        records,
+    }
 }
 
 /// PRD #1666 part 2 (G-fix7c): the render-thread half of a deck restart — drop
@@ -5419,29 +5481,15 @@ fn process_restart_drops(
     if lost_panes.is_empty() && state.blocking_read().pending_restart_drops.is_empty() {
         return;
     }
+    let RestartCleanup {
+        lost_cards,
+        panes,
+        records,
+    } = plan_restart_cleanup(&state.blocking_read(), pane, &lost_panes);
     let mut dropped = state.blocking_write().take_restart_drops();
-    // The local panes to drop: each lost to the restart, and each a dropped
-    // card was attached through — its own process's pane under its pane id.
-    let mut panes: Vec<String> = Vec::new();
-    for (pane_id, attached_on) in &lost_panes {
-        panes.push(pane_id.clone());
-        // A card on the lost pane that the subscriber kept — learned from no
-        // named process — or that is still the lost attachment's own is
-        // that agent's card, and goes with it.
+    {
         let mut st = state.blocking_write();
-        let cards: Vec<String> = st
-            .sessions
-            .iter()
-            .filter(|(_, card)| {
-                card.pane_id.as_deref() == Some(pane_id.as_str())
-                    && (card.incarnation.is_unnamed()
-                        || attached_on
-                            .as_ref()
-                            .is_some_and(|process| card.incarnation.same_process(process)))
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in cards {
+        for key in lost_cards {
             if let Some(card) = st.sessions.remove(&key) {
                 dropped.push(crate::state::RestartDroppedCard {
                     key,
@@ -5453,16 +5501,6 @@ fn process_restart_drops(
                     incarnation: card.incarnation,
                 });
             }
-        }
-    }
-    for card in &dropped {
-        if let Some(pane_id) = card.pane_id.as_deref()
-            && !panes.iter().any(|p| p == pane_id)
-            && pane
-                .pane_incarnation(pane_id)
-                .is_some_and(|process| card.incarnation.same_process(&process))
-        {
-            panes.push(pane_id.to_string());
         }
     }
 
@@ -5589,19 +5627,9 @@ fn process_restart_drops(
             }
         }
     }
-    let dropped_panes: HashSet<&str> = panes
-        .iter()
-        .map(String::as_str)
-        .chain(dropped.iter().filter_map(|card| card.pane_id.as_deref()))
-        .collect();
-    // A local pane still under the id after the drop is the restarted deck's,
-    // and keeps its own.
-    for pane_id in dropped_panes
-        .into_iter()
-        .filter(|p| pane.pane_agent_id(p).is_none())
-    {
+    for pane_id in &records {
         ui.pane_metadata.remove(pane_id);
-        ui.forget_held_pane_handover(pane_id);
+        ui.forget_held_pane_match(pane_id);
         ui.pane_declared_agent.remove(pane_id);
         ui.pane_display_names.remove(pane_id);
         ui.pane_names.remove(pane_id);
@@ -11297,8 +11325,7 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
 /// on the cards of the pane attached to that agent, as a rename made here
 /// would ([`apply_rename_outcome`]), with no call back to the daemon. The
 /// saved workspace follows it: its pane names are read from
-/// `pane_display_names`, and a held saved pane handed over to this pane takes
-/// its name from there each frame. A name a rename could not have set
+/// `pane_display_names`. A name a rename could not have set
 /// ([`RenameOutcome::Rejected`]) is ignored; a cleared one gives the card its
 /// default name back. It is also the name a refused rename of this pane, still
 /// unanswered, goes back to: the deck confirmed it.
@@ -13136,7 +13163,7 @@ fn dispatch_action(
                             st.unregister_pane(&pane_id);
                             drop(st);
                             ui.pane_metadata.remove(&pane_id);
-                            ui.forget_held_pane_handover(&pane_id);
+                            ui.forget_held_pane_match(&pane_id);
                             ui.pane_declared_agent.remove(&pane_id);
                             ui.status_message = Some((
                                 format!("Closed agent {pane_id}"),
@@ -14705,24 +14732,10 @@ fn keep_held_trust_restores(
         .cloned()
         .collect();
     session.panes.extend(held);
-    // Journal/restore/269, 270: an entry handed over to a live pane this run
-    // keeps no record of is saved under the name that pane's card shows. One
-    // whose pane this save already wrote from a record is not written twice.
-    session.panes.extend(
-        ui.held_panes_handed_over
-            .iter()
-            .filter(|(pane_id, _)| !ui.pane_metadata.contains_key(pane_id))
-            .map(|(pane_id, entry)| {
-                let mut shown = entry.clone();
-                if let Some(name) = ui.pane_display_names.get(pane_id) {
-                    shown.name = name.clone();
-                }
-                shown
-            }),
-    );
-    // Journal/restore/258: a carried pane a live pane took over left this
-    // list then ([`adopt_opened_plain_pane`], [`hand_over_held_saved_panes`]),
-    // so its live pane alone is saved for it.
+    // Journal/restore/258: a carried pane a recorded live pane took over left
+    // this list then ([`adopt_opened_plain_pane`],
+    // [`hand_over_held_saved_panes`]), so that pane's record alone is saved
+    // for it. Any other stays here and is saved once, as it was.
     session
         .panes
         .extend(ui.held_unlisted_saved_panes.iter().cloned());
@@ -14739,7 +14752,7 @@ fn adopt_opened_plain_pane(ui: &mut UiState, pane_id: &str, meta: config::SavedP
     if !ui.held_unlisted_saved_panes.is_empty() {
         let shown = pane_as_saved(ui, pane_id, &meta);
         take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
-        ui.held_handover_seen.insert(pane_id.to_owned(), None);
+        ui.held_handover_seen.insert(pane_id.to_owned());
     }
     ui.pane_metadata.insert(pane_id.to_owned(), meta);
 }
@@ -14758,121 +14771,51 @@ fn hold_unlisted_saved_panes<'a>(
     ui.held_unlisted_saved_panes = saved.into_iter().cloned().collect();
 }
 
-/// Journal/restore/263, 268-270: hand each pane held unseen
-/// ([`UiState::held_unlisted_saved_panes`]) over to a live pane that stands
-/// for it, one for one, whatever opened that pane, such as startup
-/// hydration, the desktop app, the Interrupted list, a schedule or the CLI.
-/// A live pane here is one with a card outside every orchestration tab that
+/// Journal/restore/263, 268: hand each pane held unseen
+/// ([`UiState::held_unlisted_saved_panes`]) over to a live pane this run
+/// keeps a record of ([`UiState::pane_metadata`]) that a save writes as it
+/// ([`same_plain_pane`]), one for one, so that record is saved for the entry
+/// from then on. Such a pane is one opened from the New agent form or rebuilt
+/// by startup hydration, with a card outside every orchestration tab that
 /// was not learned from a named daemon process the event stream has moved
-/// past: such a card, which the restart cleanup ([`process_restart_drops`])
-/// drops, takes no entry (journal/restore/268). A pane is matched the first
-/// time it is seen with a record or with a name on its card, and once it
-/// takes an entry it takes no other ([`UiState::held_handover_seen`]); a
-/// card that took none is matched again when it shows another agent
-/// (journal/restore/277). A pane this run keeps a record of
-/// ([`UiState::pane_metadata`]) matches as a save writes it
-/// ([`same_plain_pane`]), and its record is saved for the entry from then
-/// on. Any other pane's card records no command, so it takes an entry only
-/// when its card shows which one it is ([`card_stands_for`]) and every held
-/// entry it could stand for has the same command: two that differ stay held,
-/// since either may be the pane's (journal/restore/276). The entry it takes
-/// moves to [`UiState::held_panes_handed_over`], and takes the name that
-/// pane's card shows on every call.
-fn hand_over_held_saved_panes(ui: &mut UiState, st: &AppState, tab_manager: &TabManager) {
-    // An entry already handed over follows the name its pane's card shows
-    // now, renamed here or elsewhere.
-    let mut renamed = false;
-    for (pane_id, entry) in &mut ui.held_panes_handed_over {
-        let shown = ui.pane_display_names.get(pane_id.as_str()).or_else(|| {
-            st.sessions
-                .values()
-                .find(|card| card.pane_id.as_deref() == Some(pane_id.as_str()))
-                .and_then(|card| card.display_name.as_ref())
-        });
-        if let Some(name) = shown.filter(|name| **name != entry.name) {
-            entry.name = name.clone();
-            renamed = true;
-        }
-    }
-    if renamed {
-        ui.mark_session_dirty();
-    }
+/// past, and that is not among `left_to_cleanup`, the panes the restart
+/// cleanup is yet to drop ([`panes_left_to_restart_cleanup`]): a pane that
+/// cleanup drops takes no entry (journal/restore/268). Each pane is matched
+/// once, the first time it is seen ([`UiState::held_handover_seen`]). A pane
+/// with no record takes no entry, whatever its card shows
+/// (journal/restore/269, 270, 275-277).
+fn hand_over_held_saved_panes(
+    ui: &mut UiState,
+    st: &AppState,
+    tab_manager: &TabManager,
+    left_to_cleanup: &HashSet<String>,
+) {
     if ui.held_unlisted_saved_panes.is_empty() {
         return;
     }
-    let mut cards: Vec<(&str, &SessionState)> = st
+    let mut panes: Vec<&str> = st
         .sessions
         .values()
-        .filter_map(|card| card.pane_id.as_deref().map(|pane_id| (pane_id, card)))
-        .filter(|(pane_id, card)| {
-            ui.held_handover_seen
-                .get(*pane_id)
-                .is_none_or(|seen| seen.as_ref().is_some_and(|agent| *agent != card.agent_type))
+        .filter(|card| !incarnation_superseded(st, &card.incarnation))
+        .filter_map(|card| card.pane_id.as_deref())
+        .filter(|pane_id| {
+            ui.pane_metadata.contains_key(*pane_id)
+                && !ui.held_handover_seen.contains(*pane_id)
+                && !left_to_cleanup.contains(*pane_id)
                 && tab_manager.tab_index_for_pane(pane_id).is_none()
-                && !incarnation_superseded(st, &card.incarnation)
         })
         .collect();
-    cards.sort_by(|a, b| a.0.cmp(b.0));
-    cards.dedup_by(|a, b| a.0 == b.0);
+    panes.sort_unstable();
+    panes.dedup();
     let mut taken = false;
-    for (pane_id, card) in cards {
-        if let Some(meta) = ui.pane_metadata.get(pane_id) {
-            let shown = pane_as_saved(ui, pane_id, meta);
-            taken |= take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
-            ui.held_handover_seen.insert(pane_id.to_owned(), None);
-            continue;
-        }
-        let Some(name) = ui
-            .pane_display_names
-            .get(pane_id)
-            .or(card.display_name.as_ref())
-            .cloned()
-        else {
-            // Not matched yet: its card names it later.
-            continue;
-        };
-        let held = &ui.held_unlisted_saved_panes;
-        let mut standing = (0..held.len()).filter(|&i| card_stands_for(&held[i], card, &name));
-        let entry = standing.next().filter(|&first| {
-            // Journal/restore/276: ambiguity is not ownership.
-            standing.all(|other| held[other].command == held[first].command)
-        });
-        match entry {
-            Some(index) => {
-                let entry = ui.held_unlisted_saved_panes.remove(index);
-                ui.held_panes_handed_over.push((pane_id.to_owned(), entry));
-                ui.held_handover_seen.insert(pane_id.to_owned(), None);
-                taken = true;
-            }
-            None => {
-                ui.held_handover_seen
-                    .insert(pane_id.to_owned(), Some(card.agent_type.clone()));
-            }
-        }
+    for pane_id in panes {
+        let shown = pane_as_saved(ui, pane_id, &ui.pane_metadata[pane_id]);
+        taken |= take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+        ui.held_handover_seen.insert(pane_id.to_owned());
     }
     if taken {
         ui.mark_session_dirty();
     }
-}
-
-/// Journal/restore/269, 276: whether the live card `card`, shown as `name`,
-/// can stand for the held saved pane `held`: one outside an orchestration in
-/// the card's folder under that name, whose command the card shows. A card
-/// records no command, only an agent or none, so it shows a plain shell's
-/// when it shows no agent, and an agent's when the command is that agent's
-/// name or path alone; a command with arguments, such as
-/// `claude --model opus`, is one no card shows.
-fn card_stands_for(held: &config::SavedPane, card: &SessionState, name: &str) -> bool {
-    held.orchestration.is_none()
-        && card.cwd.as_deref() == Some(held.dir.as_str())
-        && held.name == name
-        && if crate::auto_restore::plain_shell(Some(&held.command)) {
-            card.agent_type == AgentType::None
-        } else {
-            card.agent_type != AgentType::None
-                && held.command.split_whitespace().count() == 1
-                && AgentType::from_command(Some(&held.command)).as_ref() == Some(&card.agent_type)
-        }
 }
 
 /// The pane `pane_id` as a session save writes it: its recorded metadata
@@ -15161,14 +15104,19 @@ fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[SavedTeamIdenti
 /// without writing on every keystroke. Mirrors the pre-teardown snapshot block
 /// (build from the live panes, clear when empty), then records the write so the
 /// throttle re-arms.
-fn flush_session_snapshot_if_due(ui: &mut UiState, state: &SharedState, tab_manager: &TabManager) {
+fn flush_session_snapshot_if_due(
+    ui: &mut UiState,
+    state: &SharedState,
+    pane: &dyn PaneController,
+    tab_manager: &TabManager,
+) {
     let now = ui.session_epoch.elapsed();
     if !ui.session_coalescer.is_due(now) {
         return;
     }
     // Issue #949: `track_session_focus` keeps `ui.session_focus` current and
     // is what marked this write dirty.
-    let session = build_session_snapshot(ui, state, tab_manager);
+    let session = build_session_snapshot(ui, state, pane, tab_manager);
     // PRD #89 review-fix F10: only mark the write as done (clearing the dirty
     // flag via `record_write`) when the persist actually SUCCEEDED. On a
     // transient disk error we leave the coalescer dirty so the next loop
@@ -15216,26 +15164,26 @@ fn flush_session_snapshot_if_due(ui: &mut UiState, state: &SharedState, tab_mana
 /// the coalesced save ([`flush_session_snapshot_if_due`]) and the final save
 /// on the way out, which a clean detach on a terminal hangup writes too: the
 /// held saved panes handed over first ([`hand_over_held_saved_panes`]), the
-/// live panes, the last command and position, then what this run holds for
-/// later ([`keep_held_trust_restores`]).
+/// live panes less those whose records the restart cleanup will drop
+/// ([`panes_left_to_restart_cleanup`]), the last command and position, then
+/// what this run holds for later ([`keep_held_trust_restores`]).
 fn build_session_snapshot(
     ui: &mut UiState,
     state: &SharedState,
+    pane: &dyn PaneController,
     tab_manager: &TabManager,
 ) -> config::SavedSession {
-    // Journal/restore/268: a frame's save runs before that frame's restart
-    // cleanup, so the hand-over here may see a card of a process the stream
-    // has moved past; it skips such a card, which that cleanup drops.
-    hand_over_held_saved_panes(ui, &state.blocking_read(), tab_manager);
+    // Journal/restore/278, 280: a frame's save runs before that frame's
+    // restart cleanup, and a clean detach on a terminal hangup may save
+    // before it runs at all. The panes whose records that cleanup will drop
+    // are left out, and no others; each record is set aside rather than
+    // dropped, so the cleanup decides.
+    let stale = panes_left_to_restart_cleanup(&state.blocking_read(), pane);
+    // Journal/restore/268: such a pane takes no held saved pane either.
+    hand_over_held_saved_panes(ui, &state.blocking_read(), tab_manager, &stale);
     let live_panes = state.blocking_read().managed_pane_ids.clone();
     // Issue #929: record which roles each orchestration is running now.
     tab_manager.record_started_roles(&mut ui.pane_metadata, &live_panes);
-    // Journal/restore/278: a pane learned from a daemon process the stream
-    // has moved past is left out, as the restart cleanup drops it — a save
-    // that runs before that cleanup, such as a clean detach on a terminal
-    // hangup, included.
-    // Its record is set aside rather than dropped, so the cleanup decides.
-    let stale = panes_left_to_restart_cleanup(&state.blocking_read());
     let set_aside: Vec<(String, config::SavedPane)> = stale
         .iter()
         .filter_map(|pane_id| ui.pane_metadata.remove_entry(pane_id))
@@ -15258,31 +15206,12 @@ fn build_session_snapshot(
     session
 }
 
-/// Journal/restore/278: the panes a deck restart took that the render loop's
-/// restart cleanup ([`process_restart_drops`]) has not dropped yet: each
-/// one a card the restart took was on ([`AppState::pending_restart_drops`]),
-/// and each one whose cards were all learned from a process the event stream
-/// has moved past ([`incarnation_superseded`]). A pane with a card from the
-/// stream's own process is not one of them.
-fn panes_left_to_restart_cleanup(st: &AppState) -> HashSet<String> {
-    let mut stale: HashSet<String> = st
-        .pending_restart_drops
-        .iter()
-        .filter_map(|dropped| dropped.pane_id.clone())
-        .collect();
-    stale.extend(st.sessions.values().filter_map(|card| {
-        card.pane_id
-            .clone()
-            .filter(|_| incarnation_superseded(st, &card.incarnation))
-    }));
-    for card in st.sessions.values() {
-        if let Some(pane_id) = card.pane_id.as_deref()
-            && !incarnation_superseded(st, &card.incarnation)
-        {
-            stale.remove(pane_id);
-        }
-    }
-    stale
+/// Journal/restore/278, 280: the panes whose records the render loop's
+/// restart cleanup ([`process_restart_drops`]) drops when it next runs, by
+/// the plan it runs ([`plan_restart_cleanup`]). Empty when it has nothing
+/// to drop.
+fn panes_left_to_restart_cleanup(st: &AppState, pane: &dyn PaneController) -> HashSet<String> {
+    plan_restart_cleanup(st, pane, &pane.panes_lost_to_restart()).records
 }
 
 /// Issue #949 — keep [`UiState::session_focus`] current and mark the
@@ -19669,7 +19598,7 @@ pub fn run_tui(
         // coalescer's throttle window has elapsed, flush it to disk now. This
         // runs every iteration (including the 16ms idle ticks below), so the
         // trailing write of a coalesced burst lands without further input.
-        flush_session_snapshot_if_due(&mut ui, &state, &tab_manager);
+        flush_session_snapshot_if_due(&mut ui, &state, pane.as_ref(), &tab_manager);
 
         // Build live tabs for any orchestrations the daemon spawned
         // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
@@ -19700,9 +19629,10 @@ pub fn run_tui(
             process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
             snapshot = state.blocking_read().clone();
         }
-        // Journal/restore/268-270: once the restart cleanup above has run,
-        // hand held saved panes over to the live panes that stand for them.
-        hand_over_held_saved_panes(&mut ui, &snapshot, &tab_manager);
+        // Journal/restore/268: once the restart cleanup above has run, hand
+        // held saved panes over to the live panes that stand for them.
+        let stale = panes_left_to_restart_cleanup(&snapshot, pane.as_ref());
+        hand_over_held_saved_panes(&mut ui, &snapshot, &tab_manager, &stale);
 
         // Issue #1635: the latest release check, and the result of an
         // upgrade the dialog started.
@@ -20822,7 +20752,7 @@ pub fn run_tui(
         // and reading it a frame late is how a restore silently comes back one
         // move behind.
         track_session_focus(&mut ui, &tab_manager);
-        let session = build_session_snapshot(&mut ui, &state, &tab_manager);
+        let session = build_session_snapshot(&mut ui, &state, pane.as_ref(), &tab_manager);
         if session.panes.is_empty() && session.last_command.is_none() && session.focus.is_none() {
             if let Err(e) = config::SavedSession::clear() {
                 ui.session_warnings
@@ -51632,7 +51562,9 @@ mod tests {
         tab_manager: &mut TabManager,
     ) {
         process_restart_drops(state, pc, tab_manager, ui);
-        hand_over_held_saved_panes(ui, &state.blocking_read(), tab_manager);
+        let st = state.blocking_read();
+        let stale = panes_left_to_restart_cleanup(&st, pc);
+        hand_over_held_saved_panes(ui, &st, tab_manager, &stale);
     }
 
     /// One frame, then the session a save writes as
@@ -51771,76 +51703,60 @@ mod tests {
         commands
     }
 
-    /// Scenario: a start that could not list the daemon's agents holds two
-    /// saved Claude panes alike but for their commands (`--model opus` and
-    /// `--model haiku`); a Claude pane of that name is opened again outside
-    /// the TUI's New agent form, and its card cannot show which command it
-    /// runs. Both stay held: a save writes each command once, and closing
-    /// the card neither drops one nor writes one in the other's place. A
-    /// held Claude pane with arguments, and a held shell, likewise stay held
-    /// for a Claude card; a held bare `claude` is taken by it.
+    /// Scenario: a start that could not list the daemon's agents holds saved
+    /// panes of one folder and name: two Claude panes alike but for their
+    /// commands (`--model opus` and `--model haiku`), one with arguments, a
+    /// shell, or a bare `claude`. A Claude pane of that name is opened again
+    /// outside the TUI's New agent form, so the TUI keeps no record of it.
+    /// It takes none of them: a save writes each held pane once, and so does
+    /// a save after the person closes the card.
     #[spec("journal/restore/276")]
     #[test]
-    fn journal_restore_276_a_card_that_cannot_show_its_command_takes_no_held_pane() {
+    fn journal_restore_276_a_pane_the_tui_keeps_no_record_of_takes_no_held_pane() {
         let opus = held_agent("/p/a", "agent", "claude --model opus");
         let haiku = held_agent("/p/a", "agent", "claude --model haiku");
-        let (state, pc, mut tab_manager, mut ui) = held_pane_reopened_elsewhere(
-            vec![opus.clone(), haiku.clone()],
-            "agent",
-            AgentType::ClaudeCode,
-        );
-        assert!(
-            ui.held_panes_handed_over.is_empty(),
-            "two held commands the card cannot tell apart: neither is its"
-        );
-        close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
-        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
-        assert_eq!(
-            saved_commands(&saved),
-            ["claude --model haiku", "claude --model opus"]
-        );
-
-        for held in [opus, held_plain("/p/a", "agent")] {
-            let (_, _, _, ui) =
-                held_pane_reopened_elsewhere(vec![held.clone()], "agent", AgentType::ClaudeCode);
-            assert!(
-                ui.held_panes_handed_over.is_empty(),
-                "a Claude card cannot stand for {:?}",
-                held.command
-            );
-            assert_eq!(ui.held_unlisted_saved_panes.len(), 1);
-        }
-
-        let (_, _, _, ui) = held_pane_reopened_elsewhere(
+        for held in [
+            vec![opus.clone(), haiku],
+            vec![opus],
+            vec![held_plain("/p/a", "agent")],
             vec![held_agent("/p/a", "agent", "claude")],
-            "agent",
-            AgentType::ClaudeCode,
-        );
-        assert_eq!(
-            ui.held_panes_handed_over.len(),
-            1,
-            "control: a bare `claude` is what a Claude card shows"
-        );
+        ] {
+            let (state, pc, mut tab_manager, mut ui) =
+                held_pane_reopened_elsewhere(held.clone(), "agent", AgentType::ClaudeCode);
+            assert_eq!(
+                saved_commands(&ui.held_unlisted_saved_panes),
+                saved_commands(&held),
+                "the Claude card takes nothing"
+            );
+            let live = state.blocking_read().managed_pane_ids.clone();
+            assert_eq!(
+                saved_commands(&save_now(&mut ui, &live)),
+                saved_commands(&held),
+                "a save while the card is open"
+            );
+            close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
+            let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+            assert_eq!(
+                saved_commands(&saved),
+                saved_commands(&held),
+                "a save after the close"
+            );
+        }
     }
 
     /// Scenario: a start that could not list the daemon's agents holds a
     /// saved Claude pane; a pane of that name is opened again outside the
     /// TUI's New agent form as a shell, and Claude starts in it later, so
-    /// its card first shows no agent and then Claude. The card takes the
-    /// held pane once it shows Claude; the person closes it, and a save no
-    /// longer holds it.
+    /// its card first shows no agent and then Claude. It takes the held pane
+    /// at neither point; the person closes it, and a save holds the saved
+    /// Claude pane once, as it was.
     #[spec("journal/restore/277")]
     #[test]
-    fn journal_restore_277_a_card_that_shows_its_agent_later_takes_the_held_pane() {
-        let (state, pc, mut tab_manager, mut ui) = held_pane_reopened_elsewhere(
-            vec![held_agent("/p/a", "agent", "claude")],
-            "agent",
-            AgentType::None,
-        );
-        assert!(
-            ui.held_panes_handed_over.is_empty(),
-            "precondition: a card with no agent does not stand for a Claude pane"
-        );
+    fn journal_restore_277_a_card_that_shows_its_agent_later_takes_no_held_pane() {
+        let claude = held_agent("/p/a", "agent", "claude");
+        let (state, pc, mut tab_manager, mut ui) =
+            held_pane_reopened_elsewhere(vec![claude.clone()], "agent", AgentType::None);
+        assert_eq!(ui.held_unlisted_saved_panes.len(), 1);
         state
             .blocking_write()
             .sessions
@@ -51848,12 +51764,16 @@ mod tests {
             .unwrap()
             .agent_type = AgentType::ClaudeCode;
         held_pane_frame(&mut ui, &state, &*pc, &mut tab_manager);
-        assert_eq!(ui.held_panes_handed_over.len(), 1);
+        assert_eq!(
+            ui.held_unlisted_saved_panes.len(),
+            1,
+            "a card showing Claude later takes nothing either"
+        );
         close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
         let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
-        assert!(
-            saved.is_empty(),
-            "the closed Claude pane must not be saved again: {saved:?}"
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(vec![claude]).unwrap()
         );
     }
 
@@ -51889,7 +51809,7 @@ mod tests {
             .blocking_write()
             .learn_stream_incarnation(named("daemon-b"));
         hold_unlisted_saved_panes(&mut ui, [held_plain("/p/a", "shell")].iter());
-        let before_cleanup = build_session_snapshot(&mut ui, &state, &tab_manager);
+        let before_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
         assert_eq!(
             serde_json::to_value(&before_cleanup.panes).unwrap(),
             serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
@@ -51903,59 +51823,157 @@ mod tests {
         );
     }
 
+    /// A pane controller whose panes are each attached to an agent of a
+    /// daemon process, as the embedded controller reports them.
+    struct AttachedPC {
+        attached: std::sync::Mutex<HashMap<String, (String, crate::daemon_client::Incarnation)>>,
+    }
+    impl crate::pane::PaneController for AttachedPC {
+        fn pane_agent_id(&self, pane_id: &str) -> Option<String> {
+            let attached = self.attached.lock().unwrap();
+            attached.get(pane_id).map(|(agent, _)| agent.clone())
+        }
+        fn pane_incarnation(&self, pane_id: &str) -> Option<crate::daemon_client::Incarnation> {
+            let attached = self.attached.lock().unwrap();
+            attached.get(pane_id).map(|(_, process)| process.clone())
+        }
+        fn forget_pane(&self, pane_id: &str) -> bool {
+            self.attached.lock().unwrap().remove(pane_id).is_some()
+        }
+        fn write_to_pane(&self, _id: &str, _text: &str) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn close_pane(&self, _id: &str) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn rename_pane(
+            &self,
+            _id: &str,
+            name: &str,
+        ) -> Result<crate::pane::RenameOutcome, crate::pane::PaneError> {
+            Ok(crate::pane::RenameOutcome::applied(name))
+        }
+        fn focus_pane(&self, _id: &str) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, crate::pane::PaneError> {
+            Ok(Vec::new())
+        }
+        fn resize_pane(
+            &self,
+            _id: &str,
+            _direction: crate::pane::PaneDirection,
+            _amount: u16,
+        ) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn name(&self) -> &str {
+            "attached-mock"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Scenario: a Claude pane the person opened from daemon A is on screen
+    /// when the deck restarts into daemon B, so A's card goes; under the same
+    /// pane id the TUI is already attached to an agent of a newer daemon C,
+    /// whose card waits for the stream to reach C. A save before the frame's
+    /// restart cleanup holds that pane, as the cleanup keeps it, and so does
+    /// a save after the cleanup.
+    #[spec("journal/restore/280")]
+    #[test]
+    fn journal_restore_280_a_save_before_the_restart_cleanup_keeps_a_pane_it_keeps() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC {
+            attached: std::sync::Mutex::new(HashMap::from([(
+                "1".to_string(),
+                ("agent-1".to_string(), named("daemon-c")),
+            )])),
+        });
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let claude = held_agent("/p/a", "agent", "claude");
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("1".into());
+            let mut card = plain_card("claude-a", "1", "/p/a", "agent", "daemon-a");
+            card.agent_type = AgentType::ClaudeCode;
+            st.sessions.insert("claude-a".into(), card);
+            st.learn_stream_incarnation(named("daemon-b"));
+            // C's attach answered while the stream is still on B: its card
+            // is held for the stream.
+            st.insert_placeholder_session_learned(
+                "1".into(),
+                Some("/p/a".into()),
+                Some(AgentType::ClaudeCode),
+                Some("agent-1".into()),
+                named("daemon-c"),
+            );
+            assert!(
+                st.sessions.is_empty(),
+                "precondition: no card stands on the pane"
+            );
+        }
+        ui.pane_display_names
+            .insert("1".to_string(), "agent".to_string());
+        ui.pane_metadata.insert("1".to_string(), claude.clone());
+        let before_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        assert!(
+            ui.pane_metadata.contains_key("1"),
+            "precondition: the restart cleanup keeps the attached pane"
+        );
+        let after_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        for (when, session) in [("before", before_cleanup), ("after", after_cleanup)] {
+            assert_eq!(
+                serde_json::to_value(&session.panes).unwrap(),
+                serde_json::to_value(vec![claude.clone()]).unwrap(),
+                "a save {when} the restart cleanup"
+            );
+        }
+    }
+
     /// Scenario: a start that could not list the daemon's agents holds two
     /// saved shells alike; one of them is opened again outside the TUI's New
     /// agent form (the desktop app, the Interrupted list, a schedule or the
-    /// CLI) and its card appears. The person closes that card with Ctrl+W
-    /// and confirms; a save then holds one shell, not two.
+    /// CLI) and its card appears. A save holds the two saved shells, once
+    /// each, and not the open one beside them; the person closes that card
+    /// with Ctrl+W and confirms, and a save still holds the two saved shells.
     #[spec("journal/restore/269")]
     #[test]
-    fn journal_restore_269_a_held_shell_reopened_elsewhere_and_closed_stays_closed() {
-        let (state, pc, mut tab_manager, mut ui) = held_shell_reopened_elsewhere(vec![
-            held_plain("/p/a", "shell"),
-            held_plain("/p/a", "shell"),
-        ]);
+    fn journal_restore_269_a_held_shell_reopened_elsewhere_stays_saved_once_after_its_close() {
+        let held = vec![held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
+        let (state, pc, mut tab_manager, mut ui) = held_shell_reopened_elsewhere(held.clone());
         let live = state.blocking_read().managed_pane_ids.clone();
         assert_eq!(
-            save_now(&mut ui, &live).len(),
-            2,
-            "control: the open shell and the other held one are both saved"
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(&held).unwrap(),
+            "a save while the card is open"
         );
-        let snapshot = state.blocking_read().clone();
-        let filtered: Vec<(&String, &SessionState)> = snapshot.sessions.iter().collect();
-        for action in [Action::CloseSelected, Action::ConfirmCloseSelected] {
-            dispatch_action(
-                action,
-                &mut ui,
-                &*pc,
-                &state,
-                &mut tab_manager,
-                &snapshot,
-                &filtered,
-                Some("ext"),
-                Rect::new(0, 0, 80, 24),
-            );
-        }
-        assert_eq!(
-            pc.closed.lock().unwrap().as_slice(),
-            ["ext-1".to_string()],
-            "precondition: the card's pane was closed"
-        );
+        close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
         let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
         assert_eq!(
             serde_json::to_value(&saved).unwrap(),
-            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
-            "the closed shell must not be saved again"
+            serde_json::to_value(&held).unwrap(),
+            "a save after the close"
         );
     }
 
     /// Scenario: a start that could not list the daemon's agents holds a
     /// saved shell; it is opened again outside the TUI's New agent form and
     /// its card appears. The person renames that card; a save holds exactly
-    /// one shell, under the new name.
+    /// one shell, the saved one under its saved name.
     #[spec("journal/restore/270")]
     #[test]
-    fn journal_restore_270_a_held_shell_reopened_elsewhere_and_renamed_is_saved_once() {
+    fn journal_restore_270_a_held_shell_reopened_elsewhere_and_renamed_is_saved_once_as_it_was() {
         let (state, pc, mut tab_manager, mut ui) =
             held_shell_reopened_elsewhere(vec![held_plain("/p/a", "shell")]);
         let snapshot = state.blocking_read().clone();
@@ -51963,7 +51981,7 @@ mod tests {
         let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
         assert_eq!(
             serde_json::to_value(&saved).unwrap(),
-            serde_json::to_value(vec![held_plain("/p/a", "renamed")]).unwrap()
+            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap()
         );
     }
 

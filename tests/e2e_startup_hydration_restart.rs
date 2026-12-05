@@ -942,10 +942,10 @@ fn journal_restore_258_a_quit_after_a_failed_startup_listing_keeps_the_saved_wor
     });
 }
 
-/// Scenario: Start the real TUI on a saved shell while the daemon's agents cannot be listed, so the shell is held. A shell with that folder and name, opened by another client, reaches the dashboard and is never focused here; another client renames it, which the dashboard shows and the saved workspace follows, and then closes it. After a clean quit the saved workspace no longer holds it.
+/// Scenario: Start the real TUI on a saved shell while the daemon's agents cannot be listed, so the shell is held. A shell with that folder and name, opened by another client, reaches the dashboard and is never focused here; another client renames it, which the dashboard shows, and then closes it. After a clean quit the saved workspace holds the saved shell once, under its saved name, and not the renamed one.
 #[spec("journal/restore/275")]
 #[test]
-fn journal_restore_275_another_clients_close_of_an_unfocused_reopened_shell_stays_closed() {
+fn journal_restore_275_another_clients_close_of_a_reopened_shell_keeps_the_held_shell_once() {
     let daemon = StartupDaemon::new(false, false);
     daemon.script.shell_marker.store(true, Ordering::SeqCst);
     daemon
@@ -962,13 +962,6 @@ fn journal_restore_275_another_clients_close_of_an_unfocused_reopened_shell_stay
         false,
     ));
     deck.wait_for_in_grid("held-renamed");
-    assert!(
-        common::wait_until(Duration::from_secs(10), || {
-            std::fs::read_to_string(daemon.session_path())
-                .is_ok_and(|saved| saved.contains("held-renamed"))
-        }),
-        "precondition: the reopened shell stands for the held one, so the saved workspace follows its new name"
-    );
     daemon.inject(marker_shell_event(
         &daemon.script,
         "session_end",
@@ -986,8 +979,12 @@ fn journal_restore_275_another_clients_close_of_an_unfocused_reopened_shell_stay
         Some(true)
     );
     let saved = std::fs::read_to_string(daemon.session_path()).unwrap_or_default();
-    assert!(
-        !saved.contains("held-renamed"),
-        "the shell another client closed must not come back:\n{saved}"
+    let session: dot_agent_deck::config::SavedSession =
+        toml::from_str(&saved).unwrap_or_else(|e| panic!("saved session: {e}\n{saved}"));
+    let names: Vec<&str> = session.panes.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["shell"],
+        "the held shell stays saved once, as it was:\n{saved}"
     );
 }
