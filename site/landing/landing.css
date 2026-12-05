@@ -1008,6 +1008,38 @@ code {
   color: var(--c-teal);
 }
 
+/*
+ * Links to videos beside the step or card each one is about (issue #2664):
+ * plain links, no player, each with its month, since the screens may have
+ * moved on since it was recorded.
+ */
+.videoLinks {
+  list-style: none;
+  padding: 0;
+  margin: 0.9rem 0 0;
+  font-size: 0.85rem;
+}
+
+.videoLinks li + li {
+  margin-top: 0.4rem;
+}
+
+.videoLinks li::before {
+  content: "\25B6";
+  color: var(--c-teal);
+  font-size: 0.7em;
+  margin-right: 0.5rem;
+}
+
+.videoLinks a {
+  color: var(--c-teal);
+  font-weight: 600;
+}
+
+.videoDate {
+  color: var(--c-dim);
+}
+
 /* ---------- audience ---------- */
 
 .audience {
