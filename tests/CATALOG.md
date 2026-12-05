@@ -8676,6 +8676,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** recovering a stopped daemon or parsing a particular error sentence.
 - **Platform coverage:** mac+linux.
 
+##### remote/setup/003 — A real Haiku briefed to add a deck registers and tests a real ssh host.
+- **Layer:** L2 PTY-attached TUI, lane 2 (`tests/e2e_add_deck_live.rs`); the test host is a real OpenSSH `sshd` the test starts as the current user on a loopback port, with a throwaway host key and authorized key, and a sandbox `daemon serve` the host's sessions advertise through `DOT_AGENT_DECK_ATTACH_SOCKET`; the sshd is stopped by its pid and the daemon by its process group.
+- **Agent:** Claude Code (Haiku, interactive; imported credentials, onboarding and cwd trust seeded; `--allowedTools` limited to `dot-agent-deck`, `ssh` and Read).
+- **Asserts:** New Agent's `add a deck` mode starts an `authoring_kind: add-deck` pane running interactive Claude; Haiku takes the briefing from its inbox and asks for the machine; after the user types the address, port, login and a unique name into the pane and asks for no service, `remote list` shows a row for that name with the given `user@127.0.0.1:port` and a version (not `unmanaged`), the host's session log shows the download step and `hooks install` with the deck installed in the host's `~/.local/bin`; the deck's event stream shows the agent running `remote test <name>`, which records the sandbox daemon's socket in the row, and `remote test` run by the test then reports `Reachable`; no `daemon install` ran on the host and nothing there called `systemctl`, `loginctl`, `launchctl` or `sudo`.
+- **Does not assert:** a real release download (the host's `curl` copies the build under test), `remote add --service` (the host's `env -i` session has a sandboxed `XDG_RUNTIME_DIR` and refusing service-manager stubs, so a service install could not reach the developer's real user manager), `remote test`'s verdict line or Haiku's wording in the pane (Claude Code folds command output, and the report's wording varies), `remote doctor`, the desktop's button or picker, or other agents.
+- **Platform coverage:** mac+linux (Unix, needs `sshd`, `ssh` and `ssh-keygen`; skips without them); credentials required locally, never run in CI.
+
 ##### remote/setup/004 — A rejected options query is not reported as a missing daemon.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
 - **Agent:** none; a socket peer answers Hello and rejects NewAgentOptions as busy.
