@@ -25,7 +25,7 @@
 brew tap vfarcic/tap && brew install dot-agent-deck
 ```
 
-macOS and Linux; Windows through WSL. No Homebrew? [Installation](https://agent-deck.devopstoolkit.ai/docs/installation.md) has the binary download, Nix and the desktop app.
+macOS and Linux; Windows through WSL. No Homebrew? [Installation](https://deck.devopstoolkit.ai/docs/installation.md) has the binary download, Nix and the desktop app.
 
 ## Your first agent
 
@@ -36,23 +36,23 @@ dot-agent-deck           # 2. open DOT Deck; it sets up status tracking for the 
 
 3. Press `Ctrl+n`. The directory picker opens in the directory you are in, or in the `default_dir` you configured; move to your project if it is not there (`h` up, `l` into a folder) and press `Space` to choose it. In the form, press `Enter` twice to reach **Command**. It may already hold your last command: keep it, or delete it with `Backspace`, type `claude` (or `codex`, `opencode`, …), and press `Enter`.
 
-A card for the agent appears with its live status — Idle, Thinking, Working, or waiting for you. Start a second one the same way, and a third. `Ctrl+c` then **Detach** leaves the agents running; run `dot-agent-deck` again and they are where you left them. [Getting started](https://agent-deck.devopstoolkit.ai/docs/getting-started.md) walks through it with a check at every step.
+A card for the agent appears with its live status — Idle, Thinking, Working, or waiting for you. Start a second one the same way, and a third. `Ctrl+c` then **Detach** leaves the agents running; run `dot-agent-deck` again and they are where you left them. [Getting started](https://deck.devopstoolkit.ai/docs/getting-started.md) walks through it with a check at every step.
 
 ## When you need more
 
-- **Orchestration.** Define roles in `.dot-agent-deck.toml` — orchestrator, coder, reviewer, release — and start them together. One agent hands each piece of work to the right worker, and you watch the hand-offs land. [Orchestration](https://agent-deck.devopstoolkit.ai/docs/orchestration.md)
-- **Dispatch.** Ask a dispatcher agent for something and it makes a separate copy of your repository (a git worktree), puts one agent or a whole orchestration to work in it, and reports back when it is done. Your own working tree is not touched. [Dispatcher mode](https://agent-deck.devopstoolkit.ai/docs/dispatcher-mode.md)
-- **The desktop app** (alpha, macOS on Apple Silicon and Linux amd64). A second client of the same background daemon: an agent you start in one client shows up in the other. It also puts several daemons on one dashboard and takes voice commands. [Desktop app](https://agent-deck.devopstoolkit.ai/docs/desktop/index.md)
-- **Your agent client, as it is.** Claude Code, Codex, OpenCode, Pi, Devin and Antigravity CLI run with your own configs and skills; any other command runs in a pane without status tracking. [Session management](https://agent-deck.devopstoolkit.ai/docs/session-management.md)
-- **Schedules.** Run a prompt on a cron schedule; the daemon fires it even with both clients closed. [Schedules](https://agent-deck.devopstoolkit.ai/docs/scheduled-tasks.md)
-- **Remote environments.** Run the daemon and the agents on another machine over ssh, and disconnect without stopping them. [Remote environments](https://agent-deck.devopstoolkit.ai/docs/remote-environments.md)
-- **Telemetry.** Send a metadata-only record of every agent run — which agent, which role, how long, how it ended, tokens and cost where the agent reports them — to the OpenTelemetry backend of your choice. Off until you configure it. [Telemetry](https://agent-deck.devopstoolkit.ai/docs/telemetry.md)
+- **Orchestration.** Define roles in `.dot-agent-deck.toml` — orchestrator, coder, reviewer, release — and start them together. One agent hands each piece of work to the right worker, and you watch the hand-offs land. [Orchestration](https://deck.devopstoolkit.ai/docs/orchestration.md)
+- **Dispatch.** Ask a dispatcher agent for something and it makes a separate copy of your repository (a git worktree), puts one agent or a whole orchestration to work in it, and reports back when it is done. Your own working tree is not touched. [Dispatcher mode](https://deck.devopstoolkit.ai/docs/dispatcher-mode.md)
+- **The desktop app** (alpha, macOS on Apple Silicon and Linux amd64). A second client of the same background daemon: an agent you start in one client shows up in the other. It also puts several daemons on one dashboard and takes voice commands. [Desktop app](https://deck.devopstoolkit.ai/docs/desktop/index.md)
+- **Your agent client, as it is.** Claude Code, Codex, OpenCode, Pi, Devin and Antigravity CLI run with your own configs and skills; any other command runs in a pane without status tracking. [Session management](https://deck.devopstoolkit.ai/docs/session-management.md)
+- **Schedules.** Run a prompt on a cron schedule; the daemon fires it even with both clients closed. [Schedules](https://deck.devopstoolkit.ai/docs/scheduled-tasks.md)
+- **Remote environments.** Run the daemon and the agents on another machine over ssh, and disconnect without stopping them. [Remote environments](https://deck.devopstoolkit.ai/docs/remote-environments.md)
+- **Telemetry.** Send a metadata-only record of every agent run — which agent, which role, how long, how it ended, tokens and cost where the agent reports them — to the OpenTelemetry backend of your choice. Off until you configure it. [Telemetry](https://deck.devopstoolkit.ai/docs/telemetry.md)
 
 ## Documentation
 
-Everything is at **[agent-deck.devopstoolkit.ai](https://agent-deck.devopstoolkit.ai)**.
+Everything is at **[deck.devopstoolkit.ai](https://deck.devopstoolkit.ai)**.
 
-The docs are written so your AI agent can set DOT Deck up for you. Point it at [llms.txt](https://agent-deck.devopstoolkit.ai/llms.txt), the index of every page, or, once DOT Deck is installed, have it run `dot-agent-deck docs`, which prints the docs for the version you have.
+The docs are written so your AI agent can set DOT Deck up for you. Point it at [llms.txt](https://deck.devopstoolkit.ai/llms.txt), the index of every page, or, once DOT Deck is installed, have it run `dot-agent-deck docs`, which prints the docs for the version you have.
 
 ## License
 
