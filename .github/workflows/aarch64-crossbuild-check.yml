@@ -59,6 +59,7 @@ on:
       - ".cargo/**"
       - "scripts/link-gate.sh"
       - "scripts/build-gate.sh"
+      - "scripts/rustc-gate.sh"
       - "rust-toolchain"
       - "rust-toolchain.toml"
       - ".github/workflows/aarch64-crossbuild-check.yml"

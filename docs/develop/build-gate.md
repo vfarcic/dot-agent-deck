@@ -1,6 +1,8 @@
-# The build gate: bounding concurrent linking across worktrees
+# The build gate: bounding concurrent linking and compiling across worktrees
 
 Issue #863. On a machine where several agents each build the workspace in their own worktree, nothing bounded how much building happened at once. This page is what the gate does, where it sits, why it sits there rather than in the dispatch scheduler, and how to turn it off.
+
+There are two gates, and they share a mechanism but not their slots. The **link gate** (`scripts/link-gate.sh`, issue #863) bounds concurrent linkers on Linux, and most of this page is about it. The **compile gate** (`scripts/rustc-gate.sh`, issue #2669) bounds concurrent compiles of the main `dot-agent-deck` crate on Linux and macOS; [its own section](#the-compile-gate-concurrent-compiles-of-the-main-crate) covers it.
 
 ## The measurement that caused it
 
@@ -102,7 +104,7 @@ Waiters scan slots from a random offset and, when all are busy, block on a rando
 | `DAD_LINK_JOBS=N` | use N link slots instead of the computed default |
 | `DAD_LINKER=clang` | use a different linker driver. Also suppresses the mold injection below — naming your own driver means getting it unmodified |
 | `DAD_NO_MOLD=1` | keep the default linker even where mold is installed, for bisecting a suspected linker difference. Only the exact value `1` opts out |
-| `DAD_BUILD_GATE_DIR=<path>` | put the pool somewhere else (per-pool subdirectories are created under it). Every build that should share a bound has to agree on this, so set it everywhere or nowhere |
+| `DAD_BUILD_GATE_DIR=<path>` | put the pools somewhere else: the link gate's in `<path>/link` and the compile gate's in `<path>/rustc`. Every build that should share a bound has to agree on this, so set it everywhere or nowhere |
 | `DAD_BUILD_GATE_WAIT=<seconds>` | how long a link may wait for a slot before giving up and running ungated |
 
 `DAD_LINKER` exists because the `linker` key in `.cargo/config.toml` overrides a `linker` set in a personal `~/.cargo/config.toml` — repository config beats `$CARGO_HOME` config — so anyone who had chosen their own linker driver needs it back.
@@ -136,9 +138,92 @@ The box was shared with other dispatched units throughout (load average 23–47 
 
 ## Platform scope
 
-Linux only, deliberately. The `linker` key is set for `x86_64-unknown-linux-gnu` alone, so `build-windows` and `build-macos` select different target triples and never read it: a POSIX shell script cannot become the difference between a green and a red required check on a platform with no shell to run it. The Linux `build` job does go through the gate; see the slot-count section for why it is expected to be inert there and what to do if it is not.
+The link gate is Linux only, deliberately; the compile gate is not, and [its section](#where-it-runs-and-where-it-does-not) says where it runs. The `linker` key is set for `x86_64-unknown-linux-gnu` alone, so `build-windows` and `build-macos` select different target triples and never read it: a POSIX shell script cannot become the difference between a green and a red required check on a platform with no shell to run it. The Linux `build` job does go through the gate; see the slot-count section for why it is expected to be inert there and what to do if it is not.
 
 Adding or removing the `linker` key changes every rustc command line, so the first build after either one is a full rebuild. That is a one-time cost per target directory.
+
+## The compile gate: concurrent compiles of the main crate
+
+Issue #2669. On 2026-12-05 at 17:09 UTC a 27 GB box ran out of memory while six dispatched units worked in parallel (incident #2665). The kernel's task dump at that moment put 18.3 GB of RAM and 10.2 GB of swap in `rustc`, most of it in four large processes of 3.7-6.0 GB resident each, and every one of those four was compiling the main `dot-agent-deck` crate. One more, a `clippy-driver`, held 2.1 GB. The agents themselves held about 2.2 GB between them.
+
+Nothing on this page bounded that. One crate is one `rustc` process, so `-j` and `build.jobs` cannot lower its peak; each worktree has its own `target/`, so nothing is shared; the link gate bounds linkers, not compiles; and the dispatch-side cap on building units governs only what a dispatcher starts, not a team that builds several times at once or an agent running cargo by hand.
+
+### What it is
+
+`.cargo/config.toml` sets `[build] rustc-wrapper = "./scripts/rustc-gate.sh"`, so cargo runs every `rustc` it starts as `rustc-gate.sh <rustc> <args…>`, whichever way cargo was invoked: `cargo build`, a raw `cargo nextest run`, the aliases, `cargo clippy`, a cargo that an xtask starts, rust-analyzer's `cargo check`. Hooking `rustc` rather than the aliases is what makes it hold for all of them. Cargo resolves the path against the checkout that holds the `.cargo` directory, as it does the linker's, and the pool sits at one fixed path, `/var/tmp/dad-build-gate-<uid>/rustc`, so every checkout and worktree of the user's on the machine that carries this configuration draws from the same slots.
+
+- **A compile of the main crate** is one whose argv carries `--crate-name dot_agent_deck`: the library, its test harness, and the `dot-agent-deck` binary and its harness all carry that name. The script takes one of N slots, writes its pid and working directory (the checkout) beside the slot, and `exec`s the compiler with the locked descriptor inherited. The slot is therefore held for exactly as long as that compiler runs, including the link it runs for a binary or test harness. A cargo that is itself SIGKILLed leaves its running compilers to finish, and their slots free when they do, which matches the memory they still hold.
+- **Every other crate**, and cargo's `rustc -vV` probe, passes straight through with an `exec`, before any lock or directory is touched. A cold build's few hundred dependency compiles pay one `bash` start each and take no lock.
+
+**Which crates count.** Only the main crate, which is about 707,000 lines of `src/` in one crate. The next largest are the desktop crate (about 134,000 lines in `desktop/src-tauri/src`) and `xtask/linkage-check` (about 48,000). The incident's four large compiles were all the main crate. The desktop crate's compile was not measured; at about a fifth of the main crate's source it passes through, and adding a crate is a one-line change to the comparison in the script.
+
+**N defaults to 2.** Two compiles at the incident's largest, 6 GB, hold about 12 GB, which leaves a 27 GiB box room for the agents (about 2.2 GB in the incident), the daemon, the link pool (6 slots at roughly 0.7 GB, [above](#the-slot-count-and-how-it-is-chosen)) and the dependency compiles, which stay unbounded. Three would be about 18 GB, the `rustc` total at the moment of the OOM. One would make a single build wait on itself on an otherwise idle machine, because `cargo clippy --all-targets` and `cargo test-fast` compile the library and its test harness side by side. Unlike the link gate's, the default is a constant rather than derived from RAM, because the cost of one compile is set by the crate, not the machine; a machine with more memory raises it with `DAD_RUSTC_JOBS=N`.
+
+### The lock, and why a killed build cannot leave a slot held
+
+Each slot is a `flock(2)` lock on a file in the pool, the same mechanism as the link gate. The kernel releases it when the last process holding the open file description exits, SIGKILL and the OOM killer included, so there is no stale-lock state: nothing reads, expires or deletes a slot file. On Linux the script takes the lock with util-linux `flock`. Where there is no `flock`, as on macOS by default, it takes the same kind of lock with `perl`'s `flock`, which macOS ships. The lock is taken on a descriptor of the script's shell and survives both the helper's exit and the `exec` into the compiler; the fast-tier tests run the holding test once with each locker, on a PATH that offers only that one.
+
+The descriptor number is one that was not already open: cargo hands `rustc` its jobserver as inherited descriptors, and reusing one of those numbers would break the compile's job accounting.
+
+### What a waiting compile prints
+
+When every slot is busy, the compile prints one line, and one more when it gets a slot:
+
+```
+rustc-gate: waiting for a build slot to compile dot_agent_deck; all 2 in use (pid 812331 in /home/me/code/dot-agent-deck-dispatch-issue-1; pid 812907 in /home/me/code/dot-agent-deck-dispatch-issue-2). DAD_RUSTC_JOBS sets the count; docs/develop/build-gate.md
+rustc-gate: got build slot 1 for dot_agent_deck after 214s
+```
+
+**On Linux these go to cargo's own stderr, not the compiler's**, through `/proc/$PPID/fd/2`. Cargo captures a compiler's stderr, caches it with that crate's diagnostics and replays it whenever the crate is fresh, so a line on the compiler's stderr would reappear on every later no-op build until the crate next recompiled. Measured with a probe crate: a wrapper's line on its own stderr was printed again by the following no-op `cargo build`, and the same line written to the parent's stderr was not. The write runs under `timeout`, because opening a pipe whose readers have gone blocks. **Elsewhere, macOS included, there is no `/proc`**, so the lines go to the compiler's stderr with the time prepended, and a no-op build can replay them until the crate recompiles.
+
+### Where it runs, and where it does not
+
+- **CI: off.** With `DAD_RUSTC_JOBS` unset, a `CI` variable set to anything but `false` or `0` means 0, and GitHub Actions sets `CI=true`, so every job's compiles pass straight through. Two builds in CI do not see that variable: the aarch64 release leg and its PR check run cargo inside a `cross` container, which forwards only the variables it is told to, and the `cross-version` job builds in a namespace that admits an allowlist of variables. In both the gate runs with a pool of its own, private to that container or namespace (`/var/tmp` is a private tmpfs in the build namespace), so it bounds that one build's compiles and nothing else.
+- **Native Windows: opt out.** Windows cannot execute the script, so a native Windows build sets `RUSTC_WRAPPER` to the empty string, which cargo reads as "no wrapper" and which overrides the config key. The `build-windows` job, switched off today, already does. `windows-cross-check` runs on Linux, where the wrapper passes through as in any CI job.
+- **Nix: opted out.** `flake.nix` sets `RUSTC_WRAPPER = ""` for the same reason it sets the linker to `cc`: its sources contain no `scripts/`, and a Nix build is a single build in a sandbox.
+- **`cargo clippy`** puts `clippy-driver` in `RUSTC_WORKSPACE_WRAPPER`, and cargo nests that inside `rustc-wrapper`, so the script sees `clippy-driver <rustc> <args…>` and gates it like a compile. That is deliberate: the incident's `clippy-driver` held 2.1 GB.
+- **rust-analyzer is gated**, because its `cargo check` of the main crate is the same large compile. While the slots are busy its diagnostics wait. To exempt it, set `"rust-analyzer.check.extraEnv": { "DAD_RUSTC_JOBS": "0" }` in the editor. rust-analyzer's build-script pass sets its own `RUSTC_WRAPPER` by default (`rust-analyzer.cargo.buildScripts.useRustcWrapper`), which replaces this one for that pass.
+- **`cargo fmt`** runs no compiler and is unaffected.
+- **`rustdoc` is not gated.** Cargo applies `rustc-wrapper` to `rustc` only, so `cargo doc` and doctests (which nextest does not run) document and compile the crate without a slot.
+- **Builds that tests and tools start.** `tests/e2e_version_injection.rs` runs a nested `cargo build` of the binary, and `cargo docs-screenshots` builds through cargo; both inherit the environment, so in CI they pass through and on a developer's machine their compiles of the main crate take slots like any other, and wait while other worktrees hold them. [The cross-version harness](cross-version-harness.md) builds in its namespace with a pool of its own, as above.
+- **No deadlock.** A slot is taken by one compiler process, and nothing that holds one waits for another: the main crate's build script runs before its compile, and a test that runs cargo runs after its build finished. A compile that holds a slot may wait for a link slot, but nothing holding a link slot waits for a compile slot.
+
+### A wrapper you already use (sccache)
+
+`RUSTC_WRAPPER` in the environment replaces the config key, so `RUSTC_WRAPPER=sccache` turns the compile gate off without a word. So does a `build.rustc-wrapper` in a personal `~/.cargo/config.toml`, in the other direction: the repository's config wins, so inside this repository that wrapper stops running. Set `DAD_RUSTC_WRAPPER=sccache` instead, and the gate chains it: it runs as `sccache <rustc> <args…>` for every crate, and for the main crate only after a slot is taken. A chained wrapper is run with the slot's descriptor closed and the script's shell holds the slot until it returns, because a server that sccache starts on its first use would otherwise inherit the descriptor and hold the slot for as long as the server lives.
+
+### How it degrades
+
+As with the link gate, nothing the compile gate meets may fail a build or hang one. Each of these compiles the crate **ungated** instead:
+
+- `DAD_RUSTC_JOBS` of `0` or `off`, a value that is not a number (it says so), or one above 64;
+- neither `flock` nor `perl` on `PATH`;
+- a pool directory that cannot be created, is not a directory, is not writable or is not owned by the user (`/var/tmp` is world-writable, so another user could create the path first);
+- a slot path that is not a plain file, a FIFO above all, since opening one for writing blocks until a reader appears;
+- no free descriptor number between 3 and 9;
+- a locker that fails rather than reporting the slot busy;
+- a wait longer than `DAD_RUSTC_GATE_WAIT` seconds (default 3600), after which it says so and compiles anyway. An hour is far longer than a queue of main-crate compiles should take, so the budget bounds a pool wedged by a bug rather than ordinary contention.
+
+**`scripts/rustc-gate.sh` itself is a build input**, like `link-gate.sh`: a copy of the tree without it fails every compile with `could not execute process`, which is why `flake.nix` opts out rather than relying on its fileset.
+
+### Escape hatches
+
+| variable | effect |
+| --- | --- |
+| `DAD_RUSTC_JOBS=0` | compile every crate ungated: the kill switch |
+| `DAD_RUSTC_JOBS=N` | allow N concurrent compiles of the main crate instead of 2 |
+| `DAD_RUSTC_WRAPPER=<program>` | chain another wrapper, such as `sccache`, in front of the compiler for every crate |
+| `DAD_RUSTC_GATE_WAIT=<seconds>` | how long a compile may wait for a slot before compiling ungated (default 3600) |
+| `DAD_BUILD_GATE_DIR=<path>` | the pools' base directory, shared with the link gate; this gate's pool is `<path>/rustc` |
+| `RUSTC_WRAPPER=` (empty) | cargo's own override: no wrapper at all, for a native Windows build or a sandboxed one |
+
+### Adding it changes nothing in an existing `target/`
+
+Measured on a probe crate with one dependency: built with no wrapper, then with a passthrough wrapper set in `.cargo/config.toml`, then with none again, the second and third builds were fresh. Cargo sends its `rustc -vV` probe through the wrapper too, and the script passes it through unchanged, so a worktree that merges the change does not rebuild because of it. A build already running when the change arrives keeps the configuration cargo read when it started, and so stays ungated until it finishes; the next cargo command picks the gate up.
+
+### How it relates to the dispatch-side memory cap
+
+The cap on building units a dispatcher may start (`MemTotal / 7 GiB`, issue #2665) was sized for a machine where nothing bounded these compiles, so N building units could mean N concurrent compiles of the main crate. Once every worktree on the machine carries this gate, they mean at most `DAD_RUSTC_JOBS` of them, and more units queue for slots, visibly, rather than stack. So the count can be relaxed, with its cost moving from memory to waiting time. The floor stays, because dependency compiles, links beyond the link pool's bound and the agents themselves are not gated by this: a unit should still not start into less memory than one compile needs. A worktree carries the gate when its `.cargo/config.toml` names `rustc-gate.sh`; one cut from a `main` older than the change does not, and its compiles are not counted in the pool until it merges `main`.
 
 ## Not doing the work twice: debug info, sccache, a shared target directory, seeded worktrees
 

@@ -126,6 +126,36 @@ docs-screenshots = "run --quiet --package xtask-screenshots --"
 # `linker` set in a personal `~/.cargo/config.toml`. Every failure path inside
 # the two scripts runs the link ungated rather than failing it; the rationale
 # and the degradation ladder are in `docs/develop/build-gate.md`.
+# Issue #2669 — the machine-wide limit on concurrent compiles of the MAIN crate.
+# On 2026-12-05 a 27 GiB box ran out of memory with four `rustc` processes each
+# compiling `dot_agent_deck` at once (3.7-6.0 GB resident apiece, plus swap).
+# One crate is one `rustc`, so `-j` cannot lower that peak, and the link gate
+# above bounds linkers, not compiles.
+#
+# `scripts/rustc-gate.sh` runs in front of every `rustc` cargo starts, however
+# cargo was invoked (`cargo build`, a raw `cargo nextest run`, the aliases,
+# `cargo clippy`, whose `clippy-driver` cargo nests inside this wrapper,
+# rust-analyzer's `cargo check`). For `--crate-name dot_agent_deck` it takes one
+# of `DAD_RUSTC_JOBS` slots (default 2) in a pool every checkout on the machine
+# shares, held by a `flock(2)` lock that dies with the compiler; every other
+# crate passes straight through with no lock. Like the linker path, cargo
+# resolves this one against the checkout that holds this `.cargo`, and the
+# pool's fixed location is what makes every worktree contend for the same slots.
+#
+# `[build]`, so it applies on every host — unlike the linker key. On Linux and
+# macOS the script runs under bash (macOS needs no `flock`: it locks with
+# `perl`). CI is unaffected: unset `DAD_RUSTC_JOBS` with `CI` set means 0, and 0
+# passes everything through. A native Windows build has no shell to run it, so
+# set `RUSTC_WRAPPER=` (empty), which cargo reads as "no wrapper"; `flake.nix`
+# does the same, because a Nix build is single and sandboxed.
+#
+# A wrapper you already use (sccache): `RUSTC_WRAPPER=sccache` in the
+# environment REPLACES this key and so disables the gate; set
+# `DAD_RUSTC_WRAPPER=sccache` instead and the gate chains it. Kill switch:
+# `DAD_RUSTC_JOBS=0`. `docs/develop/build-gate.md` has the rest.
+[build]
+rustc-wrapper = "./scripts/rustc-gate.sh"
+
 [target.x86_64-unknown-linux-gnu]
 linker = "./scripts/link-gate.sh"
 # Issues #864 / #927 — split debug info. rustc writes each object's DWARF to a
