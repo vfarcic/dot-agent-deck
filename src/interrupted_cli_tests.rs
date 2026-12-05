@@ -117,7 +117,7 @@ fn listed_agent(n: u64) -> crate::interrupted_work::ItemAgent {
     .expect("valid interrupted agent fixture")
 }
 
-/// Scenario: Show an interrupted item while its optional after-restart lookup answers, stalls, fails, has no status, or is unsupported by the daemon. The item always prints; only a timeout or failure adds one line saying the after-restart status could not be read.
+/// Scenario: Show an interrupted item while its optional after-restart lookup answers, stalls, fails, has no status, or is unsupported by the daemon. Replace the answering daemon between the item and outcome lookups, with and without outcomes in the replacement: the item still prints, but another process's outcomes must not appear and the unavailable status must be stated.
 #[cfg(unix)]
 #[test]
 fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
@@ -130,7 +130,15 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = crate::test_temp::tempdir().unwrap();
     let mut missing_notices = Vec::new();
-    for mode in ["answered", "stall", "error", "absent", "unsupported"] {
+    for mode in [
+        "answered",
+        "stall",
+        "error",
+        "absent",
+        "unsupported",
+        "replaced",
+        "replaced-absent",
+    ] {
         let path = dir.path().join(format!("{mode}.sock"));
         let listener = {
             let _enter = rt.enter();
@@ -151,6 +159,14 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
         let item_served = Arc::new(AtomicBool::new(false));
         rt.spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
+                // A connection belongs to the process that accepted it. Once
+                // show has answered, new connections reach the replacement.
+                let replaced = mode.starts_with("replaced") && item_served.load(Ordering::SeqCst);
+                let instance = if replaced {
+                    "replacement-process"
+                } else {
+                    "cli-outcomes-process"
+                };
                 let shown = shown.clone();
                 let log = log.clone();
                 let item_served = item_served.clone();
@@ -163,7 +179,10 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
                             {
                                 AttachResponse::hello(PROTOCOL_VERSION)
                             }
-                            "hello" => AttachResponse::hello(PROTOCOL_VERSION).with_capabilities(),
+                            "hello" => AttachResponse {
+                                instance_id: Some(instance.into()),
+                                ..AttachResponse::hello(PROTOCOL_VERSION).with_capabilities()
+                            },
                             "show-interrupted" => {
                                 item_served.store(true, Ordering::SeqCst);
                                 AttachResponse {
@@ -188,7 +207,13 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
                                 }
                                 AttachResponse {
                                     interrupted_work: Some(InterruptedList {
-                                        auto_restore: (mode == "answered").then(restart_outcomes),
+                                        auto_restore: matches!(mode, "answered" | "replaced").then(
+                                            || {
+                                                let mut status = restart_outcomes();
+                                                status.process = instance.into();
+                                                status
+                                            },
+                                        ),
                                         ..Default::default()
                                     }),
                                     ..AttachResponse::ok()
@@ -197,6 +222,11 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
                             other => panic!("unexpected fake-daemon request: {other}"),
                         };
                         if write_resp(&mut stream, &response).await.is_err() {
+                            break;
+                        }
+                        if mode.starts_with("replaced") && request["op"] == "show-interrupted" {
+                            // The old process exits after supplying the item.
+                            // A same-connection follow-up therefore fails too.
                             break;
                         }
                     }
@@ -212,11 +242,13 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
             )
             .await
         });
-        assert_eq!(
-            requested.load(Ordering::SeqCst),
-            mode != "unsupported",
-            "{mode}: fixture must reach ListInterruptedWork only when supported"
-        );
+        if !mode.starts_with("replaced") {
+            assert_eq!(
+                requested.load(Ordering::SeqCst),
+                mode != "unsupported",
+                "{mode}: fixture must reach ListInterruptedWork only when supported"
+            );
+        }
         assert!(
             result.is_ok(),
             "show must print the available item within 8 seconds when the optional outcome request stalls; elapsed {:?}",
@@ -229,11 +261,12 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
             "{out:?}"
         );
         let detail = words::auto_outcome_detail(Some(&restart_outcomes()), "runold/2").unwrap();
-        assert_eq!(
-            out.stdout.contains(&detail),
-            mode == "answered",
-            "only an answered outcome request supplies outcome lines: {out:?}"
-        );
+        if out.stdout.contains(&detail) != (mode == "answered") {
+            missing_notices.push(format!(
+                "{mode}: only outcomes from the process that supplied the item may be printed; output: {}",
+                out.stdout
+            ));
+        }
         let notices = out
             .stdout
             .lines()
@@ -242,7 +275,10 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
                 line.contains("after-restart status") && line.contains("could not be read")
             })
             .count();
-        let expected = usize::from(matches!(mode, "stall" | "error"));
+        let expected = usize::from(matches!(
+            mode,
+            "stall" | "error" | "replaced" | "replaced-absent"
+        ));
         if notices != expected {
             missing_notices.push(format!(
                 "{mode}: expected {expected} unavailable-status line(s), got {notices}; output: {}",

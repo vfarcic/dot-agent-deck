@@ -4229,20 +4229,47 @@ impl DaemonClient {
         reports_from: Option<usize>,
         pinned_instance: Option<&str>,
     ) -> Result<GatedQuery<crate::interrupted_work::InterruptedShow>, ClientError> {
+        Ok(
+            match self
+                .show_interrupted_page_pinned(id, report, reports_from, pinned_instance)
+                .await?
+            {
+                PinnedQuery::Answered { value, .. } => GatedQuery::Answered(value),
+                PinnedQuery::Unsupported | PinnedQuery::OtherInstance => GatedQuery::Unsupported,
+            },
+        )
+    }
+
+    /// PR #2660 fix45: [`Self::show_interrupted_page`], also answering the
+    /// daemon process that showed the item (its `Hello`'s `instance_id`), so
+    /// a follow-up request, such as the automatic restore status
+    /// `interrupted show` prints under the item, can be pinned to it.
+    pub async fn show_interrupted_page_pinned(
+        &self,
+        id: &str,
+        report: Option<&str>,
+        reports_from: Option<usize>,
+        pinned_instance: Option<&str>,
+    ) -> Result<PinnedQuery<crate::interrupted_work::InterruptedShow>, ClientError> {
         let request = AttachRequest::ShowInterrupted {
             id: id.to_string(),
             report: report.map(str::to_string),
             reports_from,
         };
-        let Some(resp) = self
-            .interrupted_work_request(&request, pinned_instance)
-            .await?
-        else {
-            return Ok(GatedQuery::Unsupported);
+        let (response, instance) = match self.interrupted_work_on(&request, pinned_instance).await?
+        {
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
+            InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
         };
-        match resp.interrupted_item {
-            Some(shown) => Ok(GatedQuery::Answered(shown)),
-            None => Err(ClientError::Server(resp.error.unwrap_or_else(|| {
+        match response.interrupted_item {
+            Some(shown) => Ok(PinnedQuery::Answered {
+                value: shown,
+                instance,
+            }),
+            None => Err(ClientError::Server(response.error.unwrap_or_else(|| {
                 "the daemon answered ShowInterrupted with no item".into()
             }))),
         }

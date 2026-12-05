@@ -13097,11 +13097,15 @@ fn commit_rename(
         && let Some(session) = snapshot.sessions.get(sid)
         && let Some(ref pane_id) = session.pane_id
     {
-        // PR #2660 fix37: a rename made here is the pane's newest name; a
-        // label still waiting for the pane does not overwrite it later.
-        ui.refused_labels.remove(pane_id.as_str());
         match pane.rename_pane(pane_id, new_name) {
             Ok(outcome) => {
+                // PR #2660 fix37/fix45: a rename accepted here is the pane's
+                // newest name, so a label still waiting for the pane does not
+                // overwrite it later. A rejected or failed rename changed
+                // nothing, so the waiting label still reaches the pane.
+                if matches!(outcome, RenameOutcome::Applied(_) | RenameOutcome::Cleared) {
+                    ui.refused_labels.remove(pane_id.as_str());
+                }
                 // G-fix7: the names from before the first rename the deck has
                 // not answered yet, not the optimistic name of that rename.
                 let previous = (
@@ -16898,66 +16902,133 @@ mod saved_restore_tests {
         sync_daemon_labels(ui, Some(embedded), state);
     }
 
-    /// PR #2660 fix37 (fix30 audit S30): agent 2's label, or a clear of its
-    /// name, reaches its card while the pane here is still attached to agent 1,
-    /// so the pane refuses it: the card shows the name at once, while the
-    /// pane's names stay. Once the pane is reattached to agent 2, the next
-    /// frame gives the pane's dashboard name, the saved workspace and the
-    /// pane's title the card's name, and marks the workspace for a write, with
-    /// no other label.
+    /// Scenario: A successor's label or cleared name reaches its card before its pane reattaches. A rejected or failed local rename must leave that label available for the pane's dashboard name, saved name and title after reattachment; an accepted local rename or clear supersedes it.
     #[test]
     fn a_label_refused_before_its_pane_reattaches_is_applied_once_it_does() {
-        for name in [Some("successor-renamed"), None] {
-            let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
-            deliver_p1_label(&mut ui, &embedded, &state, "2", name);
-            assert_eq!(
-                state.blocking_read().sessions[&sid].display_name.as_deref(),
-                name,
-                "the card takes its own agent's label"
-            );
-            assert_eq!(
-                ui.display_names.get(&sid).map(String::as_str),
-                name,
-                "{name:?}: the card shows its own agent's label at once"
-            );
-            assert_eq!(
-                ui.pane_display_names.get("p1").map(String::as_str),
-                Some("old-name"),
-                "the pane attached to agent 1 refuses agent 2's label"
-            );
-            assert_eq!(saved_p1_name(&mut ui), "old-name");
-            assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
-
-            ui.session_coalescer.record_write(std::time::Duration::ZERO);
-            embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
-            sync_daemon_labels(&mut ui, Some(&embedded), &state);
-
-            assert_eq!(
-                ui.display_names.get(&sid).map(String::as_str),
-                name,
-                "{name:?}: the card's dashboard name after the reattach"
-            );
-            assert_eq!(
-                ui.pane_display_names.get("p1").map(String::as_str),
-                name,
-                "{name:?}: the pane's dashboard name after the reattach"
-            );
-            assert_eq!(
-                saved_p1_name(&mut ui),
-                name.unwrap_or_default(),
-                "{name:?}: the saved name after the reattach"
-            );
-            assert_eq!(
-                embedded.pane_name_for_tests("p1").as_deref(),
-                Some(name.unwrap_or_default()),
-                "{name:?}: the pane's title after the reattach"
-            );
-            assert!(
-                ui.session_coalescer
-                    .is_due(std::time::Duration::from_secs(3600)),
-                "{name:?}: the workspace is marked for a write"
-            );
+        // Only the local rename's answer is synthetic: label delivery and
+        // reattachment below use the embedded controller's check-and-set.
+        struct LocalRename(&'static str);
+        impl PaneController for LocalRename {
+            fn focus_pane(&self, id: &str) -> Result<(), PaneError> {
+                SeamPanes.focus_pane(id)
+            }
+            fn close_pane(&self, id: &str) -> Result<(), PaneError> {
+                SeamPanes.close_pane(id)
+            }
+            fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, PaneError> {
+                SeamPanes.list_panes()
+            }
+            fn resize_pane(
+                &self,
+                id: &str,
+                direction: crate::pane::PaneDirection,
+                amount: u16,
+            ) -> Result<(), PaneError> {
+                SeamPanes.resize_pane(id, direction, amount)
+            }
+            fn rename_pane(&self, _id: &str, name: &str) -> Result<RenameOutcome, PaneError> {
+                match self.0 {
+                    "error" => Err(PaneError::CommandFailed("fixture rename failed".into())),
+                    _ => Ok(RenameOutcome::applied(name)),
+                }
+            }
+            fn write_to_pane(&self, id: &str, text: &str) -> Result<(), PaneError> {
+                SeamPanes.write_to_pane(id, text)
+            }
+            fn name(&self) -> &str {
+                "local-rename-answer"
+            }
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
         }
+
+        let mut missed_names = Vec::new();
+        for local in ["none", "accepted", "cleared", "rejected", "error"] {
+            for name in [Some("successor-renamed"), None] {
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", name);
+                assert_eq!(
+                    state.blocking_read().sessions[&sid].display_name.as_deref(),
+                    name,
+                    "the card takes its own agent's label"
+                );
+                assert_eq!(
+                    ui.display_names.get(&sid).map(String::as_str),
+                    name,
+                    "{name:?}: the card shows its own agent's label at once"
+                );
+                assert_eq!(
+                    ui.pane_display_names.get("p1").map(String::as_str),
+                    Some("old-name"),
+                    "the pane attached to agent 1 refuses agent 2's label"
+                );
+                assert_eq!(saved_p1_name(&mut ui), "old-name");
+                assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+                if local != "none" {
+                    let snapshot = state.blocking_read().clone();
+                    let new_name = match local {
+                        "rejected" => "invalid\u{1b}name",
+                        "cleared" => "  ",
+                        _ => "local-name",
+                    };
+                    commit_rename(
+                        new_name,
+                        &mut ui,
+                        &LocalRename(local),
+                        &snapshot,
+                        Some(&sid),
+                    );
+                }
+                ui.session_coalescer.record_write(std::time::Duration::ZERO);
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
+                sync_daemon_labels(&mut ui, Some(&embedded), &state);
+
+                if matches!(local, "accepted" | "cleared") {
+                    let expected = (local == "accepted").then_some("local-name");
+                    assert_eq!(ui.display_names.get(&sid).map(String::as_str), expected);
+                    assert_eq!(
+                        ui.pane_display_names.get("p1").map(String::as_str),
+                        expected
+                    );
+                    assert_eq!(saved_p1_name(&mut ui), expected.unwrap_or_default());
+                    // A stale pending label must not reach the pane later either.
+                    assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+                    continue;
+                }
+
+                assert_eq!(
+                    ui.display_names.get(&sid).map(String::as_str),
+                    name,
+                    "{name:?}: the card's dashboard name after the reattach"
+                );
+                let dashboard = ui.pane_display_names.get("p1").cloned();
+                let saved = saved_p1_name(&mut ui);
+                let title = embedded.pane_name_for_tests("p1");
+                let due = ui
+                    .session_coalescer
+                    .is_due(std::time::Duration::from_secs(3600));
+                if dashboard.as_deref() != name
+                    || saved != name.unwrap_or_default()
+                    || title.as_deref() != Some(name.unwrap_or_default())
+                    || !due
+                {
+                    missed_names.push(format!(
+                    "{local} local rename, daemon label {name:?}: expected dashboard {name:?}, saved/title {:?}, pending workspace write; got dashboard {dashboard:?}, saved {saved:?}, title {title:?}, write due {due}",
+                    name.unwrap_or_default()
+                ));
+                }
+            }
+        }
+        assert!(
+            missed_names.is_empty(),
+            "a refused daemon label must survive a rejected or failed local rename and reach its reattached pane:\n{}",
+            missed_names.join("\n")
+        );
     }
 
     /// PR #2660 fix37: a label the pane refused waits only for the agent and

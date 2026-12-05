@@ -333,37 +333,45 @@ pub async fn run_show(
     reports_from: Option<usize>,
 ) -> CliOutput {
     match client
-        .show_interrupted_page(id, report, reports_from, None)
+        .show_interrupted_page_pinned(id, report, reports_from, None)
         .await
     {
-        Ok(GatedQuery::Answered(shown)) => {
+        Ok(PinnedQuery::Answered {
+            value: shown,
+            instance,
+        }) => {
             // PRD #1790 stage 6: a show carries no automatic restore status,
             // so it is read from the list, a second request on a connection
-            // of its own: it is answered by whichever daemon serves the
-            // socket then, which is not checked to be the process that
-            // answered the show. A daemon that does not answer it within
+            // of its own. PR #2660 fix45: that request is pinned to the
+            // daemon process that answered the show, so the item is never
+            // paired with another process's outcomes; a show answered by a
+            // process that names no instance cannot be pinned, so its status
+            // is not asked for and reads as not read. A pinned request that
+            // reaches another process, is not answered within
             // `SHOW_OUTCOMES_DEADLINE` (connect, handshake, request and
-            // reply together), or answers it with an error, gives one line
-            // saying the status could not be read; one that has no status,
-            // or cannot be asked for it, gives nothing about it. The item is
-            // shown all the same.
+            // reply together), or is answered with an error, gives one line
+            // saying the status could not be read; a daemon that has no
+            // status, or cannot be asked for it, gives nothing about it. The
+            // item is shown all the same.
             let (auto, unread) = if shown.item.agents.is_empty() {
                 (None, false)
-            } else {
+            } else if let Some(instance) = instance.as_deref() {
                 match tokio::time::timeout(
                     SHOW_OUTCOMES_DEADLINE,
-                    client.list_interrupted_work(false, None),
+                    client.list_interrupted_work_pinned(false, Some(instance)),
                 )
                 .await
                 {
-                    Ok(Ok(GatedQuery::Answered(list))) => (list.auto_restore, false),
-                    Ok(Ok(GatedQuery::Unsupported)) => (None, false),
-                    Ok(Err(_)) | Err(_) => (None, true),
+                    Ok(Ok(PinnedQuery::Answered { value, .. })) => (value.auto_restore, false),
+                    Ok(Ok(PinnedQuery::Unsupported)) => (None, false),
+                    Ok(Ok(PinnedQuery::OtherInstance)) | Ok(Err(_)) | Err(_) => (None, true),
                 }
+            } else {
+                (None, true)
             };
             ok(render_show_inner(&shown, auto.as_ref(), unread))
         }
-        Ok(GatedQuery::Unsupported) => unsupported(),
+        Ok(PinnedQuery::Unsupported | PinnedQuery::OtherInstance) => unsupported(),
         Err(e) => client_error(e),
     }
 }
