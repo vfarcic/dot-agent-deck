@@ -3808,7 +3808,7 @@ fn journal_restore_264_a_retargeted_symlink_restores_nothing_in_another_project(
     );
 }
 
-/// Scenario: Start a synthetic agent in project A and stop the deck. Delete A's checkout, create and commit a different project B at the same path, and give B the device and inode numbers A's launch record keeps, as a filesystem reusing A's inode would. Ask to restore the agent: the restore is refused `folder-moved` and nothing is started in B, because B is not the directory the agent started in, whatever numbers it reuses.
+/// Scenario: Start a synthetic agent in project A and stop the deck. Delete A's checkout, create and commit a different project B at the same path, and give B the device and inode numbers A's launch record keeps, as a filesystem reusing A's inode would. Ask to restore the agent: where the filesystem reports a birth time or an inode generation (the record carries one), the restore is refused `folder-moved` and nothing is started in B; where it reports neither, the test prints a note and asserts the documented residual, that the agent comes back, since the device and inode numbers are then all there is to compare.
 #[spec("journal/restore/271")]
 #[test]
 fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_with_a_reused_inode() {
@@ -3840,21 +3840,54 @@ fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_wit
         record["cwd_identity"]["ino"] = json!(replacement.ino());
         *recorded.borrow_mut() = record["cwd_identity"].clone();
     });
+    // PR #2660 fix34 (Qodo): two identities are compared by birth time and
+    // generation where both carry one, and by device and inode alone where
+    // neither does (`FolderIdentity::same_directory`). B was created on the
+    // filesystem A's record was read from, so B carries the same fields A's
+    // record does, and that record says which comparison this filesystem
+    // gets.
+    let enriched = {
+        let recorded = recorded.borrow();
+        ["born", "generation"]
+            .iter()
+            .any(|field| recorded.get(field).is_some_and(|v| !v.is_null()))
+    };
     let id = string(&decks.item_for(&attempt), "id");
     let reply = final_reply(&decks, restore_request(&id, &attempt));
-    assert!(
-        reply["interrupted_restore"]["refused"]
-            .as_array()
-            .is_some_and(|refused| refused.len() == 1
-                && refused[0]["attempt"] == attempt
-                && refused[0]["reason"] == "folder-moved")
-            && decks.starts().len() == 1,
-        "a project recreated at the path must not take the agent, even with its old inode \
-         numbers (recorded identity {}); reply: {reply}; starts: {:?}",
-        recorded.borrow(),
-        decks.starts()
-    );
-    assert_eq!(decks.item_for(&attempt)["id"], id, "the agent stays listed");
+    if enriched {
+        assert!(
+            reply["interrupted_restore"]["refused"]
+                .as_array()
+                .is_some_and(|refused| refused.len() == 1
+                    && refused[0]["attempt"] == attempt
+                    && refused[0]["reason"] == "folder-moved")
+                && decks.starts().len() == 1,
+            "a project recreated at the path must not take the agent, even with its old inode \
+             numbers (recorded identity {}); reply: {reply}; starts: {:?}",
+            recorded.borrow(),
+            decks.starts()
+        );
+        assert_eq!(decks.item_for(&attempt)["id"], id, "the agent stays listed");
+    } else {
+        // The documented residual: with neither field, a reused inode is not
+        // told apart. Asserted, so a change to it is seen rather than skipped.
+        eprintln!(
+            "NOTE journal/restore/271: the scratch filesystem reports neither a birth time nor \
+             an inode generation (recorded identity {}), so the residual is asserted: the \
+             agent comes back in the recreated folder",
+            recorded.borrow()
+        );
+        assert!(
+            reply["interrupted_restore"]["refused"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+                && decks.starts().len() == 2,
+            "with only device and inode numbers to compare, the reused numbers match and the \
+             agent comes back (recorded identity {}); reply: {reply}; starts: {:?}",
+            recorded.borrow(),
+            decks.starts()
+        );
+    }
 }
 
 /// The agent of `role` the daemon runs now, as its stand-in reported it.

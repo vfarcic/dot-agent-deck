@@ -1231,21 +1231,26 @@ fn same_dir(
 /// a folder removed or replaced between the two is not where the child
 /// started.
 ///
-/// - On Linux, where the child's cwd can be read (`/proc/<pid>/cwd`, kept
-///   when that link reads as an absolute path naming the same directory the
-///   link itself resolves to): the directory the child is in decides, always
-///   (PR #2660 fix22, fix20 audit S2). A path that names it now, and named
-///   it before the spawn, is recorded as it is spelled (a symlink kept);
-///   otherwise the child's own cwd is recorded. So a path pointed at
-///   another directory while the child entered it, and back before this
-///   check, does not make the record name a directory the child is not in.
-/// - Otherwise (off Linux, no child cwd to read): the path when it names,
-///   after the spawn, the directory it named before it. Only the two ends
-///   are compared, so a path pointed at another directory and back while
-///   the child started (A, B, A) is not told apart here, and the child may
-///   have started in B; with no such directory, no
-///   folder, and `resolved` as the folder it was moved or removed from, the
-///   same outcome a prepared start whose directory vanished gets.
+/// - When the path names, after the spawn, the directory it named before
+///   it, that is the folder the command was launched from, and it is
+///   recorded as it is spelled (a symlink kept), with that identity. A
+///   restore replays the unchanged command from the recorded folder, so it
+///   must be the launch folder even when the command has already changed
+///   its own directory (`cd sub && exec agent`, a script using relative
+///   paths): recording the directory the child has moved to would replay
+///   that `cd` from the wrong place (PR #2660 fix34, Qodo). Only the two
+///   ends are compared, so a path pointed at another directory and back
+///   while the child started (A, B, A) is not told apart from a command
+///   that changed its own directory, and is recorded at A although the
+///   child may have started in B. That residual holds on every Unix.
+/// - Otherwise the folder moved, was replaced or was removed. On Linux,
+///   where the child's cwd can be read (`/proc/<pid>/cwd`, kept when that
+///   link reads as an absolute path naming the same directory the link
+///   itself resolves to), the child's own cwd is recorded with its identity:
+///   the folder under its new name, or `HOME` where the PTY library fell
+///   back to it. Elsewhere, no folder, and `resolved` as the folder it was
+///   moved or removed from, the same outcome a prepared start whose
+///   directory vanished gets.
 ///
 /// Off Unix there is no identity to compare, so the pre-spawn folder is
 /// kept as it is.
@@ -1253,10 +1258,6 @@ fn same_dir(
 /// The third element is the identity of the directory the recorded folder
 /// named when it was confirmed (PR #2660 fix20), `None` with no folder and
 /// off Unix.
-///
-/// The child's cwd is read once it has started, so a command that changes
-/// its own directory at once can, in that window, be recorded in the
-/// directory it changed to.
 fn confirm_launch_dir(
     resolved: Option<String>,
     before: Option<crate::launch_records::FolderIdentity>,
@@ -1276,18 +1277,15 @@ fn confirm_launch_dir(
         let Some(path) = resolved else {
             return (None, None, None);
         };
+        if same_dir(dir_identity(&path), before) {
+            return (Some(path), None, before);
+        }
         #[cfg(target_os = "linux")]
         if let Some((actual, identity)) = child_pid.and_then(child_cwd) {
-            if same_dir(before, Some(identity)) && same_dir(dir_identity(&path), Some(identity)) {
-                return (Some(path), None, Some(identity));
-            }
             return (Some(actual), None, Some(identity));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = child_pid;
-        if same_dir(dir_identity(&path), before) {
-            return (Some(path), None, before);
-        }
         (None, Some(path), None)
     }
 }
@@ -27439,6 +27437,88 @@ mod spawn_tests {
     #[cfg(target_os = "linux")]
     type LaunchFolder = (Option<String>, Option<String>);
 
+    /// Waits up to 10 s for `path` to exist.
+    #[cfg(target_os = "linux")]
+    fn wait_for_path(path: &std::path::Path) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if path.exists() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// PR #2660 fix34 (Qodo, "Relative launch scripts break on restore"): a
+    /// launch command that changes its own directory at once (`cd sub &&
+    /// …`) is recorded at the folder it was launched from, not at the one it
+    /// changed to, so replaying the unchanged command from the recorded
+    /// folder, as a restore does, runs its relative `cd` from where it ran
+    /// the first time. The confirmation is held until the command has
+    /// changed directory, the window a fast wrapper falls in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_changes_its_own_directory_is_recorded_where_it_was_launched() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        let path = project.to_str().expect("utf-8 tempdir").to_string();
+        let command = "cd sub && echo x >> marker && exec sleep 30";
+        let start = |cwd: &str| {
+            spawn(SpawnOptions {
+                command: Some(command),
+                cwd: Some(cwd),
+                env: vec![
+                    ("SHELL".into(), "/bin/sh".into()),
+                    ("HOME".into(), home.to_string_lossy().into_owned()),
+                ],
+                ..SpawnOptions::default()
+            })
+            .expect("spawn should succeed")
+        };
+
+        let entered = project.join("sub").join("marker");
+        let waited = entered.clone();
+        BEFORE_FORK_RECORD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert!(
+                    wait_for_path(&waited),
+                    "the command never changed directory"
+                );
+            }));
+        });
+        let pty = start(&path);
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            recorded,
+            (Some(path.clone()), None, dir_identity(&path)),
+            "the record must name the folder the command was launched from"
+        );
+
+        // The replay, as a restore runs it: the same command from the
+        // recorded folder reaches the same `sub`.
+        std::fs::remove_file(&entered).unwrap();
+        let pty = start(recorded.0.as_deref().unwrap());
+        let replayed = wait_for_path(&entered);
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            replayed,
+            "replaying the command from the recorded folder did not reach `sub`"
+        );
+    }
+
     /// PRD #1790 (PR #2363 review, Qodo): a pathname start's folder removed
     /// after the deck resolved it and before the PTY library spawned the
     /// child (which then starts in `HOME`) is not recorded as the launch
@@ -27517,54 +27597,142 @@ mod spawn_tests {
         assert_eq!(confirm_launch_dir(None, None, None), (None, None, None));
     }
 
-    /// PR #2660 fix22 (fix20 audit S2): a path that names its pre-spawn
-    /// directory again when the start is confirmed (A, then B while the
-    /// child entered it, then A) does not make the record say A. Where the
-    /// child's cwd can be read, the record names the directory the child
-    /// is in, B, and that directory's identity.
+    /// Points the symlink `link` at `target` in one rename, as a path that
+    /// is switched while something follows it.
+    #[cfg(target_os = "linux")]
+    fn repoint(link: &std::path::Path, target: &std::path::Path) {
+        let tmp = link.with_extension("repoint");
+        let _ = std::fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(target, &tmp).unwrap();
+        std::fs::rename(&tmp, link).unwrap();
+    }
+
+    /// A launch record's folder, moved-from path and identity.
+    #[cfg(target_os = "linux")]
+    type RecordedFolder = (
+        Option<String>,
+        Option<String>,
+        Option<crate::launch_records::FolderIdentity>,
+    );
+
+    /// A pathname start through `link` whose child writes `marker` where it
+    /// started; `before_spawn` runs after the folder was resolved and before
+    /// the PTY library spawns, `after_spawn` once the child exists and before
+    /// its folder is confirmed. Answers the recorded folder, moved-from path
+    /// and identity, and whether the marker landed in `expect_in`.
+    #[cfg(target_os = "linux")]
+    fn record_through(
+        link: &str,
+        home: &std::path::Path,
+        expect_in: &std::path::Path,
+        before_spawn: Box<dyn FnOnce()>,
+        after_spawn: Box<dyn FnOnce()>,
+    ) -> (RecordedFolder, bool) {
+        BEFORE_SPAWN_COMMAND.with(|hook| *hook.borrow_mut() = Some(before_spawn));
+        BEFORE_FORK_RECORD.with(|hook| *hook.borrow_mut() = Some(after_spawn));
+        let pty = spawn(SpawnOptions {
+            command: Some("echo x > marker && exec sleep 30"),
+            cwd: Some(link),
+            env: vec![
+                ("SHELL".into(), "/bin/sh".into()),
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+            ],
+            ..SpawnOptions::default()
+        })
+        .expect("spawn should succeed");
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let landed = wait_for_path(&expect_in.join("marker"));
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(expect_in.join("marker"));
+        (recorded, landed)
+    }
+
+    /// PR #2660 fix34 (Qodo, "Swap-back test never swaps the path"): the
+    /// real A, B, A transition. A symlink names A when the start resolves
+    /// its folder, B while the PTY library spawns the child (which starts in
+    /// B), and A again before the start is confirmed. The record names the
+    /// path, with A's identity: only the two ends of the path are compared,
+    /// so this is not told apart from a command that changed its own
+    /// directory, which must be recorded at its launch folder
+    /// (`a_command_that_changes_its_own_directory_is_recorded_where_it_was_launched`).
+    /// The documented residual of [`confirm_launch_dir`], pinned so a change
+    /// to it is seen. Control: with no switch, the same start records the
+    /// path, and its child starts in A.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_path_swapped_back_after_the_spawn_records_where_the_child_is() {
+    fn a_path_switched_and_back_during_the_spawn_records_its_launch_folder() {
         let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
         let a = root.path().join("a");
         let b = root.path().join("b");
-        std::fs::create_dir(&a).unwrap();
-        std::fs::create_dir(&b).unwrap();
+        for dir in [&home, &a, &b] {
+            std::fs::create_dir(dir).unwrap();
+        }
         let link = root.path().join("project");
         std::os::unix::fs::symlink(&a, &link).unwrap();
         let path = link.to_str().unwrap().to_string();
-        let before = dir_identity(&path);
-        assert_eq!(before, dir_identity(a.to_str().unwrap()));
-        // The child entered B (the link led there while it started), and the
-        // link leads to A again by the time the start is confirmed.
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&b)
-            .spawn()
-            .expect("spawn /bin/sleep");
-        let confirmed = confirm_launch_dir(Some(path.clone()), before, Some(child.id()));
-        let _ = child.kill();
-        let _ = child.wait();
-        let (recorded, moved, identity) = confirmed;
+        let a_identity = dir_identity(a.to_str().unwrap());
+
+        let (control, landed) = record_through(&path, &home, &a, Box::new(|| {}), Box::new(|| {}));
+        assert!(landed, "control: the child started in A");
+        assert_eq!(control, (Some(path.clone()), None, a_identity));
+
+        let (to_b, to_a) = ((link.clone(), b.clone()), (link.clone(), a.clone()));
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &b,
+            Box::new(move || repoint(&to_b.0, &to_b.1)),
+            Box::new(move || repoint(&to_a.0, &to_a.1)),
+        );
+        assert!(landed, "the child started in B, through the switched path");
+        assert_eq!(
+            recorded,
+            (Some(path), None, a_identity),
+            "an A, B, A switch is recorded at the launch folder, A"
+        );
+    }
+
+    /// PR #2660 fix22 (fix20 audit S2), kept by fix34: a path pointed at
+    /// another directory while the child started, and not back, no longer
+    /// names the directory it named before the spawn, so where the child's
+    /// cwd can be read the record names the directory the child is in, B,
+    /// with B's identity, not the path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_switched_during_the_spawn_records_where_the_child_is() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        for dir in [&home, &a, &b] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let link = root.path().join("project");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let path = link.to_str().unwrap().to_string();
+        let to_b = (link.clone(), b.clone());
+        let ((recorded, moved, identity), landed) = record_through(
+            &path,
+            &home,
+            &b,
+            Box::new(move || repoint(&to_b.0, &to_b.1)),
+            Box::new(|| {}),
+        );
+        assert!(landed, "the child started in B");
         assert_eq!(
             std::fs::canonicalize(recorded.expect("the child's cwd is readable")).unwrap(),
             std::fs::canonicalize(&b).unwrap(),
-            "the record must name the directory the child started in, not the one its path \
-             leads to again"
+            "the record must name the directory the child started in"
         );
         assert_eq!(moved, None);
         assert_eq!(identity, dir_identity(b.to_str().unwrap()));
-        // Control: a child that is in the directory its path still names
-        // keeps the path's spelling, the symlink included.
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&a)
-            .spawn()
-            .expect("spawn /bin/sleep");
-        let confirmed = confirm_launch_dir(Some(path.clone()), before, Some(child.id()));
-        let _ = child.kill();
-        let _ = child.wait();
-        assert_eq!(confirmed, (Some(path), None, before));
     }
 
     /// A child that writes `marker` into its working directory and exits.

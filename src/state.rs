@@ -16451,11 +16451,11 @@ impl AppState {
         // the agent it draws, read here for creation order — the session's own
         // `agent_id` stays `None` so the agent's real `SessionStart` still
         // supersedes it. Only the daemon's marked start is read: a hook cannot
-        // move a card by claiming an id. (The marker is producer-writable, so a
-        // forged one can reorder a card. The key's other use, naming the
-        // generation of the start's inbox summary (`take_surfaced_inbox`),
-        // needs that summary, which the hook ingress strips from producer
-        // frames.)
+        // move a card by claiming an id. The hook ingress strips the marker and
+        // the id from producer frames (PR #2660 fix34), since the id also
+        // decides which agent's labels reach the card (`card_agent`), as it
+        // strips the inbox summary the key's other use names the generation
+        // of (`take_surfaced_inbox`).
         if event.is_card_surface_session_start()
             && let Some(pane_id) = event.pane_id.as_ref()
             && let Some(seq) = event

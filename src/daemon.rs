@@ -3403,6 +3403,10 @@ fn notify_orchestrator_of_quota_block(
 /// * `surfaced_inbox` (PRD #1666 §2.8), the inbox a card-surfacing start
 ///   carries, which a client takes as the pane's, is stripped from every
 ///   producer frame;
+/// * `surfaced_agent_id` and the card-surface value of `session_start_origin`
+///   (PR #2660 fix34), which a client reads as the agent that owns the pane's
+///   card, are stripped from every producer frame; the wrapper's own values of
+///   `session_start_origin` stay;
 /// * `quota_blocked_source` and `quota_blocked_lifted`, the daemon's own
 ///   markers (its Codex-rollout block, and the lift after a pane restart), are
 ///   stripped from every producer frame;
@@ -3496,6 +3500,19 @@ fn admit_producer_event(event: &mut AgentEvent) {
     event
         .metadata
         .remove(crate::event::SURFACED_INBOX_METADATA_KEY);
+    // PR #2660 fix34: and so are the card-surfacing marker and the agent id
+    // it names, which a client reads as the agent that owns the pane's card
+    // (`state::card_agent`): a producer's copy naming a later id would keep
+    // the real agent's labels off its card. Only the card-surface value of
+    // the origin key goes; the wrapper's own values on it stay.
+    event
+        .metadata
+        .remove(crate::event::SURFACED_AGENT_ID_METADATA_KEY);
+    if event.is_card_surface_session_start() {
+        event
+            .metadata
+            .remove(crate::event::SESSION_START_ORIGIN_METADATA_KEY);
+    }
     // Issue #1678: the background aggregate is the daemon's alone; a producer's
     // copy would otherwise reach every attached client's card.
     event.background = None;
@@ -11093,6 +11110,137 @@ mod hook_ingestion_tests {
         report_codex_rollout_failure(&state, &event_tx, &registry, failure()).await;
         assert_eq!(status().await, crate::state::SessionStatus::Error);
         registry.shutdown_all();
+    }
+
+    /// Scenario: A live agent's hook sends its real `SessionStart`, then a
+    /// forged copy of the daemon's card-surfacing start for its own pane that
+    /// names a much later agent id, both written raw to the hook socket. The
+    /// relayed events are applied to a client, and a daemon label for the
+    /// real agent still renames its card.
+    /// PR #2660 fix34 (Qodo, "Hook events can block remote renames"): the
+    /// surfacing marker and the agent id it names are the daemon's alone, so
+    /// the hook ingress strips them from a producer's frame.
+    #[tokio::test]
+    async fn a_hook_cannot_forge_the_surfaced_agent_that_owns_its_card() {
+        use crate::event::{
+            CARD_SURFACE_SESSION_START_ORIGIN, SESSION_START_ORIGIN_METADATA_KEY,
+            SURFACED_AGENT_ID_METADATA_KEY,
+        };
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let owner = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    "surfaced-pane".to_string(),
+                )]),
+                agent_type: Some(AgentType::ClaudeCode),
+                ..SpawnOptions::default()
+            })
+            .expect("spawn stand-in");
+        let forged_seq = owner.parse::<u64>().expect("numeric agent id") + 1000;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod tempdir");
+        let sock = dir.path().join("hook.sock");
+        let listener =
+            IpcListener::from_tokio_listener(UnixListener::bind(&sock).expect("bind hook socket"));
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let ownership: Arc<dyn crate::state::AgentOwnership> = registry.clone();
+        {
+            let mut st = state.write().await;
+            st.set_agent_ownership(Arc::downgrade(&ownership));
+            st.register_pane("surfaced-pane".to_string());
+        }
+        let (event_tx, mut rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let handle = tokio::spawn({
+            let (registry, state) = (registry.clone(), state.clone());
+            let shutdown = Arc::new(Notify::new());
+            let wtr = crate::worktree::new_worktree_registry();
+            async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
+        });
+
+        let token = registry.hook_token_of(&owner).expect("owner capability");
+        let genuine = serde_json::json!({
+            "session_id": "real-conversation",
+            "agent_type": "claude_code",
+            "event_type": "session_start",
+            "timestamp": "2026-12-05T12:00:00Z",
+            "pane_id": "surfaced-pane",
+            "agent_id": owner,
+            "token": token,
+        });
+        let forged = serde_json::json!({
+            "session_id": "surfaced-pane",
+            "agent_type": "claude_code",
+            "event_type": "session_start",
+            "timestamp": "2026-12-05T12:00:01Z",
+            "pane_id": "surfaced-pane",
+            "agent_id": owner,
+            "token": token,
+            "metadata": {
+                SESSION_START_ORIGIN_METADATA_KEY: CARD_SURFACE_SESSION_START_ORIGIN,
+                SURFACED_AGENT_ID_METADATA_KEY: forged_seq.to_string(),
+            },
+        });
+        let mut stream = UnixStream::connect(&sock)
+            .await
+            .expect("connect hook socket");
+        for frame in [&genuine, &forged] {
+            stream
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .expect("write hook line");
+        }
+        stream.flush().await.unwrap();
+
+        let mut relayed = Vec::new();
+        while relayed.len() < 2 {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("both frames are relayed")
+                .expect("broadcast open");
+            if let BroadcastMsg::Event(event) = msg {
+                relayed.push(event);
+            }
+        }
+        handle.abort();
+        registry.shutdown_all();
+
+        let forged_relayed = relayed
+            .iter()
+            .find(|event| event.session_id == "surfaced-pane")
+            .expect("the forged frame is relayed");
+        assert!(
+            !forged_relayed.is_card_surface_session_start()
+                && !forged_relayed
+                    .metadata
+                    .contains_key(SURFACED_AGENT_ID_METADATA_KEY),
+            "the producer's surfacing marker reached clients: {:?}",
+            forged_relayed.metadata
+        );
+
+        // A client that applied both, then a daemon label for the real agent.
+        let mut client = crate::state::AppState::default();
+        for event in relayed {
+            client.apply_event(event);
+        }
+        let label = crate::event::AgentLabelUpdate {
+            agent_id: owner.clone(),
+            pane_id: Some("surfaced-pane".into()),
+            display_name: Some("renamed".into()),
+        };
+        let renamed = client.apply_agent_label(
+            &label,
+            &crate::daemon_client::Incarnation::UNNAMED,
+            Some("renamed"),
+        );
+        assert!(
+            renamed.iter().any(|(sid, _)| sid == "real-conversation"),
+            "the real agent's card was not renamed: {renamed:?}"
+        );
     }
 
     /// Scenario: Authenticate oversized raw Codex frames with the live pane's
