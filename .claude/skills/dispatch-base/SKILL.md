@@ -1,6 +1,6 @@
 ---
 name: dispatch-base
-description: 'Bring the base that every dispatched unit is cut from up to date before the first `dot-agent-deck dispatch` of a batch in this repo, check the base `dispatch` reports afterwards, and check the disk before every dispatch. Fetches, fast-forwards `main` when there is no local work to move, and otherwise leaves the checkout alone and reports which precondition failed and how far `HEAD` is from `origin/main`. Use whenever you are about to run `dot-agent-deck dispatch` in this repo for any reason: an ad-hoc "start X as a separate line of work" in a dispatcher pane, `/issue-queue`, `/prd-queue`, `/pr-review-queue`, `/code-cleanup`, or any other skill that dispatches. Those skills point here instead of carrying their own copy.'
+description: 'Bring the base that every dispatched unit is cut from up to date before the first `dot-agent-deck dispatch` of a batch in this repo, check the base `dispatch` reports afterwards, and check the disk and the memory before every dispatch. Fetches, fast-forwards `main` when there is no local work to move, and otherwise leaves the checkout alone and reports which precondition failed and how far `HEAD` is from `origin/main`. Use whenever you are about to run `dot-agent-deck dispatch` in this repo for any reason: an ad-hoc "start X as a separate line of work" in a dispatcher pane, `/issue-queue`, `/prd-queue`, `/pr-review-queue`, `/code-cleanup`, or any other skill that dispatches. Those skills point here instead of carrying their own copy.'
 user-invocable: true
 ---
 
@@ -125,6 +125,45 @@ Each copy is named after its worktree and overwritten on every run, so a re-veri
 - **If that is not enough, reclaim by removing FINISHED units' worktrees**, which is safe and reversible: `git worktree remove` keeps the branch, so an open PR is untouched. Verify first, per worktree, that `git rev-list --count origin/<branch>..<branch>` is `0` and `git status --porcelain` is empty, untracked files included — then nothing exists locally that is not already pushed. `git worktree remove` also deletes ignored files, so check that nothing ignored outside `target/` is still needed (`git status --porcelain --ignored`, a unit's `.dot-agent-deck/` notes above all), and that a review unit's report has been read (it is in `.dot-agent-deck/verify-pr/` after the copy above).
 - **It is the runner's call.** Removing a worktree is a deletion on their box; show them the list with sizes and the verification above, and ask. If they decline, **pause the dispatching rather than dispatching into the pressure**, and say that is what you are doing.
 - `cargo xtask clean-e2e-tmp --apply` reclaims e2e temp roots too, but that is typically single-digit GB and will not by itself clear a unit's worth.
+
+## Before each dispatch, check the memory
+
+**This also runs before every dispatch**, beside the disk check above (issue #2665). Every unit builds, and builds are where the memory goes: on 2026-12-05 the dispatcher started a sixth building unit with about 10 GB available on a 27 GiB box, the kernel OOM-killed one `rustc` at 6 GB resident, and the daemon's systemd unit, which then lacked `OOMPolicy=continue`, stopped every agent on the machine with it. `daemon install` now writes that line, so the next OOM kill should take only the build it hits; this check is what keeps builds from reaching one.
+
+**Read what is available and what there is:**
+
+```bash
+if [ -r /proc/meminfo ]; then                      # Linux
+  avail_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+  total_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+else                                               # macOS
+  page=$(sysctl -n hw.pagesize)
+  avail_kib=$(vm_stat | awk -v p="$page" '/^Pages (free|inactive|speculative):/ {gsub(/\./, "", $NF); n += $NF} END {print int(n * p / 1024)}')
+  total_kib=$(( $(sysctl -n hw.memsize) / 1024 ))
+fi
+echo "available $(( avail_kib / 1048576 )) GiB of $(( total_kib / 1048576 )) GiB"
+```
+
+`MemAvailable` is the kernel's own estimate of what can be allocated without swapping; swap is deliberately not counted, because a build that runs into swap is the slow road to the same OOM kill. On macOS there is no such field, and free plus inactive plus speculative pages is the usual stand-in; that arm has not been run on a Mac yet, so if `memory_pressure` there reports a low free percentage while this reads high, trust `memory_pressure` and say so.
+
+**The budget is 7 GiB per building unit**, and both rules below come from it:
+
+- **Below 7 GiB available: do not dispatch.** That is one unit's peak: the incident's largest single `rustc` was 6 GB resident (`anon-rss:6175616kB`), and the unit's whole cgroup peaked at 25.3 GB of memory plus 15.4 GB of swap across six building units, 6.8 GB a unit. A unit started into less than that is the next OOM kill.
+- **No more building units than `MemTotal / 7 GiB`, rounded down.** A reading at dispatch time sees what the running units hold *now*, not their peak, and units started together peak together (each one's first gate is a cold build of the whole graph). That is how 10 GB available let the sixth unit in. On the 27 GiB box that is **3**. Count every unit still running, dispatched by you or by another dispatcher on the same box when you know of it, and each building agent of a team unit, not one per team.
+- **Holding is the default; dispatching anyway is the runner's call.** Say in your progress which rule held the dispatch and the numbers it read, then wait for a unit to finish and read again. A runner who wants more parallelism than the cap can say so.
+
+**The compile gate can relax the count rule, and only the count rule** (issue #2669). The count exists because N building units meant N concurrent compiles of the main crate, the 4-6 GB `rustc` processes of the incident. `scripts/rustc-gate.sh` limits those machine-wide to `DAD_RUSTC_JOBS` (default 2), so past that number extra units wait for a slot, printing `rustc-gate: waiting for a build slot`, instead of stacking. ([`docs/develop/build-gate.md`](../../../docs/develop/build-gate.md#how-it-relates-to-the-dispatch-side-memory-cap) has the mechanism; the link gate on the same page bounds linkers, not compiles.)
+
+**Keep the count rule unless both of these hold**, and when you cannot establish either, keep it:
+
+- **Every running unit's worktree carries the gate.** `grep -L rustc-gate <worktree>/.cargo/config.toml` across the running units' worktrees prints the ones that do not. A unit cut before the change carries it once it merges `main`, from its next cargo command on.
+- **Nothing in the units' environment switches it off.** Units inherit the daemon's environment, so read it: `tr '\0' '\n' < /proc/"$(systemctl --user show -p MainPID --value dot-agent-deck)"/environ | grep -E '^(RUSTC_WRAPPER|DAD_RUSTC_JOBS|CI)='` (the PID is that of the daemon `daemon install` set up as a service). A `RUSTC_WRAPPER` replaces the gate, `DAD_RUSTC_JOBS=0` or `off` disables it, and a `CI` that is not `false` or `0` disables it while the count is unset. Any of them means the count rule stays.
+
+**When both hold, the count gives way to a headroom check**, because a unit's dependency compiles, its links beyond the link gate's pool and its agent are not gated, and units started together still peak together:
+
+- **Start one unit at a time**, and the next only when the previous one's first build has reached the main crate (its `rustc` for `dot_agent_deck` is compiling or waiting for a slot).
+- **Reserve the compile slots that are not in use yet.** Count the main-crate compiles running now (`ps -eo comm=,args= | awk '($1=="rustc" || $1=="clippy-driver") && / --crate-name dot_agent_deck /' | wc -l`: under `cargo clippy` a gated compile runs as `clippy-driver`; on a box where some worktrees predate the gate this also counts their ungated compiles, which is the point), and dispatch only when `MemAvailable` is at least 7 GiB plus 6 GiB for each slot of `DAD_RUSTC_JOBS` not running a compile. On the 27 GiB box at the default of 2 that is 19 GiB with no compile running, 13 GiB with one and 7 GiB with both slots busy: a reading taken while a slot is free does not yet include the compile that may take it.
+- **The 7 GiB floor stays** under every rule above.
 
 ## Report the base as a distance from `origin/main`
 

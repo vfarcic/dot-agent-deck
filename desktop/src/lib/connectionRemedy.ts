@@ -1,13 +1,13 @@
 import type { ConnectionView } from "../types";
 
 /** The Connect anyway confirmation, shared by the Daemons screen and the dashboard so the two cannot drift. */
-export const CONNECT_ANYWAY_BODY = "This daemon and this app are different versions, so this app may show some of this daemon's information wrongly. Agent Deck will connect, keep a warning on screen, and also connect to any other daemon it refuses for the same reason, until you quit the app; nothing is remembered after that.";
+export const CONNECT_ANYWAY_BODY = "This daemon and this app are different versions, so this app may show some of this daemon's information wrongly. DOT Deck will connect, keep a warning on screen, and also connect to any other daemon it refuses for the same reason, until you quit the app; nothing is remembered after that.";
 
 /** Issue #1490 — the Start daemon confirmation, shared by the Daemons screen and the dashboard. `host` is the reason's, verbatim. */
 export function startDaemonConfirmCopy(host: string): { title: string; body: string } {
   return {
     title: `Start the daemon on ${host}?`,
-    body: `Agent Deck will start the daemon on ${host} and connect to it. No agent is started until you explicitly create one or activate an orchestration.`,
+    body: `DOT Deck will start the daemon on ${host} and connect to it. No agent is started until you explicitly create one or activate an orchestration.`,
   };
 }
 

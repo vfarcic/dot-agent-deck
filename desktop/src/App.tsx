@@ -3437,7 +3437,7 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
 
         {!allDecks && <section className="workspace-section" aria-label="Agent terminals">
           <header className="workspace-header">
-            <div><span className="section-kicker">AGENT DECK</span><h2>Live work surfaces</h2></div>
+            <div><span className="section-kicker">DOT DECK</span><h2>Live work surfaces</h2></div>
             <div className="workspace-tools">{tilesPaged && <span className="workspace-page" data-testid="deck-tiles-page">{pageMarker(tileSlice)}</span>}<span>{snapshot.agents.length} agents</span><span>{snapshot.agents.filter((agent) => isWorkUnderWay(agent.status)).length} active</span><button className={evidenceOpen ? "is-active" : ""} onClick={() => VOICE_ACTIONS.toggleEvidenceDrawer.run(voiceContext)}><PanelRight size={14} /> Events</button></div>
           </header>
           {snapshot.connection.status === "loading" && !snapshot.agents.length ? <LoadingDeck /> : snapshot.agents.length ? (

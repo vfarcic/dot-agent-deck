@@ -170,7 +170,7 @@ pub fn message_for(
         )),
         EndpointTestState::HandshakeRefused => refused(format!("{deck} turned {this} away.")),
         EndpointTestState::DeckNotAnswering => format!(
-            "The ssh connection to {deck} works, but nothing is listening on its daemon socket over there. Start Agent Deck on that machine, then test again."
+            "The ssh connection to {deck} works, but nothing is listening on its daemon socket over there. Start DOT Deck on that machine, then test again."
         ),
         EndpointTestState::HostUnreachable => format!("ssh could not reach {deck}."),
         EndpointTestState::HostKeyUnverified => format!(

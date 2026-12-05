@@ -393,7 +393,7 @@ async fn test_local(tunnels: &EndpointTunnels) -> EndpointTestReport {
                 report.state = EndpointTestState::DeckNotAnswering;
                 report.detail = Some(safe_display_text(error));
                 report.message = format!(
-                    "No daemon answered at {deck}. Start Agent Deck on this machine, then test again."
+                    "No daemon answered at {deck}. Start DOT Deck on this machine, then test again."
                 );
             }
         },
@@ -401,7 +401,7 @@ async fn test_local(tunnels: &EndpointTunnels) -> EndpointTestReport {
             report.state = EndpointTestState::DeckNotAnswering;
             report.detail = Some(safe_display_text(error.to_string()));
             report.message = format!(
-                "No daemon answered at {deck}. Start Agent Deck on this machine, then test again."
+                "No daemon answered at {deck}. Start DOT Deck on this machine, then test again."
             );
         }
     }

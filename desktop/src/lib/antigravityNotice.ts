@@ -41,7 +41,7 @@ export const OPEN_ISSUES = "Open issues";
 export const NOTICE_LATER = "Later";
 export const DONT_SHOW_AGAIN = "Don't show again";
 /** What Open issues reports: the TUI's status-line sentences. */
-export const NOTICE_THANKS = "Thanks for trying Antigravity in dot-agent-deck!";
+export const NOTICE_THANKS = "Thanks for trying Antigravity in DOT Deck!";
 /** Not exported; see `NOTICE_NEW_ISSUE_URL`. */
 const NOTICE_VISIT = "Visit github.com/vfarcic/dot-agent-deck/issues to tell us how Antigravity works";
 /**

@@ -574,7 +574,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "star-prompt",
-        description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying dot-agent-deck? dialog over an empty dashboard (PRD #2174).",
+        description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying DOT Deck? dialog over an empty dashboard (PRD #2174).",
         clients: &[Client::Tui, Client::Desktop],
     },
 ];

@@ -88,7 +88,7 @@ A field whose value the app refuses (a character ssh would misread, a key path t
 | `This daemon and this app are different versions. …` | Each has changes the other lacks, which usually means two development builds. Run the same version of both. |
 | `The daemon turned this app away.` | Test again in a moment. If it keeps happening, restart the daemon on its host. |
 | `The ssh connection to <daemon> works, but nothing is listening on its daemon socket over there.` | Start a daemon on the host (below), then test again. |
-| `No daemon answered at <daemon>. Start Agent Deck on this machine, then test again.` | For **This machine**: start a daemon here, for example with `dot-agent-deck`. |
+| `No daemon answered at <daemon>. Start DOT Deck on this machine, then test again.` | For **This machine**: start a daemon here, for example with `dot-agent-deck`. |
 | `This machine has not verified <daemon>'s host key.` | Run the `ssh` command shown under it once in a terminal, accept the key, then test again. |
 | `ssh reached <daemon> and the login was refused.` | Check **User** and **Key file**, and that the key is loaded in your ssh agent if it has a passphrase. |
 | `ssh could not reach <daemon>.` | Check **Host**, **Port**, **Jump host** and your network. |

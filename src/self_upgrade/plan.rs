@@ -643,7 +643,7 @@ impl UpgradePlan {
     pub fn label(&self) -> &'static str {
         match self.installation.copy {
             CopyKind::Cli => "dot-agent-deck CLI",
-            CopyKind::Desktop => "Agent Deck (desktop app)",
+            CopyKind::Desktop => "DOT Deck (desktop app)",
         }
     }
 
@@ -749,7 +749,7 @@ impl UpgradePlan {
             }
             (_, PlanAction::InstallDeb { asset, pkexec }) => {
                 lines.push(text(format!(
-                    "Installed from the Agent Deck `.deb` (package `{}`).",
+                    "Installed from the DOT Deck `.deb` (package `{}`).",
                     super::DESKTOP_DEB_PACKAGE
                 )));
                 lines.push(text(staged_install_line(asset, latest, pkexec.is_some())));
@@ -757,7 +757,7 @@ impl UpgradePlan {
             }
             (_, PlanAction::SwapApp { app, asset, .. }) => {
                 lines.push(text(format!(
-                    "Agent Deck at {}. Upgrading downloads `{asset}` from release v{latest}, checks its checksum, signature and notarization, and replaces the app. Agent Deck then restarts to run v{latest}.",
+                    "DOT Deck at {}. Upgrading downloads `{asset}` from release v{latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v{latest}.",
                     app.display()
                 )));
                 lines.push(text(self.provenance_line()));
@@ -771,11 +771,11 @@ impl UpgradePlan {
                     .parent()
                     .map_or_else(|| "its folder".to_string(), |dir| dir.display().to_string());
                 let why = if team_id.is_none() {
-                    "This copy of Agent Deck is not signed, so it is not replaced in place.".to_string()
+                    "This copy of DOT Deck is not signed, so it is not replaced in place.".to_string()
                 } else if !parent_writable {
-                    format!("{folder} is not writable by you, so Agent Deck cannot be replaced from here.")
+                    format!("{folder} is not writable by you, so DOT Deck cannot be replaced from here.")
                 } else {
-                    "Agent Deck cannot be replaced from here.".to_string()
+                    "DOT Deck cannot be replaced from here.".to_string()
                 };
                 lines.push(text(why));
                 lines.push(text(format!(
@@ -2020,7 +2020,7 @@ mod tests {
         assert_eq!(app.daemon_line(), None);
         assert!(
             app.headline()
-                .starts_with("Agent Deck (desktop app): update available:")
+                .starts_with("DOT Deck (desktop app): update available:")
         );
     }
 }

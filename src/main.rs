@@ -475,7 +475,7 @@ enum Commands {
         all: bool,
     },
     /// Check for a newer release and upgrade this machine's dot-agent-deck
-    /// and Agent Deck desktop app, each through the way it was installed.
+    /// and DOT Deck desktop app, each through the way it was installed.
     /// Prints what it would do and asks before each upgrade (issue #1635).
     Upgrade {
         /// Only report what is installed and what an upgrade would do.

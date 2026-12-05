@@ -998,7 +998,7 @@ desktopScenario("role-commands-review", async (page) => {
 // it shows at (`?star=1`), over the empty dashboard.
 desktopScenario("star-prompt", async (page) => {
   await page.goto("/?fixture=1&state=empty&star=1");
-  const dialog = page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" });
+  const dialog = page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
 });

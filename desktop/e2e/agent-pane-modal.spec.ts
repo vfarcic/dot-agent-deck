@@ -153,7 +153,7 @@ test.describe("a notice over the agent pane", () => {
   /** Thanks the user for starring, so the star notice is in the corner. */
   async function starNotice(page: import("@playwright/test").Page) {
     await page.goto("/?fixture=1&state=docs&star=1");
-    await page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" }).getByRole("button", { name: "s Star" }).click();
+    await page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" }).getByRole("button", { name: "s Star" }).click();
     const toast = page.getByTestId("star-toast");
     await expect(toast).toContainText("Thanks for starring!");
     return toast;
@@ -182,7 +182,7 @@ test.describe("a notice over the agent pane", () => {
   /** Scenario: on the deck screen, open an agent's pane and from it a pull request, with the star notice in the corner. The notice is drawn over the pull request page, and its X dismisses it while the page stays open. */
   test("dismisses a notice drawn over a page opened from the deck's pane", async ({ page }) => {
     await page.goto("/?fixture=1&state=docs-pr&star=1&experimental=1");
-    await page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" }).getByRole("button", { name: "s Star" }).click();
+    await page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" }).getByRole("button", { name: "s Star" }).click();
     const toast = page.getByTestId("star-toast");
     await expect(toast).toContainText("Thanks for starring!");
     await enterDeck(page);

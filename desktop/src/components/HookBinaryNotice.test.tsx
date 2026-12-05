@@ -91,10 +91,10 @@ describe("HookBinaryNotices (issue #1637)", () => {
   it("offers no Copy button when the fix is not a command", () => {
     render(
       <HookBinaryNotices
-        notices={[{ ...OLDER, reason: "ephemeral_location", agents: [], remedy: "Move Agent Deck to /Applications and reopen it to turn agent hooks on.", command: undefined }]}
+        notices={[{ ...OLDER, reason: "ephemeral_location", agents: [], remedy: "Move DOT Deck (Agent Deck.app) to /Applications and reopen it to turn agent hooks on.", command: undefined }]}
       />,
     );
-    expect(screen.getByTestId("hook-binary-notice-remedy")).toHaveTextContent("Move Agent Deck to /Applications and reopen it to turn agent hooks on.");
+    expect(screen.getByTestId("hook-binary-notice-remedy")).toHaveTextContent("Move DOT Deck (Agent Deck.app) to /Applications and reopen it to turn agent hooks on.");
     expect(screen.queryByTestId("hook-binary-notice-copy")).toBeNull();
     expect(screen.queryByTestId("hook-binary-notice-command")).toBeNull();
   });

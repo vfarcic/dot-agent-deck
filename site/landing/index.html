@@ -10,6 +10,8 @@
 
     doc:<slug> or doc:<slug>#<anchor>   the URL of that published page
     docs-index                          one <li> per published page
+    base-url                            the site's origin (`cargo xtask site
+                                        --base-url`), for absolute URLs
 
   The site serves the docs as raw Markdown, for agents. A link offered to a
   person outside the "For agents" band goes to the page as GitHub renders it
@@ -38,8 +40,50 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Deck — run your coding agents in parallel</title>
-<meta name="description" content="A dashboard to run, orchestrate and dispatch AI coding agents in parallel, in your terminal or a desktop app: a software factory with people in the loop.">
+<title>DOT Deck (dot-agent-deck) — run your AI coding agents in parallel</title>
+<meta name="description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
+<!--
+  The name (issue #2664): the product is DOT Deck, DOT for DevOps Toolkit;
+  the command, the repository and the config file stay dot-agent-deck.
+  The name without DOT belongs to another project, so it never appears alone.
+  The canonical URL, the Open Graph and Twitter card tags and the JSON-LD
+  below are for search engines and link previews; the preview image is the
+  terminal UI screenshot the showcase below already uses, at its absolute URL. The site build fills in the origin it builds for (its --base-url).
+-->
+<link rel="canonical" href="{{base-url}}/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DOT Deck">
+<meta property="og:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
+<meta property="og:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
+<meta property="og:url" content="{{base-url}}/">
+<meta property="og:image" content="{{base-url}}/img/orchestration-tui-home.png">
+<meta property="og:image:width" content="2536">
+<meta property="og:image:height" content="1942">
+<meta property="og:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
+<meta name="twitter:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
+<meta name="twitter:image" content="{{base-url}}/img/orchestration-tui-home.png">
+<meta name="twitter:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "DOT Deck",
+  "alternateName": "dot-agent-deck",
+  "description": "DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.",
+  "url": "{{base-url}}/",
+  "image": "{{base-url}}/img/orchestration-tui-home.png",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS, Linux, Windows (WSL)",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "sameAs": ["https://github.com/vfarcic/dot-agent-deck"],
+  "downloadUrl": "https://github.com/vfarcic/dot-agent-deck/releases/latest",
+  "author": { "@type": "Organization", "name": "DevOps Toolkit" }
+}
+</script>
 <link rel="icon" href="/img/favicon.ico">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Documentation index for AI agents">
 <link rel="stylesheet" href="/landing.css">
@@ -60,7 +104,7 @@
   <div class="navbarInner">
     <a class="navbarBrand" href="/">
       <img src="/img/logo.svg" alt="" width="32" height="32">
-      <span>Agent Deck</span>
+      <span>DOT Deck</span>
     </a>
     <nav class="navbarLinks" aria-label="Main">
       <a href="#docs">Docs</a>
@@ -80,9 +124,9 @@
   <header class="hero">
     <div class="spotlight" aria-hidden="true"></div>
     <div class="heroInner">
-      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Open source · MIT</p>
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>DOT Deck (dot-agent-deck) · Open source · MIT</p>
       <h1 class="heroTitle">Stop watching one agent.<br><span class="heroTitleAccent">Run the whole team.</span></h1>
-      <p class="heroLede">Runs your AI coding agents under one background daemon, shows what each of them is doing in real time — in a terminal UI or in a desktop app, both watching the same agents — and starts new work for you: a team under one orchestrator, an isolated unit in its own copy of the repo, or a task that fires on a schedule.</p>
+      <p class="heroLede">DOT Deck runs your AI coding agents under one background daemon, shows what each of them is doing in real time — in a terminal UI or in a desktop app, both watching the same agents — and starts new work for you: a team under one orchestrator, an isolated unit in its own copy of the repo, or a task that fires on a schedule.</p>
       <!--
         The hand-off to the user's own agent (PRD #1419), and the page's call
         to action. Everyone who uses the deck already runs a coding agent, so
@@ -99,7 +143,7 @@
           deck sends it through the docs and lets the user choose next.
         -->
         <div class="promptBox">
-          <pre id="agent-prompt-text">Read https://agent-deck.devopstoolkit.ai/llms.txt, then install dot-agent-deck, set it up for me, and explain what it does and how to use it.</pre>
+          <pre id="agent-prompt-text">Read {{base-url}}/llms.txt, then install dot-agent-deck, set it up for me, and explain what it does and how to use it.</pre>
           <button type="button" class="copyButton" id="copy-prompt" hidden>Copy</button>
         </div>
         <p class="diyLink">Prefer to do it yourself? <a href="https://github.com/vfarcic/dot-agent-deck/blob/main/docs/installation.md">Installation guide →</a></p>
@@ -117,10 +161,10 @@
       <div class="showcasePair" style="--hero-columns: minmax(0, 1.3059fr) minmax(0, 1.2143fr)">
         <figure class="device">
           <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">dot-agent-deck</span><span class="deviceLabel">Terminal UI</span></div>
-          <img class="deviceImage" src="/img/orchestration-tui-home.png" width="2536" height="1942" alt="Agent Deck’s terminal UI on the dot-agent-deck-dispatch-issue-544 orchestration tab — six role cards down the left, orchestrator, coder, reviewer, auditor, tester and release, run by Claude Code, Pi, OpenCode and Codex, with tester Working and the rest Idle, beside the orchestrator’s pane showing its report on the pull request it prepared, over a footer reading 15 active, 4 working, 1 thinking, 10 idle">
+          <img class="deviceImage" src="/img/orchestration-tui-home.png" width="2536" height="1942" alt="DOT Deck’s terminal UI on the dot-agent-deck-dispatch-issue-544 orchestration tab — six role cards down the left, orchestrator, coder, reviewer, auditor, tester and release, run by Claude Code, Pi, OpenCode and Codex, with tester Working and the rest Idle, beside the orchestrator’s pane showing its report on the pull request it prepared, over a footer reading 15 active, 4 working, 1 thinking, 10 idle">
         </figure>
         <figure class="device">
-          <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">Agent Deck</span><span class="deviceLabel">Desktop app</span></div>
+          <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">DOT Deck</span><span class="deviceLabel">Desktop app</span></div>
           <img class="deviceImage" src="/img/orchestration-desktop-home.png" width="2482" height="2044" alt="The desktop app’s Agent dashboard across all daemons — 43 agents over 3 daemons — with a remote daemon’s standalone agents above two six-role orchestrations: the first lists 01 orchestrator, marked ORCHESTRATOR, then coder, reviewer, auditor, tester and release, one running and five waiting, each with its uptime">
         </figure>
       </div>
@@ -159,11 +203,11 @@
     </section>
 
     <section class="why">
-      <h2 class="sectionTitle">Why Agent Deck</h2>
+      <h2 class="sectionTitle">Why DOT Deck</h2>
       <p class="pullQuote">Running one AI agent at a time, you're still a software engineer who happens to use AI. Running many at the same time, you stop being one. You become a project manager supervising a team, a tech lead unblocking them, an architect designing the approach, a product manager deciding what to build.</p>
       <div class="whyRest">
         <p>The agents do the work — writing the code, running the tests, watching the pipelines, answering the review comments. Your job is everything around it — defining the work up front, supervising it in flight, and validating that the right thing got built. None of this is new. It's the same craft people have practiced for decades. The team just looks different.</p>
-        <p>Agent Deck is the tool that lets you do that without losing your mind. One place holds all of it — a lone agent, a team working under an orchestrator, a unit off in its own copy of the repo — and every one of them is something you can open, watch and type into, in the terminal you already use or in a desktop window beside it, with the agent client you already know.</p>
+        <p>DOT Deck is the tool that lets you do that without losing your mind. One place holds all of it — a lone agent, a team working under an orchestrator, a unit off in its own copy of the repo — and every one of them is something you can open, watch and type into, in the terminal you already use or in a desktop window beside it, with the agent client you already know.</p>
       </div>
     </section>
 

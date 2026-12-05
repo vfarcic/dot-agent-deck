@@ -1,7 +1,7 @@
 name: Docs Publish
 
 # Builds the docs site and deploys it to Netlify production
-# (agent-deck.devopstoolkit.ai). Reached two ways: release.yml's `docs` job via
+# (deck.devopstoolkit.ai). Reached two ways: release.yml's `docs` job via
 # `uses:` on every release, and `workflow_dispatch` (the `/publish-docs` skill)
 # to publish `main` between releases.
 #
@@ -51,6 +51,11 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+          # The whole history: `cargo xtask site` dates each page in
+          # sitemap.xml (`<lastmod>`) and on the page from its last commit,
+          # and refuses to read dates from a shallow clone, where every page
+          # would carry the newest commit's date.
+          fetch-depth: 0
 
       # The commit the deploy publishes: it checks this out for
       # site/netlify.toml, so `main` moving mid-run cannot mix two commits.
