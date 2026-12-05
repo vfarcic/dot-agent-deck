@@ -2268,7 +2268,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 render frame, rename and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with `commit_rename` on the card instead of the close.
 - **Agent:** none (a synthetic saved shell and card).
-- **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the save holds exactly one shell, the saved one under its saved name.
+- **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the open card takes its new name, and the save holds exactly one shell, the saved one under its saved name.
 - **Does not assert:** a rename made in the desktop app, or the daemon learning the new name.
 - **Platform coverage:** all.
 
@@ -2350,6 +2350,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (a synthetic recorded Claude pane, a card from daemon A, and a held placeholder from daemon C).
 - **Asserts:** with A's card on the pane dropped when the stream moved to daemon B, and the pane already attached to an agent of daemon C whose card is held for the stream, the restart cleanup keeps the pane's record, and a save before the cleanup and a save after it each hold the pane once.
 - **Does not assert:** three real daemon processes, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/281 — A restart cleanup cleans up after every card it takes.
+
+- **Layer:** L1 restart cleanup and session save (`src/ui.rs`, `tests`): `process_restart_drops` with a pane controller whose first read of a pane's process queues a write of the event subscriber's on the state lock (learning daemon C, as `event_subscriber` does on a new process), then `build_session_snapshot`, another `process_restart_drops` and another save.
+- **Agent:** none (synthetic recorded shells, cards from daemons A and B, and a local attachment on B).
+- **Asserts:** with A's card waiting for the cleanup and the stream moving to daemon C while the cleanup runs, a save after the cleanup holds neither shell; the next frame's cleanup takes B's card, drops B's pane and its record, and a save then holds neither shell; the notice names both shells.
+- **Does not assert:** three real daemon processes, a real terminal hangup, or a PTY run.
 - **Platform coverage:** all.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
@@ -3337,7 +3345,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket lists the agents and sends `SetAgentLabel`, as the desktop app's Rename does.
 - **Agent:** none (a `sleep 600` pane; no credentials).
 - **Asserts:** with no key pressed in the TUI, its card shows the name the other client set, and the saved workspace (`DOT_AGENT_DECK_SESSION`) holds the pane under that name.
-- **Does not assert:** the desktop app itself sending the rename, the saved workspace's name for the pane (a save reads it from `pane_display_names`, which this updates), a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), a card the TUI never opened (`dashboard/rename/005`), or a daemon too old to send label changes (it sends none, so a running TUI's card keeps the name it had).
+- **Does not assert:** the desktop app itself sending the rename, a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), a card the TUI never opened (`dashboard/rename/005`), or a daemon too old to send label changes (it sends none, so a running TUI's card keeps the name it had).
 - **Platform coverage:** mac+linux.
 
 ##### dashboard/rename/004 — Label changes reach only the event subscriptions that asked for them, in the wire shape older peers read.

@@ -5385,12 +5385,16 @@ struct RestartCleanup {
     records: HashSet<String>,
 }
 
-/// Journal/restore/278, 280: what [`process_restart_drops`] will drop, given
-/// `lost_panes`, the panes the controller reports lost to a restart. The
-/// cleanup drops exactly this, and a save made before the cleanup leaves out
-/// exactly [`RestartCleanup::records`] ([`panes_left_to_restart_cleanup`]).
+/// Journal/restore/278, 280, 281: what the restart cleanup drops for `drops`,
+/// the cards the event subscriber queued, and for `lost_panes`, the panes the
+/// controller reports lost to a restart. [`process_restart_drops`] takes the
+/// queue and plans from it under one write lock, then drops what the plan
+/// names; a save made before the cleanup leaves out the
+/// [`RestartCleanup::records`] of the queue as it stands when the save reads
+/// it ([`panes_left_to_restart_cleanup`]).
 fn plan_restart_cleanup(
     st: &AppState,
+    drops: &[crate::state::RestartDroppedCard],
     pane: &dyn PaneController,
     lost_panes: &[(String, Option<crate::daemon_client::Incarnation>)],
 ) -> RestartCleanup {
@@ -5398,8 +5402,7 @@ fn plan_restart_cleanup(
     let mut panes: Vec<String> = Vec::new();
     // The pane and process of each card the cleanup drops: those the event
     // subscriber queued, then those on a lost pane.
-    let mut dropped: Vec<(Option<&str>, &crate::daemon_client::Incarnation)> = st
-        .pending_restart_drops
+    let mut dropped: Vec<(Option<&str>, &crate::daemon_client::Incarnation)> = drops
         .iter()
         .map(|card| (card.pane_id.as_deref(), &card.incarnation))
         .collect();
@@ -5481,14 +5484,18 @@ fn process_restart_drops(
     if lost_panes.is_empty() && state.blocking_read().pending_restart_drops.is_empty() {
         return;
     }
-    let RestartCleanup {
-        lost_cards,
-        panes,
-        records,
-    } = plan_restart_cleanup(&state.blocking_read(), pane, &lost_panes);
-    let mut dropped = state.blocking_write().take_restart_drops();
-    {
+    // Journal/restore/281: the queue is taken, and planned from, under one
+    // write lock, so a card the subscriber queues meanwhile waits for the
+    // next frame's cleanup rather than being taken without its pane and
+    // record.
+    let (dropped, panes, records) = {
         let mut st = state.blocking_write();
+        let mut dropped = st.take_restart_drops();
+        let RestartCleanup {
+            lost_cards,
+            panes,
+            records,
+        } = plan_restart_cleanup(&st, &dropped, pane, &lost_panes);
         for key in lost_cards {
             if let Some(card) = st.sessions.remove(&key) {
                 dropped.push(crate::state::RestartDroppedCard {
@@ -5502,7 +5509,8 @@ fn process_restart_drops(
                 });
             }
         }
-    }
+        (dropped, panes, records)
+    };
 
     // Name each agent before its tab slot and names go — once per process and
     // pane, or per process and card key for a card with no pane
@@ -15206,11 +15214,12 @@ fn build_session_snapshot(
     pane: &dyn PaneController,
     tab_manager: &TabManager,
 ) -> config::SavedSession {
-    // Journal/restore/278, 280: a frame's save runs before that frame's
+    // Journal/restore/278, 280, 281: a frame's save runs before that frame's
     // restart cleanup, and a clean detach on a terminal hangup may save
-    // before it runs at all. The panes whose records that cleanup will drop
-    // are left out, and no others; each record is set aside rather than
-    // dropped, so the cleanup decides.
+    // before it runs at all. The panes whose records the cleanup would drop
+    // for the cards queued now and the panes lost now are left out, and no
+    // others; a card queued after this read is the next save's to leave out.
+    // Each record is set aside rather than dropped, so the cleanup decides.
     let stale = panes_left_to_restart_cleanup(&state.blocking_read(), pane);
     // Journal/restore/268: such a pane takes no held saved pane either.
     hand_over_held_saved_panes(ui, &state.blocking_read(), tab_manager, &stale);
@@ -15239,12 +15248,19 @@ fn build_session_snapshot(
     session
 }
 
-/// Journal/restore/278, 280: the panes whose records the render loop's
-/// restart cleanup ([`process_restart_drops`]) drops when it next runs, by
-/// the plan it runs ([`plan_restart_cleanup`]). Empty when it has nothing
-/// to drop.
+/// Journal/restore/278, 280, 281: the panes whose records the render loop's
+/// restart cleanup ([`process_restart_drops`]) would drop for the cards
+/// queued in `st` and the panes the controller reports lost now, by the plan
+/// that cleanup runs ([`plan_restart_cleanup`]). Empty when neither holds
+/// anything to drop.
 fn panes_left_to_restart_cleanup(st: &AppState, pane: &dyn PaneController) -> HashSet<String> {
-    plan_restart_cleanup(st, pane, &pane.panes_lost_to_restart()).records
+    plan_restart_cleanup(
+        st,
+        &st.pending_restart_drops,
+        pane,
+        &pane.panes_lost_to_restart(),
+    )
+    .records
 }
 
 /// Issue #949 — keep [`UiState::session_focus`] current and mark the
@@ -51860,6 +51876,16 @@ mod tests {
     /// daemon process, as the embedded controller reports them.
     struct AttachedPC {
         attached: std::sync::Mutex<HashMap<String, (String, crate::daemon_client::Incarnation)>>,
+        /// Run once, the first time the attached process of a pane is read.
+        on_first_incarnation: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl AttachedPC {
+        fn new(attached: HashMap<String, (String, crate::daemon_client::Incarnation)>) -> Self {
+            Self {
+                attached: std::sync::Mutex::new(attached),
+                on_first_incarnation: std::sync::Mutex::new(None),
+            }
+        }
     }
     impl crate::pane::PaneController for AttachedPC {
         fn pane_agent_id(&self, pane_id: &str) -> Option<String> {
@@ -51867,6 +51893,10 @@ mod tests {
             attached.get(pane_id).map(|(agent, _)| agent.clone())
         }
         fn pane_incarnation(&self, pane_id: &str) -> Option<crate::daemon_client::Incarnation> {
+            let first = self.on_first_incarnation.lock().unwrap().take();
+            if let Some(first) = first {
+                first();
+            }
             let attached = self.attached.lock().unwrap();
             attached.get(pane_id).map(|(_, process)| process.clone())
         }
@@ -51924,12 +51954,10 @@ mod tests {
         use tokio::sync::RwLock;
         let named = |p: &str| Incarnation::from(Some(p.to_string()));
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
-        let pc = Arc::new(AttachedPC {
-            attached: std::sync::Mutex::new(HashMap::from([(
-                "1".to_string(),
-                ("agent-1".to_string(), named("daemon-c")),
-            )])),
-        });
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "1".to_string(),
+            ("agent-1".to_string(), named("daemon-c")),
+        )])));
         let mut tab_manager = TabManager::new(pc.clone());
         let mut ui = default_ui();
         let claude = held_agent("/p/a", "agent", "claude");
@@ -51974,6 +52002,131 @@ mod tests {
         }
     }
 
+    /// Scenario: a shell from daemon A and a shell from daemon B are on
+    /// screen, each with its saved record, and the stream has moved from A
+    /// to B, so A's card waits for the restart cleanup. While that cleanup
+    /// runs, the stream moves on to daemon C, which takes B's card too. A
+    /// save made after that cleanup holds neither shell, and the next
+    /// frame's cleanup drops B's pane, so a save then holds none either.
+    #[spec("journal/restore/281")]
+    #[test]
+    fn journal_restore_281_a_restart_cleanup_cleans_up_after_every_card_it_takes() {
+        use crate::daemon_client::Incarnation;
+        use std::future::Future;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-b")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("1".into());
+            st.sessions.insert(
+                "shell-1".into(),
+                plain_card("shell-1", "1", "/p/a", "shell", "daemon-a"),
+            );
+            st.learn_stream_incarnation(named("daemon-b"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "shell-2".into(),
+                plain_card("shell-2", "2", "/p/a", "shell", "daemon-b"),
+            );
+            assert_eq!(
+                st.pending_restart_drops.len(),
+                1,
+                "precondition: only A's card waits for the cleanup"
+            );
+        }
+        for pane_id in ["1", "2"] {
+            ui.pane_display_names
+                .insert(pane_id.to_string(), "shell".to_string());
+            ui.pane_metadata
+                .insert(pane_id.to_string(), held_plain("/p/a", "shell"));
+        }
+        // The event subscriber reaches its write while the cleanup reads the
+        // state: the write is queued on the lock at that point, and runs as
+        // soon as the cleanup lets go of it.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let state = state.clone();
+            let handle = runtime.handle().clone();
+            *pc.on_first_incarnation.lock().unwrap() = Some(Box::new(move || {
+                let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+                handle.spawn(async move {
+                    let mut write = Box::pin(state.write());
+                    let mut queued = Some(queued_tx);
+                    let mut st = std::future::poll_fn(|cx| {
+                        let polled = write.as_mut().poll(cx);
+                        if polled.is_pending()
+                            && let Some(queued) = queued.take()
+                        {
+                            queued.send(()).unwrap();
+                        }
+                        polled
+                    })
+                    .await;
+                    let dropped = st.learn_stream_incarnation(named("daemon-c"));
+                    st.resync_after_event_gap(&[]);
+                    st.seed_successor_cards(&dropped, &[]);
+                    drop(st);
+                    done_tx.send(queued.is_none()).unwrap();
+                });
+                queued_rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("the subscriber's write is queued behind the cleanup");
+            }));
+        }
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the subscriber's write ran"),
+            "precondition: the subscriber's write waited for the cleanup"
+        );
+        assert!(
+            state.blocking_read().sessions.is_empty(),
+            "precondition: daemon C took B's card"
+        );
+        let after_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        assert!(
+            after_cleanup.panes.is_empty(),
+            "a save after the cleanup holds neither shell: {:?}",
+            after_cleanup.panes
+        );
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        assert!(
+            state.blocking_read().pending_restart_drops.is_empty(),
+            "precondition: the next frame's cleanup took every card"
+        );
+        assert_eq!(
+            pc.pane_agent_id("2"),
+            None,
+            "B's pane is dropped with its card"
+        );
+        assert!(
+            ui.pane_metadata.is_empty(),
+            "every taken card's record goes: {:?}",
+            ui.pane_metadata.keys().collect::<Vec<_>>()
+        );
+        let next_frame = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        assert!(
+            next_frame.panes.is_empty(),
+            "a save after the next frame holds neither shell: {:?}",
+            next_frame.panes
+        );
+        assert_eq!(
+            ui.restart_notice.as_ref().map(|n| n.agents.len()),
+            Some(2),
+            "the notice names both shells"
+        );
+    }
+
     /// Scenario: a start that could not list the daemon's agents holds two
     /// saved shells alike; one of them is opened again outside the TUI's New
     /// agent form (the desktop app, the Interrupted list, a schedule or the
@@ -52011,10 +52164,19 @@ mod tests {
             held_shell_reopened_elsewhere(vec![held_plain("/p/a", "shell")]);
         let snapshot = state.blocking_read().clone();
         commit_rename("renamed", &mut ui, &*pc, &snapshot, Some("ext"));
+        assert_eq!(
+            (
+                ui.display_names.get("ext").map(String::as_str),
+                ui.pane_display_names.get("ext-1").map(String::as_str),
+            ),
+            (Some("renamed"), Some("renamed")),
+            "precondition: the open card takes its new name"
+        );
         let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
         assert_eq!(
             serde_json::to_value(&saved).unwrap(),
-            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap()
+            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+            "the held shell is saved once, under its saved name"
         );
     }
 
