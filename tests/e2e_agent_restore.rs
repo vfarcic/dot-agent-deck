@@ -3808,7 +3808,7 @@ fn journal_restore_264_a_retargeted_symlink_restores_nothing_in_another_project(
     );
 }
 
-/// Scenario: Start a synthetic agent in project A and stop the deck. Delete A's checkout, create and commit a different project B at the same path, and give B the device and inode numbers A's launch record keeps, as a filesystem reusing A's inode would. Before deleting A, read its birth time and inode generation straight from the filesystem and check the launch record kept each one the filesystem reports. Ask to restore the agent: where the filesystem reports either, the restore is refused `folder-moved` and nothing is started in B; where it reports neither, the test prints a note and asserts the documented residual, that the agent comes back.
+/// Scenario: Start a synthetic agent in project A and stop the deck, read A's birth time and inode generation from the filesystem, then delete A and create and commit project B at the same path. Check that the launch record kept each field the filesystem reported for A, then set the record's device and inode numbers to B's to model inode reuse. Ask to restore the agent: where the filesystem reports either field, restore is refused `folder-moved` and nothing starts in B; where it reports neither, the test prints a note and asserts the documented residual, that the agent comes back.
 #[spec("journal/restore/271")]
 #[test]
 fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_with_a_reused_inode() {

@@ -1248,13 +1248,20 @@ fn same_dir(
 ///   is the fallback (`HOME`), and that cwd names a directory after the
 ///   spawn, the fallback folder being unchanged proves nothing: the PTY
 ///   library's own test may have found the cwd and started the child there
-///   (PR #2660 fix36, fix34 audit). On Linux the child's cwd decides: the
-///   requested cwd when the child is in the directory it names, the
-///   fallback when the child is in that, and otherwise no folder (the child
-///   has already moved, from one or the other). Elsewhere, no folder. A
-///   requested cwd still naming no directory after the spawn leaves the
-///   fallback to the rules below; one created and removed again while the
-///   child started is not seen, the same two-ends residual as below.
+///   (PR #2660 fix36, fix34 audit), and a child started in the fallback may
+///   since have changed into the requested folder itself (`cd project`).
+///   The two ends cannot tell those apart, and recording the requested
+///   folder for the second would replay that `cd` from inside it, so the
+///   record fails closed (PR #2660 fix38, fix36 audit): on Linux the
+///   fallback is recorded when its identity is unchanged and the readable
+///   child cwd is that same directory, and every other outcome, the child
+///   being in the requested folder included, records no folder. Other Unix
+///   records no folder. The reverse residual remains: a child the PTY
+///   library started in the requested folder whose command changed into the
+///   fallback itself is recorded at the fallback. A requested cwd still
+///   naming no directory after the spawn leaves the fallback to the rules
+///   below; one created and removed again while the child started is not
+///   seen, the same two-ends residual as below.
 /// - When the path names, after the spawn, the directory it named before
 ///   it, that is treated as the folder the command was launched from, and
 ///   it is recorded as it is spelled (a symlink kept), with that identity. A
@@ -1303,17 +1310,13 @@ fn confirm_launch_dir(
             return (None, None, None);
         };
         let unchanged = same_dir(dir_identity(&path), before);
-        if let Some(requested) = fell_back_from
-            && let Some(requested_now) = dir_identity(&requested)
-        {
+        if fell_back_from.is_some_and(|requested| dir_identity(&requested).is_some()) {
             #[cfg(target_os = "linux")]
-            if let Some((_, identity)) = child_pid.and_then(child_cwd) {
-                if requested_now.same_directory(&identity) {
-                    return (Some(requested), None, Some(requested_now));
-                }
-                if unchanged && same_dir(Some(identity), before) {
-                    return (Some(path), None, before);
-                }
+            if unchanged
+                && let Some((_, identity)) = child_pid.and_then(child_cwd)
+                && same_dir(Some(identity), before)
+            {
+                return (Some(path), None, before);
             }
             return (None, None, None);
         }
@@ -27798,19 +27801,11 @@ mod spawn_tests {
         assert_eq!(identity, dir_identity(b.to_str().unwrap()));
     }
 
-    /// PR #2660 fix36 (fix34 audit, blocking): a requested folder that
-    /// passes the spawn's entry check, is missing when the start resolves
-    /// its launch folder (so the resolution falls back to `HOME`), and is
-    /// created again before the PTY library spawns the child, which then
-    /// starts in the requested folder, is recorded as that folder with its
-    /// identity, not as the unchanged `HOME`: an unchanged fallback folder
-    /// is no proof the child started there. Control: a requested folder
-    /// that stays missing records `HOME`, where the child started. And the
-    /// decision itself: with the requested folder present again and a child
-    /// whose cwd is in neither folder, or unreadable, no folder.
+    /// Scenario: Remove the requested folder before launch resolution, let the child start in HOME, then recreate the requested folder while the child stays in HOME. The record must keep unchanged HOME and its identity; a folder that stays missing is the control, while a child in neither folder or an unreadable child cwd records no folder.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_requested_folder_created_before_the_spawn_records_where_the_child_started() {
+    fn a_requested_folder_that_reappears_during_the_spawn_records_home_only_for_a_child_still_there()
+     {
         let root = tempfile::tempdir().expect("create tempdir");
         let home = root.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -27840,19 +27835,21 @@ mod spawn_tests {
 
         remove_before_resolve(&project);
         let created = project.clone();
-        let (recorded, landed) = record_through(
+        let ((recorded, moved, identity), landed) = record_through(
             &path,
             &home,
-            &project,
-            Box::new(move || std::fs::create_dir(&created).expect("recreate the requested folder")),
+            &home,
             Box::new(|| {}),
+            Box::new(move || std::fs::create_dir(&created).expect("recreate the requested folder")),
         );
-        assert!(landed, "the child started in the requested folder");
+        assert!(landed, "the child stayed in HOME");
         assert_eq!(
-            recorded,
-            (Some(path.clone()), None, dir_identity(&path)),
-            "the record must name the requested folder the child started in, not HOME"
+            recorded.map(|dir| std::fs::canonicalize(dir).unwrap()),
+            Some(std::fs::canonicalize(&home).unwrap()),
+            "the record names unchanged HOME while the child is still there"
         );
+        assert_eq!(moved, None);
+        assert_eq!(identity, dir_identity(home.to_str().unwrap()));
 
         // This process's cwd is in neither folder.
         let home_path = home.to_str().unwrap().to_string();
@@ -27864,6 +27861,106 @@ mod spawn_tests {
                 "a child in neither folder ({child:?}) proves neither"
             );
         }
+    }
+
+    /// Scenario: Remove the requested folder before launch resolution so it falls back to HOME, then recreate it before the PTY spawns the child. Even though the child starts in the requested folder, the record must name no folder because these endpoints also fit a command that changed directory after starting in HOME.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_requested_folder_created_before_the_spawn_records_no_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        let project = root.path().join("project");
+        for dir in [&home, &project] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let path = project.to_str().unwrap().to_string();
+        let removed = project.clone();
+        BEFORE_LAUNCH_RESOLVE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(&removed).expect("remove the requested folder");
+            }));
+        });
+        let created = project.clone();
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &project,
+            Box::new(move || std::fs::create_dir(&created).expect("recreate the requested folder")),
+            Box::new(|| {}),
+        );
+        assert!(landed, "the child started in the requested folder");
+        assert_eq!(
+            recorded,
+            (None, None, None),
+            "a reappeared requested folder cannot prove the child's launch folder"
+        );
+    }
+
+    /// Scenario: Remove the requested folder before launch resolution and
+    /// keep it absent until the PTY child starts in `HOME`, then recreate
+    /// it and wait for the command to enter it before confirming the start.
+    /// Check the child's initial `pwd` and require the record to name no
+    /// folder, since replaying `cd project` from the requested folder fails.
+    /// PR #2660 fix38 (fix36 audit): the endpoints cannot distinguish this
+    /// from a child the PTY library started in the requested folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fallback_start_that_changes_into_the_requested_folder_records_no_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = home.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.to_str().unwrap().to_string();
+        let removed = project.clone();
+        BEFORE_LAUNCH_RESOLVE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(&removed).expect("remove the requested folder");
+            }));
+        });
+        let (created, entered) = (project.clone(), project.join("marker"));
+        BEFORE_FORK_RECORD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::create_dir(&created).expect("create the requested folder");
+                assert!(
+                    wait_for_path(&entered),
+                    "the command never changed into the requested folder"
+                );
+            }));
+        });
+        let pty = spawn(SpawnOptions {
+            command: Some(
+                "pwd > started; while [ ! -d project ]; do sleep 0.01; done; \
+                 cd project && echo x > marker && exec sleep 30",
+            ),
+            cwd: Some(&path),
+            env: vec![
+                ("SHELL".into(), "/bin/sh".into()),
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+            ],
+            ..SpawnOptions::default()
+        })
+        .expect("spawn should succeed");
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        let started = std::fs::read_to_string(home.join("started"))
+            .expect("the child wrote its initial working directory in HOME");
+        assert_eq!(
+            std::fs::canonicalize(started.trim()).unwrap(),
+            std::fs::canonicalize(&home).unwrap(),
+            "precondition: the child started in HOME"
+        );
+        assert_eq!(
+            recorded,
+            (None, None, None),
+            "a folder the command changed into was recorded as its launch folder"
+        );
     }
 
     /// A child that writes `marker` into its working directory and exits.
