@@ -3345,7 +3345,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket lists the agents and sends `SetAgentLabel`, as the desktop app's Rename does.
 - **Agent:** none (a `sleep 600` pane; no credentials).
 - **Asserts:** with no key pressed in the TUI, its card shows the name the other client set, and the saved workspace (`DOT_AGENT_DECK_SESSION`) holds the pane under that name.
-- **Does not assert:** the desktop app itself sending the rename, a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), a card the TUI never opened (`dashboard/rename/005`), or a daemon too old to send label changes (it sends none, so a running TUI's card keeps the name it had).
+- **Does not assert:** the desktop app itself sending the rename, a cleared name (`dashboard/rename/004`, `dashboard/rename/006` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), a card the TUI never opened (`dashboard/rename/005`), or a daemon too old to send label changes (it sends none, so a running TUI's card keeps the name it had).
 - **Platform coverage:** mac+linux.
 
 ##### dashboard/rename/004 — Label changes reach only the event subscriptions that asked for them, in the wire shape older peers read.
@@ -3359,7 +3359,21 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket starts a named agent (`StartAgent`, as the desktop app's New agent does), then sends `SetAgentLabel` with a name and then with none.
 - **Agent:** none (a `sleep 600` agent; no credentials).
 - **Asserts:** the TUI shows the other client's agent as a card under its start name without opening its terminal; with no key pressed and the card never focused, the card then shows the new name, and after the clear it shows neither name.
-- **Does not assert:** a label from a replaced daemon process reaching the successor's cards under reused ids (the units `a_replaced_process_must_not_leave_its_queued_label_for_the_successor` and `a_daemon_label_renames_its_agents_cards_from_the_same_process_only` in `src/state.rs`, and `a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids` in `src/embedded_pane.rs`, cover it), the saved workspace (`dashboard/rename/003`), or a rename made while the TUI's event stream is down.
+- **Does not assert:** a label from a replaced daemon process reaching the successor's cards under reused ids (the units `a_replaced_process_must_not_leave_its_queued_label_for_the_successor` and `a_daemon_label_renames_its_agents_cards_from_the_same_process_only` in `src/state.rs`, and `a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids` in `src/embedded_pane.rs`, cover it), a still-attached predecessor's label reaching its successor's card on the same pane (the units `an_old_attachment_does_not_rename_the_new_agents_card_on_the_same_process` in `src/state.rs` and `a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card` in `src/ui.rs` cover it), the saved workspace (`dashboard/rename/003`, `dashboard/rename/006`), or a rename made while the TUI's event stream is down.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/006 — A name another client clears is saved cleared, not under the name the pane had before.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon, its saved workspace redirected (`DOT_AGENT_DECK_SESSION`); a second client on the deck's attach socket sends `SetAgentLabel` with a name and then with none, as the desktop app's Rename does.
+- **Agent:** none (a `sleep 600` pane; no credentials).
+- **Asserts:** a pane opened under `person-name` is saved under it; after the other client's rename the card shows and the workspace saves `remote-name`; after its clear the card shows neither name and the saved workspace holds the pane with an empty name and neither old name.
+- **Does not assert:** a restore from that saved workspace (the saved name is what a restore reads, `session/restore/*`), a clear made in the TUI (`dashboard/rename/007`), or the L1 seam (`a_cleared_name_leaves_the_saved_pane_without_it` in `src/ui.rs`, which also covers a refused rename taken back to no name).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/007 — A name cleared in the TUI is saved cleared, not under the name the pane had before.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon, its saved workspace redirected (`DOT_AGENT_DECK_SESSION`).
+- **Agent:** none (a `sleep 600` pane; no credentials).
+- **Asserts:** a pane opened under `person-name` is saved under it; after `r` on its selected card, an emptied rename field and Enter, the card no longer shows the name and the saved workspace holds the pane with an empty name.
+- **Does not assert:** the `[Save]` button (it commits through the same function as Enter), a restore from that saved workspace, or the desktop app clearing a name (`dashboard/rename/006`).
 - **Platform coverage:** mac+linux.
 
 #### dashboard/help

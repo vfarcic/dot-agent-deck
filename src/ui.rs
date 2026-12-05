@@ -11332,17 +11332,24 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
 /// set through it by any client ([`crate::event::BroadcastMsg::AgentLabel`]),
 /// on that agent's cards, as a rename made here would
 /// ([`apply_rename_outcome`]), with no call back to the daemon. The saved
-/// workspace follows it: its pane names are read from `pane_display_names`. A
+/// workspace follows it: its pane names are read from `pane_display_names`,
+/// and a clear empties the pane's saved name too ([`forget_saved_name`]). A
 /// name a rename could not have set ([`RenameOutcome::Rejected`]) is ignored;
 /// a cleared one gives the card its default name back. It is also the name a
 /// refused rename of this pane, still unanswered, goes back to: the deck
 /// confirmed it.
 ///
-/// PR #2660 fix26: `from` is the daemon process that sent the label, and only
-/// what was learned from it is renamed: the pane attached to that agent on
-/// that process ([`EmbeddedPaneController::apply_daemon_label`]) and the cards
-/// of that agent learned from that process, whether or not this TUI opened
-/// the agent's terminal ([`crate::state::AppState::apply_agent_label`]).
+/// PR #2660 fix26: `from` is the daemon process that sent the label. Renamed:
+/// the cards of that agent learned from that process, whether or not this
+/// TUI opened the agent's terminal, and, through the pane attached here to
+/// that agent on that process
+/// ([`EmbeddedPaneController::daemon_label_pane`]), that pane and those of
+/// its cards that name no agent or this one
+/// ([`crate::state::AppState::apply_agent_label`]). fix28: the attachment is
+/// not followed when a card of its pane, learned from that process or from
+/// none, names another agent and none names this one
+/// ([`crate::state::AppState::label_follows_attachment`]): it can still be a
+/// predecessor's.
 fn apply_daemon_label(
     ui: &mut UiState,
     embedded: Option<&EmbeddedPaneController>,
@@ -11355,19 +11362,25 @@ fn apply_daemon_label(
         RenameOutcome::Cleared => None,
         RenameOutcome::Rejected => return,
     };
-    let attached = embedded.and_then(|e| e.apply_daemon_label(label, from, name.as_deref()));
-    let cards =
-        state
-            .blocking_write()
-            .apply_agent_label(label, from, name.as_deref(), attached.as_deref());
+    // The panes lock is taken before, not under, the state lock.
+    let found = embedded.and_then(|e| e.daemon_label_pane(label, from));
+    let (attached, cards) = {
+        let mut state = state.blocking_write();
+        let attached = found.filter(|pane| state.label_follows_attachment(label, from, pane));
+        let cards = state.apply_agent_label(label, from, name.as_deref(), attached.as_deref());
+        (attached, cards)
+    };
+    if let (Some(embedded), Some(pane_id)) = (embedded, attached.as_deref()) {
+        embedded.rename_from_daemon(pane_id, name.as_deref());
+    }
     for (pane_id, cards) in cards_by_pane(&cards, attached.as_deref()) {
         apply_pane_label(ui, &cards, pane_id, name.clone());
     }
 }
 
 /// [`apply_daemon_label`]'s renamed cards, `(session id, pane id)`, grouped by
-/// pane, with `attached` (the pane attached to the label's agent) present
-/// even when no card of it was renamed, so its saved name still follows.
+/// pane, with `attached` (the attached pane the label follows) present even
+/// when no card of it was renamed, so its saved name still follows.
 fn cards_by_pane<'a>(
     cards: &'a [(String, String)],
     attached: Option<&'a str>,
@@ -11400,6 +11413,9 @@ fn apply_pane_label(ui: &mut UiState, cards: &[&str], pane_id: &str, name: Optio
         changed |= set_name(&mut ui.display_names, sid, name.as_deref());
     }
     changed |= set_name(&mut ui.pane_display_names, pane_id, name.as_deref());
+    if name.is_none() {
+        changed |= forget_saved_name(ui, pane_id);
+    }
     // A name still waiting for this pane's card is superseded too.
     if ui.pane_names.contains_key(pane_id) {
         set_name(&mut ui.pane_names, pane_id, name.as_deref());
@@ -11425,6 +11441,20 @@ fn set_name(names: &mut HashMap<String, String>, key: &str, name: Option<&str>) 
     }
 }
 
+/// PR #2660 fix28 (fix26 audit F1): empty the name pane `pane_id` is saved
+/// under. A save copies a pane's name from `pane_display_names` into its
+/// record only while the map has one, so a name taken off the map stays in
+/// the record, and a restore would bring it back. Whether it changed.
+fn forget_saved_name(ui: &mut UiState, pane_id: &str) -> bool {
+    match ui.pane_metadata.get_mut(pane_id) {
+        Some(saved) if !saved.name.is_empty() => {
+            saved.name.clear();
+            true
+        }
+        _ => false,
+    }
+}
+
 fn take_back_rename(ui: &mut UiState, pane_id: &str) {
     let Some((sid, display, pane_display)) = ui.renamed_from.remove(pane_id) else {
         return;
@@ -11435,8 +11465,13 @@ fn take_back_rename(ui: &mut UiState, pane_id: &str) {
     };
     match pane_display {
         Some(name) => ui.pane_display_names.insert(pane_id.to_string(), name),
-        None => ui.pane_display_names.remove(pane_id),
+        None => {
+            forget_saved_name(ui, pane_id);
+            ui.pane_display_names.remove(pane_id)
+        }
     };
+    // A save may already hold the refused name.
+    ui.mark_session_dirty();
 }
 
 /// Apply a [`RenameOutcome`] returned by `PaneController::rename_pane`
@@ -11456,24 +11491,26 @@ fn take_back_rename(ui: &mut UiState, pane_id: &str) {
 /// * `Cleared` — remove the entry from both maps so the card
 ///   falls back to the agent_id-based default; matches the
 ///   controller's `display_name: None` clear on the daemon side.
+///   PR #2660 fix28: the pane's saved name is emptied too
+///   ([`forget_saved_name`]).
 /// * `Rejected` — leave both maps untouched; the prior label
 ///   stays visible because the controller refused to mutate
 ///   anything.
-fn apply_rename_outcome(
-    display_names: &mut HashMap<String, String>,
-    pane_display_names: &mut HashMap<String, String>,
-    session_id: &str,
-    pane_id: &str,
-    outcome: RenameOutcome,
-) {
+///
+/// `Applied` and `Cleared` mark the saved workspace for a write.
+fn apply_rename_outcome(ui: &mut UiState, session_id: &str, pane_id: &str, outcome: RenameOutcome) {
     match outcome {
         RenameOutcome::Applied(name) => {
-            display_names.insert(session_id.to_string(), name.clone());
-            pane_display_names.insert(pane_id.to_string(), name);
+            ui.display_names
+                .insert(session_id.to_string(), name.clone());
+            ui.pane_display_names.insert(pane_id.to_string(), name);
+            ui.mark_session_dirty();
         }
         RenameOutcome::Cleared => {
-            display_names.remove(session_id);
-            pane_display_names.remove(pane_id);
+            ui.display_names.remove(session_id);
+            ui.pane_display_names.remove(pane_id);
+            forget_saved_name(ui, pane_id);
+            ui.mark_session_dirty();
         }
         RenameOutcome::Rejected => {
             // No-op by design. Re-asserting the prior label would
@@ -12933,13 +12970,7 @@ fn commit_rename(
                     ui.pane_display_names.get(pane_id).cloned(),
                 );
                 ui.renamed_from.entry(pane_id.clone()).or_insert(previous);
-                apply_rename_outcome(
-                    &mut ui.display_names,
-                    &mut ui.pane_display_names,
-                    sid,
-                    pane_id,
-                    outcome,
-                )
+                apply_rename_outcome(ui, sid, pane_id, outcome)
             }
             Err(e) => {
                 tracing::debug!(
@@ -16374,6 +16405,130 @@ mod saved_restore_tests {
         );
     }
 
+    /// PR #2660 fix28 (fix26 audit F2, the render loop's half): the pane
+    /// attached here is still agent 1's when agent 1's label, from daemon
+    /// process P, is applied, but the pane's card, learned from P, already
+    /// names agent 2. Neither the card, nor the pane's dashboard and saved
+    /// name, nor the pane's own name takes agent 1's label. Control: once the
+    /// card names no agent, the label follows the attachment to all three.
+    #[test]
+    fn a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card() {
+        use crate::daemon_client::Incarnation;
+        let daemon = Incarnation::from(Some("one-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(daemon.clone()));
+        let mut app = AppState::default();
+        app.seed_hydrated_session_learned(
+            "p1".into(),
+            None,
+            None,
+            Some("2".into()),
+            None,
+            daemon.clone(),
+        );
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_display_names
+            .insert("p1".into(), "agent-two".into());
+        let label = crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-agents-name".into()),
+        };
+
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.is_none()),
+            "agent 2's card keeps its name"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("agent-two"),
+            "the pane's dashboard and saved name stays agent 2's"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+        for card in state.blocking_write().sessions.values_mut() {
+            card.agent_id = None;
+        }
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.as_deref() == Some("old-agents-name"))
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("old-agents-name")
+        );
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some("old-agents-name")
+        );
+    }
+
+    /// PR #2660 fix28 (fix26 audit F1): a name cleared, here or by another
+    /// client, is cleared from the record the saved workspace writes the pane
+    /// from too, so a save after it does not keep, and a restore later bring
+    /// back, the name the pane had before.
+    #[test]
+    fn a_cleared_name_leaves_the_saved_pane_without_it() {
+        let saved = |name: &str| config::SavedPane {
+            dir: "/work".into(),
+            name: name.into(),
+            command: "sleep 600".into(),
+            mode: None,
+            orchestration: None,
+        };
+        let live: HashSet<String> = ["p1".to_string()].into();
+        let saved_name = |ui: &mut UiState| {
+            config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, &live)
+                .panes[0]
+                .name
+                .clone()
+        };
+
+        // Another client clears the name.
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_metadata.insert("p1".into(), saved("typed-name"));
+        apply_pane_label(&mut ui, &["s1"], "p1", Some("remote-name".into()));
+        assert_eq!(saved_name(&mut ui), "remote-name");
+        apply_pane_label(&mut ui, &["s1"], "p1", None);
+        assert_eq!(saved_name(&mut ui), "", "a remote clear");
+
+        // The person clears it here.
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_metadata.insert("p1".into(), saved("typed-name"));
+        ui.display_names.insert("s1".into(), "typed-name".into());
+        ui.pane_display_names
+            .insert("p1".into(), "typed-name".into());
+        assert_eq!(saved_name(&mut ui), "typed-name");
+        apply_rename_outcome(&mut ui, "s1", "p1", RenameOutcome::Cleared);
+        assert!(!ui.display_names.contains_key("s1"));
+        assert_eq!(saved_name(&mut ui), "", "a local clear");
+
+        // A refused rename goes back to no name: the saved pane follows.
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_metadata.insert("p1".into(), saved(""));
+        ui.renamed_from
+            .insert("p1".into(), ("s1".into(), None, None));
+        apply_rename_outcome(
+            &mut ui,
+            "s1",
+            "p1",
+            RenameOutcome::Applied("optimistic".into()),
+        );
+        assert_eq!(saved_name(&mut ui), "optimistic");
+        take_back_rename(&mut ui, "p1");
+        assert_eq!(saved_name(&mut ui), "", "a refused rename taken back");
+    }
+
     fn team_snapshot() -> config::OrchestrationSnapshot {
         serde_json::from_value(serde_json::json!({
             "config_name": "team", "project_path": "/work/team",
@@ -19693,8 +19848,11 @@ pub fn run_tui(
         interrupted_work_view::drain(&mut ui);
 
         // PR #2660 fix24: names another client (or this one) set through the
-        // daemon, onto those agents' cards. fix26: each only onto what was
-        // learned from the daemon process that sent it, opened here or not.
+        // daemon, onto those agents' cards. fix26: each onto that agent's
+        // cards learned from the daemon process that sent it, opened here or
+        // not, and through the pane attached to that agent on that process,
+        // onto the pane and its cards that name no other agent
+        // ([`apply_daemon_label`]).
         let labels = state.blocking_write().take_agent_labels();
         let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
         for (label, from) in labels {

@@ -237,12 +237,14 @@ impl FolderIdentity {
     /// least one that both sides carry agrees. So it is another directory
     /// only when every one of them both sides carry differs: a directory
     /// deleted and made again at the path, whose inode number was reused,
-    /// differs in both where the filesystem keeps both (ext4), while one
-    /// whose generation (`chattr -v`) or birth time (settable on macOS) was
-    /// edited in place still agrees in the other (PR #2660 fix24, fix22
-    /// audit S2). Where both sides carry only one of them, that one decides;
-    /// where they carry neither, a record from an older deck or a
-    /// filesystem that reports neither, the numbers alone do.
+    /// differs in both where the filesystem keeps both (ext4), while, where
+    /// both sides carry both, one whose generation (`chattr -v`) or birth
+    /// time was edited in place still agrees in the other (PR #2660 fix24,
+    /// fix22 audit S2). Where both sides carry only one of them, that one
+    /// decides, so an in-place edit of it is refused: macOS records a birth
+    /// time and no generation (`generation_of`), so there an edited birth
+    /// time is refused. Where they carry neither, a record from an older deck
+    /// or a filesystem that reports neither, the numbers alone do.
     pub fn same_directory(&self, other: &Self) -> bool {
         /// `Some(agreed)` when both carry the field.
         fn compare<T: PartialEq>(a: Option<T>, b: Option<T>) -> Option<bool> {

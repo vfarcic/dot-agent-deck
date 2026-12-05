@@ -1298,49 +1298,74 @@ impl EmbeddedPaneController {
         std::mem::take(&mut *self.rename_refusals.lock().unwrap())
     }
 
-    /// PR #2660 fix24: take on the display name the daemon now holds for
-    /// agent `label.agent_id`, set by any client
-    /// ([`crate::event::BroadcastMsg::AgentLabel`]): the pane attached to
-    /// that agent, and, where the label names one, with that pane id, is
-    /// renamed here with no call back to the daemon, and so is the name a
-    /// refused rename of it would go back to, since this is the name the
-    /// deck confirmed. `name` is what the label resolves to
-    /// ([`RenameOutcome::applied`]: a label, or `None` for a cleared one).
-    /// The pane's id; `None` when no pane here is attached to that agent.
+    /// PR #2660 fix24: the pane here attached to agent `label.agent_id`, the
+    /// agent whose display name the daemon now holds, set by any client
+    /// ([`crate::event::BroadcastMsg::AgentLabel`]), and, where the label
+    /// names one, with that pane id. `None` when no pane here is attached to
+    /// that agent. fix28: the render loop renames it
+    /// ([`Self::rename_from_daemon`]) only once no card of the pane names
+    /// another agent ([`crate::state::AppState::label_follows_attachment`]),
+    /// since an attachment can still be a predecessor's.
     ///
     /// PR #2660 fix26: `from` is the daemon process whose stream carried the
     /// label. Agent ids are daemon-local and start over in a successor, so
     /// only a pane whose attachment that same process accepted is that agent's
     /// ([`crate::state::label_reaches`]); an attachment with no process named
     /// (an ungated controller's) takes only a label from an unnamed stream.
-    pub fn apply_daemon_label(
+    pub fn daemon_label_pane(
+        &self,
+        label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
+    ) -> Option<String> {
+        let panes = self.panes.lock().unwrap();
+        panes
+            .iter()
+            .find(|(pane_id, pane)| {
+                let attached = pane.backend.attached.lock().unwrap();
+                label
+                    .pane_id
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == pane_id.as_str())
+                    && attached.agent_id == label.agent_id
+                    && crate::state::label_reaches(
+                        attached
+                            .incarnation
+                            .as_ref()
+                            .unwrap_or(&Incarnation::UNNAMED),
+                        from,
+                    )
+            })
+            .map(|(pane_id, _)| pane_id.clone())
+    }
+
+    /// PR #2660 fix24: rename pane `pane_id` to `name`, the display name the
+    /// daemon now holds for its agent ([`Self::daemon_label_pane`]), with no
+    /// call back to the daemon, and the name a refused rename of it would go
+    /// back to, since this is the name the deck confirmed. `name` is what the
+    /// label resolves to ([`RenameOutcome::applied`]: a label, or `None` for a
+    /// cleared one).
+    pub fn rename_from_daemon(&self, pane_id: &str, name: Option<&str>) {
+        let name = name.unwrap_or_default().to_string();
+        if let Some(pane) = self.panes.lock().unwrap().get_mut(pane_id) {
+            pane.name = name.clone();
+        }
+        if let Some(baseline) = self.rename_baselines.lock().unwrap().get_mut(pane_id) {
+            baseline.name = name;
+        }
+    }
+
+    /// Test-only: [`Self::daemon_label_pane`] and, when it finds one,
+    /// [`Self::rename_from_daemon`] on it; the pane's id.
+    #[cfg(test)]
+    fn apply_daemon_label(
         &self,
         label: &crate::event::AgentLabelUpdate,
         from: &Incarnation,
         name: Option<&str>,
     ) -> Option<String> {
-        let mut panes = self.panes.lock().unwrap();
-        let (pane_id, pane) = panes.iter_mut().find(|(pane_id, pane)| {
-            let attached = pane.backend.attached.lock().unwrap();
-            label
-                .pane_id
-                .as_deref()
-                .is_none_or(|wanted| wanted == pane_id.as_str())
-                && attached.agent_id == label.agent_id
-                && crate::state::label_reaches(
-                    attached
-                        .incarnation
-                        .as_ref()
-                        .unwrap_or(&Incarnation::UNNAMED),
-                    from,
-                )
-        })?;
-        let name = name.unwrap_or_default().to_string();
-        pane.name = name.clone();
-        if let Some(baseline) = self.rename_baselines.lock().unwrap().get_mut(pane_id) {
-            baseline.name = name;
-        }
-        Some(pane_id.clone())
+        let pane_id = self.daemon_label_pane(label, from)?;
+        self.rename_from_daemon(&pane_id, name);
+        Some(pane_id)
     }
 
     /// PRD #1666 part 2 (G-fix6): this controller's client, bound to the daemon
@@ -1490,6 +1515,35 @@ impl EmbeddedPaneController {
     #[cfg(test)]
     pub fn for_render_only_tests() -> Self {
         Self::new(render_only_socket_path(), render_only_runtime())
+    }
+
+    /// Test-only: an inert pane `pane_id`, named after its id, whose
+    /// attachment is agent `agent_id` as daemon process `incarnation`
+    /// accepted it.
+    #[cfg(test)]
+    pub(crate) fn insert_attached_pane_for_tests(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        incarnation: Option<Incarnation>,
+    ) {
+        let (pane, _input) = Self::seam_pane(pane_id, 24, 80, b"", false, false);
+        *pane.backend.attached.lock().unwrap() = PaneAttachment {
+            agent_id: agent_id.into(),
+            viewer: None,
+            incarnation,
+        };
+        self.panes.lock().unwrap().insert(pane_id.into(), pane);
+    }
+
+    /// Test-only: pane `pane_id`'s name.
+    #[cfg(test)]
+    pub(crate) fn pane_name_for_tests(&self, pane_id: &str) -> Option<String> {
+        self.panes
+            .lock()
+            .unwrap()
+            .get(pane_id)
+            .map(|pane| pane.name.clone())
     }
 
     /// PRD #341 M1 — L1 render-seam constructor: a controller carrying exactly
