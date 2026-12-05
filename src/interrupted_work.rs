@@ -2025,14 +2025,12 @@ pub fn send_saved_task_key_hint(key: &str) -> String {
 pub fn send_saved_task_command_hint(agent: &str) -> String {
     format!("Run `dot-agent-deck send-saved-task {agent}` to send it.")
 }
-/// What the CLI says of a held saved task when the new agent's id is not one
-/// the deck issues, so it cannot be put in a command.
-pub const SEND_SAVED_TASK_FROM_DECK_HINT: &str =
-    "Select the agent in the TUI or the desktop app and use Send saved task to send it.";
-/// What the CLI says of a held saved task when the daemon names no new agent
-/// at all: nothing says Send saved task can reach it, so the hint gives a way
-/// to find the agent or to send the task without it.
-pub const SEND_SAVED_TASK_NO_AGENT_HINT: &str = "The new agent was not named: refresh or reconnect the TUI or the desktop app to find it, or give the agent its task by hand.";
+/// What the CLI says of a held saved task when it cannot name the new agent
+/// in a command: the daemon named no new agent, or named it with an id the
+/// deck does not issue. Neither client can then match the agent on screen,
+/// so this promises no action in either and points at the by-hand route.
+pub const SEND_SAVED_TASK_BY_HAND_HINT: &str =
+    "The deck cannot name its new agent, so it cannot send it: give the agent its task by hand.";
 /// What `interrupted show` prints under the item when the automatic
 /// restore's status was asked for and not read: the daemon did not answer
 /// in time, or answered with an error.
@@ -2052,19 +2050,16 @@ fn is_command_agent_id(agent: &str) -> bool {
 /// What the CLI says of a started-over agent whose saved task is held, as
 /// the TUI's notice says it ([`SAVED_TASK_NOT_SENT_HINT`]), naming the
 /// command that sends it, or `None` when `outcome` holds no task. Without
-/// a new agent id the command can carry ([`is_command_agent_id`]), it names
-/// no command and points at the two clients instead
-/// ([`SEND_SAVED_TASK_FROM_DECK_HINT`]), or, with no id at all, at a way to
-/// find the agent or send the task by hand
-/// ([`SEND_SAVED_TASK_NO_AGENT_HINT`]).
+/// a new agent id the command can carry ([`is_command_agent_id`]), missing
+/// or malformed, it names no command and says to give the task by hand
+/// ([`SEND_SAVED_TASK_BY_HAND_HINT`]).
 pub fn saved_task_command_sentence(outcome: &AutoRestoreOutcome) -> Option<String> {
     if !outcome.saved_task_held {
         return None;
     }
     let hint = match outcome.successor_agent.as_deref() {
         Some(agent) if is_command_agent_id(agent) => send_saved_task_command_hint(agent),
-        Some(_) => SEND_SAVED_TASK_FROM_DECK_HINT.to_string(),
-        None => SEND_SAVED_TASK_NO_AGENT_HINT.to_string(),
+        _ => SEND_SAVED_TASK_BY_HAND_HINT.to_string(),
     };
     Some(format!("{SAVED_TASK_NOT_SENT_HINT} {hint}"))
 }

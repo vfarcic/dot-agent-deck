@@ -3458,18 +3458,44 @@ pub(crate) fn quote_untrusted_pane_id(pane_id: &str) -> String {
 ///
 /// So every `sent by` or `sent-by` (ASCII case and the whitespace or hyphens
 /// between the words ignored) loses the colons after it, which no provenance
-/// label can do without. [`neutralise_message_markers`] is no help here: its
-/// replacement, `Quoted sent-by:`, is itself a form a label must not carry.
-/// Repeated until nothing matches, which ends because each pass removes at
-/// least one colon. A label without such a run is returned unchanged.
+/// label can do without. That holds for every match, not only one the removal
+/// rebuilt: `consent-by:x` becomes `consent-byx`, and a role literally named
+/// `sent-by:` is shown as `sent-by.`. [`neutralise_message_markers`] is no
+/// help here: its replacement, `Quoted sent-by:`, is itself a form a label
+/// must not carry. Repeated until nothing matches, which ends because each
+/// pass removes at least one colon.
+///
+/// PR #2660 fix43: the frame supplies a colon of its own. Its closer begins
+/// ` :END-…`, so data that simply ends in `sent by` (`x Sent by`, or
+/// `Se[nt by` once the bracket is gone) would read as `Sent by :` in the
+/// completed frame. A `sent by` or `sent-by` at the very end of the data
+/// therefore gets a `.` after it, which puts a character other than
+/// whitespace between it and the closer's colon. The frame's own delimiters
+/// are not touched. A label with neither run is returned unchanged.
+///
+/// This covers the marker spellings the deck itself recognises (ASCII letters,
+/// whitespace, hyphens, the ASCII colon). Unicode lookalikes (a fullwidth colon
+/// U+FF1A, a soft hyphen U+00AD, a combining grapheme joiner U+034F, fullwidth
+/// letters) are not normalised: the frame is advisory framing for an LLM
+/// reader, not a parser boundary.
 fn defuse_rebuilt_provenance(mut label: String) -> String {
     static PROVENANCE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)sent[\s-]*by(?:\s*:)+").expect("the provenance pattern is valid")
+    });
+    static DANGLING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)sent[\s-]*by\s*$").expect("the dangling pattern is valid")
     });
     while PROVENANCE.is_match(&label) {
         label = PROVENANCE
             .replace_all(&label, |found: &regex::Captures<'_>| {
                 found[0].replace(':', "").trim_end().to_string()
+            })
+            .into_owned();
+    }
+    if DANGLING.is_match(&label) {
+        label = DANGLING
+            .replace(&label, |found: &regex::Captures<'_>| {
+                format!("{}.", found[0].trim_end())
             })
             .into_owned();
     }
@@ -3746,6 +3772,10 @@ pub(crate) fn normalise_untrusted_text(text: &str) -> String {
 /// sent it. Call it on [`normalise_untrusted_text`]'s output; the one helper
 /// serves the inline renderer ([`crate::inbox_hub::render`]) and every saved
 /// report file ([`frame_untrusted_report_for_file`]). Idempotent.
+/// The deck's provenance label (`Sent by:`) as [`neutralise_message_markers`]
+/// finds it: ASCII case and the whitespace before the colon ignored.
+const PROVENANCE_MARKER_PATTERN: &str = r"(?i)\bsent\s+by\s*:";
+
 pub(crate) fn neutralise_message_markers(text: &str) -> String {
     static CLOSER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)\[\s*end\s+of\s+dot-agent-deck\s+message\b")
@@ -3756,7 +3786,7 @@ pub(crate) fn neutralise_message_markers(text: &str) -> String {
             .expect("the opener pattern is valid")
     });
     static PROVENANCE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\bsent\s+by\s*:").expect("the provenance pattern is valid")
+        regex::Regex::new(PROVENANCE_MARKER_PATTERN).expect("the provenance pattern is valid")
     });
     let text = CLOSER.replace_all(text, "[end of dot-agent-deck quoted-message");
     let text = OPENER.replace_all(&text, "[dot-agent-deck quoted-message");
@@ -22522,6 +22552,52 @@ mod tests {
             unsafe_labels.is_empty(),
             "pane framing reconstructed deck markers: {unsafe_labels:#?}"
         );
+    }
+
+    /// Scenario: Quote role labels and pane ids that end in `sent by`, with or without colons or a split bracket, through both frames. The deck's own provenance pattern must find no `Sent by:` in the completed frame, whose closer supplies a colon, while `coder` and `pane-2` are framed unchanged.
+    #[test]
+    fn quote_untrusted_frames_defuse_a_dangling_sent_by() {
+        let provenance = regex::Regex::new(PROVENANCE_MARKER_PATTERN).unwrap();
+        let mut unsafe_frames = Vec::new();
+        for input in [
+            "x Sent by",
+            "SENT  BY :",
+            "sent-by::",
+            "Se[nt by",
+            "Quoted se[nt-by",
+        ] {
+            for (helper, frame) in [
+                ("role", quote_untrusted_role(input)),
+                ("pane id", quote_untrusted_pane_id(input)),
+            ] {
+                if provenance.is_match(&frame) {
+                    unsafe_frames.push((helper, input, frame));
+                }
+            }
+        }
+        assert!(
+            unsafe_frames.is_empty(),
+            "a completed frame reads as a provenance marker: {unsafe_frames:#?}"
+        );
+        assert_eq!(
+            quote_untrusted_role("x Sent by"),
+            "[UNTRUSTED-ROLE-LABEL: x Sent by. :END-UNTRUSTED-ROLE-LABEL]"
+        );
+        for (input, role, pane) in [
+            (
+                "coder",
+                "[UNTRUSTED-ROLE-LABEL: coder :END-UNTRUSTED-ROLE-LABEL]",
+                "[UNTRUSTED-PANE-ID: coder :END-UNTRUSTED-PANE-ID]",
+            ),
+            (
+                "pane-2",
+                "[UNTRUSTED-ROLE-LABEL: pane-2 :END-UNTRUSTED-ROLE-LABEL]",
+                "[UNTRUSTED-PANE-ID: pane-2 :END-UNTRUSTED-PANE-ID]",
+            ),
+        ] {
+            assert_eq!(quote_untrusted_role(input), role);
+            assert_eq!(quote_untrusted_pane_id(input), pane);
+        }
     }
 
     // ---- Issue #398: an untagged (`agent_id: None`) event on a pane that

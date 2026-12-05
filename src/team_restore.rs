@@ -680,10 +680,11 @@ fn dispatched_unit<'a>(
 }
 
 /// The attempts whose launch records a relink of the journal `lines` looks
-/// up: each owed task's worker, every attempt started under an owed task's
-/// orchestration (its orchestrator among them), and every attempt started
-/// under a dispatched unit that has neither reported nor closed, or under the
-/// orchestration it opened (its terminal agent among them).
+/// up: each owed task's worker and every successor generation along that
+/// worker's `attempt_restored` chain, every attempt started under an owed
+/// task's orchestration (its orchestrator among them), and every attempt
+/// started under a dispatched unit that has neither reported nor closed, or
+/// under the orchestration it opened (its terminal agent among them).
 #[cfg(unix)]
 fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
     let owed = owed_tasks(lines);
@@ -772,6 +773,8 @@ fn agent_of(attempt: &AttemptId) -> Option<&str> {
     attempt.as_str().rsplit_once('/').map(|(_, agent)| agent)
 }
 
+#[cfg(all(unix, test))]
+pub(crate) use relinking::listing_omits_for_test;
 #[cfg(unix)]
 pub(crate) use relinking::relink;
 
@@ -812,6 +815,35 @@ mod relinking {
         unread: usize,
     }
 
+    /// Unit tests: launch records the relink's listing under a state
+    /// directory leaves out, as an unreadable file does, while each stays
+    /// readable on its own. Keyed by the directory, so tests running in one
+    /// process do not see each other's.
+    #[cfg(test)]
+    static LISTING_OMITS: std::sync::Mutex<Vec<(std::path::PathBuf, AttemptId)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Unit tests: make every relink listing of `state_dir`'s launch
+    /// records leave out `attempt`'s.
+    #[cfg(test)]
+    pub(crate) fn listing_omits_for_test(state_dir: &std::path::Path, attempt: AttemptId) {
+        LISTING_OMITS
+            .lock()
+            .unwrap()
+            .push((state_dir.to_path_buf(), attempt));
+    }
+
+    #[cfg(test)]
+    fn listing_omissions_for_test(state_dir: &std::path::Path) -> Vec<AttemptId> {
+        LISTING_OMITS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(dir, _)| dir == state_dir)
+            .map(|(_, attempt)| attempt.clone())
+            .collect()
+    }
+
     /// The work journal and the launch records, read off the async runtime;
     /// `None` when either read fails. A listing that skipped a record, or
     /// stopped short, is not taken as complete: each record the relink needs
@@ -838,6 +870,14 @@ mod relinking {
             {
                 let before = launches.records.len();
                 launches.records.retain(|r| r.attempt.as_str() != attempt);
+                launches.skipped += before - launches.records.len();
+            }
+            // Unit tests: the in-process twin of the seam above, for the
+            // state directory a test registered ([`listing_omits_for_test`]).
+            #[cfg(test)]
+            for attempt in listing_omissions_for_test(dir) {
+                let before = launches.records.len();
+                launches.records.retain(|r| r.attempt != attempt);
                 launches.skipped += before - launches.records.len();
             }
             let mut records = launches.records;

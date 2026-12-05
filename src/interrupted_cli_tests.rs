@@ -1370,7 +1370,7 @@ fn held_saved_task(attempt: &str, successor: &str) -> words::AutoRestoreStatus {
     .unwrap()
 }
 
-/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. Both outputs name the command for a valid successor, otherwise point to the TUI and desktop app; a missing successor gives a recovery step without promising Send saved task will work, and a sent task names no command.
+/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. Both outputs name the command for a valid successor; a missing or malformed successor prints the single by-hand sentence, with no command and no Send saved task promise, and a sent task names no command.
 #[test]
 fn a_held_saved_task_names_the_command_that_sends_it() {
     let status = held_saved_task(ATTEMPT, "42");
@@ -1470,23 +1470,28 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
                  (successor={successor:?}):\n{output}"
             );
             let hint = words::saved_task_command_sentence(&malformed.outcomes[0]).unwrap();
-            let lower = hint.to_ascii_lowercase();
-            if !(lower.contains("tui") && lower.contains("desktop app") && !lower.contains("card"))
-            {
-                fallback_failures.push(format!("{surface}: fallback must name both clients without card vocabulary for {case}: {hint}"));
+            let by_hand = format!(
+                "{} {}",
+                words::SAVED_TASK_NOT_SENT_HINT,
+                words::SEND_SAVED_TASK_BY_HAND_HINT
+            );
+            if hint != by_hand {
+                fallback_failures.push(format!(
+                    "{surface}: {case} must print the by-hand sentence, got: {hint}"
+                ));
             }
-            if successor.is_none() {
-                if !["refresh", "reconnect", "by hand", "manually", "yourself"]
-                    .iter()
-                    .any(|word| lower.contains(word))
-                {
-                    fallback_failures.push(format!(
-                        "{surface}: missing successor needs a recovery step: {hint}"
-                    ));
-                }
-                if lower.contains("use send saved task to send it") {
-                    fallback_failures.push(format!("{surface}: missing successor cannot promise an actionable Send saved task target: {hint}"));
-                }
+            if !output.contains(&by_hand) {
+                fallback_failures.push(format!(
+                    "{surface}: {case} output lacks the by-hand sentence:\n{output}"
+                ));
+            }
+            if !hint.to_ascii_lowercase().contains("by hand") {
+                fallback_failures.push(format!("{surface}: {case} gives no by-hand route: {hint}"));
+            }
+            if hint.contains(words::SEND_SAVED_TASK) || output.contains(words::SEND_SAVED_TASK) {
+                fallback_failures.push(format!(
+                    "{surface}: {case} must not promise Send saved task:\n{output}"
+                ));
             }
         }
     }

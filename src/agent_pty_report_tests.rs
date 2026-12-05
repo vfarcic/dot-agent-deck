@@ -419,6 +419,21 @@ async fn journal_restore_194_a_report_during_relink_stays_completed_after_restar
 /// Scenario: Restore a worker twice before either restart rebinds its original task, then report that task from its live successor. The report reaches the returned orchestrator even when only a successor's launch record identifies the orchestration.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relink_follows_two_unrelinked_restarts_and_successor_launch_records() {
+    relink_across_two_unrelinked_restarts(false).await;
+}
+
+/// Scenario: Restore a worker twice before either restart rebinds its original task, while the relink's launch-record listing leaves out the middle worker's record. The relink reads that record on its own, because it needs every successor along the worker's chain, so the task still binds to the live worker and its report reaches the restored orchestrator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relink_reads_a_successor_record_the_listing_left_out() {
+    relink_across_two_unrelinked_restarts(true).await;
+}
+
+/// The two relink tests above: an original worker W1, restored as W2 in a
+/// run whose relink bound nothing, then as the live W3, with W1's launch
+/// record present, missing, or naming no orchestration instance, so only
+/// W2's record may name it. With `omit_middle`, every relink listing of the
+/// launch records leaves W2's out.
+async fn relink_across_two_unrelinked_restarts(omit_middle: bool) {
     use crate::deck_identity::DeckId;
     use crate::launch_records::LaunchRecord;
     use crate::work_journal::{AttemptId, Event, Launch, Refs, RestoredHow, WorkJournal};
@@ -490,6 +505,9 @@ async fn relink_follows_two_unrelinked_restarts_and_successor_launch_records() {
             );
         }
         write_launch(&middle_worker, "coder", Some(&team.instance));
+        if omit_middle {
+            crate::team_restore::listing_omits_for_test(&state_dir, middle_worker.clone());
+        }
         old.flush();
         drop(old);
         let middle = WorkJournal::try_open(&state_dir, "lineage-middle", &deck_id).unwrap();
