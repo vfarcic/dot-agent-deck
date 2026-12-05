@@ -18273,24 +18273,34 @@ impl TerminalModes {
 }
 
 /// RAII half of [`TerminalModes`], for the same reason
-/// [`KeyboardEnhancementGuard`] exists: it turns the modes off on the ways out
-/// of `run_tui` that skip the explicit teardown, which are unwinding panics the
-/// hook did not already cover — among them the startup one, where
-/// `wide_glyph_backend::init` panics because the terminal cannot be set up
-/// after the modes were enabled. A terminal I/O error in the event
-/// loop (a failed `terminal.draw`, `event::poll` or `event::read`) is not one
-/// of them: the loop runs in a closure, so its `?` reaches the final save and
-/// the explicit teardown (fix31). The hangup watchdog's forced exit runs no
-/// `Drop` at all.
+/// [`KeyboardEnhancementGuard`] exists: a backstop that turns the modes off and
+/// hands the terminal back on a way out that bypasses the explicit teardown at
+/// the end of `run_tui`.
+///
+/// One such way out is a startup error. [`TerminalModes::enable`] builds this
+/// guard before it writes the enable sequences, so when that write fails, its
+/// `?` returns an ordinary `Err` and drops the guard, which writes the
+/// disables; no panic is involved. Another is a panic that unwinds out of
+/// startup or the event loop, such as `wide_glyph_backend::init`'s when the
+/// terminal cannot be set up. There the panic hook `enter_tui_terminal`
+/// installs may already have called [`TerminalModes::disable`] (it does unless
+/// [`tui_panic_hook`]'s contained-panic policy returned early), in which case
+/// this `Drop` finds the flag cleared and writes nothing.
+///
+/// A terminal I/O error in the event loop (a failed `terminal.draw`,
+/// `event::poll` or `event::read`) does not take such a way out: the loop runs
+/// in a closure, so its `?` reaches the final save and the explicit teardown
+/// (fix31). The hangup watchdog's forced exit (`std::process::exit`) runs no
+/// `Drop` at all, so this guard does not cover it.
 ///
 /// The explicit teardown calls [`TerminalModes::disable`] itself, because the
 /// ORDER there is deliberate — after the keyboard-enhancement pop, and before
 /// issue #576's session-warning flush, which needs the terminal already handed
 /// back. Once it has, the `Drop` writes nothing and restores nothing.
 ///
-/// Issue #1162: because `disable` now also restores, this `Drop` is what puts
-/// the user's shell back on the main screen and out of raw mode on those
-/// skipped-teardown exits — the half #1141 left outside the guard.
+/// Issue #1162: because `disable` now also restores, when this `Drop` is the
+/// path that clears the flag it is also what puts the user's shell back on the
+/// main screen and out of raw mode — the half #1141 left outside the guard.
 struct TerminalModesGuard<W: std::io::Write> {
     modes: TerminalModes,
     out: W,
@@ -18751,10 +18761,11 @@ fn enter_tui_terminal() -> std::io::Result<(
     // terminal does not report focus, input stands in.
     //
     // Returned as an RAII guard, for the reason `run_tui` holds
-    // `_keyboard_enhancement` as one: a way out of `run_tui` that skips the
-    // explicit teardown (an unwinding panic, including `init`'s below when the
-    // terminal cannot be set up) would otherwise leave all three modes on in
-    // the user's shell. A terminal I/O error in the event loop reaches the explicit
+    // `_keyboard_enhancement` as one: it is the backstop for a way out that
+    // bypasses the explicit teardown, such as this `enable`'s own write error.
+    // On a panic, including `init`'s below when the terminal cannot be set up,
+    // the hook above may already have turned the modes off before the guard
+    // drops. A terminal I/O error in the event loop reaches the explicit
     // teardown (fix31). `run_tui` binds this guard before
     // `_keyboard_enhancement`, so on a skipped-teardown exit it drops after
     // it — the same order as the explicit teardown.
@@ -21245,7 +21256,8 @@ pub fn run_tui(
     pop_keyboard_enhancement();
     // Issue #1162: this both writes the mode disables and calls
     // `ratatui::restore()`, in that order. A terminal error in the loop
-    // reaches it too (fix31); the guard's `Drop` covers a panic.
+    // reaches it too (fix31); on a panic the hook, or else the guard's `Drop`,
+    // does it instead.
     terminal_modes.disable();
 
     // Flush accumulated session warnings now that the terminal is restored.
