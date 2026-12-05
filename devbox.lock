@@ -49,41 +49,41 @@
         }
       }
     },
-    "cargo-nextest@0.9.149": {
-      "last_modified": "2026-11-12T14:50:34Z",
-      "resolved": "github:NixOS/nixpkgs/2074cc672349f14240fb7ea90d509e0b643e9dd4#cargo-nextest",
+    "cargo-nextest@0.9.151": {
+      "last_modified": "2026-12-01T01:59:09Z",
+      "resolved": "github:NixOS/nixpkgs/478c8314389ef60a6286b825d8ab363ab62f73bd#cargo-nextest",
       "source": "devbox-search",
-      "version": "0.9.149",
+      "version": "0.9.151",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/c8hvk8496z0s30kbw7ppvrpdr7mnrgip-cargo-nextest-0.9.149",
+              "path": "/nix/store/drmfgdj3pn0x8gfxhk7v7l6dckyshm7q-cargo-nextest-0.9.151",
               "default": true
             }
           ],
-          "store_path": "/nix/store/c8hvk8496z0s30kbw7ppvrpdr7mnrgip-cargo-nextest-0.9.149"
+          "store_path": "/nix/store/drmfgdj3pn0x8gfxhk7v7l6dckyshm7q-cargo-nextest-0.9.151"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/h20gfbiy7rhynljrx7zfxwmhq2f58lx7-cargo-nextest-0.9.149",
+              "path": "/nix/store/5866hk0ii8pydcwm4hyg9jnbfgrifix6-cargo-nextest-0.9.151",
               "default": true
             }
           ],
-          "store_path": "/nix/store/h20gfbiy7rhynljrx7zfxwmhq2f58lx7-cargo-nextest-0.9.149"
+          "store_path": "/nix/store/5866hk0ii8pydcwm4hyg9jnbfgrifix6-cargo-nextest-0.9.151"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/5r564j0gm714kpys6g5rk2hd0wvdl9ya-cargo-nextest-0.9.149",
+              "path": "/nix/store/qa8jj9va9zn2bc723i4b2qlpqap278b0-cargo-nextest-0.9.151",
               "default": true
             }
           ],
-          "store_path": "/nix/store/5r564j0gm714kpys6g5rk2hd0wvdl9ya-cargo-nextest-0.9.149"
+          "store_path": "/nix/store/qa8jj9va9zn2bc723i4b2qlpqap278b0-cargo-nextest-0.9.151"
         }
       }
     },
