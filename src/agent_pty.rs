@@ -1075,6 +1075,11 @@ pub struct AgentPty {
     /// directory after the spawn, when the child's own cwd could not be read
     /// ([`confirm_launch_dir`]). `None` otherwise.
     pub launch_dir_moved_from: Option<String>,
+    /// PR #2660 fix20: the `(dev, ino)` of the directory [`Self::launch_dir`]
+    /// named when the child started in it, so a restore can tell that the
+    /// path still leads there ([`crate::launch_records::LaunchRecord::cwd_identity`]).
+    /// `None` when `launch_dir` is, and off Unix.
+    pub launch_dir_identity: Option<crate::launch_records::FolderIdentity>,
 }
 
 /// PRD #1790: where a prepared start's launch record says its child started.
@@ -1227,40 +1232,44 @@ fn dir_identity(path: &str) -> Option<(u64, u64)> {
 ///
 /// Off Unix there is no identity to compare, so the pre-spawn folder is
 /// kept as it is.
+///
+/// The third element is the identity of the directory the recorded folder
+/// named when it was confirmed (PR #2660 fix20), `None` with no folder and
+/// off Unix.
 fn confirm_launch_dir(
     resolved: Option<String>,
     before: Option<(u64, u64)>,
     child_pid: Option<u32>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<(u64, u64)>) {
     #[cfg(not(unix))]
     {
         let _ = (before, child_pid);
-        (resolved, None)
+        (resolved, None, None)
     }
     #[cfg(unix)]
     {
         let Some(path) = resolved else {
-            return (None, None);
+            return (None, None, None);
         };
         if before.is_some() && dir_identity(&path) == before {
-            return (Some(path), None);
+            return (Some(path), None, before);
         }
         #[cfg(target_os = "linux")]
-        if let Some(actual) = child_pid.and_then(child_cwd) {
-            return (Some(actual), None);
+        if let Some((actual, identity)) = child_pid.and_then(child_cwd) {
+            return (Some(actual), None, Some(identity));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = child_pid;
-        (None, Some(path))
+        (None, Some(path), None)
     }
 }
 
 /// The current directory of process `pid` as an absolute path, read from
 /// `/proc/<pid>/cwd` and kept only when that path names the very directory
 /// the link resolves to (a deleted directory reads as `"<path> (deleted)"`,
-/// which names nothing or something else).
+/// which names nothing or something else), with that directory's identity.
 #[cfg(target_os = "linux")]
-fn child_cwd(pid: u32) -> Option<String> {
+fn child_cwd(pid: u32) -> Option<(String, (u64, u64))> {
     use std::os::unix::fs::MetadataExt as _;
     let link = format!("/proc/{pid}/cwd");
     let actual = std::fs::metadata(&link).ok()?;
@@ -1269,7 +1278,8 @@ fn child_cwd(pid: u32) -> Option<String> {
         return None;
     }
     let path = path.to_str()?.to_string();
-    (dir_identity(&path) == Some((actual.dev(), actual.ino()))).then_some(path)
+    let identity = (actual.dev(), actual.ino());
+    (dir_identity(&path) == Some(identity)).then_some((path, identity))
 }
 
 #[cfg(test)]
@@ -2426,11 +2436,19 @@ fn spawn_with_dir(
 
     let argv = agent_argv.unwrap_or_else(|| cmd.get_argv().clone());
     let pathname_start = prepared_launch.is_none();
-    let (launch_dir, launch_dir_moved_from) = match prepared_launch {
-        Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None),
-        Some(Some(PreparedLaunchFolder::MovedFrom(path))) => (None, Some(path)),
-        Some(None) => (None, None),
-        None => (effective_launch_dir(&cmd), None),
+    // PR #2660 fix20: a prepared start's recorded path names the verified
+    // directory ([`prepared_launch_folder`]), whose identity is recorded
+    // with it.
+    #[cfg(unix)]
+    let prepared_identity =
+        verified_dir.map(|dir| crate::launch_records::FolderIdentity::from(dir.identity()));
+    #[cfg(not(unix))]
+    let prepared_identity: Option<crate::launch_records::FolderIdentity> = None;
+    let (launch_dir, launch_dir_moved_from, prepared_identity) = match prepared_launch {
+        Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None, prepared_identity),
+        Some(Some(PreparedLaunchFolder::MovedFrom(path))) => (None, Some(path), None),
+        Some(None) => (None, None, None),
+        None => (effective_launch_dir(&cmd), None, None),
     };
     // PRD #1790 (PR #2363 review): the identity of the folder a pathname
     // start resolved, re-checked once the child exists
@@ -2471,10 +2489,14 @@ fn spawn_with_dir(
         );
     }
     ForkWatch::note(child.process_id());
-    let (launch_dir, launch_dir_moved_from) = if pathname_start {
-        confirm_launch_dir(launch_dir, launch_identity, child.process_id())
+    let (launch_dir, launch_dir_moved_from, launch_dir_identity) = if pathname_start {
+        let (dir, moved_from, identity) =
+            confirm_launch_dir(launch_dir, launch_identity, child.process_id());
+        let identity =
+            identity.map(|(dev, ino)| crate::launch_records::FolderIdentity { dev, ino });
+        (dir, moved_from, identity)
     } else {
-        (launch_dir, launch_dir_moved_from)
+        (launch_dir, launch_dir_moved_from, prepared_identity)
     };
 
     // PRD #163 M3: adopt the child into the OS grouping its teardown will use, as
@@ -2549,6 +2571,7 @@ fn spawn_with_dir(
         opened,
         launch_dir,
         launch_dir_moved_from,
+        launch_dir_identity,
     })
 }
 
@@ -17072,6 +17095,7 @@ impl AgentPtyRegistry {
             opened,
             launch_dir,
             launch_dir_moved_from,
+            launch_dir_identity,
         } = pty;
         // PRD #1666 part 3 (Q84): what the deck executed, for the observer's
         // binding of `A`.
@@ -17226,6 +17250,7 @@ impl AgentPtyRegistry {
                 spawn_agent_type.clone(),
                 launch_dir,
                 launch_dir_moved_from,
+                launch_dir_identity,
                 display_name.clone(),
                 tab_membership.clone(),
                 // PRD #1790 stage 3: the child's identity, so a restore can
@@ -17370,6 +17395,7 @@ impl AgentPtyRegistry {
                 agent_type,
                 cwd,
                 cwd_moved_from,
+                cwd_identity,
                 name,
                 membership,
                 identity,
@@ -17386,6 +17412,7 @@ impl AgentPtyRegistry {
                     agent_type: agent_type.as_ref(),
                     cwd: cwd.as_deref(),
                     cwd_moved_from: cwd_moved_from.as_deref(),
+                    cwd_identity: *cwd_identity,
                     name: name.as_deref(),
                     membership: membership.as_ref(),
                     pid: identity.map(|(pid, _)| pid),
@@ -27441,25 +27468,26 @@ mod spawn_tests {
         assert!(before.is_some());
         assert_eq!(
             confirm_launch_dir(Some(path.clone()), before, None),
-            (Some(path.clone()), None)
+            (Some(path.clone()), None, before)
         );
         // Replaced by another directory at the same path.
         std::fs::rename(&dir, root.path().join("old")).unwrap();
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(
             confirm_launch_dir(Some(path.clone()), before, None),
-            (None, Some(path.clone()))
+            (None, Some(path.clone()), None)
         );
         // With a process whose cwd can be read (this one), that cwd.
         let own = std::env::current_dir().unwrap();
-        let (recorded, moved) =
+        let (recorded, moved, identity) =
             confirm_launch_dir(Some(path.clone()), before, Some(std::process::id()));
         assert_eq!(
             std::fs::canonicalize(recorded.unwrap()).unwrap(),
-            std::fs::canonicalize(own).unwrap()
+            std::fs::canonicalize(&own).unwrap()
         );
         assert_eq!(moved, None);
-        assert_eq!(confirm_launch_dir(None, None, None), (None, None));
+        assert_eq!(identity, dir_identity(own.to_str().unwrap()));
+        assert_eq!(confirm_launch_dir(None, None, None), (None, None, None));
     }
 
     /// A child that writes `marker` into its working directory and exits.

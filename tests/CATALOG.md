@@ -2216,6 +2216,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the startup path that reaches that state (`journal/restore/223` covers the failed re-list at L2).
 - **Platform coverage:** all.
 
+##### journal/restore/264 — A restore does not follow a retargeted symlink into another project.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), `Decks::start_linked`'s folder named by a symlink, pointed at a second private git project between the runs and back again.
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** with the symlink pointed at the other project, the stop forecast says the agent will not come back, reason `folder-moved`; after a restart its restore is refused `folder-moved` with the sentence both clients show, nothing is started, and the agent stays listed; with the symlink pointed back at its own folder, the same restore brings it back.
+- **Does not assert:** a Start over or the automatic restore through the same check (they share `verified_folder`), a record an older deck wrote without the folder's identity (restored by its path alone), the desktop app's rendering of the refusal, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/265 — One live tab stands for one of two alike held teams.
+
+- **Layer:** L1 session save and tab close (`src/ui.rs`, `tests`): `keep_held_trust_restores`, then `close_tab_by_index` on a real orchestration tab.
+- **Agent:** none (synthetic saved orchestrations).
+- **Asserts:** with two held saved orchestrations of one project, configuration and title and one live tab of that team, a save keeps the tab and one held team; closing the tab consumes one held team and leaves the other.
+- **Does not assert:** how the two came to be held (`journal/restore/266`), the startup path, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/266 — A rebuilt tab holds one of two alike saved teams.
+
+- **Layer:** L1 `carried_saved_teams` (`src/ui.rs`, `tests`).
+- **Agent:** none (synthetic saved orchestrations).
+- **Asserts:** a start that finds two saved orchestrations alike and one tab of that team the daemon rebuilt carries the second one forward.
+- **Does not assert:** the cold start's own verdict, which claims each rebuilt tab once in the same way (`claim_daemon_tab`), or what the daemon's list says of the second team.
+- **Platform coverage:** all.
+
+##### journal/restore/267 — A tab open at the carry neither hides nor consumes a held team.
+
+- **Layer:** L1 carry, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `own_saved_teams_at_carry`, then `keep_held_trust_restores` and `close_tab_by_index`.
+- **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
+- **Asserts:** with the rebuilt tab holding one of two alike saved teams and the other carried, a save keeps both, and closing the rebuilt tab leaves the carried team held.
+- **Does not assert:** a tab reopened from its own saved entry later (marked the same way in `restore_orchestration_tab`), or a start-role pane replaced while its tab lives.
+- **Platform coverage:** all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

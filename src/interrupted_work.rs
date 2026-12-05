@@ -1491,7 +1491,8 @@ pub enum RestoreRefusal {
     AmbiguousRecord,
     /// No launch record says how the agent was started.
     NoLaunchRecord,
-    /// The folder it started in was moved away.
+    /// The folder it started in was moved away, or its recorded path now
+    /// leads to a different directory (PR #2660 fix20).
     FolderMoved,
     /// Its record names no folder.
     FolderUnknown,
@@ -1597,7 +1598,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         RestoreRefusal::NoLaunchRecord => {
             "Refused: the deck has no record of how the agent was started."
         }
-        RestoreRefusal::FolderMoved => "Refused: the agent's folder was moved away.",
+        RestoreRefusal::FolderMoved => {
+            "Refused: the agent's folder was moved away, or its path now leads to a different folder."
+        }
         RestoreRefusal::FolderUnknown => {
             "Refused: the deck does not know which folder the agent ran in."
         }

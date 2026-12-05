@@ -3749,6 +3749,65 @@ fn journal_restore_257_a_carried_member_in_a_symlinked_folder_returns_beside_its
     );
 }
 
+/// Scenario: Start a synthetic agent in a folder named by a symlink, then point the symlink at another private project: the stop forecast says the agent will not come back because its folder was moved. Stop the deck and ask to restore it: the restore is refused `folder-moved` with the sentence both clients show, nothing is started in the other project, and the agent stays listed. Point the symlink back and the same restore brings the agent back.
+#[spec("journal/restore/264")]
+#[test]
+fn journal_restore_264_a_retargeted_symlink_restores_nothing_in_another_project() {
+    let mut decks = Decks::start_linked();
+    let original = decks.start_pane("retargeted-264");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    let first = std::fs::read_link(&decks.repo).unwrap();
+    // Project B: private, owned by this account and a git repository, so
+    // nothing but its identity tells it from the folder the agent ran in.
+    let other = decks.folder("restore-repo-other-264");
+    journal::init_repo(&other);
+    let link = decks.repo.clone();
+    let retarget = |to: &Path| {
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(to, &link).unwrap();
+    };
+    retarget(&other);
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (
+            &forecast["agents"][0]["comes_back"]["kind"],
+            &forecast["agents"][0]["comes_back"]["reason"]
+        ),
+        (&json!("none"), &json!("folder-moved")),
+        "the forecast must say the agent's folder was moved once its path leads to another \
+         project: {forecast}"
+    );
+    decks.restart();
+    let id = string(&decks.item_for(&attempt), "id");
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&reply, &attempt, "folder-moved");
+    assert_eq!(
+        reply["interrupted_restore"]["refused"][0]["message"],
+        "Refused: the agent's folder was moved away, or its path now leads to a different folder.",
+        "{reply}"
+    );
+    assert_eq!(
+        decks.starts().len(),
+        1,
+        "a restore through a retargeted symlink must start nothing in the other project: {:?}",
+        decks.starts()
+    );
+    assert_eq!(decks.item_for(&attempt)["id"], id, "the agent stays listed");
+
+    // Control: the same path leading to the agent's own folder again.
+    retarget(&first);
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert!(
+        reply["interrupted_restore"]["refused"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+            && decks.starts().len() == 2,
+        "with the symlink pointing at its folder again the agent comes back: {reply}"
+    );
+}
+
 /// The agent of `role` the daemon runs now, as its stand-in reported it.
 fn current_role(decks: &Decks, role: &str) -> Value {
     let pane = RefCell::new(String::new());

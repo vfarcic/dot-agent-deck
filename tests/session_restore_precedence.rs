@@ -93,6 +93,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         agent_type: Some(dot_agent_deck::event::AgentType::ClaudeCode),
         cwd: Some(dir.into()),
         cwd_moved_from: None,
+        cwd_identity: None,
         name: Some("original-name".into()),
         role: None,
         orchestration: None,

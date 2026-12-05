@@ -1072,7 +1072,10 @@ impl<'a> Sessions<'a> {
     /// the same team ([`team_of`]): one daemon run can start several teams,
     /// so a shared first run alone is no evidence of one (audit fix14), and
     /// when the live launch's record names the folder in the same string as
-    /// `attempt`'s (audit fix16), the same mitigation as fix15's. An
+    /// `attempt`'s (audit fix16), the same mitigation as fix15's. Where
+    /// both records keep the identity of the directory that string named at
+    /// launch, the identities must match too (PR #2660 fix20,
+    /// [`same_recorded_folder`]). An
     /// agent's own live successor, a first run that cannot be told, and
     /// anything else live in the folder still count.
     fn folder_in_use(
@@ -1101,10 +1104,13 @@ impl<'a> Sessions<'a> {
         // the predecessor then never worked beside this attempt. This is a
         // mitigation, not proof: one string can still have named another
         // directory at another time.
-        let own_cwd = own_record.and_then(|record| record.cwd.as_deref());
+        // PR #2660 fix20: and, when both records keep the identity of the
+        // directory that string named at launch, the same identity: a string
+        // that named two directories at two launches names no shared folder.
         let same_folder = |from: &AttemptId| {
-            own_cwd.is_some()
-                && only_record(from).and_then(|record| record.cwd.as_deref()) == own_cwd
+            own_record
+                .zip(only_record(from))
+                .is_some_and(|(own, other)| same_recorded_folder(own, other))
         };
         let sibling = |other: &LaunchRecord| {
             self.restored_from.get(&other.attempt).is_some_and(|from| {
@@ -1120,7 +1126,7 @@ impl<'a> Sessions<'a> {
                 // attempt's, for the reason fix15 gives the same-run rule.
                 // The live record, not the first run's, which a prune can
                 // remove.
-                let same_string = || own_cwd.is_some() && other.cwd.as_deref() == own_cwd;
+                let same_string = || own_record.is_some_and(|own| same_recorded_folder(own, other));
                 (from.run() == attempt.run() && *from != attempt && same_folder(from))
                     || (first_run() && same_team() && same_string())
             })
@@ -1150,6 +1156,20 @@ impl<'a> Sessions<'a> {
             }
         })
     }
+}
+
+/// PR #2660 audit fix15/16, fix20: whether two launch records name their
+/// folder in the same string and, where both keep the identity of the
+/// directory it named at launch ([`LaunchRecord::cwd_identity`]), the same
+/// directory. A record without the identity, written by an older deck, is
+/// compared by its string alone.
+fn same_recorded_folder(a: &LaunchRecord, b: &LaunchRecord) -> bool {
+    a.cwd.is_some()
+        && a.cwd == b.cwd
+        && match (a.cwd_identity, b.cwd_identity) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
 }
 
 /// What a launch-record index holds for one attempt: no record, exactly
@@ -1631,9 +1651,19 @@ fn restore_path(shim: &str, current: Option<&std::ffi::OsStr>) -> Option<String>
 
 /// The folder check of the module docs' item 5, answering the held directory
 /// the agent is started through. Blocking.
+///
+/// PR #2660 fix20: `expected` is the identity the launch record keeps for
+/// the directory `cwd` named when the agent started there
+/// ([`LaunchRecord::cwd_identity`]). The record keeps the spelling the start
+/// used, a symlink included, so the path can lead elsewhere by now: to
+/// another project its symlink was pointed at, or to a directory put where
+/// the agent's own was. A directory other than `expected` is refused
+/// `folder-moved` before anything is started in it. A record without the
+/// identity, written by an older deck, is checked by its path alone.
 #[cfg(unix)]
 fn verified_folder(
     cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
 ) -> Result<crate::project_resolve::VerifiedProjectDir, RestoreRefusal> {
     use std::os::unix::fs::MetadataExt as _;
     let path = Path::new(cwd);
@@ -1665,6 +1695,10 @@ fn verified_folder(
     let meta = std::fs::symlink_metadata(&resolved).map_err(|_| RestoreRefusal::FolderUnsafe)?;
     if crate::prep_token::inode_identity(&meta) != Some(dir.identity()) {
         return Err(RestoreRefusal::FolderUnsafe);
+    }
+    // The held directory, not the path: what the agent would be started in.
+    if expected.is_some_and(|expected| expected != dir.identity().into()) {
+        return Err(RestoreRefusal::FolderMoved);
     }
     let private = if meta.mode() & 0o020 != 0 {
         crate::platform::paths::effective_private_group()
@@ -1738,8 +1772,7 @@ pub(crate) fn forecast_refusals(
         } else if in_use {
             refused.push((*at, RestoreReason::SessionInUse));
         } else if let Some(reason) = record_of(attempt)
-            .and_then(|record| record.cwd.as_deref())
-            .and_then(folder_refusal)
+            .and_then(|record| folder_refusal(record.cwd.as_deref()?, record.cwd_identity))
         {
             refused.push((*at, reason));
         }
@@ -1767,9 +1800,13 @@ fn marker_names(_marker: &claim::Marker, _attempt: &AttemptId) -> bool {
 
 /// Why [`verified_folder`] refuses the folder `cwd`, as the forecast says it.
 #[cfg(unix)]
-fn folder_refusal(cwd: &str) -> Option<RestoreReason> {
-    match verified_folder(cwd) {
+fn folder_refusal(
+    cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
+) -> Option<RestoreReason> {
+    match verified_folder(cwd, expected) {
         Ok(_) => None,
+        Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
         Err(_) => Some(RestoreReason::FolderUnsafe),
@@ -1778,7 +1815,10 @@ fn folder_refusal(cwd: &str) -> Option<RestoreReason> {
 
 /// Off Unix no agent is restored, and the forecast says so before this.
 #[cfg(not(unix))]
-fn folder_refusal(_cwd: &str) -> Option<RestoreReason> {
+fn folder_refusal(
+    _cwd: &str,
+    _expected: Option<crate::launch_records::FolderIdentity>,
+) -> Option<RestoreReason> {
     None
 }
 
@@ -2244,9 +2284,10 @@ pub(crate) async fn send_saved_task(
         return Err(crate::interrupted_work::SAVED_TASK_NONE);
     };
     let cwd = held.cwd.clone();
+    let expected = held.cwd_identity;
     let work = held.work.clone();
     let task = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd).ok()?;
+        let dir = verified_folder(&cwd, expected).ok()?;
         crate::dispatch_task::read_saved_in(dir.as_fd(), &work).ok()
     })
     .await
@@ -2516,12 +2557,13 @@ async fn start(
         }
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
+    let expected = target.record.cwd_identity;
     let work = target.record.work.clone();
     // PRD #1790 decision 8: an automatic start over sends nothing, the saved
     // task included; a person sends it ([`send_saved_task`]).
     let wants_task = target.wants_task && !auto;
     let folder = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd)?;
+        let dir = verified_folder(&cwd, expected)?;
         let task = if wants_task {
             match crate::dispatch_task::read_saved_in(dir.as_fd(), &work) {
                 Ok(task) => Some(task),
@@ -3926,6 +3968,46 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PR #2660 fix20: two records name one folder for the fix15/16 sibling
+    /// rules when their strings match and, where both keep it, so does the
+    /// identity of the directory the string named at launch.
+    #[test]
+    fn a_shared_folder_string_with_two_identities_is_no_shared_folder() {
+        let record = |cwd: Option<&str>, identity: Option<(u64, u64)>| {
+            let mut record: LaunchRecord = serde_json::from_value(serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": WorkId::mint(&crate::deck_identity::DeckId::parse("abcdefgh").unwrap())
+                    .unwrap(),
+                "attempt": "0123abcd/1",
+                "command": null, "shell": null, "agent_type": null,
+                "cwd": cwd, "name": null, "role": null, "orchestration": null,
+                "orchestration_id": null, "ts_ms": 1,
+            }))
+            .unwrap();
+            record.cwd_identity =
+                identity.map(|(dev, ino)| crate::launch_records::FolderIdentity { dev, ino });
+            record
+        };
+        let a = |identity| record(Some("/p/alias/repo"), identity);
+        assert!(same_recorded_folder(&a(Some((1, 2))), &a(Some((1, 2)))));
+        assert!(
+            !same_recorded_folder(&a(Some((1, 2))), &a(Some((1, 3)))),
+            "one string that named two directories"
+        );
+        assert!(
+            same_recorded_folder(&a(None), &a(Some((1, 3)))),
+            "an older record"
+        );
+        assert!(!same_recorded_folder(
+            &a(None),
+            &record(Some("/p/b/repo"), None)
+        ));
+        assert!(!same_recorded_folder(
+            &record(None, None),
+            &record(None, None)
+        ));
+    }
     use spec::spec;
 
     /// PRD #1790 stage 3 (audit "later slices" 5): the shim leads the
@@ -4699,6 +4781,7 @@ mod tests {
             agent_type: None,
             cwd: Some("/w".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -4838,6 +4921,7 @@ mod tests {
             agent_type: None,
             cwd: Some("/w".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -4911,6 +4995,7 @@ mod tests {
             agent_type,
             cwd: Some("/w".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -5185,6 +5270,7 @@ mod tests {
             agent_type: None,
             cwd: None,
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -5591,6 +5677,7 @@ mod tests {
             agent_type: None,
             cwd: Some(cwd.into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: Some("coder".into()),
             orchestration: Some("team".into()),
@@ -5992,6 +6079,7 @@ mod tests {
             agent_type: None,
             cwd: Some(cwd.into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,

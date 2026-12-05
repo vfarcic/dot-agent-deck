@@ -1724,6 +1724,7 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                     agent_type: None,
                     cwd: None,
                     cwd_moved_from: None,
+                    cwd_identity: None,
                     name: Some(format!("{n:04}{}", "n".repeat(name_bytes))),
                     role: None,
                     orchestration: None,

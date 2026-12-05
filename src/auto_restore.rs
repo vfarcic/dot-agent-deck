@@ -202,6 +202,9 @@ pub(crate) struct HeldTask {
     /// The unit's item, which sending the task closes.
     pub(crate) item: WorkId,
     pub(crate) cwd: String,
+    /// The identity `cwd` named when the unit's agent first started there
+    /// (PR #2660 fix20), checked again before the task is read from it.
+    pub(crate) cwd_identity: Option<crate::launch_records::FolderIdentity>,
     pub(crate) pane_id: String,
 }
 
@@ -1386,6 +1389,8 @@ struct Planned {
     unit: bool,
     work: WorkId,
     cwd: Option<String>,
+    /// The identity `cwd` named at launch (PR #2660 fix20).
+    cwd_identity: Option<crate::launch_records::FolderIdentity>,
     command: Option<String>,
 }
 
@@ -1821,6 +1826,7 @@ fn plan(
                 unit: item.kind == ItemKind::Unit && !record.is_role(),
                 work: record.work.clone(),
                 cwd: record.cwd.clone(),
+                cwd_identity: record.cwd_identity,
                 command: record.command.clone(),
             });
         }
@@ -2089,6 +2095,7 @@ async fn run(
                                 item: WorkId::parse(&item.item)
                                     .unwrap_or_else(|| agent.work.clone()),
                                 cwd: agent.cwd.clone().unwrap_or_default(),
+                                cwd_identity: agent.cwd_identity,
                                 pane_id: back.pane_id.clone(),
                             },
                         );
@@ -3332,6 +3339,7 @@ mod tests {
                     agent_type: Some(AgentType::ClaudeCode),
                     cwd: Some("/w".into()),
                     cwd_moved_from: None,
+                    cwd_identity: None,
                     name: None,
                     role: None,
                     orchestration: None,

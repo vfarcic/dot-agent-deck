@@ -137,6 +137,16 @@ pub struct LaunchRecord {
     /// the file otherwise (a record written before it existed reads `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_moved_from: Option<String>,
+    /// PR #2660 fix20: the identity of the directory [`Self::cwd`] named
+    /// when the agent started in it, a final symlink followed as `chdir`
+    /// follows it. `cwd` keeps the spelling the start used, a symlink
+    /// included, so a restore checks that the path still leads to this
+    /// directory, rather than to one a retargeted symlink leads to now.
+    /// Absent when `cwd` is, off Unix, and from every record written before
+    /// it existed (still schema v1: an older reader ignores it, and a
+    /// record without it is restored by its path alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_identity: Option<FolderIdentity>,
     /// The pane's display name.
     pub name: Option<String>,
     /// Its role, for a role pane of an orchestration.
@@ -180,6 +190,23 @@ pub struct LaunchRecord {
     /// older reader ignores it, and a team without it is not brought back).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<RoleSeat>,
+}
+
+/// PR #2660 fix20: a directory's device and inode numbers, as
+/// [`LaunchRecord::cwd_identity`] keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderIdentity {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl From<crate::prep_token::InodeIdentity> for FolderIdentity {
+    fn from(identity: crate::prep_token::InodeIdentity) -> Self {
+        Self {
+            dev: identity.dev,
+            ino: identity.ino,
+        }
+    }
 }
 
 /// PRD #1790 Stage 4: what a role pane's launch record keeps of its
@@ -789,6 +816,7 @@ mod tests {
             agent_type: Some(AgentType::ClaudeCode),
             cwd: Some("/abs/folder".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: Some("A name with spaces".into()),
             role: Some("coder".into()),
             orchestration: Some("tdd".into()),
@@ -800,6 +828,30 @@ mod tests {
             outside_launcher: false,
             seat: None,
         }
+    }
+
+    /// PR #2660 fix20: the folder's identity is an additive field. It is
+    /// written when known, read back, absent from a record without it, and
+    /// a record written before it existed still reads, as `None`.
+    #[test]
+    fn a_folder_identity_is_an_additive_field() {
+        let w = work();
+        let mut with = record(&w, 1, 1);
+        with.cwd_identity = Some(FolderIdentity { dev: 7, ino: 42 });
+        let json = serde_json::to_value(&with).unwrap();
+        assert_eq!(
+            json["cwd_identity"],
+            serde_json::json!({"dev": 7, "ino": 42})
+        );
+        assert_eq!(serde_json::from_value::<LaunchRecord>(json).unwrap(), with);
+        let without = record(&w, 2, 1);
+        let mut json = serde_json::to_value(&without).unwrap();
+        assert!(json.get("cwd_identity").is_none(), "{json}");
+        json["v"] = serde_json::json!(SCHEMA_VERSION);
+        assert_eq!(
+            serde_json::from_value::<LaunchRecord>(json).unwrap(),
+            without
+        );
     }
 
     #[cfg(unix)]

@@ -775,7 +775,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "not-restorable": "Refused: this agent cannot be brought back that way. Show the item to see what it offers.",
   "ambiguous-record": "Refused: the deck's records do not say for certain how the agent was started.",
   "no-launch-record": "Refused: the deck has no record of how the agent was started.",
-  "folder-moved": "Refused: the agent's folder was moved away.",
+  "folder-moved": "Refused: the agent's folder was moved away, or its path now leads to a different folder.",
   "folder-unknown": "Refused: the deck does not know which folder the agent ran in.",
   "folder-missing": "Refused: the agent's folder is not on disk.",
   "folder-unsafe": "Refused: another account could change the agent's folder, or the path to it.",

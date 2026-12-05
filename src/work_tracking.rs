@@ -120,6 +120,9 @@ pub struct LaunchDetails<'a> {
     /// had been moved from it and could not be found
     /// ([`crate::launch_records::LaunchRecord::cwd_moved_from`]).
     pub cwd_moved_from: Option<&'a str>,
+    /// The identity of the directory `cwd` named when the agent started
+    /// there ([`crate::launch_records::LaunchRecord::cwd_identity`]).
+    pub cwd_identity: Option<crate::launch_records::FolderIdentity>,
     pub name: Option<&'a str>,
     pub membership: Option<&'a TabMembership>,
     /// The agent's child process id and when it started, as spawned
@@ -1080,6 +1083,7 @@ impl WorkTracker {
             agent_type: launch.agent_type.cloned(),
             cwd,
             cwd_moved_from: launch.cwd_moved_from.map(str::to_string),
+            cwd_identity: launch.cwd.and(launch.cwd_identity),
             name: launch.name.map(str::to_string),
             role,
             orchestration,

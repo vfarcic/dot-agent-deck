@@ -618,6 +618,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         agent_type: None,
         cwd: cwd.map(str::to_string),
         cwd_moved_from: None,
+        cwd_identity: None,
         name: Some(name.into()),
         role: None,
         orchestration: None,
