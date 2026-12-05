@@ -19,7 +19,8 @@
  * otherwise shows the picker saying why. Said while the dialog is already
  * open, it reaches that dialog through `voiceRequests`: it names the agent
  * for the question the dialog is asking, or picks and starts it from the open
- * picker, and is refused only while an agent is starting. Editing a deck
+ * picker; it is refused while an agent is starting, and when the dialog
+ * cannot start one it says why (see `takeVoiceRequest`). Editing a deck
  * that is already added stays in Settings → Daemons.
  */
 import { Play, Server, X } from "lucide-react";
@@ -261,7 +262,8 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
      the name is kept for the question being asked. Picker: the named
      installed agent is chosen and started through the same guarded start as
      Start, resolved against this dialog's own registry; another name says
-     why over the picker. Refused only while an agent is starting. */
+     why over the picker. Refused while an agent is starting, and with the
+     dialog's own reason when it is blocked. */
   const takeVoiceRequest = (agent: string): string | undefined => {
     const current = phaseRef.current;
     if (starting.current || current.kind === "starting") return ADD_DECK_STARTING;
