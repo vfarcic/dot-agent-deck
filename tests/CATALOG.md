@@ -2368,6 +2368,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** that the session reaches the file on disk, a real terminal hangup, two real daemon processes, a card queued after the save's last look, or a PTY run.
 - **Platform coverage:** all.
 
+##### journal/restore/283 — The save on the way out sees a card queued while it checks whether to run again.
+
+- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot` with a pane controller whose second read of the panes lost to a restart made without the state lock (the check after the session is built; the first is the restart cleanup's) runs the event subscriber's write learning daemon B, which queues the shell's card.
+- **Agent:** none (a synthetic recorded shell, a card from daemon A, and a local attachment on A).
+- **Asserts:** the card is queued during the check, and the session the save returns holds no shell, the shell's pane is dropped with its card, and its record goes.
+- **Does not assert:** that the session reaches the file on disk, a card queued after the check, the cap on attempts, two real daemon processes, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/284 — The save on the way out saves no position on a tab and pane a restart took.
+
+- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot` with a one-role orchestration tab, active, whose role pane is attached on daemon A, after `track_session_focus` remembered that position as a frame does.
+- **Agent:** none (a synthetic card from daemon A and a local attachment on A).
+- **Asserts:** with daemon B's restart queuing the role's card before the save, the cleanup drops the orchestration tab with its pane, and the session the save returns carries no position.
+- **Does not assert:** that the session reaches the file on disk, what a restore does with a position, a tab that keeps another live pane, or a PTY run.
+- **Platform coverage:** all.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -9296,6 +9312,13 @@ These entries cover PRD #89 Phase 1: the saved-session snapshot must be kept con
 - **Asserts:** for a two-role tab whose saved block carries the old `version = 1` / `[0]`, recording stamps `ORCHESTRATION_SNAPSHOT_VERSION` and lists `[0, 1]` when both panes are live, `[0]` when the `coder` pane is missing from the daemon-managed set, `[0]` after the `coder` pane closed (its slot emptied), and `[0]` when the `coder` slot is a dead-slot placeholder even if that id were in the live set.
 - **Does not assert:** that both save paths call it (the detach save is driven by `session/restore/008` and `session/restore/025`); what restore does with the list (`config/saved-session/003`, `session/restore/025`).
 - **Platform coverage:** mac+linux+windows.
+
+##### session/save/006 — A terminal I/O error that ends the render loop still runs the save on the way out.
+- **Layer:** L2 (real-binary PTY; `DOT_AGENT_DECK_SESSION` redirected to a test-owned path; an e2e build's `DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS` holds coalesced saves, and `DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR` makes the render loop's wait for terminal input fail while its sentinel file exists).
+- **Agent:** none (the panes run `sleep 600` and `sleep 601`; no LLM).
+- **Asserts:** with coalesced saves held for ten minutes, a second dashboard pane is not on disk two seconds after it appears; once the sentinel exists the deck leaves, the snapshot on disk names the second pane's `sleep 601`, and the deck's output still reports the terminal error.
+- **Does not assert:** a real terminal failing (the error is injected at the input wait, so the draw's and the event drain's error returns are covered by the same closure, not by this test); a failed save during that exit; the terminal-mode restore on that path.
+- **Platform coverage:** mac+linux.
 
 ### Saved-session schema (orchestration metadata, PRD #89 Phase 2b)
 

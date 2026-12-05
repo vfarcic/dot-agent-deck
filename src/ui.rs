@@ -1676,6 +1676,37 @@ const SUBMIT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(15
 /// setup's pane-spawn burst into a single trailing write.
 const SNAPSHOT_COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(750);
 
+/// The throttle window the session coalescer starts with:
+/// [`SNAPSHOT_COALESCE_INTERVAL`], or in an e2e build the milliseconds
+/// `DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS` names, so lane 1 can hold a
+/// change unsaved until the deck leaves (`session/save/006`).
+fn snapshot_coalesce_interval() -> std::time::Duration {
+    #[cfg(feature = "e2e")]
+    if let Some(ms) = std::env::var("DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    SNAPSHOT_COALESCE_INTERVAL
+}
+
+/// The render loop's wait for terminal input: [`crossterm::event::poll`], or
+/// in an e2e build an I/O error while the file
+/// `DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR` names exists, so lane 1 can take
+/// the loop's terminal-error exit (`session/save/006`).
+fn poll_terminal_input(timeout: std::time::Duration) -> std::io::Result<bool> {
+    #[cfg(feature = "e2e")]
+    if let Some(path) = std::env::var_os("DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR")
+        && std::path::Path::new(&path).exists()
+    {
+        return Err(std::io::Error::other(
+            "terminal input failed (injected by DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR)",
+        ));
+    }
+    crossterm::event::poll(timeout)
+}
+
 /// Pure policy: does this `SessionStatus` observation for an orchestrator
 /// start-role pane warrant re-asserting the remit pointer? `Compacting` is
 /// the only status the daemon ever derives from `EventType::Compacting`
@@ -3066,7 +3097,7 @@ impl UiState {
             scheduled_refusals: Default::default(),
             scheduled_refusals_read_at: None,
             last_pane_keystroke_at: None,
-            session_coalescer: config::SnapshotCoalescer::new(SNAPSHOT_COALESCE_INTERVAL),
+            session_coalescer: config::SnapshotCoalescer::new(snapshot_coalesce_interval()),
             session_epoch: std::time::Instant::now(),
             session_focus: None,
             // PRD #196: restored from the persisted session in `run_tui` before
@@ -15283,16 +15314,21 @@ fn build_session_snapshot(
 const FINAL_SAVE_ATTEMPTS: usize = 3;
 
 /// Journal/restore/282: the session the save on the way out writes — on a
-/// quit, a detach, and a clean detach on a terminal hangup alike. No frame
-/// follows that save, so no later restart cleanup or save settles what it
-/// writes: it runs the restart cleanup ([`process_restart_drops`]) first,
-/// builds the session ([`build_session_snapshot`]), and when the event
-/// subscriber queued a card or the controller lost a pane while it did,
-/// runs both again, up to [`FINAL_SAVE_ATTEMPTS`] times. The last session
-/// built leaves out the panes whose records the cleanup would drop for the
-/// cards queued when it read the state; a card queued after the last look
-/// is not seen by this save. The state lock is not held while the session
-/// is written to disk.
+/// quit, a detach, a clean detach on a terminal hangup, and a terminal I/O
+/// error that ends the render loop alike. No frame follows that save, so no
+/// later restart cleanup or save settles what it writes: it runs the restart
+/// cleanup ([`process_restart_drops`]) first, reads the position
+/// ([`track_session_focus`]), builds the session
+/// ([`build_session_snapshot`]), and then checks whether the controller
+/// reports a pane lost or the event subscriber has queued a card; when
+/// either holds, it runs all of it again, up to [`FINAL_SAVE_ATTEMPTS`]
+/// times. The session returned leaves out the panes whose records the
+/// cleanup would drop for the cards queued and the panes lost when that
+/// build read the state. Two cases stay in it: the last attempt's session is
+/// returned even when the check after it found a card queued or a pane lost
+/// during that build, and a card queued or a pane lost after the check is
+/// not seen by this save at all. The state lock is not held while the
+/// session is written to disk.
 fn final_session_snapshot(
     ui: &mut UiState,
     state: &SharedState,
@@ -15302,9 +15338,17 @@ fn final_session_snapshot(
     let mut attempt = 1;
     loop {
         process_restart_drops(state, pane, tab_manager, ui);
+        // Issue #949 / journal/restore/284: the position is read after the
+        // cleanup, as a frame reads it, so it names no tab or pane the cleanup
+        // just dropped.
+        track_session_focus(ui, tab_manager);
         let session = build_session_snapshot(ui, state, pane, tab_manager);
-        let queued = !state.blocking_read().pending_restart_drops.is_empty();
-        let settled = !queued && pane.panes_lost_to_restart().is_empty();
+        // Journal/restore/283: the controller first, then the queue. Only this
+        // thread takes the queue, so an empty queue now means it was empty
+        // when the controller answered too: one view, without asking the
+        // controller under the state lock.
+        let lost = !pane.panes_lost_to_restart().is_empty();
+        let settled = !lost && state.blocking_read().pending_restart_drops.is_empty();
         if settled || attempt == FINAL_SAVE_ATTEMPTS {
             return session;
         }
@@ -18723,11 +18767,11 @@ pub fn run_tui(
     // enhanced keyboard protocol now — before the event loop starts polling,
     // since the support probe reads the terminal's reply off stdin itself.
     //
-    // Held as an RAII guard, NOT a bare call: the event loop below returns early
-    // via `?` on any terminal I/O error, which would skip the explicit
-    // `pop_keyboard_enhancement()` in the teardown and leak the enhanced mode
-    // into the user's shell. The guard's `Drop` pops on that path (and on an
-    // unwind); the explicit teardown pop stays because it must run BEFORE
+    // Held as an RAII guard, NOT a bare call: a panic unwinds past the explicit
+    // `pop_keyboard_enhancement()` in the teardown, and would leak the enhanced
+    // mode into the user's shell. The guard's `Drop` pops on that path (a
+    // terminal error in the event loop reaches the teardown since fix31); the
+    // explicit teardown pop stays because it must run BEFORE
     // `ratatui::restore()`, and the pop is idempotent so the two never conflict.
     // Bound to a NAMED binding — `let _ = …` would drop it immediately and pop
     // the flag before the event loop ever runs.
@@ -19953,994 +19997,936 @@ pub fn run_tui(
     ui.session_focus = tab_manager.capture_focus_snapshot();
     restart_startup_hook_note(&mut ui, startup_hook_status.as_deref());
 
-    'outer: loop {
-        // Issue #1138: the clean half of the hangup response. The watchdog
-        // thread sets this, and leaving by the same `break 'outer` a quit takes
-        // means the session snapshot below is written — so an ssh link dropping
-        // costs the user their terminal but not their pane layout. A `return
-        // Err` here would have skipped that save, which is the whole reason
-        // this is a break and not an error.
-        //
-        // Deliberately the DETACH shape rather than a shutdown: the agents keep
-        // running and the daemon reads the dropped attach sockets as a detach
-        // (PRD #93 Phase 2), which is what a user whose terminal died wants to
-        // come back to.
-        //
-        // Unreachable once the loop is wedged in `crossterm::event::poll`
-        // below, which is why the watchdog also ends the process on its own —
-        // this is the better outcome, not the guaranteed one.
-        if hung_up.load(std::sync::atomic::Ordering::SeqCst) {
-            // Acknowledge before leaving: that is what buys the teardown below
-            // the watchdog's patience instead of its shorter ack window.
-            unwinding.store(true, std::sync::atomic::Ordering::SeqCst);
-            tracing::info!("terminal hung up; detaching cleanly");
-            break 'outer;
-        }
+    // Fix31 (audit E29): the render loop runs in a closure, so a terminal
+    // I/O error its `?`s return leaves it the way a quit does: through the
+    // save on the way out and the teardown below, and the error is returned
+    // after them. A failed save is reported among the session warnings and
+    // does not replace the loop's error.
+    let render_loop_result = (|| -> std::io::Result<()> {
+        'outer: loop {
+            // Issue #1138: the clean half of the hangup response. The watchdog
+            // thread sets this, and leaving by the same `break 'outer` a quit takes
+            // means the session snapshot below is written — so an ssh link dropping
+            // costs the user their terminal but not their pane layout. An error
+            // reaches that save too now (fix31), but would report a hangup as a
+            // failure, so this is a break and not an error.
+            //
+            // Deliberately the DETACH shape rather than a shutdown: the agents keep
+            // running and the daemon reads the dropped attach sockets as a detach
+            // (PRD #93 Phase 2), which is what a user whose terminal died wants to
+            // come back to.
+            //
+            // Unreachable once the loop is wedged in `crossterm::event::poll`
+            // below, which is why the watchdog also ends the process on its own —
+            // this is the better outcome, not the guaranteed one.
+            if hung_up.load(std::sync::atomic::Ordering::SeqCst) {
+                // Acknowledge before leaving: that is what buys the teardown below
+                // the watchdog's patience instead of its shorter ack window.
+                unwinding.store(true, std::sync::atomic::Ordering::SeqCst);
+                tracing::info!("terminal hung up; detaching cleanly");
+                break 'outer;
+            }
 
-        // Expire stale status messages
-        if let Some((_, created)) = &ui.status_message
-            && created.elapsed() > STATUS_MESSAGE_TTL
-        {
-            ui.status_message = None;
-        }
+            // Expire stale status messages
+            if let Some((_, created)) = &ui.status_message
+                && created.elapsed() > STATUS_MESSAGE_TTL
+            {
+                ui.status_message = None;
+            }
 
-        refresh_schedule_refusals_if_due(&mut ui, std::time::Instant::now(), schedule_refusals);
+            refresh_schedule_refusals_if_due(&mut ui, std::time::Instant::now(), schedule_refusals);
 
-        // Issue #949 — notice a moved position (active tab / focused pane) and
-        // mark the snapshot dirty, so the flush below has something to write.
-        // Before the flush, not after: otherwise the move is a frame late every
-        // time and a detach on the same frame records the previous position.
-        track_session_focus(&mut ui, &tab_manager);
-        // PRD #89 M1.2/M1.3 — keep the saved-session snapshot continuously
-        // fresh: if a meaningful state change / detach marked it dirty and the
-        // coalescer's throttle window has elapsed, flush it to disk now. This
-        // runs every iteration (including the 16ms idle ticks below), so the
-        // trailing write of a coalesced burst lands without further input.
-        flush_session_snapshot_if_due(&mut ui, &state, pane.as_ref(), &tab_manager);
+            // Issue #949 — notice a moved position (active tab / focused pane) and
+            // mark the snapshot dirty, so the flush below has something to write.
+            // Before the flush, not after: otherwise the move is a frame late every
+            // time and a detach on the same frame records the previous position.
+            track_session_focus(&mut ui, &tab_manager);
+            // PRD #89 M1.2/M1.3 — keep the saved-session snapshot continuously
+            // fresh: if a meaningful state change / detach marked it dirty and the
+            // coalescer's throttle window has elapsed, flush it to disk now. This
+            // runs every iteration (including the 16ms idle ticks below), so the
+            // trailing write of a coalesced burst lands without further input.
+            flush_session_snapshot_if_due(&mut ui, &state, pane.as_ref(), &tab_manager);
 
-        // Build live tabs for any orchestrations the daemon spawned
-        // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
-        // derivation below so a freshly-surfaced tab paints this same frame.
-        process_pending_orchestration_surfaces(&state, &pane, &mut tab_manager, &mut ui);
-        // PRD #1223: drop panes the daemon announced as stopped by another
-        // client — after the surfaces, so a tab a pending surface still has to
-        // build or grow is never judged empty before it exists.
-        process_pending_pane_closures(&state, pane.as_ref(), &mut tab_manager, &mut ui);
-        // PRD #1666 part 2 (G-fix7c): drop what a deck restart took, before the
-        // snapshot below derives this frame's selection and names.
-        process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
-        // Issue #1965: a role whose agent exited says which role and why.
-        drain_ended_roles(&state, &mut ui);
-        prune_ended_roles(&mut ui, &tab_manager, pane.as_ref());
-        // Issue #717: report a dispatched worktree the daemon actually left
-        // on disk. Queued by the event subscriber, drained here because the
-        // status line is `UiState`.
-        drain_worktree_kept(&state, &mut ui);
-        // PRD #1401: how the latest `o` launch settled, from the thread that
-        // watches the browser.
-        drain_pull_request_launch(&state, &mut ui);
-
-        let mut snapshot = state.blocking_read().clone();
-        // A restart the subscriber applied since the drop above is dropped
-        // before this frame reads a key or pane id it may reuse.
-        while !snapshot.pending_restart_drops.is_empty() {
+            // Build live tabs for any orchestrations the daemon spawned
+            // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
+            // derivation below so a freshly-surfaced tab paints this same frame.
+            process_pending_orchestration_surfaces(&state, &pane, &mut tab_manager, &mut ui);
+            // PRD #1223: drop panes the daemon announced as stopped by another
+            // client — after the surfaces, so a tab a pending surface still has to
+            // build or grow is never judged empty before it exists.
+            process_pending_pane_closures(&state, pane.as_ref(), &mut tab_manager, &mut ui);
+            // PRD #1666 part 2 (G-fix7c): drop what a deck restart took, before the
+            // snapshot below derives this frame's selection and names.
             process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
-            snapshot = state.blocking_read().clone();
-        }
-        // Journal/restore/268: once the restart cleanup above has run, hand
-        // held saved panes over to the live panes that stand for them.
-        let stale = panes_left_to_restart_cleanup(&snapshot, pane.as_ref());
-        hand_over_held_saved_panes(&mut ui, &snapshot, &tab_manager, &stale);
+            // Issue #1965: a role whose agent exited says which role and why.
+            drain_ended_roles(&state, &mut ui);
+            prune_ended_roles(&mut ui, &tab_manager, pane.as_ref());
+            // Issue #717: report a dispatched worktree the daemon actually left
+            // on disk. Queued by the event subscriber, drained here because the
+            // status line is `UiState`.
+            drain_worktree_kept(&state, &mut ui);
+            // PRD #1401: how the latest `o` launch settled, from the thread that
+            // watches the browser.
+            drain_pull_request_launch(&state, &mut ui);
 
-        // Issue #1635: the latest release check, and the result of an
-        // upgrade the dialog started.
-        sync_upgrade_state(&mut ui, &snapshot, &state);
-        // PRD #1790 stage 2: fetch the interrupted work once per daemon
-        // process the event stream is attached to, and take the answers that
-        // arrived.
-        interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
-        interrupted_work_view::drain(&mut ui);
+            let mut snapshot = state.blocking_read().clone();
+            // A restart the subscriber applied since the drop above is dropped
+            // before this frame reads a key or pane id it may reuse.
+            while !snapshot.pending_restart_drops.is_empty() {
+                process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
+                snapshot = state.blocking_read().clone();
+            }
+            // Journal/restore/268: once the restart cleanup above has run, hand
+            // held saved panes over to the live panes that stand for them.
+            let stale = panes_left_to_restart_cleanup(&snapshot, pane.as_ref());
+            hand_over_held_saved_panes(&mut ui, &snapshot, &tab_manager, &stale);
 
-        // PR #2660 fix24: names another client (or this one) set through the
-        // daemon, onto those agents' cards. fix26: each onto that agent's
-        // cards learned from the daemon process that sent it, opened here or
-        // not. fix30: and onto those cards' panes' names, the pane's own only
-        // while it is still attached to that agent ([`apply_daemon_label`]).
-        let labels = state.blocking_write().take_agent_labels();
-        let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
-        for (label, from) in labels {
-            apply_daemon_label(&mut ui, embedded, &state, &label, &from);
-        }
+            // Issue #1635: the latest release check, and the result of an
+            // upgrade the dialog started.
+            sync_upgrade_state(&mut ui, &snapshot, &state);
+            // PRD #1790 stage 2: fetch the interrupted work once per daemon
+            // process the event stream is attached to, and take the answers that
+            // arrived.
+            interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
+            interrupted_work_view::drain(&mut ui);
 
-        // Apply pending pane names to sessions that have appeared
-        if !ui.pane_names.is_empty() {
+            // PR #2660 fix24: names another client (or this one) set through the
+            // daemon, onto those agents' cards. fix26: each onto that agent's
+            // cards learned from the daemon process that sent it, opened here or
+            // not. fix30: and onto those cards' panes' names, the pane's own only
+            // while it is still attached to that agent ([`apply_daemon_label`]).
+            let labels = state.blocking_write().take_agent_labels();
+            let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
+            for (label, from) in labels {
+                apply_daemon_label(&mut ui, embedded, &state, &label, &from);
+            }
+
+            // Apply pending pane names to sessions that have appeared
+            if !ui.pane_names.is_empty() {
+                for (sid, session) in &snapshot.sessions {
+                    if let Some(ref pane_id) = session.pane_id
+                        && let Some(name) = ui.pane_names.remove(pane_id)
+                    {
+                        ui.pane_display_names.insert(pane_id.clone(), name.clone());
+                        ui.display_names.insert(sid.clone(), name);
+                    }
+                }
+            }
+
+            // Restore display names for sessions whose pane already has a name
+            // (handles session restart after /clear)
             for (sid, session) in &snapshot.sessions {
                 if let Some(ref pane_id) = session.pane_id
-                    && let Some(name) = ui.pane_names.remove(pane_id)
+                    && !ui.display_names.contains_key(sid)
+                    && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
                 {
-                    ui.pane_display_names.insert(pane_id.clone(), name.clone());
                     ui.display_names.insert(sid.clone(), name);
                 }
             }
-        }
 
-        // Restore display names for sessions whose pane already has a name
-        // (handles session restart after /clear)
-        for (sid, session) in &snapshot.sessions {
-            if let Some(ref pane_id) = session.pane_id
-                && !ui.display_names.contains_key(sid)
-                && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
-            {
-                ui.display_names.insert(sid.clone(), name);
-            }
-        }
+            // Scope sessions to only those visible in the active tab.
+            let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
+            let total = filtered.len();
 
-        // Scope sessions to only those visible in the active tab.
-        let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
-        let total = filtered.len();
-
-        // Clamp selection. PRD #113: an active selection (`Some`) is clamped
-        // into range; an inactive one (`None`) is left inactive. With no cards
-        // there is nothing to highlight.
-        if total > 0 {
-            if let Some(idx) = ui.selected_index {
-                ui.selected_index = Some(idx.min(total - 1));
-            }
-        } else {
-            ui.selected_index = None;
-        }
-
-        // PRD #83 M3/M4 — per-tab card selection. On the Dashboard and
-        // Orchestration tabs the highlighted card is DERIVED each frame
-        // from the tab's remembered stable id (session id / role pane id).
-        // The globally focused pane feeds that remembered id — but ONLY
-        // when its tab is active, so a pane focused on one tab can no
-        // longer snap the selection of another (the cross-tab leak this
-        // PRD fixes). A remembered id that's no longer in the filtered
-        // list is cleared and the selection falls back to the first card.
-        // Issue #2387: a held name clicked in the header asked for its card.
-        if let Some(session_id) = ui.pending_reveal.take() {
-            apply_pending_reveal(&mut ui, &mut tab_manager, &*pane, &filtered, &session_id);
-        }
-        reconcile_frame_selection(&mut ui, &mut tab_manager, &*pane, &filtered);
-
-        // PRD #341 M6: before laying out or drawing anything, make sure the pane
-        // we are about to paint a cursor into is looking at LIVE output. Runs
-        // once per iteration, ahead of the single `terminal.draw` below, so the
-        // very first frame after a mode/focus change into `PaneInput` already
-        // shows the live tail — the user never sees a typing chip over stale,
-        // cursorless history.
-        reconcile_pane_input_scrollback(&mut ui, &*pane);
-
-        // Issue #588: `ui.columns` used to be computed HERE too, by a second
-        // `grid_columns` call against a `dashboard_width` re-derived from a
-        // hardcoded 33% (the orchestration split is 34%, or 25% when narrow) —
-        // a different number from the `dashboard_area.width` the cards were
-        // actually laid out in. Two independent answers to one question, and
-        // the navigation half was the one nobody could see was wrong. The value
-        // now has exactly one writer, `render_card_grid`, which assigns the
-        // column count it just drew with. It runs inside this loop's
-        // `terminal.draw` below, i.e. before any key is handled, so navigation
-        // never reads a value from before the first frame.
-
-        // PRD #1258 M3: land the host overlay's answer and refresh it while
-        // open. Before the frame is drawn, so an answer that landed since the
-        // last pass is on screen in this one, not a 16 ms input poll later,
-        // and its shown age starts from what the daemon reported.
-        poll_host_metrics(&mut ui, std::time::Instant::now());
-        // PRD #1885: a saved orchestration held back for approval asks now.
-        open_next_trust_restore(&mut ui);
-        // Issue #2330: and so does one the daemon refused to start.
-        poll_trust_requests(&mut ui, &snapshot, &*pane);
-        // PRD #1666 §6.4: the picker shows the daemon's current rows.
-        poll_inbox_attention(&mut ui, &snapshot);
-
-        let has_pane_control = pane.is_available();
-        let tab_view = match tab_manager.active_tab() {
-            Tab::Dashboard { zoomed, .. } => ActiveTabView::Dashboard {
-                exclude_pane_ids: tab_manager.all_managed_pane_ids(),
-                zoomed: *zoomed,
-            },
-            Tab::Orchestration {
-                role_pane_ids,
-                split_narrow,
-                zoomed,
-                ..
-            } => ActiveTabView::Orchestration {
-                role_pane_ids: role_pane_ids.clone(),
-                // PRD #336: carry the split into the render snapshot so
-                // `compute_frame_layout` resolves the ratio from data. Every
-                // orchestration tab holds the same (global) value — see
-                // `TabManager::toggle_orchestration_split`.
-                split_narrow: *split_narrow,
-                // PRD #313: same road for zoom, minus the global — this tab's
-                // own value is the source of truth.
-                zoomed: *zoomed,
-            },
-        };
-        let tab_bar_labels: Vec<String> = tab_manager
-            .tabs()
-            .iter()
-            .map(|tab| match tab {
-                Tab::Dashboard { .. } => "Dashboard".to_string(),
-                Tab::Orchestration {
-                    id, name, status, ..
-                } => orchestration_tab_label(name, status, ui.is_config_drift_tab(*id)),
-            })
-            .collect();
-        // PRD #333: join each Orchestration tab's role panes to their live
-        // status through the SAME `state.sessions[*].status` source the deck
-        // cards and embedded-pane borders read (`build_pane_status`), so the
-        // tab label's aggregate color agrees with what's actually on screen.
-        // Non-orchestration tabs get `None` — this feature doesn't touch them.
-        let pane_status_for_tabs: HashMap<&str, SessionStatus> = build_pane_status(&snapshot);
-        let tab_bar_orchestration_statuses: Vec<Option<Vec<SessionStatus>>> = tab_manager
-            .tabs()
-            .iter()
-            .map(|tab| match tab {
-                Tab::Orchestration { role_pane_ids, .. } => Some(
-                    role_pane_ids
-                        .iter()
-                        .filter_map(|pid| pane_status_for_tabs.get(pid.as_str()).cloned())
-                        .collect(),
-                ),
-                _ => None,
-            })
-            .collect();
-        // PRD #1666 part 3, round 5-wake (Q6): the deck-wide attention item.
-        let held = held_card_names(&snapshot, tab_manager.tabs(), &ui.display_names);
-        ui.deck_attention = crate::inbox_display::deck_attention_text(
-            &held
-                .iter()
-                .map(|(_, name)| name.as_str())
-                .collect::<Vec<_>>(),
-        );
-        ui.deck_attention_short = deck_attention_short(&snapshot);
-        ui.deck_attention_held = if held.len() <= crate::inbox_display::DECK_ATTENTION_MAX_NAMES {
-            held
-        } else {
-            Vec::new()
-        };
-        ui.deck_attention_hits.clear();
-        let tab_bar_info = TabBarInfo {
-            show: tab_manager.show_tab_bar(),
-            labels: tab_bar_labels,
-            active_index: tab_manager.active_index(),
-            orchestration_statuses: tab_bar_orchestration_statuses,
-        };
-        // Issue #1637: one row above the experimental footer for the
-        // hook-binary notice, on the dashboard only and only while the daemon
-        // reports one, so every other frame keeps its layout.
-        let show_hook_notice = !snapshot.hook_binary_notices.is_empty()
-            && matches!(tab_view, ActiveTabView::Dashboard { zoomed: false, .. });
-        // PRD #1666 part 2 (G-fix7g): input still queued behind the event that
-        // opened a confirmation predates its first frame, so it is dropped
-        // rather than answering a dialog the user has not seen — whichever path
-        // opened it, the key path's break to re-render included. The gate at
-        // the top of the event loop covers the paths that keep reading.
-        // Bell transition detection — before the draw, so a card whose `Idle`
-        // is still settling (issue #1757) draws a steady dot from its first
-        // frame.
-        let (need_bell, new_bell_status) = compute_bell_needed(
-            &snapshot.sessions,
-            &ui.last_bell_status,
-            &mut ui.idle_settling,
-            &ui.config.bell,
-            std::time::Instant::now(),
-        );
-        ui.last_bell_status = new_bell_status;
-        if need_bell {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(b"\x07");
-            let _ = std::io::stdout().flush();
-        }
-        if confirmation_awaits_frame(&ui) {
-            while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                let _ = event::read()?;
-            }
-        }
-        clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
-        draw_frame(
-            &mut terminal,
-            &mut ui,
-            &FrameSources {
-                snapshot: &snapshot,
-                filtered: &filtered,
-                tick,
-                has_pane_control,
-                pane: &*pane,
-                tab_view: &tab_view,
-                tab_bar: &tab_bar_info,
-                // PRD #139 M4.1: snapshot the flag ONCE per frame (Greptile P2)
-                // so the footer's reservation and its label observe the same
-                // value — reading it twice opened a TOCTOU window where the ~2s
-                // watcher could flip it between the reads.
-                features: crate::features::current(),
-                show_hook_notice,
-                // Issue #413: the cards' clock, read once per frame here so
-                // every card on it measures `Last:` against the same instant.
-                wall_now: Utc::now(),
-            },
-        )?;
-        tick = tick.wrapping_add(1);
-
-        // Issue #2075: one terminal notification per question left unanswered
-        // for `notifications.question_after_minutes`.
-        let reminders = question_reminders(
-            &snapshot.sessions,
-            &ui.display_names,
-            &mut ui.question_notified,
-            ui.config.notifications.question_after(),
-            Utc::now(),
-        );
-        if !reminders.is_empty() {
-            use std::io::Write;
-            let mut out = std::io::stdout();
-            for text in &reminders {
-                let _ = out.write_all(osc9_notification(text).as_bytes());
-            }
-            let _ = out.flush();
-        }
-
-        // Post each orchestration tab's start-role prompt to that role's inbox
-        // (`post_orchestrator_prompt`), first sent or re-armed below.
-        let orch_now = std::time::Instant::now();
-
-        drive_orchestrator_remits(
-            &mut ui,
-            pane.as_ref(),
-            &mut tab_manager,
-            &snapshot,
-            orch_now,
-        );
-
-        // PRD #93 round-5: dispatch_delegate_events / feedback_worker_results
-        // ran here in earlier rounds — they drained delegate/work-done
-        // signals from `AppState` and wrote prompts via the pane controller.
-        // That entire flow now lives daemon-side; the daemon writes the
-        // file-backed prompt and the one-liner directly into the target PTY
-        // (see `AppState::handle_delegate` / `AppState::handle_work_done`), so
-        // the TUI just renders the bytes as they arrive in the pane scrollback.
-        // A `process_pending_dispatches` drain outlived that move with no
-        // producer left to feed it and was removed in issue #1012; the comment
-        // here used to credit it with ferrying the orchestrator's *initial*
-        // prompt, which is the job of `post_orchestrator_prompt`, called a few
-        // lines above.
-
-        // PRD #20 R20-007 (finding #10): consume any typed stream rejections the
-        // daemon pushed asynchronously (a key/paste refused because the focused
-        // target went non-live / exited / rebound). Surface honest feedback and
-        // leave PaneInput — closing the server/UI race the pre-forward snapshot
-        // can't. Drained each frame from the embedded controller's queue.
-        if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-            // Issue #1705: an agent asked its terminal to copy text (OSC 52).
-            // The pane's terminal is the deck's parser, so pass the copy on to
-            // the user's own terminal — write-only, validated by
-            // `osc52::osc52_copy_text`, and only the newest when several
-            // arrived in one frame, since each would replace the last.
-            //
-            // PRD #385 left this OSC 52-only on purpose: giving an agent's
-            // escape sequence write access to the native clipboard is a
-            // separate decision, so it does not go through `clipboard`.
-            if let Some(text) = embedded.take_clipboard_copy() {
-                let _ = copy_to_clipboard_osc52(&text);
-            }
-            let rejections = embedded.take_stream_rejections();
-            if !rejections.is_empty() {
-                let focused = embedded.focused_pane_id();
-                let now = std::time::Instant::now();
-                for (rejected_pane, reason) in rejections {
-                    apply_stream_rejection_feedback(
-                        &mut ui,
-                        focused.as_deref(),
-                        &rejected_pane,
-                        &reason,
-                        now,
-                    );
+            // Clamp selection. PRD #113: an active selection (`Some`) is clamped
+            // into range; an inactive one (`None`) is left inactive. With no cards
+            // there is nothing to highlight.
+            if total > 0 {
+                if let Some(idx) = ui.selected_index {
+                    ui.selected_index = Some(idx.min(total - 1));
                 }
+            } else {
+                ui.selected_index = None;
             }
-            // PRD #241 F3b (review finding G2): a close that COMPLETED without
-            // being able to query the daemon may have left an agent running
-            // unattended. `close_pane` returns `Ok(())` there (nothing to retry —
-            // the card is already gone), so the warning arrives on this queue
-            // instead of the `Result`. Show it on the same status line the close
-            // path uses for its other outcomes; queued after the handler's
-            // "Closed agent N", so the warning is what the user is left reading.
-            // A single status line holds one message, so if several blind closes
-            // land in the same frame the last one is displayed — every one of them
-            // is also logged at WARN by `close_pane`.
-            for warning in embedded.take_close_warnings() {
-                ui.status_message = Some((warning, std::time::Instant::now()));
-            }
-            // PRD #1666 part 2 (G-fix6): a rename the deck refused after it
-            // was applied here is taken back, so the card keeps the name it
-            // had — as the desktop keeps the daemon's name when it refuses.
-            for answer in embedded.take_rename_answers() {
-                settle_rename(&mut ui, answer);
-            }
-        }
 
-        // Drain all pending events before re-rendering. This avoids a full
-        // render cycle between each keystroke, which eliminates perceived typing
-        // latency in PaneInput mode.
-        if !crossterm::event::poll(std::time::Duration::from_millis(16))? {
-            continue;
-        }
-
-        // Process events in a tight loop until the queue is empty.
-        // G-fix7g: the mode the last frame drew, or the last event left.
-        let mut seen_mode = ui.mode;
-        loop {
-            // PRD #1666 part 2 (G-fix7g): an event that changed the mode makes
-            // whatever the last frame drew of a confirmation another opening's,
-            // so a confirmation left and reopened within one burst waits for
-            // its own frame.
-            if ui.mode != seen_mode {
-                ui.confirm_choices_drawn = None;
-                seen_mode = ui.mode;
+            // PRD #83 M3/M4 — per-tab card selection. On the Dashboard and
+            // Orchestration tabs the highlighted card is DERIVED each frame
+            // from the tab's remembered stable id (session id / role pane id).
+            // The globally focused pane feeds that remembered id — but ONLY
+            // when its tab is active, so a pane focused on one tab can no
+            // longer snap the selection of another (the cross-tab leak this
+            // PRD fixes). A remembered id that's no longer in the filtered
+            // list is cleared and the selection falls back to the first card.
+            // Issue #2387: a held name clicked in the header asked for its card.
+            if let Some(session_id) = ui.pending_reveal.take() {
+                apply_pending_reveal(&mut ui, &mut tab_manager, &*pane, &filtered, &session_id);
             }
-            // PRD #341 M3 (code-review finding 1): observe the command-mode edge
-            // once per EVENT, whatever its kind, before anything reads or writes
-            // the banner's decay state. `handle_key_event` repeats this for the key
-            // path (it owns that ordering for its L1 seam); this call is what
-            // covers the MOUSE paths, which dispatch actions of their own and then
-            // `continue` without going near it. Double-clicking
-            // `[Back to Pane]` / `[Command Mode]` is a real round trip inside one
-            // burst — both clicks dispatch the same `Action::DetachToNormal`, the
-            // first collapsing the banner on its way into `PaneInput` and the
-            // second coming straight back — so without this the mouse reproduced
-            // the very defect the key path was fixed for. `sync_mode` is
-            // idempotent, so the overlap costs two comparisons.
-            observe_command_mode_edge(&mut ui, std::time::Instant::now());
+            reconcile_frame_selection(&mut ui, &mut tab_manager, &*pane, &filtered);
 
-            // PRD #241 review F5: never let input that PREDATES the close
-            // confirmation answer it. G-fix7g: nor any other confirmation's. This drain loop deliberately processes a
-            // whole input burst without re-rendering, so the keystroke queued
-            // behind the `Ctrl+W` / `[Close]` click / tab-strip `×` that armed
-            // the dialog would otherwise be delivered to a modal that has not
-            // been drawn — confirming a destructive close the user never saw.
-            // Discard whatever is still buffered and break out to render first;
-            // `render_overlays` records the dialog once it is actually on
-            // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
-            // counts none of its choices as drawn.)
+            // PRD #341 M6: before laying out or drawing anything, make sure the pane
+            // we are about to paint a cursor into is looking at LIVE output. Runs
+            // once per iteration, ahead of the single `terminal.draw` below, so the
+            // very first frame after a mode/focus change into `PaneInput` already
+            // shows the live tail — the user never sees a typing chip over stale,
+            // cursorless history.
+            reconcile_pane_input_scrollback(&mut ui, &*pane);
+
+            // Issue #588: `ui.columns` used to be computed HERE too, by a second
+            // `grid_columns` call against a `dashboard_width` re-derived from a
+            // hardcoded 33% (the orchestration split is 34%, or 25% when narrow) —
+            // a different number from the `dashboard_area.width` the cards were
+            // actually laid out in. Two independent answers to one question, and
+            // the navigation half was the one nobody could see was wrong. The value
+            // now has exactly one writer, `render_card_grid`, which assigns the
+            // column count it just drew with. It runs inside this loop's
+            // `terminal.draw` below, i.e. before any key is handled, so navigation
+            // never reads a value from before the first frame.
+
+            // PRD #1258 M3: land the host overlay's answer and refresh it while
+            // open. Before the frame is drawn, so an answer that landed since the
+            // last pass is on screen in this one, not a 16 ms input poll later,
+            // and its shown age starts from what the daemon reported.
+            poll_host_metrics(&mut ui, std::time::Instant::now());
+            // PRD #1885: a saved orchestration held back for approval asks now.
+            open_next_trust_restore(&mut ui);
+            // Issue #2330: and so does one the daemon refused to start.
+            poll_trust_requests(&mut ui, &snapshot, &*pane);
+            // PRD #1666 §6.4: the picker shows the daemon's current rows.
+            poll_inbox_attention(&mut ui, &snapshot);
+
+            let has_pane_control = pane.is_available();
+            let tab_view = match tab_manager.active_tab() {
+                Tab::Dashboard { zoomed, .. } => ActiveTabView::Dashboard {
+                    exclude_pane_ids: tab_manager.all_managed_pane_ids(),
+                    zoomed: *zoomed,
+                },
+                Tab::Orchestration {
+                    role_pane_ids,
+                    split_narrow,
+                    zoomed,
+                    ..
+                } => ActiveTabView::Orchestration {
+                    role_pane_ids: role_pane_ids.clone(),
+                    // PRD #336: carry the split into the render snapshot so
+                    // `compute_frame_layout` resolves the ratio from data. Every
+                    // orchestration tab holds the same (global) value — see
+                    // `TabManager::toggle_orchestration_split`.
+                    split_narrow: *split_narrow,
+                    // PRD #313: same road for zoom, minus the global — this tab's
+                    // own value is the source of truth.
+                    zoomed: *zoomed,
+                },
+            };
+            let tab_bar_labels: Vec<String> = tab_manager
+                .tabs()
+                .iter()
+                .map(|tab| match tab {
+                    Tab::Dashboard { .. } => "Dashboard".to_string(),
+                    Tab::Orchestration {
+                        id, name, status, ..
+                    } => orchestration_tab_label(name, status, ui.is_config_drift_tab(*id)),
+                })
+                .collect();
+            // PRD #333: join each Orchestration tab's role panes to their live
+            // status through the SAME `state.sessions[*].status` source the deck
+            // cards and embedded-pane borders read (`build_pane_status`), so the
+            // tab label's aggregate color agrees with what's actually on screen.
+            // Non-orchestration tabs get `None` — this feature doesn't touch them.
+            let pane_status_for_tabs: HashMap<&str, SessionStatus> = build_pane_status(&snapshot);
+            let tab_bar_orchestration_statuses: Vec<Option<Vec<SessionStatus>>> = tab_manager
+                .tabs()
+                .iter()
+                .map(|tab| match tab {
+                    Tab::Orchestration { role_pane_ids, .. } => Some(
+                        role_pane_ids
+                            .iter()
+                            .filter_map(|pid| pane_status_for_tabs.get(pid.as_str()).cloned())
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            // PRD #1666 part 3, round 5-wake (Q6): the deck-wide attention item.
+            let held = held_card_names(&snapshot, tab_manager.tabs(), &ui.display_names);
+            ui.deck_attention = crate::inbox_display::deck_attention_text(
+                &held
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>(),
+            );
+            ui.deck_attention_short = deck_attention_short(&snapshot);
+            ui.deck_attention_held = if held.len() <= crate::inbox_display::DECK_ATTENTION_MAX_NAMES
+            {
+                held
+            } else {
+                Vec::new()
+            };
+            ui.deck_attention_hits.clear();
+            let tab_bar_info = TabBarInfo {
+                show: tab_manager.show_tab_bar(),
+                labels: tab_bar_labels,
+                active_index: tab_manager.active_index(),
+                orchestration_statuses: tab_bar_orchestration_statuses,
+            };
+            // Issue #1637: one row above the experimental footer for the
+            // hook-binary notice, on the dashboard only and only while the daemon
+            // reports one, so every other frame keeps its layout.
+            let show_hook_notice = !snapshot.hook_binary_notices.is_empty()
+                && matches!(tab_view, ActiveTabView::Dashboard { zoomed: false, .. });
+            // PRD #1666 part 2 (G-fix7g): input still queued behind the event that
+            // opened a confirmation predates its first frame, so it is dropped
+            // rather than answering a dialog the user has not seen — whichever path
+            // opened it, the key path's break to re-render included. The gate at
+            // the top of the event loop covers the paths that keep reading.
+            // Bell transition detection — before the draw, so a card whose `Idle`
+            // is still settling (issue #1757) draws a steady dot from its first
+            // frame.
+            let (need_bell, new_bell_status) = compute_bell_needed(
+                &snapshot.sessions,
+                &ui.last_bell_status,
+                &mut ui.idle_settling,
+                &ui.config.bell,
+                std::time::Instant::now(),
+            );
+            ui.last_bell_status = new_bell_status;
+            if need_bell {
+                use std::io::Write;
+                let _ = std::io::stdout().write_all(b"\x07");
+                let _ = std::io::stdout().flush();
+            }
             if confirmation_awaits_frame(&ui) {
                 while crossterm::event::poll(std::time::Duration::from_millis(0))? {
                     let _ = event::read()?;
                 }
-                break;
+            }
+            clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
+            draw_frame(
+                &mut terminal,
+                &mut ui,
+                &FrameSources {
+                    snapshot: &snapshot,
+                    filtered: &filtered,
+                    tick,
+                    has_pane_control,
+                    pane: &*pane,
+                    tab_view: &tab_view,
+                    tab_bar: &tab_bar_info,
+                    // PRD #139 M4.1: snapshot the flag ONCE per frame (Greptile P2)
+                    // so the footer's reservation and its label observe the same
+                    // value — reading it twice opened a TOCTOU window where the ~2s
+                    // watcher could flip it between the reads.
+                    features: crate::features::current(),
+                    show_hook_notice,
+                    // Issue #413: the cards' clock, read once per frame here so
+                    // every card on it measures `Last:` against the same instant.
+                    wall_now: Utc::now(),
+                },
+            )?;
+            tick = tick.wrapping_add(1);
+
+            // Issue #2075: one terminal notification per question left unanswered
+            // for `notifications.question_after_minutes`.
+            let reminders = question_reminders(
+                &snapshot.sessions,
+                &ui.display_names,
+                &mut ui.question_notified,
+                ui.config.notifications.question_after(),
+                Utc::now(),
+            );
+            if !reminders.is_empty() {
+                use std::io::Write;
+                let mut out = std::io::stdout();
+                for text in &reminders {
+                    let _ = out.write_all(osc9_notification(text).as_bytes());
+                }
+                let _ = out.flush();
             }
 
-            let ev = event::read()?;
+            // Post each orchestration tab's start-role prompt to that role's inbox
+            // (`post_orchestrator_prompt`), first sent or re-armed below.
+            let orch_now = std::time::Instant::now();
 
-            // PRD #1105 M11: every event that reaches the loop is offered to the
-            // focus reporter FIRST, before any branch below can `break` or
-            // `continue` past it. It claims focus on the daemon for a terminal
-            // focus-in and (throttled) for input; everything else it ignores.
-            // Non-consuming and non-blocking — the claim is spawned — so the
-            // event is handled below exactly as it was before.
+            drive_orchestrator_remits(
+                &mut ui,
+                pane.as_ref(),
+                &mut tab_manager,
+                &snapshot,
+                orch_now,
+            );
+
+            // PRD #93 round-5: dispatch_delegate_events / feedback_worker_results
+            // ran here in earlier rounds — they drained delegate/work-done
+            // signals from `AppState` and wrote prompts via the pane controller.
+            // That entire flow now lives daemon-side; the daemon writes the
+            // file-backed prompt and the one-liner directly into the target PTY
+            // (see `AppState::handle_delegate` / `AppState::handle_work_done`), so
+            // the TUI just renders the bytes as they arrive in the pane scrollback.
+            // A `process_pending_dispatches` drain outlived that move with no
+            // producer left to feed it and was removed in issue #1012; the comment
+            // here used to credit it with ferrying the orchestrator's *initial*
+            // prompt, which is the job of `post_orchestrator_prompt`, called a few
+            // lines above.
+
+            // PRD #20 R20-007 (finding #10): consume any typed stream rejections the
+            // daemon pushed asynchronously (a key/paste refused because the focused
+            // target went non-live / exited / rebound). Surface honest feedback and
+            // leave PaneInput — closing the server/UI race the pre-forward snapshot
+            // can't. Drained each frame from the embedded controller's queue.
             if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-                embedded.report_focus(&ev, std::time::Instant::now());
-            }
-
-            // Issue #2450: a terminal focus-in lets the upgrade checker check
-            // again when its last check is more than an hour old, since its
-            // interval timer does not advance while the machine sleeps.
-            if matches!(ev, Event::FocusGained) {
-                crate::upgrade_dialog::focus_gained();
-            }
-
-            // PRD #84 M4 (invariant 4): a terminal resize is now just a
-            // re-render trigger. The pre-draw `resize_panes_to_layout` at the
-            // top of the next loop iteration recomputes the layout and commits
-            // the new PTY sizes — no PTY work happens in the event handler.
-            if let Event::Resize(_w, _h) = ev {
-                break; // re-render; layout-driven resize handles PTY sizing
-            }
-
-            // PRD #385: a pane drag held while the terminal loses focus is
-            // over; a release reported later must not copy.
-            if matches!(ev, Event::FocusLost) {
-                cancel_pane_gesture(&mut ui);
-            }
-
-            // PRD #20 R20-007: input rejection with VISIBLE feedback. A focused
-            // pane can go non-live (a wrapped Codex session that declared
-            // history-only, or a view-only target) WHILE the user is in
-            // PaneInput. The daemon's authoritative stream gate already refuses
-            // the bytes, but a UI that keeps forwarding them shows nothing and
-            // leaves the user stuck typing into a dead pane (keys AND paste
-            // silently dropped). When the focused pane is no longer writable,
-            // refuse the key/paste here with honest feedback and LEAVE PaneInput,
-            // and drain the rest of this input burst so its tail can neither
-            // clobber the feedback nor leak into command mode.
-            let is_input_event = matches!(&ev, Event::Paste(_))
-                || matches!(&ev, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Press);
-
-            // PRD #611 (review finding 4a): dismiss the cannot-scroll notice
-            // HERE, at the event seam, rather than only at the top of
-            // `handle_key_event`.
-            //
-            // `handle_key_event` is the funnel for keys that reach it, but it is
-            // not the only path an input event can take: the non-live intercept
-            // directly below returns before it, changes mode and drains the rest
-            // of the burst, so a key aimed at a pane that has just gone
-            // non-writable used to leave the notice up while the user had
-            // demonstrably moved on. Clearing on the raw event makes "the next
-            // input clears it" hold on EVERY path, including any added later.
-            //
-            // Still non-consuming, for the same structural reason it was at the
-            // top of the funnel: there is no `return` and no branch on what the
-            // event turned out to be, so the event goes on to be handled exactly
-            // as it would have been with no notice on screen. `clear_scroll_notices`
-            // is O(1) unless something is actually armed, so this costs a single
-            // relaxed atomic read per keystroke. The call inside
-            // `handle_key_event` stays: it is idempotent, and it is what the L1
-            // dismissal seam drives.
-            if is_input_event
-                && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-            {
-                embedded.clear_scroll_notices();
-            }
-
-            if ui.mode == UiMode::PaneInput
-                && is_input_event
-                && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-                && let Some(focused_id) = embedded.focused_pane_id()
-                && let Some(msg) = non_live_input_feedback(snapshot.pane_writable(&focused_id))
-            {
-                ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
-                ui.mode = UiMode::Normal;
-                while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    let _ = event::read()?;
+                // Issue #1705: an agent asked its terminal to copy text (OSC 52).
+                // The pane's terminal is the deck's parser, so pass the copy on to
+                // the user's own terminal — write-only, validated by
+                // `osc52::osc52_copy_text`, and only the newest when several
+                // arrived in one frame, since each would replace the last.
+                //
+                // PRD #385 left this OSC 52-only on purpose: giving an agent's
+                // escape sequence write access to the native clipboard is a
+                // separate decision, so it does not go through `clipboard`.
+                if let Some(text) = embedded.take_clipboard_copy() {
+                    let _ = copy_to_clipboard_osc52(&text);
                 }
-                break;
+                let rejections = embedded.take_stream_rejections();
+                if !rejections.is_empty() {
+                    let focused = embedded.focused_pane_id();
+                    let now = std::time::Instant::now();
+                    for (rejected_pane, reason) in rejections {
+                        apply_stream_rejection_feedback(
+                            &mut ui,
+                            focused.as_deref(),
+                            &rejected_pane,
+                            &reason,
+                            now,
+                        );
+                    }
+                }
+                // PRD #241 F3b (review finding G2): a close that COMPLETED without
+                // being able to query the daemon may have left an agent running
+                // unattended. `close_pane` returns `Ok(())` there (nothing to retry —
+                // the card is already gone), so the warning arrives on this queue
+                // instead of the `Result`. Show it on the same status line the close
+                // path uses for its other outcomes; queued after the handler's
+                // "Closed agent N", so the warning is what the user is left reading.
+                // A single status line holds one message, so if several blind closes
+                // land in the same frame the last one is displayed — every one of them
+                // is also logged at WARN by `close_pane`.
+                for warning in embedded.take_close_warnings() {
+                    ui.status_message = Some((warning, std::time::Instant::now()));
+                }
+                // PRD #1666 part 2 (G-fix6): a rename the deck refused after it
+                // was applied here is taken back, so the card keeps the name it
+                // had — as the desktop keeps the daemon's name when it refuses.
+                for answer in embedded.take_rename_answers() {
+                    settle_rename(&mut ui, answer);
+                }
             }
 
-            // PRD #385 M5: copy mode is keyboard-only. Its pane shows a frozen
-            // screen, so a mouse selection or a wheel scroll there would act on
-            // text other than what is shown; the mouse is ignored until it
-            // closes.
-            if matches!(ev, Event::Mouse(_)) && ui.mode == UiMode::CopyMode {
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
+            // Drain all pending events before re-rendering. This avoids a full
+            // render cycle between each keystroke, which eliminates perceived typing
+            // latency in PaneInput mode.
+            if !poll_terminal_input(std::time::Duration::from_millis(16))? {
                 continue;
             }
 
-            // Handle mouse events: scroll, text selection, and copy.
-            if let Event::Mouse(mouse) = ev {
-                // PRD #385 M3: a press clears a kept selection before anything
-                // else handles it.
-                clear_selection_on_press(&mut ui, &mouse);
-                // PRD #385: an overlay opened since the press (a key in the
-                // same burst can open one before any frame) owns the pointer
-                // now, so the pane's gesture ends here and its release falls
-                // to the overlay's handling below.
-                cancel_pane_gesture_under_overlay(&mut ui);
-                // PRD #385: the drag and release of a gesture that started in a
-                // pane are the pane's, before any card, button or tab under the
-                // pointer sees them: the release copies wherever it lands.
-                if pane_owns_gesture(&ui, &mouse) {
-                    match pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-                        Some(embedded) => pane_selection_mouse_live(
-                            &mut ui,
-                            embedded,
-                            &mouse,
-                            &mut tab_manager,
-                            &mut clipboard,
-                        ),
-                        None => ui.pane_drag = false,
-                    }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
+            // Process events in a tight loop until the queue is empty.
+            // G-fix7g: the mode the last frame drew, or the last event left.
+            let mut seen_mode = ui.mode;
+            loop {
+                // PRD #1666 part 2 (G-fix7g): an event that changed the mode makes
+                // whatever the last frame drew of a confirmation another opening's,
+                // so a confirmation left and reopened within one burst waits for
+                // its own frame.
+                if ui.mode != seen_mode {
+                    ui.confirm_choices_drawn = None;
+                    seen_mode = ui.mode;
                 }
-                // PRD #80 M2/M3: clickable affordances take precedence. A
-                // left-button Down on a recorded rect fires its Action through
-                // the SAME `dispatch_action` funnel as the keystroke, then
-                // short-circuits the rest of mouse handling. The paired Up on a
-                // rect is consumed (without re-dispatching) so it can't fall
-                // through to the selection/copy path. Scroll events are not
-                // Down/Up, so they bypass this layer entirely and reach the
-                // forwarding branch unchanged.
+                // PRD #341 M3 (code-review finding 1): observe the command-mode edge
+                // once per EVENT, whatever its kind, before anything reads or writes
+                // the banner's decay state. `handle_key_event` repeats this for the key
+                // path (it owns that ordering for its L1 seam); this call is what
+                // covers the MOUSE paths, which dispatch actions of their own and then
+                // `continue` without going near it. Double-clicking
+                // `[Back to Pane]` / `[Command Mode]` is a real round trip inside one
+                // burst — both clicks dispatch the same `Action::DetachToNormal`, the
+                // first collapsing the banner on its way into `PaneInput` and the
+                // second coming straight back — so without this the mouse reproduced
+                // the very defect the key path was fixed for. `sync_mode` is
+                // idempotent, so the overlap costs two comparisons.
+                observe_command_mode_edge(&mut ui, std::time::Instant::now());
+
+                // PRD #241 review F5: never let input that PREDATES the close
+                // confirmation answer it. G-fix7g: nor any other confirmation's. This drain loop deliberately processes a
+                // whole input burst without re-rendering, so the keystroke queued
+                // behind the `Ctrl+W` / `[Close]` click / tab-strip `×` that armed
+                // the dialog would otherwise be delivered to a modal that has not
+                // been drawn — confirming a destructive close the user never saw.
+                // Discard whatever is still buffered and break out to render first;
+                // `render_overlays` records the dialog once it is actually on
+                // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
+                // counts none of its choices as drawn.)
+                if confirmation_awaits_frame(&ui) {
+                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        let _ = event::read()?;
+                    }
+                    break;
+                }
+
+                let ev = event::read()?;
+
+                // PRD #1105 M11: every event that reaches the loop is offered to the
+                // focus reporter FIRST, before any branch below can `break` or
+                // `continue` past it. It claims focus on the daemon for a terminal
+                // focus-in and (throttled) for input; everything else it ignores.
+                // Non-consuming and non-blocking — the claim is spawned — so the
+                // event is handled below exactly as it was before.
+                if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
+                    embedded.report_focus(&ev, std::time::Instant::now());
+                }
+
+                // Issue #2450: a terminal focus-in lets the upgrade checker check
+                // again when its last check is more than an hour old, since its
+                // interval timer does not advance while the machine sleeps.
+                if matches!(ev, Event::FocusGained) {
+                    crate::upgrade_dialog::focus_gained();
+                }
+
+                // PRD #84 M4 (invariant 4): a terminal resize is now just a
+                // re-render trigger. The pre-draw `resize_panes_to_layout` at the
+                // top of the next loop iteration recomputes the layout and commits
+                // the new PTY sizes — no PTY work happens in the event handler.
+                if let Event::Resize(_w, _h) = ev {
+                    break; // re-render; layout-driven resize handles PTY sizing
+                }
+
+                // PRD #385: a pane drag held while the terminal loses focus is
+                // over; a release reported later must not copy.
+                if matches!(ev, Event::FocusLost) {
+                    cancel_pane_gesture(&mut ui);
+                }
+
+                // PRD #20 R20-007: input rejection with VISIBLE feedback. A focused
+                // pane can go non-live (a wrapped Codex session that declared
+                // history-only, or a view-only target) WHILE the user is in
+                // PaneInput. The daemon's authoritative stream gate already refuses
+                // the bytes, but a UI that keeps forwarding them shows nothing and
+                // leaves the user stuck typing into a dead pane (keys AND paste
+                // silently dropped). When the focused pane is no longer writable,
+                // refuse the key/paste here with honest feedback and LEAVE PaneInput,
+                // and drain the rest of this input burst so its tail can neither
+                // clobber the feedback nor leak into command mode.
+                let is_input_event = matches!(&ev, Event::Paste(_))
+                    || matches!(&ev, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Press);
+
+                // PRD #611 (review finding 4a): dismiss the cannot-scroll notice
+                // HERE, at the event seam, rather than only at the top of
+                // `handle_key_event`.
                 //
-                // Hit-test order: button bar FIRST, then each tab's `[×]`
-                // close rect (so `[×]` beats the surrounding header), then the
-                // tab header rects (switch). A miss falls through to the
-                // existing pane/selection/scroll logic below.
-                let is_down = matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                );
-                let is_up = matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
-                );
+                // `handle_key_event` is the funnel for keys that reach it, but it is
+                // not the only path an input event can take: the non-live intercept
+                // directly below returns before it, changes mode and drains the rest
+                // of the burst, so a key aimed at a pane that has just gone
+                // non-writable used to leave the notice up while the user had
+                // demonstrably moved on. Clearing on the raw event makes "the next
+                // input clears it" hold on EVERY path, including any added later.
+                //
+                // Still non-consuming, for the same structural reason it was at the
+                // top of the funnel: there is no `return` and no branch on what the
+                // event turned out to be, so the event goes on to be handled exactly
+                // as it would have been with no notice on screen. `clear_scroll_notices`
+                // is O(1) unless something is actually armed, so this costs a single
+                // relaxed atomic read per keystroke. The call inside
+                // `handle_key_event` stays: it is idempotent, and it is what the L1
+                // dismissal seam drives.
+                if is_input_event
+                    && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                {
+                    embedded.clear_scroll_notices();
+                }
 
-                let is_scroll = matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::ScrollUp
-                        | crossterm::event::MouseEventKind::ScrollDown
-                );
-
-                // Issue #142: the Schedules manager owns the wheel while
-                // it is open — handled BEFORE the generic overlay swallow below
-                // so the wheel scrolls the manager's own list instead of merely
-                // being eaten (and instead of leaking to the pane the
-                // centered dialog covers). The manager has no independent list
-                // offset: one wheel notch moves `scheduled_selected` by one row
-                // exactly like `j`/`k`, and the rendered viewport follows it
-                // through `visible_window`.
-                if is_scroll && ui.mode == UiMode::ScheduledTasks {
-                    // While the delete confirmation is armed it is the only
-                    // input layer (`y`/`n`/Esc) — the wheel must NOT move the
-                    // selection out from under the row being confirmed, so it is
-                    // swallowed without effect.
-                    if !ui.scheduled_delete_confirm {
-                        let forward =
-                            matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollDown);
-                        ui.scheduled_selected = step_scheduled_selection(
-                            ui.scheduled_selected,
-                            ui.scheduled_tasks.len(),
-                            forward,
-                        );
+                if ui.mode == UiMode::PaneInput
+                    && is_input_event
+                    && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                    && let Some(focused_id) = embedded.focused_pane_id()
+                    && let Some(msg) = non_live_input_feedback(snapshot.pane_writable(&focused_id))
+                {
+                    ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
+                    ui.mode = UiMode::Normal;
+                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        let _ = event::read()?;
                     }
+                    break;
+                }
+
+                // PRD #385 M5: copy mode is keyboard-only. Its pane shows a frozen
+                // screen, so a mouse selection or a wheel scroll there would act on
+                // text other than what is shown; the mouse is ignored until it
+                // closes.
+                if matches!(ev, Event::Mouse(_)) && ui.mode == UiMode::CopyMode {
                     if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
                 }
 
-                // Issue #1635: the upgrade dialog's body scrolls with the
-                // wheel, one row a notch, as it does with PageUp/PageDown.
-                if is_scroll && ui.mode == UiMode::Upgrade {
-                    if let Some(dialog) = ui.upgrade_dialog.as_mut() {
-                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
-                        dialog.scroll_by(if up { -1 } else { 1 });
+                // Handle mouse events: scroll, text selection, and copy.
+                if let Event::Mouse(mouse) = ev {
+                    // PRD #385 M3: a press clears a kept selection before anything
+                    // else handles it.
+                    clear_selection_on_press(&mut ui, &mouse);
+                    // PRD #385: an overlay opened since the press (a key in the
+                    // same burst can open one before any frame) owns the pointer
+                    // now, so the pane's gesture ends here and its release falls
+                    // to the overlay's handling below.
+                    cancel_pane_gesture_under_overlay(&mut ui);
+                    // PRD #385: the drag and release of a gesture that started in a
+                    // pane are the pane's, before any card, button or tab under the
+                    // pointer sees them: the release copies wherever it lands.
+                    if pane_owns_gesture(&ui, &mouse) {
+                        match pane.as_any().downcast_ref::<EmbeddedPaneController>() {
+                            Some(embedded) => pane_selection_mouse_live(
+                                &mut ui,
+                                embedded,
+                                &mouse,
+                                &mut tab_manager,
+                                &mut clipboard,
+                            ),
+                            None => ui.pane_drag = false,
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
+                    // PRD #80 M2/M3: clickable affordances take precedence. A
+                    // left-button Down on a recorded rect fires its Action through
+                    // the SAME `dispatch_action` funnel as the keystroke, then
+                    // short-circuits the rest of mouse handling. The paired Up on a
+                    // rect is consumed (without re-dispatching) so it can't fall
+                    // through to the selection/copy path. Scroll events are not
+                    // Down/Up, so they bypass this layer entirely and reach the
+                    // forwarding branch unchanged.
+                    //
+                    // Hit-test order: button bar FIRST, then each tab's `[×]`
+                    // close rect (so `[×]` beats the surrounding header), then the
+                    // tab header rects (switch). A miss falls through to the
+                    // existing pane/selection/scroll logic below.
+                    let is_down = matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                    );
+                    let is_up = matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+                    );
 
-                // PRD #1885: the wheel over the trust prompt scrolls its review,
-                // as ↑/↓ do; anywhere else it is swallowed below.
-                if is_scroll && ui.mode == UiMode::TrustPrompt {
-                    let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
-                    scroll_trust_prompt(&mut ui, up, mouse.column, mouse.row);
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
+                    let is_scroll = matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::ScrollUp
+                            | crossterm::event::MouseEventKind::ScrollDown
+                    );
 
-                // PRD #80 review FIX 5: when a blocking overlay (any modal, the
-                // directory picker, or the new-pane form) is the topmost layer,
-                // swallow scroll-wheel events so they don't scroll the pane
-                // behind the overlay. Scroll in Normal / PaneInput is left
-                // untouched below (pane scroll + child-app forwarding).
-                if is_scroll && overlay_blocks_mouse(&ui.mode) {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                // PRD #80 M7: the directory picker is a topmost overlay — when
-                // it's open, its [Confirm]/[Cancel]/[Filter] buttons and row
-                // rects are the only click targets, hit-tested here and
-                // exclusively (a miss inside the picker is consumed, never
-                // falling through to the dashboard behind it).
-                if ui.mode == UiMode::DirPicker && (is_down || is_up) {
-                    let col = mouse.column;
-                    let row = mouse.row;
-                    // Buttons first.
-                    let mut picker_action = hit_test_button(&ui.picker_button_rects, col, row);
-                    // Then rows (single = select, double = enter, `..` = up).
-                    if picker_action.is_none()
-                        && let Some(&(i, _)) = ui
-                            .picker_row_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, col, row))
-                    {
-                        // Is this the parent (`..`) row? Then a click of any
-                        // kind navigates up.
-                        let is_parent = ui.dir_picker.as_ref().is_some_and(|p| {
-                            p.filtered_indices
-                                .get(i)
-                                .and_then(|&ei| p.entries.get(ei))
-                                .map(|e| e == Path::new(".."))
-                                .unwrap_or(false)
-                        });
-                        if is_parent {
-                            picker_action = Some(Action::PickerParent);
-                        } else {
-                            // Single vs double click via the shared, region-aware
-                            // last_click discrimination (400ms / same row / within
-                            // 3 cols / same region — PRD #80 review FIX 4).
-                            let now = std::time::Instant::now();
-                            let click_count = LastClick::next_count(
-                                ui.last_click,
-                                now,
-                                col,
-                                row,
-                                ClickRegion::PickerRow,
+                    // Issue #142: the Schedules manager owns the wheel while
+                    // it is open — handled BEFORE the generic overlay swallow below
+                    // so the wheel scrolls the manager's own list instead of merely
+                    // being eaten (and instead of leaking to the pane the
+                    // centered dialog covers). The manager has no independent list
+                    // offset: one wheel notch moves `scheduled_selected` by one row
+                    // exactly like `j`/`k`, and the rendered viewport follows it
+                    // through `visible_window`.
+                    if is_scroll && ui.mode == UiMode::ScheduledTasks {
+                        // While the delete confirmation is armed it is the only
+                        // input layer (`y`/`n`/Esc) — the wheel must NOT move the
+                        // selection out from under the row being confirmed, so it is
+                        // swallowed without effect.
+                        if !ui.scheduled_delete_confirm {
+                            let forward =
+                                matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollDown);
+                            ui.scheduled_selected = step_scheduled_selection(
+                                ui.scheduled_selected,
+                                ui.scheduled_tasks.len(),
+                                forward,
                             );
-                            if is_down {
-                                ui.last_click = Some(LastClick {
-                                    at: now,
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // Issue #1635: the upgrade dialog's body scrolls with the
+                    // wheel, one row a notch, as it does with PageUp/PageDown.
+                    if is_scroll && ui.mode == UiMode::Upgrade {
+                        if let Some(dialog) = ui.upgrade_dialog.as_mut() {
+                            let up =
+                                matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                            dialog.scroll_by(if up { -1 } else { 1 });
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #1885: the wheel over the trust prompt scrolls its review,
+                    // as ↑/↓ do; anywhere else it is swallowed below.
+                    if is_scroll && ui.mode == UiMode::TrustPrompt {
+                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                        scroll_trust_prompt(&mut ui, up, mouse.column, mouse.row);
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #80 review FIX 5: when a blocking overlay (any modal, the
+                    // directory picker, or the new-pane form) is the topmost layer,
+                    // swallow scroll-wheel events so they don't scroll the pane
+                    // behind the overlay. Scroll in Normal / PaneInput is left
+                    // untouched below (pane scroll + child-app forwarding).
+                    if is_scroll && overlay_blocks_mouse(&ui.mode) {
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #80 M7: the directory picker is a topmost overlay — when
+                    // it's open, its [Confirm]/[Cancel]/[Filter] buttons and row
+                    // rects are the only click targets, hit-tested here and
+                    // exclusively (a miss inside the picker is consumed, never
+                    // falling through to the dashboard behind it).
+                    if ui.mode == UiMode::DirPicker && (is_down || is_up) {
+                        let col = mouse.column;
+                        let row = mouse.row;
+                        // Buttons first.
+                        let mut picker_action = hit_test_button(&ui.picker_button_rects, col, row);
+                        // Then rows (single = select, double = enter, `..` = up).
+                        if picker_action.is_none()
+                            && let Some(&(i, _)) = ui
+                                .picker_row_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, col, row))
+                        {
+                            // Is this the parent (`..`) row? Then a click of any
+                            // kind navigates up.
+                            let is_parent = ui.dir_picker.as_ref().is_some_and(|p| {
+                                p.filtered_indices
+                                    .get(i)
+                                    .and_then(|&ei| p.entries.get(ei))
+                                    .map(|e| e == Path::new(".."))
+                                    .unwrap_or(false)
+                            });
+                            if is_parent {
+                                picker_action = Some(Action::PickerParent);
+                            } else {
+                                // Single vs double click via the shared, region-aware
+                                // last_click discrimination (400ms / same row / within
+                                // 3 cols / same region — PRD #80 review FIX 4).
+                                let now = std::time::Instant::now();
+                                let click_count = LastClick::next_count(
+                                    ui.last_click,
+                                    now,
                                     col,
                                     row,
-                                    count: click_count,
-                                    region: ClickRegion::PickerRow,
+                                    ClickRegion::PickerRow,
+                                );
+                                if is_down {
+                                    ui.last_click = Some(LastClick {
+                                        at: now,
+                                        col,
+                                        row,
+                                        count: click_count,
+                                        region: ClickRegion::PickerRow,
+                                    });
+                                }
+                                picker_action = Some(if click_count >= 2 {
+                                    Action::PickerEnterRow(i)
+                                } else {
+                                    Action::PickerSelectRow(i)
                                 });
                             }
-                            picker_action = Some(if click_count >= 2 {
-                                Action::PickerEnterRow(i)
-                            } else {
-                                Action::PickerSelectRow(i)
-                            });
                         }
-                    }
-                    if let Some(action) = picker_action
-                        && is_down
-                    {
-                        let frame_area = terminal.get_frame().area();
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            None,
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
-                        }
-                    }
-                    // Consume every Down/Up while the picker is open — don't
-                    // fall through to the dashboard pane/selection logic.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                // PRD #80 M8: the new-pane form is a topmost overlay — when
-                // open, its [Submit]/[Cancel] buttons, mode chips, and field
-                // rows are the only click targets (buttons first, then chips,
-                // then field rows), and a miss inside the form is consumed so
-                // it never falls through to the dashboard behind it.
-                if ui.mode == UiMode::NewPaneForm && (is_down || is_up) {
-                    let col = mouse.column;
-                    let row = mouse.row;
-                    let mut form_action = hit_test_button(&ui.form_button_rects, col, row);
-                    if form_action.is_none()
-                        && let Some(&(idx, _)) = ui
-                            .form_chip_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, col, row))
-                    {
-                        form_action = Some(Action::FormSelectMode(idx));
-                    }
-                    if form_action.is_none()
-                        && let Some(&(field, _)) = ui
-                            .form_field_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, col, row))
-                    {
-                        form_action = Some(Action::FormFocusField(field));
-                    }
-                    if let Some(action) = form_action
-                        && is_down
-                    {
-                        let frame_area = terminal.get_frame().area();
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            None,
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
-                        }
-                    }
-                    // Consume every Down/Up while the form is open.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                let modal_active = modal_owns_clicks(&ui.mode);
-                // PRD #80 M6: in the inline-edit modes the bottom row IS the
-                // input; its [Apply]/[Cancel] / [Save]/[Cancel] buttons live in
-                // `button_rects`, and any other click is consumed below so it
-                // keeps the field focused instead of exiting the mode.
-                let text_input_mode = matches!(ui.mode, UiMode::Filter | UiMode::Rename);
-
-                // PRD #80 M5 + review FIX 1: a modal/overlay is the topmost
-                // layer, so its buttons are the ONLY click targets and every
-                // Down/Up is consumed here — a miss must NOT fall through to the
-                // pane selection/scroll logic behind the popup (which could
-                // start a text selection / copy). Matches the picker/form
-                // branches above.
-                if modal_active && (is_down || is_up) {
-                    if let Some(action) =
-                        hit_test_button(&ui.modal_button_rects, mouse.column, mouse.row)
-                        && is_down
-                    {
-                        let frame_area = terminal.get_frame().area();
-                        let selected_id: Option<String> =
-                            dashboard_focus_target(&ui, filtered.len())
-                                .and_then(|i| filtered.get(i))
-                                .map(|(id, _)| (*id).clone());
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            selected_id.as_deref(),
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
-                        }
-                    } else if ui.mode == UiMode::ScheduledTasks
-                        && is_down
-                        && let Some(&(i, _)) = ui
-                            .scheduled_row_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, mouse.column, mouse.row))
-                    {
-                        // PRD #127 M3.3: a click on a manager row re-selects it —
-                        // keyboard parity for `j`/`k` — mirroring the directory
-                        // picker's row hit-test.
-                        ui.scheduled_selected = i;
-                    }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                // No modal up: the M2/M3 chain — global button bar first, then
-                // the tab affordances. PRD #80 review FIX 2: the tab rects are
-                // hit-tested ONLY when NOT in a text-input row mode, so a tab
-                // click is inert while Filter/Rename is active (matching the
-                // keyboard, where tab-cycling is Normal-mode-only). The global
-                // button_rects (which carry the inline-edit Apply/Save/Cancel
-                // buttons in those modes) stay active.
-                // PRD #341 M3: set when the hit landed on the BOTTOM BAR's own
-                // buttons, as opposed to a tab header / close affordance. Only
-                // the bottom bar collapses the banner — it is the surface whose
-                // buttons are the mouse equivalent of a command-mode binding.
-                let mut hit_bottom_bar = false;
-                let mouse_action = if !(is_down || is_up) {
-                    None
-                } else {
-                    let mut action = hit_test_button(&ui.button_rects, mouse.column, mouse.row);
-                    hit_bottom_bar = action.is_some();
-                    if action.is_none() && !text_input_mode {
-                        action = hit_test_tab_close(&ui.tab_close_rects, mouse.column, mouse.row)
-                            .or_else(|| {
-                                hit_test_tab_header(&ui.tab_header_rects, mouse.column, mouse.row)
-                            })
-                            .or_else(|| {
-                                hit_test_attention(&ui.deck_attention_hits, mouse.column, mouse.row)
-                            });
-                    }
-                    action
-                };
-                if let Some(action) = mouse_action {
-                    if is_down {
-                        // PRD #341 M3: a bottom-bar button click is the mouse
-                        // equivalent of a command-mode binding — it proves the
-                        // user has oriented — so it collapses the banner. Fed
-                        // BEFORE `dispatch_action`, which may leave command mode
-                        // entirely; the decay rule is about the mode the click
-                        // was made IN, not the one it landed in.
-                        if hit_bottom_bar && ui.mode == UiMode::Normal {
-                            ui.command_banner.handle(
-                                CommandBannerSignal::BottomBarClick,
-                                std::time::Instant::now(),
+                        if let Some(action) = picker_action
+                            && is_down
+                        {
+                            let frame_area = terminal.get_frame().area();
+                            let flow = dispatch_action(
+                                action,
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                None,
+                                frame_area,
                             );
+                            if flow == Flow::Break {
+                                break 'outer;
+                            }
                         }
-                        let frame_area = terminal.get_frame().area();
-                        let selected_id: Option<String> =
-                            dashboard_focus_target(&ui, filtered.len())
-                                .and_then(|i| filtered.get(i))
-                                .map(|(id, _)| (*id).clone());
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            selected_id.as_deref(),
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
+                        // Consume every Down/Up while the picker is open — don't
+                        // fall through to the dashboard pane/selection logic.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
                         }
+                        continue;
                     }
-                    // Consume the event (both Down and Up) — do not fall through
-                    // to pane focus / selection / scroll logic.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
+
+                    // PRD #80 M8: the new-pane form is a topmost overlay — when
+                    // open, its [Submit]/[Cancel] buttons, mode chips, and field
+                    // rows are the only click targets (buttons first, then chips,
+                    // then field rows), and a miss inside the form is consumed so
+                    // it never falls through to the dashboard behind it.
+                    if ui.mode == UiMode::NewPaneForm && (is_down || is_up) {
+                        let col = mouse.column;
+                        let row = mouse.row;
+                        let mut form_action = hit_test_button(&ui.form_button_rects, col, row);
+                        if form_action.is_none()
+                            && let Some(&(idx, _)) = ui
+                                .form_chip_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, col, row))
+                        {
+                            form_action = Some(Action::FormSelectMode(idx));
+                        }
+                        if form_action.is_none()
+                            && let Some(&(field, _)) = ui
+                                .form_field_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, col, row))
+                        {
+                            form_action = Some(Action::FormFocusField(field));
+                        }
+                        if let Some(action) = form_action
+                            && is_down
+                        {
+                            let frame_area = terminal.get_frame().area();
+                            let flow = dispatch_action(
+                                action,
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                None,
+                                frame_area,
+                            );
+                            if flow == Flow::Break {
+                                break 'outer;
+                            }
+                        }
+                        // Consume every Down/Up while the form is open.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
-                }
 
-                // PRD #80 M4: dashboard card click — checked AFTER the button /
-                // tab affordances and BEFORE the existing pane/selection logic.
-                // A single click selects exactly that card (PRD #68); a
-                // double-click within the multi-click window focuses its pane
-                // (the same Action::Focus the Enter key dispatches). The paired
-                // Up is consumed. Cards are their own rect region, so this
-                // coexists with the in-pane text-selection multi-click path.
-                if !modal_active
-                    && !text_input_mode
-                    && (is_down || is_up)
-                    && let Some(card_idx) = hit_test_card(&ui.card_rects, mouse.column, mouse.row)
-                {
-                    if is_down {
-                        // Region-aware double-click discrimination: same row,
-                        // within 3 columns, inside the 400ms window, AND the
-                        // previous click was also on a card (PRD #80 review
-                        // FIX 4).
-                        let now = std::time::Instant::now();
-                        let click_count = LastClick::next_count(
-                            ui.last_click,
-                            now,
-                            mouse.column,
-                            mouse.row,
-                            ClickRegion::Card,
-                        );
-                        ui.last_click = Some(LastClick {
-                            at: now,
-                            col: mouse.column,
-                            row: mouse.row,
-                            count: click_count,
-                            region: ClickRegion::Card,
-                        });
+                    let modal_active = modal_owns_clicks(&ui.mode);
+                    // PRD #80 M6: in the inline-edit modes the bottom row IS the
+                    // input; its [Apply]/[Cancel] / [Save]/[Cancel] buttons live in
+                    // `button_rects`, and any other click is consumed below so it
+                    // keeps the field focused instead of exiting the mode.
+                    let text_input_mode = matches!(ui.mode, UiMode::Filter | UiMode::Rename);
 
-                        let frame_area = terminal.get_frame().area();
-                        // Single click → select exactly this card.
-                        dispatch_action(
-                            Action::SelectCard(card_idx),
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            None,
-                            frame_area,
-                        );
-                        // Double click → focus the now-selected card's pane.
-                        if click_count >= 2 {
+                    // PRD #80 M5 + review FIX 1: a modal/overlay is the topmost
+                    // layer, so its buttons are the ONLY click targets and every
+                    // Down/Up is consumed here — a miss must NOT fall through to the
+                    // pane selection/scroll logic behind the popup (which could
+                    // start a text selection / copy). Matches the picker/form
+                    // branches above.
+                    if modal_active && (is_down || is_up) {
+                        if let Some(action) =
+                            hit_test_button(&ui.modal_button_rects, mouse.column, mouse.row)
+                            && is_down
+                        {
+                            let frame_area = terminal.get_frame().area();
                             let selected_id: Option<String> =
                                 dashboard_focus_target(&ui, filtered.len())
                                     .and_then(|i| filtered.get(i))
                                     .map(|(id, _)| (*id).clone());
                             let flow = dispatch_action(
-                                Action::Focus,
+                                action,
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                selected_id.as_deref(),
+                                frame_area,
+                            );
+                            if flow == Flow::Break {
+                                break 'outer;
+                            }
+                        } else if ui.mode == UiMode::ScheduledTasks
+                            && is_down
+                            && let Some(&(i, _)) = ui
+                                .scheduled_row_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, mouse.column, mouse.row))
+                        {
+                            // PRD #127 M3.3: a click on a manager row re-selects it —
+                            // keyboard parity for `j`/`k` — mirroring the directory
+                            // picker's row hit-test.
+                            ui.scheduled_selected = i;
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // No modal up: the M2/M3 chain — global button bar first, then
+                    // the tab affordances. PRD #80 review FIX 2: the tab rects are
+                    // hit-tested ONLY when NOT in a text-input row mode, so a tab
+                    // click is inert while Filter/Rename is active (matching the
+                    // keyboard, where tab-cycling is Normal-mode-only). The global
+                    // button_rects (which carry the inline-edit Apply/Save/Cancel
+                    // buttons in those modes) stay active.
+                    // PRD #341 M3: set when the hit landed on the BOTTOM BAR's own
+                    // buttons, as opposed to a tab header / close affordance. Only
+                    // the bottom bar collapses the banner — it is the surface whose
+                    // buttons are the mouse equivalent of a command-mode binding.
+                    let mut hit_bottom_bar = false;
+                    let mouse_action = if !(is_down || is_up) {
+                        None
+                    } else {
+                        let mut action = hit_test_button(&ui.button_rects, mouse.column, mouse.row);
+                        hit_bottom_bar = action.is_some();
+                        if action.is_none() && !text_input_mode {
+                            action =
+                                hit_test_tab_close(&ui.tab_close_rects, mouse.column, mouse.row)
+                                    .or_else(|| {
+                                        hit_test_tab_header(
+                                            &ui.tab_header_rects,
+                                            mouse.column,
+                                            mouse.row,
+                                        )
+                                    })
+                                    .or_else(|| {
+                                        hit_test_attention(
+                                            &ui.deck_attention_hits,
+                                            mouse.column,
+                                            mouse.row,
+                                        )
+                                    });
+                        }
+                        action
+                    };
+                    if let Some(action) = mouse_action {
+                        if is_down {
+                            // PRD #341 M3: a bottom-bar button click is the mouse
+                            // equivalent of a command-mode binding — it proves the
+                            // user has oriented — so it collapses the banner. Fed
+                            // BEFORE `dispatch_action`, which may leave command mode
+                            // entirely; the decay rule is about the mode the click
+                            // was made IN, not the one it landed in.
+                            if hit_bottom_bar && ui.mode == UiMode::Normal {
+                                ui.command_banner.handle(
+                                    CommandBannerSignal::BottomBarClick,
+                                    std::time::Instant::now(),
+                                );
+                            }
+                            let frame_area = terminal.get_frame().area();
+                            let selected_id: Option<String> =
+                                dashboard_focus_target(&ui, filtered.len())
+                                    .and_then(|i| filtered.get(i))
+                                    .map(|(id, _)| (*id).clone());
+                            let flow = dispatch_action(
+                                action,
                                 &mut ui,
                                 &*pane,
                                 &state,
@@ -20954,204 +20940,279 @@ pub fn run_tui(
                                 break 'outer;
                             }
                         }
+                        // Consume the event (both Down and Up) — do not fall through
+                        // to pane focus / selection / scroll logic.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
-                    // Consume both Down and Up — don't fall through to the
-                    // pane-focus / selection / scroll logic below.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
 
-                // PRD #80 M6: in filter / rename mode, a click that missed the
-                // [Apply]/[Cancel] / [Save]/[Cancel] buttons lands "in the
-                // field" — consume it so the field stays focused (typing stays
-                // keyboard) rather than falling through to pane/selection logic
-                // that could exit the edit.
-                if text_input_mode && (is_down || is_up) {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-                    && let Some(pane_id) = embedded.focused_pane_id()
-                {
-                    match mouse.kind {
-                        // PRD #341 M5: the wheel scrolls the focused agent pane in
-                        // ANY mode. Whether the event reaches the child is the ONE
-                        // decision `scroll_focused_agent_pane` owns; it is command
-                        // mode's job never to.
-                        //
-                        // Issue #362: *whether this pane is the target at all* is
-                        // the separate decision `wheel_over_focused_pane` owns, and
-                        // it is made from the pointer — matching every other
-                        // pointer affordance in the deck.
-                        crossterm::event::MouseEventKind::ScrollUp
-                        | crossterm::event::MouseEventKind::ScrollDown => {
-                            let up =
-                                matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
-                            wheel_over_focused_pane(
-                                embedded,
-                                &pane_id,
-                                ui.mode,
-                                up,
-                                ui.focused_pane_rect,
+                    // PRD #80 M4: dashboard card click — checked AFTER the button /
+                    // tab affordances and BEFORE the existing pane/selection logic.
+                    // A single click selects exactly that card (PRD #68); a
+                    // double-click within the multi-click window focuses its pane
+                    // (the same Action::Focus the Enter key dispatches). The paired
+                    // Up is consumed. Cards are their own rect region, so this
+                    // coexists with the in-pane text-selection multi-click path.
+                    if !modal_active
+                        && !text_input_mode
+                        && (is_down || is_up)
+                        && let Some(card_idx) =
+                            hit_test_card(&ui.card_rects, mouse.column, mouse.row)
+                    {
+                        if is_down {
+                            // Region-aware double-click discrimination: same row,
+                            // within 3 columns, inside the 400ms window, AND the
+                            // previous click was also on a card (PRD #80 review
+                            // FIX 4).
+                            let now = std::time::Instant::now();
+                            let click_count = LastClick::next_count(
+                                ui.last_click,
+                                now,
                                 mouse.column,
                                 mouse.row,
-                                std::time::Instant::now(),
+                                ClickRegion::Card,
                             );
-                        }
-                        // Ctrl+click opens hyperlinks.
-                        crossterm::event::MouseEventKind::Down(
-                            crossterm::event::MouseButton::Left,
-                        ) if mouse
-                            .modifiers
-                            .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                        {
-                            // Issue #362: the same content-area hit test the
-                            // wheel arm above now uses.
-                            if let Some(rect) = ui.focused_pane_rect
-                                && let Some((_, row)) =
-                                    pane_inner_coords(rect, mouse.column, mouse.row)
-                                && let Some(hmap_arc) = embedded.get_hyperlinks(&pane_id)
-                                && let Ok(hmap) = hmap_arc.lock()
-                                && let Some(screen_arc) = embedded.get_screen(&pane_id)
-                                && let Ok(parser) = screen_arc.lock()
-                            {
-                                let (shown_rows, _) = pane_viewport(parser.screen(), rect);
-                                if row < shown_rows
-                                    && let Some(url) = hmap.get_row(row)
-                                {
-                                    let url = url.to_string();
-                                    drop(parser);
-                                    drop(hmap);
-                                    if open::that(&url).is_ok() {
-                                        ui.status_message = Some((
-                                            opened_link_status(&url),
-                                            std::time::Instant::now(),
-                                        ));
-                                    }
+                            ui.last_click = Some(LastClick {
+                                at: now,
+                                col: mouse.column,
+                                row: mouse.row,
+                                count: click_count,
+                                region: ClickRegion::Card,
+                            });
+
+                            let frame_area = terminal.get_frame().area();
+                            // Single click → select exactly this card.
+                            dispatch_action(
+                                Action::SelectCard(card_idx),
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                None,
+                                frame_area,
+                            );
+                            // Double click → focus the now-selected card's pane.
+                            if click_count >= 2 {
+                                let selected_id: Option<String> =
+                                    dashboard_focus_target(&ui, filtered.len())
+                                        .and_then(|i| filtered.get(i))
+                                        .map(|(id, _)| (*id).clone());
+                                let flow = dispatch_action(
+                                    Action::Focus,
+                                    &mut ui,
+                                    &*pane,
+                                    &state,
+                                    &mut tab_manager,
+                                    &snapshot,
+                                    &filtered,
+                                    selected_id.as_deref(),
+                                    frame_area,
+                                );
+                                if flow == Flow::Break {
+                                    break 'outer;
                                 }
                             }
                         }
-                        _ => {}
+                        // Consume both Down and Up — don't fall through to the
+                        // pane-focus / selection / scroll logic below.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
+
+                    // PRD #80 M6: in filter / rename mode, a click that missed the
+                    // [Apply]/[Cancel] / [Save]/[Cancel] buttons lands "in the
+                    // field" — consume it so the field stays focused (typing stays
+                    // keyboard) rather than falling through to pane/selection logic
+                    // that could exit the edit.
+                    if text_input_mode && (is_down || is_up) {
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                        && let Some(pane_id) = embedded.focused_pane_id()
+                    {
+                        match mouse.kind {
+                            // PRD #341 M5: the wheel scrolls the focused agent pane in
+                            // ANY mode. Whether the event reaches the child is the ONE
+                            // decision `scroll_focused_agent_pane` owns; it is command
+                            // mode's job never to.
+                            //
+                            // Issue #362: *whether this pane is the target at all* is
+                            // the separate decision `wheel_over_focused_pane` owns, and
+                            // it is made from the pointer — matching every other
+                            // pointer affordance in the deck.
+                            crossterm::event::MouseEventKind::ScrollUp
+                            | crossterm::event::MouseEventKind::ScrollDown => {
+                                let up = matches!(
+                                    mouse.kind,
+                                    crossterm::event::MouseEventKind::ScrollUp
+                                );
+                                wheel_over_focused_pane(
+                                    embedded,
+                                    &pane_id,
+                                    ui.mode,
+                                    up,
+                                    ui.focused_pane_rect,
+                                    mouse.column,
+                                    mouse.row,
+                                    std::time::Instant::now(),
+                                );
+                            }
+                            // Ctrl+click opens hyperlinks.
+                            crossterm::event::MouseEventKind::Down(
+                                crossterm::event::MouseButton::Left,
+                            ) if mouse
+                                .modifiers
+                                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+                            {
+                                // Issue #362: the same content-area hit test the
+                                // wheel arm above now uses.
+                                if let Some(rect) = ui.focused_pane_rect
+                                    && let Some((_, row)) =
+                                        pane_inner_coords(rect, mouse.column, mouse.row)
+                                    && let Some(hmap_arc) = embedded.get_hyperlinks(&pane_id)
+                                    && let Ok(hmap) = hmap_arc.lock()
+                                    && let Some(screen_arc) = embedded.get_screen(&pane_id)
+                                    && let Ok(parser) = screen_arc.lock()
+                                {
+                                    let (shown_rows, _) = pane_viewport(parser.screen(), rect);
+                                    if row < shown_rows
+                                        && let Some(url) = hmap.get_row(row)
+                                    {
+                                        let url = url.to_string();
+                                        drop(parser);
+                                        drop(hmap);
+                                        if open::that(&url).is_ok() {
+                                            ui.status_message = Some((
+                                                opened_link_status(&url),
+                                                std::time::Instant::now(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    // PRD #385 M2: a left press, drag or release selects in the pane
+                    // under the pointer, focused or not; the pane focus above is
+                    // only for the wheel and Ctrl+click.
+                    if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                        && matches!(
+                            mouse.kind,
+                            crossterm::event::MouseEventKind::Down(
+                                crossterm::event::MouseButton::Left
+                            ) | crossterm::event::MouseEventKind::Drag(
+                                crossterm::event::MouseButton::Left
+                            ) | crossterm::event::MouseEventKind::Up(
+                                crossterm::event::MouseButton::Left
+                            )
+                        )
+                        && !mouse
+                            .modifiers
+                            .contains(crossterm::event::KeyModifiers::CONTROL)
+                    {
+                        pane_selection_mouse_live(
+                            &mut ui,
+                            embedded,
+                            &mouse,
+                            &mut tab_manager,
+                            &mut clipboard,
+                        );
+                    }
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
                 }
-                // PRD #385 M2: a left press, drag or release selects in the pane
-                // under the pointer, focused or not; the pane focus above is
-                // only for the wheel and Ctrl+click.
-                if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-                    && matches!(
-                        mouse.kind,
-                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                            | crossterm::event::MouseEventKind::Drag(
-                                crossterm::event::MouseButton::Left
-                            )
-                            | crossterm::event::MouseEventKind::Up(
-                                crossterm::event::MouseButton::Left
-                            )
-                    )
-                    && !mouse
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL)
+
+                // Handle paste: wrap in bracketed paste sequences if the child app enabled it.
+                if let Event::Paste(text) = ev {
+                    forward_paste(&mut ui, &*pane, &text);
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                }
+
+                let Event::Key(key) = ev else {
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                };
+
+                // Only handle key-press events (ignore release/repeat on platforms that send them).
+                if key.kind != crossterm::event::KeyEventKind::Press {
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                }
+
+                // PRD #80 / PRD #341: one funnel per key event — observe the mode
+                // edge, resolve, feed the banner, dispatch. `handle_key_event` owns
+                // that order (see its doc comment) and the L1 burst seam drives the
+                // identical call, so the drain's ordering is testable.
+                let frame_area = terminal.get_frame().area();
+                let flow = handle_key_event(
+                    key,
+                    &mut ui,
+                    &*pane,
+                    &state,
+                    &mut tab_manager,
+                    &snapshot,
+                    &filtered,
+                    frame_area,
+                );
+                // PRD #385 M5: a yank in copy mode leaves its text for this loop,
+                // which owns the clipboard.
+                deliver_pending_copy(&mut ui, &mut clipboard);
+                if flow == Flow::Break {
+                    break 'outer;
+                }
+
+                // M2.11 fixup 5 — the deferred display_names ↔
+                // pane_display_names mirror that used to live here was
+                // the path that copied raw rename_text into
+                // pane_display_names (so a `"  newname  "` rename
+                // landed as `"  newname  "` in the dashboard while the
+                // controller stored `"newname"`). Both maps are now
+                // updated inline by the Rename dispatch arm above
+                // using the controller-returned RenameOutcome, and
+                // every other write path already touches both maps
+                // (the new-pane handler, the apply-pending-names
+                // block, and the restore paths). Reintroducing the
+                // deferred mirror would re-open the divergence
+                // reviewer P2 / auditor LOW flagged.
+
+                // In PaneInput mode, drain remaining events to reduce typing latency.
+                // In all other modes, break immediately to re-render so UI state
+                // transitions (mode changes, focus, dialogs) take effect before the
+                // next event is processed.
+                if ui.mode != UiMode::PaneInput
+                    || !crossterm::event::poll(std::time::Duration::from_millis(0))?
                 {
-                    pane_selection_mouse_live(
-                        &mut ui,
-                        embedded,
-                        &mouse,
-                        &mut tab_manager,
-                        &mut clipboard,
-                    );
-                }
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                     break;
                 }
-                continue;
-            }
-
-            // Handle paste: wrap in bracketed paste sequences if the child app enabled it.
-            if let Event::Paste(text) = ev {
-                forward_paste(&mut ui, &*pane, &text);
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
-                continue;
-            }
-
-            let Event::Key(key) = ev else {
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
-                continue;
-            };
-
-            // Only handle key-press events (ignore release/repeat on platforms that send them).
-            if key.kind != crossterm::event::KeyEventKind::Press {
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
-                continue;
-            }
-
-            // PRD #80 / PRD #341: one funnel per key event — observe the mode
-            // edge, resolve, feed the banner, dispatch. `handle_key_event` owns
-            // that order (see its doc comment) and the L1 burst seam drives the
-            // identical call, so the drain's ordering is testable.
-            let frame_area = terminal.get_frame().area();
-            let flow = handle_key_event(
-                key,
-                &mut ui,
-                &*pane,
-                &state,
-                &mut tab_manager,
-                &snapshot,
-                &filtered,
-                frame_area,
-            );
-            // PRD #385 M5: a yank in copy mode leaves its text for this loop,
-            // which owns the clipboard.
-            deliver_pending_copy(&mut ui, &mut clipboard);
-            if flow == Flow::Break {
-                break 'outer;
-            }
-
-            // M2.11 fixup 5 — the deferred display_names ↔
-            // pane_display_names mirror that used to live here was
-            // the path that copied raw rename_text into
-            // pane_display_names (so a `"  newname  "` rename
-            // landed as `"  newname  "` in the dashboard while the
-            // controller stored `"newname"`). Both maps are now
-            // updated inline by the Rename dispatch arm above
-            // using the controller-returned RenameOutcome, and
-            // every other write path already touches both maps
-            // (the new-pane handler, the apply-pending-names
-            // block, and the restore paths). Reintroducing the
-            // deferred mirror would re-open the divergence
-            // reviewer P2 / auditor LOW flagged.
-
-            // In PaneInput mode, drain remaining events to reduce typing latency.
-            // In all other modes, break immediately to re-render so UI state
-            // transitions (mode changes, focus, dialogs) take effect before the
-            // next event is processed.
-            if ui.mode != UiMode::PaneInput
-                || !crossterm::event::poll(std::time::Duration::from_millis(0))?
-            {
-                break;
-            }
-        } // end inner event-drain loop
-    }
+            } // end inner event-drain loop
+        }
+        Ok(())
+    })();
 
     // Snapshot the session for auto-restore on exit.
     {
-        // Issue #949: re-read the position here rather than trusting the last
-        // loop iteration's value. Nothing between the final `track_session_focus`
-        // and the quit-dialog `Enter` moves pane focus, so this is normally a
-        // no-op — but it is the ONE write that a detach is guaranteed to reach,
-        // and reading it a frame late is how a restore silently comes back one
-        // move behind.
-        track_session_focus(&mut ui, &tab_manager);
+        // Issue #949: the position is read again inside, after each restart
+        // cleanup ([`final_session_snapshot`]).
         let session = final_session_snapshot(&mut ui, &state, pane.as_ref(), &mut tab_manager);
         if session.panes.is_empty() && session.last_command.is_none() && session.focus.is_none() {
             if let Err(e) = config::SavedSession::clear() {
@@ -21173,8 +21234,8 @@ pub fn run_tui(
     // alongside the mouse-capture / bracketed-paste restores.
     pop_keyboard_enhancement();
     // Issue #1162: this both writes the mode disables and calls
-    // `ratatui::restore()`, in that order — the restore is no longer a separate
-    // line here, so the `?` returns above cannot skip it.
+    // `ratatui::restore()`, in that order. A terminal error in the loop
+    // reaches it too (fix31); the guard's `Drop` covers a panic.
     terminal_modes.disable();
 
     // Flush accumulated session warnings now that the terminal is restored.
@@ -21189,7 +21250,7 @@ pub fn run_tui(
     // the other ways out of this function.
     clipboard.shutdown();
 
-    Ok(())
+    render_loop_result
 }
 
 /// Issue #576: write each accumulated `session_warnings` entry to `out`, one
@@ -52595,6 +52656,170 @@ mod tests {
             ui.pane_metadata.is_empty(),
             "the shell's record goes: {:?}",
             ui.pane_metadata.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Scenario: a shell from daemon A is on screen with its saved record
+    /// when the person leaves the TUI, and the stream moves on to daemon B,
+    /// which takes the shell's card, while the save on the way out asks the
+    /// pane controller, after building its session, whether a pane was lost.
+    /// The save sees the queued card, so it holds no shell, and the shell's
+    /// pane and record are dropped.
+    #[spec("journal/restore/283")]
+    #[test]
+    fn journal_restore_283_the_save_on_the_way_out_sees_a_card_queued_while_it_checks() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-a")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "shell-2".into(),
+                plain_card("shell-2", "2", "/p/a", "shell", "daemon-a"),
+            );
+        }
+        ui.pane_display_names
+            .insert("2".to_string(), "shell".to_string());
+        ui.pane_metadata
+            .insert("2".to_string(), held_plain("/p/a", "shell"));
+        // The reads of the panes lost to a restart made without the state
+        // lock are the restart cleanup's, then the check after the session is
+        // built. The event subscriber's write runs during the second.
+        let queued_at_check = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let state = state.clone();
+            let queued_at_check = queued_at_check.clone();
+            let mut unlocked_reads = 0;
+            *pc.on_lost_sample.lock().unwrap() = Some(Box::new(move || {
+                let Ok(mut st) = state.try_write() else {
+                    return false;
+                };
+                unlocked_reads += 1;
+                if unlocked_reads < 2 {
+                    return false;
+                }
+                let dropped = st.learn_stream_incarnation(named("daemon-b"));
+                st.resync_after_event_gap(&[]);
+                st.seed_successor_cards(&dropped, &[]);
+                queued_at_check.store(
+                    !st.pending_restart_drops.is_empty(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                true
+            }));
+        }
+        let session = final_session_snapshot(&mut ui, &state, &*pc, &mut tab_manager);
+        assert!(
+            queued_at_check.load(std::sync::atomic::Ordering::SeqCst),
+            "precondition: the subscriber queued the shell's card during the check"
+        );
+        assert!(
+            session.panes.is_empty(),
+            "the save on the way out holds no shell (queued drops: {}): {:?}",
+            state.blocking_read().pending_restart_drops.len(),
+            session.panes
+        );
+        assert_eq!(
+            pc.pane_agent_id("2"),
+            None,
+            "the shell's pane is dropped with its card"
+        );
+        assert!(
+            ui.pane_metadata.is_empty(),
+            "the shell's record goes: {:?}",
+            ui.pane_metadata.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Scenario: a one-role orchestration tab is open and active, its role
+    /// pane on daemon A, and the last frame remembered that position; the
+    /// stream moves on to daemon B, which takes the role's card, just before
+    /// the person leaves the TUI. The save on the way out drops the tab with
+    /// the pane and saves no position naming that pane or tab.
+    #[spec("journal/restore/284")]
+    #[test]
+    fn journal_restore_284_the_save_on_the_way_out_saves_no_position_on_a_pane_a_restart_took() {
+        use crate::daemon_client::Incarnation;
+        use crate::project_config::{OrchestrationConfig, OrchestrationRoleConfig};
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-a")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let cfg = OrchestrationConfig {
+            default: false,
+            name: "team".to_string(),
+            roles: vec![OrchestrationRoleConfig {
+                agent: None,
+                name: "orchestrator".to_string(),
+                command: "cat".to_string(),
+                start: true,
+                description: None,
+                prompt_template: None,
+                clear: false,
+            }],
+        };
+        let (index, _) = tab_manager
+            .open_orchestration_tab_with_existing_role_panes(
+                &cfg,
+                "/p/a",
+                vec![Some("2".into())],
+                None,
+                Some("unit"),
+            )
+            .expect("the orchestration's tab");
+        tab_manager.switch_to(index);
+        tab_manager.record_focus_on_tab(index, "2");
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "role-2".into(),
+                plain_card("role-2", "2", "/p/a", "claude", "daemon-a"),
+            );
+        }
+        // The last frame before the person left remembered the position.
+        track_session_focus(&mut ui, &tab_manager);
+        assert!(
+            ui.session_focus.as_ref().is_some_and(
+                |focus| !focus.dashboard_active && focus.tab_panes.contains(&"2".to_string())
+            ),
+            "precondition: the remembered position is the role pane's tab: {:?}",
+            ui.session_focus
+        );
+        {
+            let mut st = state.blocking_write();
+            let dropped = st.learn_stream_incarnation(named("daemon-b"));
+            st.resync_after_event_gap(&[]);
+            st.seed_successor_cards(&dropped, &[]);
+            assert!(
+                !st.pending_restart_drops.is_empty(),
+                "precondition: daemon B's restart queued the role's card"
+            );
+        }
+        let session = final_session_snapshot(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            tab_manager.tabs().len(),
+            1,
+            "precondition: the cleanup dropped the orchestration tab with its pane"
+        );
+        assert_eq!(
+            session.focus, None,
+            "the save on the way out saves no position on the tab and pane the restart took"
         );
     }
 

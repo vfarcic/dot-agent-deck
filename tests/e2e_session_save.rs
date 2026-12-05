@@ -241,3 +241,68 @@ fn save_004_orchestration_tab_capture_writes_orchestration_metadata() {
          (`start_role_index = 0`, the `start = true` orchestrator at index 0).\nFile contents:\n{toml}"
     );
 }
+
+/// Scenario: Launch the deck with its session saves held for ten minutes after
+/// each write and the terminal-error fault armed on a sentinel path, create two
+/// dashboard panes (`sleep 600`, then `sleep 601`) and confirm the second one is
+/// not on disk yet; then create the sentinel, so the deck's next wait for
+/// terminal input fails with an I/O error and the deck leaves. The save on the
+/// way out must still run: the snapshot on disk must name `sleep 601`, and the
+/// deck must still report the terminal error.
+#[spec("session/save/006")]
+#[test]
+fn save_006_terminal_io_error_still_runs_the_final_save() {
+    let session_dir = common::race_safe_tempdir();
+    let session_file = session_dir.path().join("session.toml");
+    let fault = session_dir.path().join("terminal-io-error");
+
+    let mut deck = TuiDeck::builder()
+        .with_env(
+            "DOT_AGENT_DECK_SESSION",
+            session_file.to_str().expect("session path is UTF-8"),
+        )
+        // Hold every coalesced save for ten minutes after the last write, so
+        // the second pane below is a change only the final save can write.
+        .with_env("DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS", "600000")
+        .with_env(
+            "DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR",
+            fault.to_str().expect("fault path is UTF-8"),
+        )
+        .launch_with_fixture("plain-project");
+    deck.wait_for_string("No active agents");
+
+    spawn_plain_pane(&deck, "sleep 600");
+    spawn_plain_pane(&deck, "sleep 601");
+    deck.send_keys(b"\x04"); // Ctrl+D → Normal mode / Dashboard
+    deck.wait_for_string("2 agent(s)");
+
+    // Precondition: the coalescer is holding the second pane. Without this, a
+    // pass below could come from an ordinary coalesced save.
+    assert!(
+        !common::wait_for_file_substr_count(&session_file, "sleep 601", 1, Duration::from_secs(2)),
+        "the held coalescer must not have written the second pane before the fault; \
+         snapshot at {session_file:?}:\n{}",
+        std::fs::read_to_string(&session_file).unwrap_or_default()
+    );
+
+    // The fault: the render loop's next wait for terminal input fails.
+    std::fs::write(&fault, b"").expect("create the terminal-error sentinel");
+    let exited = deck.wait_for_exit_within(Duration::from_secs(30));
+    assert!(
+        exited.is_some(),
+        "the deck must leave after its terminal input fails"
+    );
+
+    let snapshot = std::fs::read_to_string(&session_file).unwrap_or_default();
+    assert!(
+        snapshot.contains("sleep 601"),
+        "a terminal I/O error must still run the save on the way out, so the snapshot must \
+         name the second pane (`sleep 601`), but {session_file:?} holds:\n{snapshot}"
+    );
+    assert!(
+        deck.stream_text()
+            .contains("DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR"),
+        "the deck must still report the terminal error it left on; stream:\n{}",
+        deck.stream_text()
+    );
+}
