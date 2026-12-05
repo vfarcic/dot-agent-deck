@@ -217,6 +217,12 @@ pub(crate) fn state_from_handshake(info: &HandshakeInfo) -> EndpointTestState {
     if info.status == ConnectionStatus::Connected && info.error.is_none() {
         return EndpointTestState::Reachable;
     }
+    // A refused Hello is named before its protocol number is read: a refusal
+    // such as `AttachResponse::err("busy")` carries none, or another one, and
+    // `remote test` calls it HandshakeRefused either way (issue #2663).
+    if info.hello_refused {
+        return EndpointTestState::HandshakeRefused;
+    }
     if info.build_stamp_mismatch_only {
         return EndpointTestState::ContractDiffers;
     }

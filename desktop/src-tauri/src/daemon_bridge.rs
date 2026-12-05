@@ -50,6 +50,12 @@ pub(crate) struct HandshakeInfo {
     /// webview switches `Connect anyway` on, and renaming it across the bridge
     /// would buy nothing this doc comment does not.
     pub(crate) build_stamp_mismatch_only: bool,
+    /// The daemon refused the `Hello` itself (`ok: false`), whatever protocol
+    /// number the refusal carried (issue #2663). Read before the protocol
+    /// comparison, so `Test connection` names a refused handshake as
+    /// `dot-agent-deck remote test` does; the banner's sentence for it is
+    /// already the refusal's.
+    pub(crate) hello_refused: bool,
     /// Why the project-aware surfaces are unavailable against this daemon, or
     /// `None` when they are available (PRD #741 M8).
     ///
@@ -1339,6 +1345,7 @@ fn classify_handshake(
         daemon_version,
         running_agent_count,
         build_stamp_mismatch_only,
+        hello_refused: !response.ok,
         // PRD #741 M8: read from the SAME reply, so the surface the UI offers
         // and the refusal `DaemonClient` would raise come from one capture.
         // Computed for every classification, including the refused ones —
@@ -4371,6 +4378,7 @@ mod tests {
                     daemon_version: daemon_version.map(str::to_string),
                     running_agent_count: Some(0),
                     build_stamp_mismatch_only: false,
+                    hello_refused: false,
                     project_actions_reason: None,
                     new_agent_reason: None,
                     listing_options: false,
@@ -4564,6 +4572,7 @@ mod tests {
                     daemon_version: None,
                     running_agent_count: Some(0),
                     build_stamp_mismatch_only: false,
+                    hello_refused: false,
                     project_actions_reason: None,
                     new_agent_reason: None,
                     listing_options: false,
