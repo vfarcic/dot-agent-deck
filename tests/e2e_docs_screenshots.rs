@@ -1032,10 +1032,52 @@ fn docs_screenshot_new_agent_add_deck() {
     });
 }
 
+/// What the `add-deck-agent` scene's pane runs: a stand-in that fetches the
+/// briefing the deck delivered, once, and prints the start of the message
+/// (from its header, without the session preamble before it), as many whole
+/// lines as fit the pane, redrawn when the pane is resized. Nothing
+/// else: no ready markers or composer, so the image shows the pane as a user
+/// would see an agent that has just read its task. The deck's doorbell lines
+/// arrive on its input, which it reads and ignores.
+const ADD_DECK_STAND_IN: &str = r#"import os, select, subprocess, sys, termios, time, tty
+tty.setraw(0, termios.TCSANOW)
+text = ''
+deadline = time.time() + 60
+while time.time() < deadline:
+    result = subprocess.run([sys.argv[1], 'inbox', 'fetch'], capture_output=True, timeout=8)
+    if b' remote add ' in result.stdout:
+        text = result.stdout.decode('utf-8', 'replace')
+        # From the message itself: the session preamble before it is the
+        # deck's general note to any agent, not this task.
+        # The header starts a line; the preamble quotes its form mid-line.
+        text = text[text.find('\n[dot-agent-deck message ') + 1:]
+        break
+    time.sleep(0.2)
+def draw():
+    cols, rows = os.get_terminal_size(0)
+    shown, budget = [], rows - 1
+    for line in text.split('\n'):
+        need = max(1, -(-len(line) // max(cols, 1)))
+        if need > budget:
+            break
+        shown.append(line)
+        budget -= need
+    os.write(1, ('\x1b[2J\x1b[H' + '\r\n'.join(shown)).encode())
+draw()
+geometry = os.get_terminal_size(0)
+while True:
+    if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
+        break
+    if os.get_terminal_size(0) != geometry:
+        geometry = os.get_terminal_size(0)
+        draw()
+"#;
+
 /// Scenario: Open the New Agent form through Ctrl+N, move its Mode to add a
 /// deck and start a stand-in agent. The deck names its card `add a deck` and
-/// delivers the briefing, which the stand-in fetches and prints in its pane;
-/// capture that pane with the briefing's end in view.
+/// delivers the briefing; the stand-in fetches it and prints its start, and a
+/// Claude Code session event gives the card Claude Code's badge. Capture the
+/// pane with the briefing's opening and its "First, ask" section in view.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_add_deck_agent() {
@@ -1047,7 +1089,14 @@ fn docs_screenshot_add_deck_agent() {
             .with_env("PATH", "/usr/bin:/bin")
     });
     deck.wait_for_string("No active agents");
-    let command = route::command(deck.workdir());
+    let script = deck.workdir().join(".add-deck-stand-in.py");
+    std::fs::write(&script, ADD_DECK_STAND_IN).unwrap();
+    let quote = |s: &str| s.replace('\'', "'\\''");
+    let command = common::capability_export_command(&format!(
+        "exec python3 '{}' '{}'",
+        quote(&script.to_string_lossy()),
+        quote(&common::contained_deck_binary().to_string_lossy()),
+    ));
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
@@ -1059,15 +1108,44 @@ fn docs_screenshot_add_deck_agent() {
     deck.send_keys(&[0x7f; 128]);
     deck.send_keys(command.as_bytes());
     deck.send_keys(b"\r");
-    let pane = route::first_pane(&deck);
-    let messages = route::count(&deck, &pane, 1);
-    let id = messages[0]["id"]
-        .as_str()
-        .expect("the briefing's message id")
-        .to_string();
-    route::fetch_enable(&pane);
-    route::client_event(&deck, &pane, "idle", "live");
-    let end = format!("[end of dot-agent-deck message {id}]");
+
+    let name = dot_agent_deck::remote_setup::DISPLAY_NAME;
+    let record = wait_for_record(&deck, name, |r| r.pane_id_env.is_some());
+    let pane_id = record.pane_id_env.clone().unwrap();
+    // What the card shows of the agent comes from its hooks: this is the line
+    // a current Claude Code's hooks send, attested by the pane's capability
+    // token (the deck refuses a pane's event without it) and stamped with the
+    // sending deck's build, so the card carries no notice about old hooks.
+    let cwd = record.cwd.clone().expect("the add-deck pane's directory");
+    let token = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(common::recorded_hook_capability(
+            Path::new(&cwd),
+            &record.id,
+        ))
+        .expect("the stand-in's hook capability");
+    send(
+        &deck,
+        serde_json::json!({
+            "session_id": "docs-add-deck",
+            "agent_type": "claude_code",
+            "event_type": "session_start",
+            "timestamp": Utc::now().to_rfc3339(),
+            "cwd": cwd,
+            "pane_id": pane_id,
+            "agent_id": record.id,
+            "token": token,
+            "deck_build": inbox::SYNTHETIC_DECK_BUILD,
+            "metadata": { "display_name": name },
+        }),
+    );
+    wait_for_record(&deck, name, |r| {
+        r.live.as_ref().is_some_and(|live| {
+            live.agent_type.as_ref().map(|kind| serde_json::json!(kind))
+                == Some(serde_json::json!("claude_code"))
+        })
+    });
+
     // The pane prints the deck's own path and the scene's directories, all
     // under the harness's temp root; the image shows the paths a user's
     // machine has. Longest first, so a path inside another is not split.
@@ -1086,10 +1164,11 @@ fn docs_screenshot_add_deck_agent() {
     ];
     let page = deck.capture_screen_when("add-deck-agent", |screen| {
         let grid = screen.contents();
-        if !(grid.contains("demo-project")
-            && grid.contains(&end)
-            && grid.contains("remote test <name>")
+        if !(grid.contains("You are helping the user add a deck")
+            && grid.contains("## First, ask")
+            && grid.contains("Claude")
             && !grid.contains("Created agent")
+            && !grid.contains("too old")
             && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)))
         {
             return None;
@@ -1101,6 +1180,8 @@ fn docs_screenshot_add_deck_agent() {
             "dad-tests-",
             "dad-e2e-",
             "deck-under-test",
+            "DOORBELL",
+            "COMPOSER:",
             root_name.as_str(),
         ] {
             assert!(
