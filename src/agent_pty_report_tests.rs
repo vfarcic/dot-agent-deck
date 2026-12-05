@@ -416,6 +416,147 @@ async fn journal_restore_194_a_report_during_relink_stays_completed_after_restar
     );
 }
 
+/// Scenario: Restore a worker twice before either restart rebinds its original task, then report that task from its live successor. The report reaches the returned orchestrator even when only a successor's launch record identifies the orchestration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relink_follows_two_unrelinked_restarts_and_successor_launch_records() {
+    use crate::deck_identity::DeckId;
+    use crate::launch_records::LaunchRecord;
+    use crate::work_journal::{AttemptId, Event, Launch, Refs, RestoredHow, WorkJournal};
+
+    let mut failures = Vec::new();
+    for (case, original_record) in [
+        ("original present", Some(true)),
+        ("original missing", None),
+        ("original has no orchestration id", Some(false)),
+    ] {
+        let team = team("lineage-relink");
+        let state_dir = team.deck.root.path().join("state");
+        let deck_id = DeckId::parse("abcdefgh").unwrap();
+        let old = WorkJournal::try_open(&state_dir, "lineage-old", &deck_id).unwrap();
+        let orchestration = old.mint_work_id().unwrap();
+        let task_work = old.mint_work_id().unwrap();
+        let task = "m-abcdefgh-0000000000000001";
+        old.try_record(Event::Opened {
+            work: orchestration.clone(),
+            launch: Launch::Orchestration,
+            parent: None,
+            refs: Box::new(Refs::default()),
+            workspace: None,
+        })
+        .unwrap();
+        old.try_record(Event::Opened {
+            work: task_work.clone(),
+            launch: Launch::Delegation,
+            parent: Some(orchestration.clone()),
+            refs: Box::new(Refs {
+                task_id: Some(task.into()),
+                role: Some("coder".into()),
+                ..Refs::default()
+            }),
+            workspace: None,
+        })
+        .unwrap();
+        let old_orch = AttemptId::new("lineage-old", 1).unwrap();
+        let old_worker = AttemptId::new("lineage-old", 2).unwrap();
+        let middle_worker = AttemptId::new("lineage-middle", 7).unwrap();
+        for (attempt, pane, work) in [
+            (&old_orch, "old-orch", &orchestration),
+            (&old_worker, "old-worker", &task_work),
+        ] {
+            old.try_record(Event::AttemptStarted {
+                work: work.clone(),
+                attempt: attempt.clone(),
+                pane: pane.into(),
+                agent: 1,
+                role: None,
+            })
+            .unwrap();
+        }
+        let write_launch = |attempt: &AttemptId, role: &str, instance: Option<&str>| {
+            let record: LaunchRecord = serde_json::from_value(serde_json::json!({
+                "v":1, "work":orchestration, "attempt":attempt,
+                "command":"cat", "agent_type":"claude_code", "ts_ms":1,
+                "role":role, "orchestration":"team", "orchestration_id":instance,
+                "seat":{"role_index":if role == "orchestrator" {0} else {1}, "is_start_role":role == "orchestrator"},
+            })).unwrap();
+            crate::launch_records::write(&state_dir, &record).unwrap();
+        };
+        write_launch(&old_orch, "orchestrator", Some(&team.instance));
+        if let Some(has_instance) = original_record {
+            write_launch(
+                &old_worker,
+                "coder",
+                has_instance.then_some(team.instance.as_str()),
+            );
+        }
+        write_launch(&middle_worker, "coder", Some(&team.instance));
+        old.flush();
+        drop(old);
+        let middle = WorkJournal::try_open(&state_dir, "lineage-middle", &deck_id).unwrap();
+        middle
+            .try_record(Event::AttemptRestored {
+                work: orchestration.clone(),
+                from: old_worker.clone(),
+                to: middle_worker.clone(),
+                how: RestoredHow::Resumed,
+                session: None,
+                auto: false,
+            })
+            .unwrap();
+        middle.flush();
+        drop(middle);
+        let journal = WorkJournal::try_open(&state_dir, "lineage-live", &deck_id).unwrap();
+        team.registry().work().install(journal.clone());
+        let current_orch = journal.attempt_id(team.orch.parse().unwrap()).unwrap();
+        let current_worker = journal.attempt_id(team.worker.parse().unwrap()).unwrap();
+        for (from, to) in [
+            (&old_orch, &current_orch),
+            (&middle_worker, &current_worker),
+        ] {
+            journal
+                .try_record(Event::AttemptRestored {
+                    work: orchestration.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    how: RestoredHow::Resumed,
+                    session: None,
+                    auto: false,
+                })
+                .unwrap();
+        }
+        let state = Arc::new(tokio::sync::RwLock::new(team.state.clone()));
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        crate::team_restore::relink(
+            &crate::agent_restore::Daemon {
+                registry: team.registry(),
+                state: &state,
+                event_tx: &events,
+            },
+            &journal,
+        )
+        .await;
+        let marker = "SUCCESSOR-LINEAGE-REPORT";
+        let reported = reply(team.report_task(task, marker).await);
+        let received = team
+            .registry()
+            .inbox()
+            .test_take_acked(&team.orch_pane, &team.orch);
+        if reported.disposition != WorkDoneDisposition::Accepted
+            || reported.destination != Some(Destination::Inbox)
+            || !received
+                .iter()
+                .any(|delivery| delivery.text.contains(marker))
+        {
+            failures.push(format!("{case}: task must bind to live W3's agent/pane and report to the restored orchestrator; reply={reported:?}; orchestrator inbox={received:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "relink lost the original task across its successor chain:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// Scenario: A worker reports task t1, which is accepted; the orchestrator then delegates t2. The same t1 report sent again is answered with t1's first result — the same report id — and changes nothing: t2 stays open, its arm, its watch and the orchestrator's inbox are as they were.
 #[spec("orchestration/work-done/016")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

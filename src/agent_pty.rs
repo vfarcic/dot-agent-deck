@@ -1070,8 +1070,8 @@ pub struct AgentPty {
     /// ([`Self::launch_dir_moved_from`] names the path in both); and for a
     /// pathname start that fell back to `HOME` because the folder it asked
     /// for named no directory, when that folder names one again after the
-    /// spawn (the child may have started there, and may since have run
-    /// `cd ..` into `HOME`, or started in `HOME` and changed into it itself).
+    /// spawn (the child may have started there and may since have left it,
+    /// e.g. `cd ..`, or started in `HOME` and changed into it itself).
     pub launch_dir: Option<String>,
     /// PRD #1790: for a prepared start whose verified directory no longer
     /// sat at the path it asked for when the child entered it, and whose
@@ -1267,9 +1267,9 @@ fn same_dir(
 ///   the cwd and started the child there (PR #2660 fix36), or a child
 ///   started in the fallback may since have changed into the requested
 ///   folder itself, or a child started in the requested folder may since
-///   have run `cd ..` into the fallback (`HOME`). A requested cwd still naming no directory after the
-///   spawn leaves the fallback to the rules below; one created and removed
-///   again while the child started is not seen, and the fallback is
+///   have left it (e.g. `cd ..`). A requested cwd still naming no directory
+///   after the spawn leaves the fallback to the rules below; one created and
+///   removed again while the child started is not seen, and the fallback is
 ///   recorded.
 /// - When the path names, after the spawn, the directory it named before
 ///   it, that is treated as the folder the command was launched from, and

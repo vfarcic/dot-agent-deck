@@ -148,8 +148,9 @@ pub struct LaunchRecord {
     /// final symlink followed as `chdir` follows it, sampled when the folder
     /// was resolved, before the spawn, and checked again after it: a sampled
     /// check, not a proof of where the agent started. `cwd` keeps the
-    /// spelling the start used, a symlink included, so a restore checks that the path still leads to this
-    /// directory, rather than to one a retargeted symlink leads to now.
+    /// spelling the start used, a symlink included, so a restore checks that
+    /// the path still leads to this directory, rather than to one a
+    /// retargeted symlink leads to now.
     /// Absent when `cwd` is, off Unix, and from every record written before
     /// it existed (still schema v1: an older reader ignores it, and a
     /// record without it is restored by its path alone).

@@ -97,6 +97,10 @@ fn restored_from(lines: &[Line]) -> HashMap<&AttemptId, &AttemptId> {
 /// restarts, from the same first generation ([`first_of`]). A task stays
 /// bound to the generation it was last started under until a relink binds
 /// it again, so a restored worker whose relinks have not run still owes it.
+/// Two `attempt_restored` rows from the same `from` (an automatically
+/// started-over unit started over again) count as one lineage: fine for task
+/// workers, which units never are, and not to be reused for units without
+/// care.
 fn same_lineage(previous: &HashMap<&AttemptId, &AttemptId>, a: &AttemptId, b: &AttemptId) -> bool {
     first_of(previous, a) == first_of(previous, b)
 }
@@ -684,6 +688,25 @@ fn dispatched_unit<'a>(
 fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
     let owed = owed_tasks(lines);
     let mut needs: HashSet<AttemptId> = owed.iter().map(|task| task.worker.clone()).collect();
+    // The relink looks for an owed task's launch record along its worker's
+    // successor chain, so every generation restored from the worker is
+    // needed too.
+    let mut next: HashMap<&AttemptId, &AttemptId> = HashMap::new();
+    for line in lines {
+        if let Event::AttemptRestored { from, to, .. } = &line.event {
+            next.insert(from, to);
+        }
+    }
+    for task in &owed {
+        let mut at = &task.worker;
+        for _ in 0..MAX_LINEAGE {
+            let Some(to) = next.get(at) else {
+                break;
+            };
+            needs.insert((*to).clone());
+            at = to;
+        }
+    }
     let mut works: HashSet<&WorkId> = HashSet::new();
     for task in &owed {
         if let Some(orchestration) = &task.orchestration {
@@ -937,12 +960,31 @@ mod relinking {
             Some(Live { agent, pane })
         };
         let record_of = |attempt: &AttemptId| launches.iter().find(|r| r.attempt == *attempt);
+        // PR #2660 fix42: the first launch record that names its
+        // orchestration instance, along the same successor chain `live`
+        // follows, from `attempt` on. A generation whose record is missing
+        // or names no instance does not end the search: a worker restored
+        // in a run whose relink did not bind its task is still that
+        // worker, and the restart note is built from a later generation's
+        // record too.
+        let instance_record = |attempt: &AttemptId| {
+            let mut at = attempt;
+            for _ in 0..=MAX_LINEAGE {
+                if let Some(record) = record_of(at)
+                    && record.orchestration_id.is_some()
+                {
+                    return Some(record);
+                }
+                at = next.get(at).copied()?;
+            }
+            None
+        };
 
         for task in owed_tasks(&read.lines) {
             let Some(worker) = live(&task.worker) else {
                 continue;
             };
-            let Some(worker_record) = record_of(&task.worker) else {
+            let Some(worker_record) = instance_record(&task.worker) else {
                 continue;
             };
             let Some(instance) = worker_record.orchestration_id.clone() else {

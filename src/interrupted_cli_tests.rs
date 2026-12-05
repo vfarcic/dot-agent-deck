@@ -117,7 +117,7 @@ fn listed_agent(n: u64) -> crate::interrupted_work::ItemAgent {
     .expect("valid interrupted agent fixture")
 }
 
-/// Scenario: Show an interrupted item from a daemon that answers its Hello and item request, then either answers or stalls the optional outcome request. A stalled outcome lookup cannot prevent the already available item from being printed promptly, and no outcome lines are invented.
+/// Scenario: Show an interrupted item while its optional after-restart lookup answers, stalls, fails, has no status, or is unsupported by the daemon. The item always prints; only a timeout or failure adds one line saying the after-restart status could not be read.
 #[cfg(unix)]
 #[test]
 fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
@@ -129,12 +129,9 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
     use std::time::{Duration, Instant};
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = crate::test_temp::tempdir().unwrap();
-    for stall in [false, true] {
-        let path = dir.path().join(if stall {
-            "stalled.sock"
-        } else {
-            "control.sock"
-        });
+    let mut missing_notices = Vec::new();
+    for mode in ["answered", "stall", "error", "absent", "unsupported"] {
+        let path = dir.path().join(format!("{mode}.sock"));
         let listener = {
             let _enter = rt.enter();
             tokio::net::UnixListener::bind(&path).unwrap()
@@ -151,28 +148,47 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
         };
         let requested = Arc::new(AtomicBool::new(false));
         let log = requested.clone();
+        let item_served = Arc::new(AtomicBool::new(false));
         rt.spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let shown = shown.clone();
                 let log = log.clone();
+                let item_served = item_served.clone();
                 tokio::spawn(async move {
                     while let Ok(Some((_kind, payload))) = read_frame(&mut stream).await {
                         let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
                         let response = match request["op"].as_str().unwrap() {
+                            "hello"
+                                if mode == "unsupported" && item_served.load(Ordering::SeqCst) =>
+                            {
+                                AttachResponse::hello(PROTOCOL_VERSION)
+                            }
                             "hello" => AttachResponse::hello(PROTOCOL_VERSION).with_capabilities(),
-                            "show-interrupted" => AttachResponse {
-                                interrupted_item: Some(shown.clone()),
-                                ..AttachResponse::ok()
-                            },
+                            "show-interrupted" => {
+                                item_served.store(true, Ordering::SeqCst);
+                                AttachResponse {
+                                    interrupted_item: Some(shown.clone()),
+                                    ..AttachResponse::ok()
+                                }
+                            }
                             "list-interrupted-work" => {
                                 log.store(true, Ordering::SeqCst);
-                                if stall {
+                                if mode == "stall" {
                                     // Keep this connection open without answering, rather than returning an EOF/error.
                                     std::future::pending::<()>().await;
                                 }
+                                if mode == "error" {
+                                    let response = AttachResponse {
+                                        ok: false,
+                                        error: Some("fixture outcome lookup failed".into()),
+                                        ..AttachResponse::ok()
+                                    };
+                                    write_resp(&mut stream, &response).await.unwrap();
+                                    break;
+                                }
                                 AttachResponse {
                                     interrupted_work: Some(InterruptedList {
-                                        auto_restore: Some(restart_outcomes()),
+                                        auto_restore: (mode == "answered").then(restart_outcomes),
                                         ..Default::default()
                                     }),
                                     ..AttachResponse::ok()
@@ -191,18 +207,19 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
         let start = Instant::now();
         let result = rt.block_on(async {
             tokio::time::timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(8),
                 run_show(&client, UNIT_ID, None, None),
             )
             .await
         });
-        assert!(
+        assert_eq!(
             requested.load(Ordering::SeqCst),
-            "fixture must reach the optional ListInterruptedWork request"
+            mode != "unsupported",
+            "{mode}: fixture must reach ListInterruptedWork only when supported"
         );
         assert!(
             result.is_ok(),
-            "show must print the available item within 2 seconds when the optional outcome request stalls; elapsed {:?}",
+            "show must print the available item within 8 seconds when the optional outcome request stalls; elapsed {:?}",
             start.elapsed()
         );
         let out = result.unwrap();
@@ -214,10 +231,30 @@ fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
         let detail = words::auto_outcome_detail(Some(&restart_outcomes()), "runold/2").unwrap();
         assert_eq!(
             out.stdout.contains(&detail),
-            !stall,
+            mode == "answered",
             "only an answered outcome request supplies outcome lines: {out:?}"
         );
+        let notices = out
+            .stdout
+            .lines()
+            .filter(|line| {
+                let line = line.to_ascii_lowercase();
+                line.contains("after-restart status") && line.contains("could not be read")
+            })
+            .count();
+        let expected = usize::from(matches!(mode, "stall" | "error"));
+        if notices != expected {
+            missing_notices.push(format!(
+                "{mode}: expected {expected} unavailable-status line(s), got {notices}; output: {}",
+                out.stdout
+            ));
+        }
     }
+    assert!(
+        missing_notices.is_empty(),
+        "optional after-restart status availability must be explicit:\n{}",
+        missing_notices.join("\n")
+    );
 }
 
 /// Scenario: List no interrupted items, then list no items after a conversation returned automatically. The CLI says no work is interrupted in both cases and still names the returned agent in the TUI's after-restart wording.
@@ -1333,7 +1370,7 @@ fn held_saved_task(attempt: &str, successor: &str) -> words::AutoRestoreStatus {
     .unwrap()
 }
 
-/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. Both outputs name the send-saved-task command for a valid decimal successor id, but print no such command for missing, empty, hostile or excessively long ids; a sent task names no command.
+/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. Both outputs name the command for a valid successor, otherwise point to the TUI and desktop app; a missing successor gives a recovery step without promising Send saved task will work, and a sent task names no command.
 #[test]
 fn a_held_saved_task_names_the_command_that_sends_it() {
     let status = held_saved_task(ATTEMPT, "42");
@@ -1393,6 +1430,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
     assert_eq!(show.matches(command).count(), 1, "named once:\n{show}");
 
     let oversized = "7".repeat(256);
+    let mut fallback_failures = Vec::new();
     for (case, successor) in [
         ("shell separator", Some("7; touch /tmp/x")),
         ("command substitution", Some("$(touch /tmp/x)")),
@@ -1431,8 +1469,33 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
                 "{surface} must not print a send-saved-task command for {case} \
                  (successor={successor:?}):\n{output}"
             );
+            let hint = words::saved_task_command_sentence(&malformed.outcomes[0]).unwrap();
+            let lower = hint.to_ascii_lowercase();
+            if !(lower.contains("tui") && lower.contains("desktop app") && !lower.contains("card"))
+            {
+                fallback_failures.push(format!("{surface}: fallback must name both clients without card vocabulary for {case}: {hint}"));
+            }
+            if successor.is_none() {
+                if !["refresh", "reconnect", "by hand", "manually", "yourself"]
+                    .iter()
+                    .any(|word| lower.contains(word))
+                {
+                    fallback_failures.push(format!(
+                        "{surface}: missing successor needs a recovery step: {hint}"
+                    ));
+                }
+                if lower.contains("use send saved task to send it") {
+                    fallback_failures.push(format!("{surface}: missing successor cannot promise an actionable Send saved task target: {hint}"));
+                }
+            }
         }
     }
+
+    assert!(
+        fallback_failures.is_empty(),
+        "saved-task fallback must be usable in either client:\n{}",
+        fallback_failures.join("\n")
+    );
 
     // Control: a start-over whose task was sent names no command.
     let mut sent = status;

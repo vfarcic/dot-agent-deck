@@ -317,8 +317,9 @@ fn render_item_paged(
 // ---------------------------------------------------------------------------
 
 /// How long [`run_show`] waits for the optional automatic restore status
-/// before it prints the item without outcome lines.
-const SHOW_OUTCOMES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
+/// before it prints the item with [`words::AFTER_RESTART_STATUS_UNREAD`] in
+/// place of outcome lines.
+const SHOW_OUTCOMES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `interrupted show <id> [--report <report id>] [--reports-from <n>]`: the
 /// item and the body of its first kept reports, or of the one `report`
@@ -342,10 +343,12 @@ pub async fn run_show(
             // socket then, which is not checked to be the process that
             // answered the show. A daemon that does not answer it within
             // `SHOW_OUTCOMES_DEADLINE` (connect, handshake, request and
-            // reply together), answers it with an error, or has no status,
-            // gives no outcome lines; the item is shown all the same.
-            let auto = if shown.item.agents.is_empty() {
-                None
+            // reply together), or answers it with an error, gives one line
+            // saying the status could not be read; one that has no status,
+            // or cannot be asked for it, gives nothing about it. The item is
+            // shown all the same.
+            let (auto, unread) = if shown.item.agents.is_empty() {
+                (None, false)
             } else {
                 match tokio::time::timeout(
                     SHOW_OUTCOMES_DEADLINE,
@@ -353,11 +356,12 @@ pub async fn run_show(
                 )
                 .await
                 {
-                    Ok(Ok(GatedQuery::Answered(list))) => list.auto_restore,
-                    _ => None,
+                    Ok(Ok(GatedQuery::Answered(list))) => (list.auto_restore, false),
+                    Ok(Ok(GatedQuery::Unsupported)) => (None, false),
+                    Ok(Err(_)) | Err(_) => (None, true),
                 }
             };
-            ok(render_show_with(&shown, auto.as_ref()))
+            ok(render_show_inner(&shown, auto.as_ref(), unread))
         }
         Ok(GatedQuery::Unsupported) => unsupported(),
         Err(e) => client_error(e),
@@ -372,6 +376,17 @@ pub fn render_show(show: &InterruptedShow) -> String {
 /// [`run_show`]'s text; under each agent, what `auto`, the daemon's
 /// automatic restore, did with it.
 pub fn render_show_with(show: &InterruptedShow, auto: Option<&AutoRestoreStatus>) -> String {
+    render_show_inner(show, auto, false)
+}
+
+/// [`render_show_with`], with [`words::AFTER_RESTART_STATUS_UNREAD`] under
+/// the item when `status_unread`: the automatic restore's status was asked
+/// for and not read.
+fn render_show_inner(
+    show: &InterruptedShow,
+    auto: Option<&AutoRestoreStatus>,
+    status_unread: bool,
+) -> String {
     let mut out = String::new();
     if show.incomplete {
         out.push_str(&format!("{}\n", words::LIST_INCOMPLETE));
@@ -381,6 +396,9 @@ pub fn render_show_with(show: &InterruptedShow, auto: Option<&AutoRestoreStatus>
         Some((show.reports_from, show.next_reports_from)),
         auto,
     ));
+    if status_unread {
+        out.push_str(&format!("    {}\n", words::AFTER_RESTART_STATUS_UNREAD));
+    }
     if show.bodies_omitted > 0 {
         out.push_str(&format!(
             "{}\n",

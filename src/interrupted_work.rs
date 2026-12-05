@@ -2025,10 +2025,18 @@ pub fn send_saved_task_key_hint(key: &str) -> String {
 pub fn send_saved_task_command_hint(agent: &str) -> String {
     format!("Run `dot-agent-deck send-saved-task {agent}` to send it.")
 }
-/// What the CLI says of a held saved task when the new agent's id cannot be
-/// put in a command: no id, or not one the deck issues.
+/// What the CLI says of a held saved task when the new agent's id is not one
+/// the deck issues, so it cannot be put in a command.
 pub const SEND_SAVED_TASK_FROM_DECK_HINT: &str =
-    "Select its card in the deck and use Send saved task to send it.";
+    "Select the agent in the TUI or the desktop app and use Send saved task to send it.";
+/// What the CLI says of a held saved task when the daemon names no new agent
+/// at all: nothing says Send saved task can reach it, so the hint gives a way
+/// to find the agent or to send the task without it.
+pub const SEND_SAVED_TASK_NO_AGENT_HINT: &str = "The new agent was not named: refresh or reconnect the TUI or the desktop app to find it, or give the agent its task by hand.";
+/// What `interrupted show` prints under the item when the automatic
+/// restore's status was asked for and not read: the daemon did not answer
+/// in time, or answered with an error.
+pub const AFTER_RESTART_STATUS_UNREAD: &str = "After-restart status could not be read.";
 /// The most digits an agent id put in a command may have: a `u64`'s.
 const MAX_COMMAND_AGENT_ID_DIGITS: usize = 20;
 /// Whether `agent` is an agent id the CLI puts in a runnable command: the
@@ -2045,15 +2053,18 @@ fn is_command_agent_id(agent: &str) -> bool {
 /// the TUI's notice says it ([`SAVED_TASK_NOT_SENT_HINT`]), naming the
 /// command that sends it, or `None` when `outcome` holds no task. Without
 /// a new agent id the command can carry ([`is_command_agent_id`]), it names
-/// no command and points at the deck instead
-/// ([`SEND_SAVED_TASK_FROM_DECK_HINT`]).
+/// no command and points at the two clients instead
+/// ([`SEND_SAVED_TASK_FROM_DECK_HINT`]), or, with no id at all, at a way to
+/// find the agent or send the task by hand
+/// ([`SEND_SAVED_TASK_NO_AGENT_HINT`]).
 pub fn saved_task_command_sentence(outcome: &AutoRestoreOutcome) -> Option<String> {
     if !outcome.saved_task_held {
         return None;
     }
     let hint = match outcome.successor_agent.as_deref() {
         Some(agent) if is_command_agent_id(agent) => send_saved_task_command_hint(agent),
-        _ => SEND_SAVED_TASK_FROM_DECK_HINT.to_string(),
+        Some(_) => SEND_SAVED_TASK_FROM_DECK_HINT.to_string(),
+        None => SEND_SAVED_TASK_NO_AGENT_HINT.to_string(),
     };
     Some(format!("{SAVED_TASK_NOT_SENT_HINT} {hint}"))
 }
