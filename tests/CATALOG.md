@@ -8690,6 +8690,36 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** whether the peer actually created an agent or exact sentence wording.
 - **Platform coverage:** mac+linux.
 
+#### remote/test
+
+##### remote/test/001 — Testing a reachable remote saves its discovered socket.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; synthetic SSH forwards to a sandbox daemon.
+- **Asserts:** `remote test` reports Reachable, exits 0, identifies Dashboard availability, records the discovered socket in the isolated registry and reaps SSH.
+- **Does not assert:** real SSH authentication or desktop rendering.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/002 — An unanswered remote socket is not saved.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; synthetic SSH forwards to an absent socket.
+- **Asserts:** `remote test` reports DeckNotAnswering, exits 1, preserves the registry byte for byte and reaps SSH.
+- **Does not assert:** network failures or discovery returning no path.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/003 — An incompatible daemon is refused while its socket is saved.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; synthetic SSH rewrites the sandbox daemon's Hello protocol version.
+- **Asserts:** `remote test` reports ProtocolRefused, exits 1, omits Dashboard success, saves the socket where a daemon answered and reaps SSH.
+- **Does not assert:** contract-break or handshake-refusal classifications.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/004 — An unknown remote is rejected before SSH runs.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none.
+- **Asserts:** an unknown name exits 2, appears in the diagnostic, starts no SSH process and leaves the registry unchanged.
+- **Does not assert:** unreadable registries or unusable saved rows.
+- **Platform coverage:** mac+linux.
+
 #### remote/start
 
 ##### remote/start/001 — A stopped remote daemon starts at its configured socket.
