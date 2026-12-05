@@ -48,7 +48,7 @@ export const FIXTURE_UNREACHABLE_DAEMON_ID = "ci@runner-7";
 export const FIXTURE_PENDING_DAEMON_ID = "ops@edge-3";
 
 /** Which scenario `createFixtureFleet` builds; selected by `?state=`. */
-export type FixtureState = "connected" | "disconnected" | "error" | "empty" | "crowded" | "fleet" | "docs" | "docs-pr" | "docs-generate" | "docs-fleet" | "voice-pages" | "upgrade" | "upgrade-error" | "hook-notice" | "docs-question" | "docs-restart" | "docs-antigravity";
+export type FixtureState = "connected" | "disconnected" | "error" | "empty" | "crowded" | "fleet" | "docs" | "docs-pr" | "docs-generate" | "docs-fleet" | "docs-added" | "voice-pages" | "upgrade" | "upgrade-error" | "hook-notice" | "docs-question" | "docs-restart" | "docs-antigravity";
 
 /**
  * PRD #1487 M5 — the versions the `upgrade` scenarios play: this app's, and the
@@ -574,14 +574,14 @@ export const FIXTURE_ROLE_AGENTS: Readonly<Record<string, string>> = {
 
 /**
  * The agent registry a fixture deck reports, shaped as `new-agent-options`
- * reports the real one: each entry's first basename as the id, its label, its
+ * reports the real one: each entry's first basename as the id, its display name, its
  * default command, in registry order. The fixture has no Rust to ask, so this
  * is preview data — a live deck answers with its own build's list, and an
  * older live deck's fallback comes from this app's Rust build, never from here.
  */
 export function fixtureAgentRegistry(): NewAgentOption[] {
   return [
-    { id: "claude", displayName: "ClaudeCode", defaultCommand: "claude" },
+    { id: "claude", displayName: "Claude Code", defaultCommand: "claude" },
     { id: "opencode", displayName: "OpenCode", defaultCommand: "opencode" },
     { id: "pi", displayName: "Pi", defaultCommand: "pi" },
     { id: "codex", displayName: "Codex", defaultCommand: "codex" },
@@ -1287,6 +1287,40 @@ function docsFleet(): DeckSnapshot[] {
   return [local, remote];
 }
 
+/** Issue #2663: the deck `docs-added` shows as just added, by `remote add staging dev@staging.example`. */
+export const FIXTURE_ADDED_DAEMON_ID = "dev@staging.example";
+
+/**
+ * Issue #2663 — `?fixture=1&state=docs-added`: the Dashboard once Add a deck
+ * has finished. This machine's deck carries the `docs` agents and the briefed
+ * setup agent, idle now that it has registered the deck; below it is the deck
+ * it added, `staging` (dev@staging.example), answering with no agents yet. The
+ * settings that list it in Settings → Daemons are the scenario's to seed, as
+ * `remote add` writes them to `remotes.toml` and the deck-list watch delivers
+ * them; this fleet is the Dashboard half.
+ */
+function docsAddedFleet(): DeckSnapshot[] {
+  const local = createFixtureSnapshot("docs");
+  const setup: AgentSession = {
+    ...crowdedAgent({ id: String(local.agents.length + 1), displayName: ADD_DECK_FIXTURE_AGENT_NAME, role: "Claude", cli: "claude", status: "idle", cwd: "/home/dev", toolCount: 9, upForMinutes: 6, quietForMinutes: 0, lastUserPrompt: "staging.example, log in as dev, call it staging", tab: { kind: "dashboard" } }),
+    authoringKind: "add-deck",
+  };
+  const added: DeckSnapshot = {
+    ...createFixtureSnapshot("docs"),
+    runId: "run_docs_staging",
+    repo: "staging",
+    worktree: "/home/dev",
+    connection: { status: "connected", deckId: FIXTURE_ADDED_DAEMON_ID, socketPath: FIXTURE_ADDED_DAEMON_ID, name: "staging", message: "Daemon responding · no agents running", deckKind: "remote", localOnlyReason: "Replace daemon acts on a process on this machine." },
+    hostMetrics: fixtureHostMetrics("remote"),
+    agents: [],
+    totalNodes: 0,
+  };
+  return [{ ...local, agents: [...local.agents, setup] }, added];
+}
+
+/** The name the setup agent's card carries (`ADD_DECK_AGENT_NAME` in `AddDeck.tsx`). */
+const ADD_DECK_FIXTURE_AGENT_NAME = "add a deck";
+
 /**
  * `empty` means CONNECTED WITH ZERO AGENTS — the first-run experience — and
  * not a daemon that is down. It used to fall through to the `disconnected`
@@ -1442,6 +1476,7 @@ function fleetDeck(
  */
 export function createFixtureFleet(state: FixtureState = "connected"): DeckSnapshot[] {
   if (state === "docs-fleet") return docsFleet();
+  if (state === "docs-added") return docsAddedFleet();
   if (state === "voice-pages") return voicePagesFleet(createFixtureSnapshot("crowded"));
   if (state === "upgrade") return upgradeFleet();
   if (state === "upgrade-error") return [upgradeIncompatibleDeck()];
@@ -1690,7 +1725,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   // `fleet` is a THREE-deck scenario and has no single snapshot, so a caller
   // asking for one gets the deck the single-deck screens are on — never the
   // disconnected fall-through an unlisted state would otherwise land in.
-  if (state === "fleet" || state === "docs-fleet" || state === "voice-pages" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
+  if (state === "fleet" || state === "docs-fleet" || state === "docs-added" || state === "voice-pages" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
     ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}) }

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
-import { createFixtureFleet, FIXTURE_DAEMON_ID } from "../data/fixture";
+import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "../types";
 
@@ -23,9 +23,12 @@ vi.mock("./VoiceControlPanel", () => ({
 }));
 
 const HOME: Extract<DeckDirectoryListing, { kind: "listing" }> = { kind: "listing", path: "/home/dev", displayPath: "/home/dev", parent: "/home", entries: [], truncated: false };
+// What a daemon's new-agent-options sends: each agent's display name as prose
+// (`AgentSpec.display_name`), not the compact card label (`ClaudeCode`).
 const AGENTS = [
-  { id: "claude", displayName: "ClaudeCode", defaultCommand: "claude" },
+  { id: "claude", displayName: "Claude Code", defaultCommand: "claude" },
   { id: "codex", displayName: "Codex", defaultCommand: "codex" },
+  { id: "opencode", displayName: "OpenCode", defaultCommand: "opencode" },
   { id: "pi", displayName: "Pi", defaultCommand: "pi" },
 ];
 
@@ -120,7 +123,7 @@ describe("Add a deck from the Dashboard", () => {
     const current = runtime({ installedAgents: ["claude", "codex"] });
     const first = await mount(current);
     fireEvent.click(addDeck());
-    expect(await screen.findByRole("button", { name: /ClaudeCode/i })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Claude Code" })).toBeVisible();
     expect(screen.getByRole("button", { name: /Codex/i })).toBeVisible();
     expect(screen.getByRole("button", { name: /Other…/i })).toBeVisible();
     expect(current.runAction).not.toHaveBeenCalled();
@@ -255,5 +258,23 @@ describe("Add a deck from the Dashboard", () => {
     const dialog = await screen.findByTestId("add-deck-dialog");
     expect(dialog).toHaveTextContent("stops for anything only you can do: a password or sudo prompt is a command it gives you to run in your own terminal.");
     expect(dialog).not.toHaveTextContent(/type it into|into the pane|in this pane/i);
+  });
+
+  /// Scenario: Claude Code, Codex and OpenCode are installed and no default command is configured. Press Add a deck; the picker's buttons read each agent's name as the user knows it, "Claude Code" with its space, then Codex, OpenCode and Other….
+  it("desktop/add-deck/007: names each agent in the picker as the product is written", async () => {
+    await mount(runtime({ installedAgents: ["claude", "codex", "opencode"] }));
+    fireEvent.click(addDeck());
+    const picker = await screen.findByRole("group", { name: "Agent" });
+    const names = within(picker).getAllByRole("button").map((button) => button.textContent);
+    expect(names).toEqual(["Claude Code", "Codex", "OpenCode", "Other…"]);
+    expect(within(picker).getByRole("button", { name: "Claude Code" })).toBeVisible();
+  });
+
+  /// Scenario: Read the agent registry the daemon is built from and the desktop fixture's copy of it. Every agent's display name, the text the picker prints, is the same in both, so a fixture capture shows the names a live deck sends.
+  it("desktop/add-deck/007: the fixture registry carries the daemon registry's display names", () => {
+    const source = readFileSync(resolve("../src/agent_registry.rs"), "utf8");
+    const registry = [...source.matchAll(/^\s*display_name: "([^"]+)",\s*\n\s*detect_basenames: &\["([^"]+)"/gm)].map(([, name, id]) => ({ id, name }));
+    expect(registry.find((agent) => agent.id === "claude")?.name).toBe("Claude Code");
+    expect(fixtureAgentRegistry().map(({ id, displayName }) => ({ id, name: displayName }))).toEqual(registry);
   });
 });

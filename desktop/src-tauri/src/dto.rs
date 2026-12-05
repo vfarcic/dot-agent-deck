@@ -2306,7 +2306,7 @@ pub enum DesktopNewAgentOptions {
 pub struct DesktopAgentOption {
     /// The registry's stable key (`claude`, `opencode`, …), verbatim.
     pub id: String,
-    /// The registry's label, made safe to render.
+    /// The registry's display name (`Claude Code`), made safe to render.
     pub display_name: String,
     /// What choosing this agent writes into Command, **verbatim**.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2325,7 +2325,7 @@ impl DesktopAgentOption {
 
 /// The agent registry compiled into this app, projected the way a deck
 /// projects its own for `new-agent-options`: each entry's first
-/// `detect_basenames` value as the id, its label, its default command, in
+/// `detect_basenames` value as the id, its display name, its default command, in
 /// registry order — and an entry with no basename left out rather than given an
 /// invented id.
 ///
@@ -2338,7 +2338,7 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
         .filter_map(|spec| {
             Some(DesktopAgentOption::new(
                 (*spec.detect_basenames.first()?).to_string(),
-                spec.label,
+                spec.display_name,
                 spec.default_command.map(str::to_string),
             ))
         })

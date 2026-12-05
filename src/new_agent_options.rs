@@ -190,7 +190,8 @@ pub struct AgentOption {
     /// The registry entry's first `detect_basenames` value (`claude`,
     /// `opencode`, …) — a stable key, where the display name is prose.
     pub id: String,
-    /// `AgentSpec.label`.
+    /// `AgentSpec.display_name`: the agent's name as prose (`Claude Code`),
+    /// not the compact card label (`ClaudeCode`) — issue #2663.
     pub display_name: String,
     /// `AgentSpec.default_command`: the command the form's Agent picker writes
     /// into Command when this agent is chosen.
@@ -277,7 +278,7 @@ pub fn registry_agents() -> Vec<AgentOption> {
         .filter_map(|spec| {
             Some(AgentOption {
                 id: (*spec.detect_basenames.first()?).to_string(),
-                display_name: spec.label.to_string(),
+                display_name: spec.display_name.to_string(),
                 default_command: spec.default_command.map(str::to_string),
             })
         })
@@ -521,12 +522,28 @@ mod tests {
         assert_eq!(agents.len(), crate::agent_registry::ALL.len());
         for (agent, spec) in agents.iter().zip(crate::agent_registry::ALL) {
             assert_eq!(agent.id, spec.detect_basenames[0]);
-            assert_eq!(agent.display_name, spec.label);
+            assert_eq!(agent.display_name, spec.display_name);
             assert_eq!(agent.default_command.as_deref(), spec.default_command);
         }
         assert_eq!(
             agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
             vec!["claude", "opencode", "pi", "codex", "devin", "agy"]
+        );
+        // Issue #2663: a client prints these on buttons, so they are the
+        // products' names as written, not the compact card labels.
+        assert_eq!(
+            agents
+                .iter()
+                .map(|a| a.display_name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Claude Code",
+                "OpenCode",
+                "Pi",
+                "Codex",
+                "Devin",
+                "Antigravity"
+            ]
         );
     }
 
@@ -562,7 +579,7 @@ mod tests {
             json["agents"][0],
             serde_json::json!({
                 "id": "claude",
-                "display_name": crate::agent_registry::CLAUDE_CODE.label,
+                "display_name": "Claude Code",
                 "default_command": "claude",
             })
         );

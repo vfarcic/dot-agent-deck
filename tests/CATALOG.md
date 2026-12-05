@@ -18812,6 +18812,13 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
+##### desktop/add-deck/007 — The picker names each agent as the product is written.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime, and a read of `src/agent_registry.rs`.
+- **Asserts:** with Claude Code, Codex and OpenCode installed, the picker's buttons read exactly `Claude Code`, `Codex`, `OpenCode` and `Other…`; the desktop fixture's agent registry carries the same id and display name for every agent as the Rust registry's `display_name`, and Claude Code's has its space.
+- **Does not assert:** the daemon's projection onto the wire (`new_agent_options`' unit tests pin it), or a native webview.
+- **Platform coverage:** jsdom on Node.
+
 ## Desktop native driver scenarios
 
 These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[spec]` scanner, and run in CI's advisory `desktop-driver` job. `docs/develop/desktop-gui.md` ("The driver tier") describes the harness.
