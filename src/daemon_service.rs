@@ -34,8 +34,9 @@ use std::path::{Path, PathBuf};
 /// troubleshooting already use.
 pub const SYSTEMD_UNIT: &str = "dot-agent-deck.service";
 
-/// The published page the generated unit points at.
-pub const DOCS_URL: &str = "https://agent-deck.devopstoolkit.ai/docs/daemon-service.md";
+/// The published page the generated unit points at: its HTML form, since
+/// `systemctl status` shows it to a person.
+pub const DOCS_URL: &str = "https://deck.devopstoolkit.ai/docs/daemon-service/";
 
 /// The LaunchAgent's label, and its plist's file stem.
 pub const LAUNCHD_LABEL: &str = "ai.devopstoolkit.dot-agent-deck";
