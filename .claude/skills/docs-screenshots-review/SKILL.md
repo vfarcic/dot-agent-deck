@@ -50,10 +50,12 @@ Then build the site, `cargo xtask site <a-new-directory>`, which fails on a brok
 CLAUDE.md rule 24 is the naming rule; check the page or the landing page against it. The first mention on the page reads "DOT Deck (`dot-agent-deck`)", later prose says "DOT Deck", and commands, file names, the config file, environment variables and the repository stay `dot-agent-deck`. "Agent Deck" on its own is another project's name: find it with
 
 ```bash
-grep -nE '(^|[^.])\bAgent Deck\b' <the files you changed> | grep -vE 'Agent Deck\.app|/Volumes/Agent Deck|Agent Deck_'
+grep -niE 'agent[[:space:]]+deck' <the files you changed> \
+  | sed -E 's#/Volumes/Agent Deck##g; s#Agent Deck(\.app|_)##g' \
+  | grep -iE 'agent[[:space:]]+deck'
 ```
 
-and rewrite every hit. What the filter lets through is the desktop app's bundle (`Agent Deck.app`), the volume its disk image mounts and the release's file names, which keep that name until the maintainer decides how to migrate it; text that points the user at one of them names it exactly. The landing page's own test (`xtask/site/tests/landing_page_metadata.rs`) fails on the bare name there, so this grep matters most for `docs/`.
+and rewrite every hit. The `sed` removes only the allowed names, not the whole line, so a bare name on the same line as `Agent Deck.app` is still reported, and `-i` catches any capitalisation. It reads one line at a time, so a name broken across two lines escapes it: read the diff too. What the `sed` lets through is the desktop app's bundle (`Agent Deck.app`), the volume its disk image mounts and the release's file names, which keep that name until the maintainer decides how to migrate it; text that points the user at one of them names it exactly. The landing page's own test (`xtask/site/tests/landing_page_metadata.rs`) fails on the bare name there, so this grep matters most for `docs/`.
 
 ## 3. Report
 

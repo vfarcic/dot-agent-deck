@@ -46,22 +46,22 @@
   The name without DOT belongs to another project, so it never appears alone.
   The canonical URL, the Open Graph and Twitter card tags and the JSON-LD
   below are for search engines and link previews; the preview image is the
-  terminal UI screenshot the showcase below already uses, at its absolute URL.
+  terminal UI screenshot the showcase below already uses, at its absolute URL. The site build fills in the origin it builds for (its --base-url).
 -->
-<link rel="canonical" href="https://agent-deck.devopstoolkit.ai/">
+<link rel="canonical" href="{{base_url}}/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="DOT Deck">
 <meta property="og:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
 <meta property="og:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
-<meta property="og:url" content="https://agent-deck.devopstoolkit.ai/">
-<meta property="og:image" content="https://agent-deck.devopstoolkit.ai/img/orchestration-tui-home.png">
+<meta property="og:url" content="{{base_url}}/">
+<meta property="og:image" content="{{base_url}}/img/orchestration-tui-home.png">
 <meta property="og:image:width" content="2536">
 <meta property="og:image:height" content="1942">
 <meta property="og:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
 <meta name="twitter:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
-<meta name="twitter:image" content="https://agent-deck.devopstoolkit.ai/img/orchestration-tui-home.png">
+<meta name="twitter:image" content="{{base_url}}/img/orchestration-tui-home.png">
 <meta name="twitter:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
 <script type="application/ld+json">
 {
@@ -70,8 +70,8 @@
   "name": "DOT Deck",
   "alternateName": "dot-agent-deck",
   "description": "DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.",
-  "url": "https://agent-deck.devopstoolkit.ai/",
-  "image": "https://agent-deck.devopstoolkit.ai/img/orchestration-tui-home.png",
+  "url": "{{base_url}}/",
+  "image": "{{base_url}}/img/orchestration-tui-home.png",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows (WSL)",
   "license": "https://opensource.org/licenses/MIT",

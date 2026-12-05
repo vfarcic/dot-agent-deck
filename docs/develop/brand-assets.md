@@ -1,6 +1,6 @@
 # Brand assets: the logo, the app icon and the favicon
 
-The DOT Deck mark is one symbol — a stack of three terminal windows fanning out from the bottom-left — and every place the project shows itself uses a copy of the same master file. This page says where that master is, which copies are derived from it, and how to regenerate them. It was set up by issue #746, which replaced three unrelated placeholder marks (a teal terminal outline on the docs site, a cream "AD" letterform as the app icon, and an "AD" text badge in the desktop rail).
+The DOT Deck (`dot-agent-deck`) mark is one symbol — a stack of three terminal windows fanning out from the bottom-left — and every place the project shows itself uses a copy of the same master file. This page says where that master is, which copies are derived from it, and how to regenerate them. It was set up by issue #746, which replaced three unrelated placeholder marks (a teal terminal outline on the docs site, a cream "AD" letterform as the app icon, and an "AD" text badge in the desktop rail).
 
 ## What lives where
 

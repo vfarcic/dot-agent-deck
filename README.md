@@ -34,7 +34,7 @@ cd ~/code/your-project   # 1. go to the repository the agent should work in
 dot-agent-deck           # 2. open DOT Deck; it sets up status tracking for the agents it finds
 ```
 
-3. Press `Ctrl+n` and then `Space` to choose the directory you are in. In the form, press `Enter` twice to reach **Command**, type `claude` (or `codex`, `opencode`, …) and press `Enter`.
+3. Press `Ctrl+n`. The directory picker opens in the directory you are in, or in the `default_dir` you configured; move to your project if it is not there (`h` up, `l` into a folder) and press `Space` to choose it. In the form, press `Enter` twice to reach **Command**. It may already hold your last command: keep it, or delete it with `Backspace`, type `claude` (or `codex`, `opencode`, …), and press `Enter`.
 
 A card for the agent appears with its live status — Idle, Thinking, Working, or waiting for you. Start a second one the same way, and a third. `Ctrl+c` then **Detach** leaves the agents running; run `dot-agent-deck` again and they are where you left them. [Getting started](https://agent-deck.devopstoolkit.ai/docs/getting-started.md) walks through it with a check at every step.
 

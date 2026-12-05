@@ -276,10 +276,12 @@ pub fn build(config: &SiteConfig) -> Result<Site, String> {
 /// The landing page and its stylesheet (PRD #1419, Decisions 1 and 2).
 ///
 /// `index.html` is rendered from `<landing_dir>/index.html`, a template with
-/// two placeholders: `{{doc:<slug>}}` (optionally `{{doc:<slug>#<anchor>}}`)
+/// three placeholders: `{{doc:<slug>}}` (optionally `{{doc:<slug>#<anchor>}}`)
 /// becomes that page's URL, and fails the build unless `<slug>` is in the
 /// manifest and `<anchor>` names one of its headings; `{{docs-index}}` becomes
-/// one `<li>` per published page, in manifest order. So every docs link on the
+/// one `<li>` per published page, in manifest order; and `{{base_url}}` becomes
+/// [`SiteConfig::base_url`], so the canonical link, the link-preview tags and
+/// the JSON-LD name the origin the site is built for. So every docs link on the
 /// page is a plain `<a href>` in the served HTML, and cannot point at a page
 /// that is not published. `landing.css` is copied as is. Everything returned
 /// goes through [`Site::insert`], so the `docs/develop/` guard applies.
@@ -296,7 +298,7 @@ pub fn landing_page(
         std::fs::read_to_string(dir.join(name))
             .map_err(|e| format!("cannot read {}: {e}", dir.join(name).display()))
     };
-    let html = render_landing(&read("index.html")?, pages, anchors)?;
+    let html = render_landing(&read("index.html")?, &config.base_url, pages, anchors)?;
     Ok(vec![
         ("index.html".to_string(), html.into_bytes()),
         ("landing.css".to_string(), read("landing.css")?.into_bytes()),
@@ -306,6 +308,7 @@ pub fn landing_page(
 /// Replace the landing template's placeholders (see [`landing_page`]).
 pub fn render_landing(
     template: &str,
+    base_url: &str,
     pages: &[Page],
     anchors: &BTreeMap<&str, BTreeSet<String>>,
 ) -> Result<String, String> {
@@ -318,6 +321,11 @@ pub fn render_landing(
             .find("}}")
             .ok_or_else(|| "landing page: unterminated `{{` placeholder".to_string())?;
         let placeholder = &after[..end];
+        if placeholder == "base_url" {
+            out.push_str(base_url.trim_end_matches('/'));
+            rest = &after[end + 2..];
+            continue;
+        }
         if placeholder == "docs-index" {
             for page in pages {
                 out.push_str(&format!(

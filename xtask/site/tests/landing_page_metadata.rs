@@ -122,3 +122,31 @@ fn the_landing_page_json_ld_describes_a_software_application() {
         "the JSON-LD description drifted from the meta description"
     );
 }
+
+/// A site built for another origin (`--base-url`) names that origin in its
+/// canonical link, its link-preview tags and its JSON-LD, never the default
+/// one, so a staging or renamed site does not claim to be the production one.
+#[test]
+fn the_landing_page_metadata_follows_the_base_url() {
+    let mut config = SiteConfig::from_workspace(&workspace_root());
+    config.base_url = "https://staging.example.test".to_string();
+    let site = build(&config).unwrap();
+    let html = site.text("index.html").unwrap();
+    assert!(
+        html.contains("<link rel=\"canonical\" href=\"https://staging.example.test/\">"),
+        "the canonical link does not follow the base URL"
+    );
+    assert_eq!(
+        meta(html, "property", "og:url"),
+        "https://staging.example.test/"
+    );
+    assert_eq!(
+        meta(html, "property", "og:image"),
+        "https://staging.example.test/img/orchestration-tui-home.png"
+    );
+    let head = &html[..html.find("</head>").expect("no </head>")];
+    assert!(
+        !head.contains(DEFAULT_BASE_URL),
+        "the head still names the default origin {DEFAULT_BASE_URL}"
+    );
+}
