@@ -5643,13 +5643,17 @@ impl DaemonClient {
         if !capabilities.supports(crate::daemon_protocol::CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT) {
             return Ok(GatedQuery::Unsupported);
         }
+        // PR #2660 fix24: label changes made by any client, where the
+        // daemon sends them. fix26 (audit N2): asked for only on the
+        // connection whose own `Hello` named them; an ungated handle checked
+        // on a connection of its own and sends on a second, which could reach
+        // another daemon, so it does not ask.
+        let agent_labels = connection.is_some()
+            && capabilities.supports(crate::daemon_protocol::CAP_AGENT_LABEL_EVENTS);
         let (mut rd, mut wr) = match connection {
             Some(connection) => connection,
             None => self.connect().await?,
         };
-        // PR #2660 fix24: label changes made by any client, where the
-        // daemon sends them.
-        let agent_labels = capabilities.supports(crate::daemon_protocol::CAP_AGENT_LABEL_EVENTS);
         let resp = issue_command(
             &mut rd,
             &mut wr,
@@ -12337,6 +12341,13 @@ pub(crate) mod gate_fixture {
                                     unchecked_requests.fetch_add(1, Ordering::SeqCst);
                                 }
                                 log.lock().unwrap().push(format!("{this}:{op}"));
+                                // PR #2660 fix26: a subscription that asked
+                                // for label changes, recorded beside it.
+                                if request["agent_labels"] == true {
+                                    log.lock()
+                                        .unwrap()
+                                        .push(format!("{this}:{op}:agent_labels"));
+                                }
                                 let reply = match op.as_str() {
                                     "list-agents" | "subscribe-events-with-snapshot" => {
                                         AttachResponse::agent_records(vec![
@@ -12644,6 +12655,37 @@ mod protocol_gate_tests {
                  never to the daemon answering a later one: {recorded:?}"
             );
         }
+    }
+
+    /// PR #2660 fix26 (audit N2): a gated client asks for label changes on
+    /// the ordered subscription, on the connection whose `Hello` advertised
+    /// them; an ungated one checks on a connection of its own and sends the
+    /// subscription on another, so it does not ask.
+    #[tokio::test]
+    async fn only_the_connection_whose_hello_named_labels_asks_for_them() {
+        let asked = |recorded: &[String]| recorded.iter().any(|r| r.ends_with(":agent_labels"));
+        let gated = GateDaemon::spawn(|_| GateHello::Matching);
+        let client = DaemonClient::new(gated.path.clone()).with_protocol_gate();
+        drop(client.subscribe_events_with_snapshot().await);
+        assert!(
+            asked(&gated.recorded()),
+            "the gated subscription asks: {:?}",
+            gated.recorded()
+        );
+        let ungated = GateDaemon::spawn(|_| GateHello::Matching);
+        let client = DaemonClient::new(ungated.path.clone());
+        drop(client.subscribe_events_with_snapshot().await);
+        let recorded = ungated.recorded();
+        assert!(
+            recorded
+                .iter()
+                .any(|r| r.ends_with(":subscribe-events-with-snapshot")),
+            "control: the ungated subscription was sent: {recorded:?}"
+        );
+        assert!(
+            !asked(&recorded),
+            "the ungated subscription must not ask: {recorded:?}"
+        );
     }
 
     /// Scenario: a gated client's `Hello` is refused, answered with garbage,

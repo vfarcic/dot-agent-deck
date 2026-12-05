@@ -1307,18 +1307,33 @@ impl EmbeddedPaneController {
     /// deck confirmed. `name` is what the label resolves to
     /// ([`RenameOutcome::applied`]: a label, or `None` for a cleared one).
     /// The pane's id; `None` when no pane here is attached to that agent.
+    ///
+    /// PR #2660 fix26: `from` is the daemon process whose stream carried the
+    /// label. Agent ids are daemon-local and start over in a successor, so
+    /// only a pane whose attachment that same process accepted is that agent's
+    /// ([`crate::state::label_reaches`]); an attachment with no process named
+    /// (an ungated controller's) takes only a label from an unnamed stream.
     pub fn apply_daemon_label(
         &self,
         label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
         name: Option<&str>,
     ) -> Option<String> {
         let mut panes = self.panes.lock().unwrap();
         let (pane_id, pane) = panes.iter_mut().find(|(pane_id, pane)| {
+            let attached = pane.backend.attached.lock().unwrap();
             label
                 .pane_id
                 .as_deref()
                 .is_none_or(|wanted| wanted == pane_id.as_str())
-                && pane.backend.attached.lock().unwrap().agent_id == label.agent_id
+                && attached.agent_id == label.agent_id
+                && crate::state::label_reaches(
+                    attached
+                        .incarnation
+                        .as_ref()
+                        .unwrap_or(&Incarnation::UNNAMED),
+                    from,
+                )
         })?;
         let name = name.unwrap_or_default().to_string();
         pane.name = name.clone();
@@ -6019,6 +6034,86 @@ impl PaneController for EmbeddedPaneController {
 #[cfg(test)]
 mod tests {
     use spec::spec;
+
+    /// PR #2660 fix26 (audit F1, the controller seam): a pane attached to
+    /// agent 1 of daemon process `new-process` is not renamed by a label that
+    /// process `old-process` sent about its own agent 1 on the same pane id,
+    /// since agent ids start over in each process; the same label from
+    /// `new-process` renames it. Controls: another agent id, another pane id,
+    /// and an attachment that names no process, which takes only a label from
+    /// an unnamed stream.
+    #[test]
+    fn a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids() {
+        use crate::daemon_client::Incarnation;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let controller = super::EmbeddedPaneController::for_render_only_tests();
+        let (pane, _input) =
+            super::EmbeddedPaneController::seam_pane("p1", 24, 80, b"", false, false);
+        *pane.backend.attached.lock().unwrap() = super::PaneAttachment {
+            agent_id: "1".into(),
+            viewer: None,
+            incarnation: Some(named("new-process")),
+        };
+        controller.panes.lock().unwrap().insert("p1".into(), pane);
+        let name = |c: &super::EmbeddedPaneController| c.panes.lock().unwrap()["p1"].name.clone();
+        let mut label = crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-process-name".into()),
+        };
+
+        let old = named("old-process");
+        assert_eq!(
+            controller.apply_daemon_label(&label, &old, Some("old-process-name")),
+            None,
+            "a replaced process's label must not rename its successor's pane"
+        );
+        assert_eq!(
+            controller.apply_daemon_label(&label, &Incarnation::UNNAMED, Some("x")),
+            None
+        );
+        assert_eq!(name(&controller), "p1");
+
+        label.agent_id = "2".into();
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("x")),
+            None
+        );
+        label.agent_id = "1".into();
+        label.pane_id = Some("p2".into());
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("x")),
+            None
+        );
+        assert_eq!(name(&controller), "p1");
+
+        label.pane_id = Some("p1".into());
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("new-name")),
+            Some("p1".to_string())
+        );
+        assert_eq!(name(&controller), "new-name");
+
+        controller
+            .panes
+            .lock()
+            .unwrap()
+            .get_mut("p1")
+            .unwrap()
+            .backend
+            .attached
+            .lock()
+            .unwrap()
+            .incarnation = None;
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("y")),
+            None
+        );
+        assert_eq!(
+            controller.apply_daemon_label(&label, &Incarnation::UNNAMED, Some("unnamed")),
+            Some("p1".to_string())
+        );
+    }
 
     /// PRD #1790 audit 7: a failed start counts as not started only when the
     /// daemon refused it or it was never sent; a lost, garbled or timed-out

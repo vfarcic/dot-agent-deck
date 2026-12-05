@@ -79,3 +79,64 @@ fn rename_003_a_rename_from_another_client_retitles_the_card_and_is_saved() {
         std::fs::read_to_string(&session_file).unwrap_or_default()
     );
 }
+
+/// Scenario: Start the TUI, then have another client of the same deck start a plain `sleep 600` agent under a name, as the desktop app's New agent does, so the TUI shows its card without ever opening its terminal. That client renames the agent and then clears the name; with no key pressed and the card never focused, the TUI's card shows the new name, and after the clear it no longer shows either name.
+#[spec("dashboard/rename/005")]
+#[test]
+fn rename_005_a_rename_from_another_client_retitles_a_card_this_tui_never_opened() {
+    use dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID;
+    use dot_agent_deck::daemon_client::StartAgentOptions;
+
+    let deck = TuiDeck::builder().launch_with_fixture("plain-project");
+    deck.wait_for_string("No active agents");
+    let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let cwd = Some(
+        deck.workdir()
+            .to_str()
+            .expect("workdir is UTF-8")
+            .to_string(),
+    );
+    let (initial, renamed) = ("elsewhere-initial-label", "elsewhere-renamed-label");
+    let id = runtime
+        .block_on(client.start_agent(StartAgentOptions {
+            command: Some("sleep 600".into()),
+            cwd: cwd.clone(),
+            display_name: Some(initial.into()),
+            rows: 24,
+            cols: 80,
+            env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "elsewhere-card".into())],
+            tab_membership: None,
+            agent_type: None,
+            seed: None,
+        }))
+        .expect("start an agent from another client");
+    assert!(
+        deck.wait_for_grid_string_within(initial, Duration::from_secs(10)),
+        "the other client's agent must reach the dashboard as a card:\n{}",
+        deck.snapshot_grid()
+    );
+
+    runtime
+        .block_on(client.set_agent_label(&id, Some(renamed.into()), cwd.clone()))
+        .expect("relabel the agent through the daemon");
+    assert!(
+        deck.wait_for_grid_string_within(renamed, Duration::from_secs(10)),
+        "a card this TUI never opened must take the name another client gave it:\n{}",
+        deck.snapshot_grid()
+    );
+
+    runtime
+        .block_on(client.set_agent_label(&id, None, cwd))
+        .expect("clear the agent's name through the daemon");
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(10), |grid| {
+            !grid.contains(renamed) && !grid.contains(initial)
+        }),
+        "a cleared name must take the card back to its default name:\n{}",
+        deck.snapshot_grid()
+    );
+}

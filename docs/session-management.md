@@ -292,7 +292,7 @@ The position is saved with the rest of the workspace, one per user account on th
 
 The workspace is saved after every new agent, rename, tab change and agent change, and when you disconnect, so after an unexpected shutdown you come back to your latest setup.
 
-A rename made somewhere else counts too. When you rename an agent in the desktop app, or in another TUI on the same deck, the TUI's card shows the new name straight away, and when the TUI saves that agent's pane in its workspace, it saves it under the new name. A rename made in the TUI shows in the desktop app within a few seconds. With a deck from an earlier version, the TUI shows a rename made elsewhere only after it reconnects.
+A rename made somewhere else counts too. While the TUI is connected to the deck, when you rename an agent in the desktop app, or in another TUI on the same deck, the TUI's card for that agent shows the new name straight away, whether or not you have opened that agent's terminal in the TUI, and when the TUI saves that agent's pane in its workspace, it saves it under the new name. Clearing a name elsewhere gives the card its default name back. A rename made in the TUI shows in the desktop app within a few seconds. A deck from an earlier version does not tell the TUI about a rename made elsewhere.
 
 ### Orchestration tabs come back too
 

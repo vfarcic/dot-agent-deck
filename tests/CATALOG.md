@@ -3337,7 +3337,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket lists the agents and sends `SetAgentLabel`, as the desktop app's Rename does.
 - **Agent:** none (a `sleep 600` pane; no credentials).
 - **Asserts:** with no key pressed in the TUI, its card shows the name the other client set, and the saved workspace (`DOT_AGENT_DECK_SESSION`) holds the pane under that name.
-- **Does not assert:** the desktop app itself sending the rename, the saved workspace's name for the pane (a save reads it from `pane_display_names`, which this updates), a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), or a daemon too old to send label changes (the TUI then learns the name at its next reconnect, as before).
+- **Does not assert:** the desktop app itself sending the rename, the saved workspace's name for the pane (a save reads it from `pane_display_names`, which this updates), a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), a card the TUI never opened (`dashboard/rename/005`), or a daemon too old to send label changes (it sends none, so a running TUI's card keeps the name it had).
 - **Platform coverage:** mac+linux.
 
 ##### dashboard/rename/004 — Label changes reach only the event subscriptions that asked for them, in the wire shape older peers read.
@@ -3345,6 +3345,13 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Agent:** none (a `cat` agent).
 - **Asserts:** the request without the flag serializes as it did before the flag existed and decodes from that form; the flag round-trips; the daemon advertises `agent-label-events`; a rename and then a clear each reach the stream that asked, with the agent id, the pane id and the name (left out when cleared); the stream that did not ask receives no label change.
 - **Does not assert:** a real older binary on either side (the CI `cross-version` job pairs previous releases), or the TUI applying the change (`dashboard/rename/003`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/005 — A rename made by another client retitles a card the TUI never opened, and a clear takes the name off.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket starts a named agent (`StartAgent`, as the desktop app's New agent does), then sends `SetAgentLabel` with a name and then with none.
+- **Agent:** none (a `sleep 600` agent; no credentials).
+- **Asserts:** the TUI shows the other client's agent as a card under its start name without opening its terminal; with no key pressed and the card never focused, the card then shows the new name, and after the clear it shows neither name.
+- **Does not assert:** a label from a replaced daemon process reaching the successor's cards under reused ids (the units `a_replaced_process_must_not_leave_its_queued_label_for_the_successor` and `a_daemon_label_renames_its_agents_cards_from_the_same_process_only` in `src/state.rs`, and `a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids` in `src/embedded_pane.rs`, cover it), the saved workspace (`dashboard/rename/003`), or a rename made while the TUI's event stream is down.
 - **Platform coverage:** mac+linux.
 
 #### dashboard/help

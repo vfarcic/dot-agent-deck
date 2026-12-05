@@ -1311,8 +1311,10 @@ pub const CAP_AGENT_CARDS: &str = "agent-cards";
 /// subscription into [`crate::event::BroadcastMsg::AgentLabel`], sent for
 /// every [`AttachRequest::SetAgentLabel`] the daemon applies.
 /// [`crate::daemon_client::DaemonClient::subscribe_events_with_snapshot`]
-/// sets the flag only when the `Hello` on the same connection named this, so
-/// no [`PROTOCOL_VERSION`] bump. Advertised on every platform.
+/// sets the flag only when the `Hello` on the same connection named this
+/// (a gated or bound handle, as the TUI's is; an ungated one, which checks on
+/// a connection of its own, never sets it), so no [`PROTOCOL_VERSION`] bump.
+/// Advertised on every platform.
 pub const CAP_AGENT_LABEL_EVENTS: &str = "agent-label-events";
 
 /// Capability string for issue #2418's card tree: the optional `parent`,

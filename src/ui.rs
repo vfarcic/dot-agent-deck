@@ -11322,33 +11322,66 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
 
 /// PR #2660 fix24: put the display name the daemon now holds for an agent,
 /// set through it by any client ([`crate::event::BroadcastMsg::AgentLabel`]),
-/// on the cards of the pane attached to that agent, as a rename made here
-/// would ([`apply_rename_outcome`]), with no call back to the daemon. The
-/// saved workspace follows it: its pane names are read from
-/// `pane_display_names`. A name a rename could not have set
-/// ([`RenameOutcome::Rejected`]) is ignored; a cleared one gives the card its
-/// default name back. It is also the name a refused rename of this pane, still
-/// unanswered, goes back to: the deck confirmed it.
+/// on that agent's cards, as a rename made here would
+/// ([`apply_rename_outcome`]), with no call back to the daemon. The saved
+/// workspace follows it: its pane names are read from `pane_display_names`. A
+/// name a rename could not have set ([`RenameOutcome::Rejected`]) is ignored;
+/// a cleared one gives the card its default name back. It is also the name a
+/// refused rename of this pane, still unanswered, goes back to: the deck
+/// confirmed it.
+///
+/// PR #2660 fix26: `from` is the daemon process that sent the label, and only
+/// what was learned from it is renamed: the pane attached to that agent on
+/// that process ([`EmbeddedPaneController::apply_daemon_label`]) and the cards
+/// of that agent learned from that process, whether or not this TUI opened
+/// the agent's terminal ([`crate::state::AppState::apply_agent_label`]).
 fn apply_daemon_label(
     ui: &mut UiState,
-    embedded: &EmbeddedPaneController,
-    sessions: &HashMap<String, crate::state::SessionState>,
+    embedded: Option<&EmbeddedPaneController>,
+    state: &SharedState,
     label: &crate::event::AgentLabelUpdate,
+    from: &crate::daemon_client::Incarnation,
 ) {
     let name = match RenameOutcome::applied(label.display_name.as_deref().unwrap_or_default()) {
         RenameOutcome::Applied(name) => Some(name),
         RenameOutcome::Cleared => None,
         RenameOutcome::Rejected => return,
     };
-    let Some(pane_id) = embedded.apply_daemon_label(label, name.as_deref()) else {
-        return;
-    };
-    let cards: Vec<&str> = sessions
+    let attached = embedded.and_then(|e| e.apply_daemon_label(label, from, name.as_deref()));
+    let cards =
+        state
+            .blocking_write()
+            .apply_agent_label(label, from, name.as_deref(), attached.as_deref());
+    for (pane_id, cards) in cards_by_pane(&cards, attached.as_deref()) {
+        apply_pane_label(ui, &cards, pane_id, name.clone());
+    }
+}
+
+/// [`apply_daemon_label`]'s renamed cards, `(session id, pane id)`, grouped by
+/// pane, with `attached` (the pane attached to the label's agent) present
+/// even when no card of it was renamed, so its saved name still follows.
+fn cards_by_pane<'a>(
+    cards: &'a [(String, String)],
+    attached: Option<&'a str>,
+) -> Vec<(&'a str, Vec<&'a str>)> {
+    let mut panes: Vec<&str> = cards
         .iter()
-        .filter(|(_, session)| session.pane_id.as_deref() == Some(pane_id.as_str()))
-        .map(|(sid, _)| sid.as_str())
+        .map(|(_, pane)| pane.as_str())
+        .chain(attached)
         .collect();
-    apply_pane_label(ui, &cards, &pane_id, name);
+    panes.sort_unstable();
+    panes.dedup();
+    panes
+        .into_iter()
+        .map(|pane| {
+            let sids = cards
+                .iter()
+                .filter(|(_, p)| p == pane)
+                .map(|(sid, _)| sid.as_str())
+                .collect();
+            (pane, sids)
+        })
+        .collect()
 }
 
 /// [`apply_daemon_label`]'s change to the dashboard's names for `pane_id`,
@@ -19644,12 +19677,12 @@ pub fn run_tui(
         interrupted_work_view::drain(&mut ui);
 
         // PR #2660 fix24: names another client (or this one) set through the
-        // daemon, onto the cards of the panes attached to those agents.
+        // daemon, onto those agents' cards. fix26: each only onto what was
+        // learned from the daemon process that sent it, opened here or not.
         let labels = state.blocking_write().take_agent_labels();
-        if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-            for label in labels {
-                apply_daemon_label(&mut ui, embedded, &snapshot.sessions, &label);
-            }
+        let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
+        for (label, from) in labels {
+            apply_daemon_label(&mut ui, embedded, &state, &label, &from);
         }
 
         // Apply pending pane names to sessions that have appeared
