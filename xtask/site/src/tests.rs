@@ -236,6 +236,16 @@ fn nothing_from_develop_reaches_the_output() {
         );
         assert!(!text.contains("Secret"), "{file} carries the develop page");
     }
+    // Nor do the HTML pages, the search index or the bundles carry it.
+    for (path, _) in site
+        .files
+        .iter()
+        .filter(|(p, _)| p.ends_with(".html") || p.ends_with(".json") || p.starts_with("llms-"))
+    {
+        let text = site.text(path).unwrap();
+        assert!(!text.contains("Secret"), "{path} carries the develop page");
+        assert!(!text.contains("docs/develop"), "{path} links into develop");
+    }
 }
 
 #[test]
@@ -529,36 +539,62 @@ fn fixture_urls() -> Vec<String> {
         .collect()
 }
 
+/// Every route form a published page had on the Docusaurus site is served by
+/// its HTML page's `index.html`, so none of them is redirected any more: the
+/// HTML page answers at `/docs/<route>/` and `/docs/<route>/index.html`, and
+/// both targets send the slashless form there themselves.
 #[test]
-fn redirects_cover_every_route_form_of_every_page() {
+fn every_route_form_of_every_page_is_served_by_its_html_page() {
     let fx = Fixture::new();
+    let site = build(&fx.config).unwrap();
     let pages = published_docs::read(fx.docs()).unwrap();
     let table = redirects(&pages);
-    let get = |from: &str| {
-        table
-            .iter()
-            .find(|r| r.from == from)
-            .map(|r| r.to.as_str())
-            .unwrap_or_else(|| panic!("no redirect from {from}"))
-    };
-    for from in ["/docs/start", "/docs/start/", "/docs/start/index.html"] {
-        assert_eq!(get(from), "/docs/start.md");
-    }
+    let get = |from: &str| table.iter().find(|r| r.from == from).map(|r| r.to.as_str());
     // `desktop/index.md` was the category index at /docs/desktop/.
-    for from in [
-        "/docs/desktop",
-        "/docs/desktop/",
-        "/docs/desktop/index.html",
+    for (route, file) in [
+        ("start", "docs/start/index.html"),
+        ("desktop", "docs/desktop/index.html"),
     ] {
-        assert_eq!(get(from), "/docs/desktop/index.md");
+        assert!(site.files.contains_key(file), "no {file}");
+        for from in [
+            format!("/docs/{route}"),
+            format!("/docs/{route}/"),
+            format!("/docs/{route}/index.html"),
+        ] {
+            assert_eq!(get(&from), None, "{from} is still redirected");
+        }
     }
-    assert_eq!(get("/docs"), DOCS_INDEX);
-    assert_eq!(get("/docs/"), DOCS_INDEX);
+    // The Markdown stays where it was.
+    assert!(site.files.contains_key("docs/start.md"));
+    assert!(site.files.contains_key("docs/desktop/index.md"));
+    assert_eq!(get("/docs"), Some(DOCS_INDEX));
+    assert_eq!(get("/docs/"), Some(DOCS_INDEX));
     // The fixture has no `configuration` page, so the retired page's
     // successor is absent and it gets no redirect rather than a broken one.
     assert!(table.iter().all(|r| !r.from.contains("workspace-modes")));
     let froms: BTreeSet<&str> = table.iter().map(|r| r.from.as_str()).collect();
     assert_eq!(froms.len(), table.len(), "duplicate redirect source");
+}
+
+/// Netlify matches a rule's `from` with and without its trailing slash, so a
+/// rule whose target differs from its source only by that slash loops. No
+/// rule in the real table may do that, and none may redirect a URL a page is
+/// served at.
+#[test]
+fn the_real_redirects_never_loop_or_shadow_a_page() {
+    let config = SiteConfig::from_workspace(&workspace_root());
+    let site = build(&config).unwrap();
+    let pages = published_docs::read(&config.docs_dir).unwrap();
+    let table = redirects(&pages);
+    let bare = |path: &str| path.trim_end_matches('/').to_string();
+    for r in &table {
+        assert_ne!(bare(&r.from), bare(&r.to), "{r:?} loops on Netlify");
+        let served = format!("{}/index.html", bare(&r.from).trim_start_matches('/'));
+        assert!(
+            !site.files.contains_key(&served),
+            "{r:?} shadows the page at /{served}"
+        );
+    }
 }
 
 #[test]
@@ -635,11 +671,13 @@ fn sitemap_lists_the_landing_page_and_exactly_the_manifest_pages() {
     assert_eq!(
         sitemap_locs(sitemap),
         [
-            "https://example.test/docs/start.md",
-            "https://example.test/docs/desktop/index.md",
+            "https://example.test/docs/start/",
+            "https://example.test/docs/desktop/",
         ]
     );
     assert!(!sitemap.contains("develop"), "{sitemap}");
+    // `build` reads no dates, so no URL carries one.
+    assert!(!sitemap.contains("<lastmod>"), "{sitemap}");
 
     with_landing(&fx, "<a href=\"{{doc:start}}\">s</a>\n");
     let site = build(&fx.config).unwrap();
@@ -647,10 +685,61 @@ fn sitemap_lists_the_landing_page_and_exactly_the_manifest_pages() {
         sitemap_locs(site.text("sitemap.xml").unwrap()),
         [
             "https://example.test/",
-            "https://example.test/docs/start.md",
-            "https://example.test/docs/desktop/index.md",
+            "https://example.test/docs/start/",
+            "https://example.test/docs/desktop/",
         ]
     );
+}
+
+#[test]
+fn sitemap_dates_each_url_it_has_a_date_for() {
+    let fx = Fixture::new();
+    with_landing(&fx, "<a href=\"{{doc:start}}\">s</a>\n");
+    let lastmod = Lastmod {
+        pages: BTreeMap::from([("start".to_string(), "2026-11-30".to_string())]),
+        landing: Some("2026-12-01".to_string()),
+    };
+    let site = build_dated(&fx.config, &lastmod).unwrap();
+    let sitemap = site.text("sitemap.xml").unwrap();
+    assert!(
+        sitemap
+            .contains("<url><loc>https://example.test/</loc><lastmod>2026-12-01</lastmod></url>\n"),
+        "{sitemap}"
+    );
+    assert!(
+        sitemap.contains(
+            "<url><loc>https://example.test/docs/start/</loc><lastmod>2026-11-30</lastmod></url>\n"
+        ),
+        "{sitemap}"
+    );
+    // A page git had no date for gets no <lastmod> rather than a made-up one.
+    assert!(
+        sitemap.contains("<url><loc>https://example.test/docs/desktop/</loc></url>\n"),
+        "{sitemap}"
+    );
+    // The page shows the same date.
+    assert!(
+        site.text("docs/start/index.html")
+            .unwrap()
+            .contains("Last updated <time datetime=\"2026-11-30\">2026-11-30</time>")
+    );
+    assert!(
+        !site
+            .text("docs/desktop/index.html")
+            .unwrap()
+            .contains("Last updated")
+    );
+}
+
+#[test]
+fn last_commit_dates_keep_the_newest_date_per_path() {
+    let log = "\u{1}2026-12-04\n\ndocs/a.md\ndocs/b.md\n\u{1}2026-12-01\n\ndocs/a.md\n\
+               site/landing/index.html\n";
+    let dates = last_commit_dates(log);
+    assert_eq!(dates["docs/a.md"], "2026-12-04");
+    assert_eq!(dates["docs/b.md"], "2026-12-04");
+    assert_eq!(dates["site/landing/index.html"], "2026-12-01");
+    assert_eq!(dates.len(), 3);
 }
 
 #[test]
@@ -674,18 +763,22 @@ fn the_real_sitemap_lists_the_landing_page_and_every_published_page() {
     expected.extend(
         pages
             .iter()
-            .map(|p| format!("{DEFAULT_BASE_URL}/docs/{}", p.file_name())),
+            .map(|p| format!("{DEFAULT_BASE_URL}{}", html::html_url_path(p))),
     );
     let sitemap = site.text("sitemap.xml").unwrap();
     assert_eq!(sitemap_locs(sitemap), expected);
     for loc in sitemap_locs(sitemap) {
         let path = loc.strip_prefix(DEFAULT_BASE_URL).unwrap();
-        let file = if path == "/" {
-            "index.html"
-        } else {
-            &path[1..]
-        };
-        assert!(site.files.contains_key(file), "{loc} is not published");
+        let file = format!("{}index.html", &path[1..]);
+        assert!(site.files.contains_key(&file), "{loc} is not published");
+        // The URL the sitemap lists is the one the page calls canonical.
+        let html = site.text(&file).unwrap();
+        if file != "index.html" {
+            assert!(
+                html.contains(&format!("<link rel=\"canonical\" href=\"{loc}\">")),
+                "{file} does not call {loc} canonical"
+            );
+        }
     }
     assert!(!sitemap.contains("/docs/develop"), "{sitemap}");
     assert!(
@@ -696,7 +789,7 @@ fn the_real_sitemap_lists_the_landing_page_and_every_published_page() {
 }
 
 /// The redirect table, checked against the two lists PRD #1419 names: the URLs
-/// the last Docusaurus build served, and every `agent-deck.devopstoolkit.ai/docs/…`
+/// the last Docusaurus build served, and every `deck.devopstoolkit.ai/docs/…`
 /// URL in the repository. Each must redirect to a page the site publishes, or
 /// already be a file it publishes.
 #[test]
@@ -706,10 +799,19 @@ fn the_real_redirects_cover_the_legacy_urls_and_every_url_in_the_repository() {
     let site = build(&config).unwrap();
     let pages = published_docs::read(&config.docs_dir).unwrap();
     let table = redirects(&pages);
+    // What a deploy target serves at a path: the file, the `index.html` of a
+    // path ending in `/`, or, for a slashless path naming a directory with an
+    // `index.html`, that page after the target's own trailing-slash handling.
+    let served = |path: &str| -> bool {
+        let rel = path.trim_start_matches('/');
+        if rel.is_empty() || rel.ends_with('/') {
+            return site.files.contains_key(&format!("{rel}index.html"));
+        }
+        site.files.contains_key(rel) || site.files.contains_key(&format!("{rel}/index.html"))
+    };
     let resolves = |path: &str| -> Result<(), String> {
         if let Some(r) = table.iter().find(|r| r.from == path) {
-            let target = r.to.trim_start_matches('/');
-            return if site.files.contains_key(target) {
+            return if served(&r.to) {
                 Ok(())
             } else {
                 Err(format!(
@@ -718,7 +820,7 @@ fn the_real_redirects_cover_the_legacy_urls_and_every_url_in_the_repository() {
                 ))
             };
         }
-        if site.files.contains_key(path.trim_start_matches('/')) {
+        if served(path) {
             Ok(())
         } else {
             Err(format!("{path} neither redirects nor is published"))
@@ -740,7 +842,7 @@ fn the_real_redirects_cover_the_legacy_urls_and_every_url_in_the_repository() {
             .iter()
             .find(|r| r.from == "/docs/workspace-modes")
             .map(|r| r.to.as_str()),
-        Some("/docs/configuration.md")
+        Some("/docs/configuration/")
     );
 
     let repo_urls = repository_site_doc_urls(&root);
@@ -799,8 +901,9 @@ fn checkout_git(root: &Path, args: &[&str]) -> std::process::Output {
         .unwrap_or_else(|e| panic!("failed to invoke `git {}`: {e}", args.join(" ")))
 }
 
-/// Every `agent-deck.devopstoolkit.ai/docs…` URL path in the repository's
-/// tracked files, with the file it was found in. Tracked files, because that
+/// Every `deck.devopstoolkit.ai/docs…` URL path in the repository's tracked
+/// files, on the site's domain or its `agent-deck.` alias (the one string
+/// matches both), with the file it was found in. Tracked files, because that
 /// is the list the PRD asks for and it keeps build output and local scratch
 /// out; `git ls-files` is the one reliable way to name them, so this is a
 /// read-only git call pinned to the checkout by [`checkout_git`], which also
@@ -828,7 +931,8 @@ fn repository_site_doc_urls(root: &Path) -> Vec<(String, String)> {
         "git ls-files failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let host = "agent-deck.devopstoolkit.ai";
+    // Matches `deck.devopstoolkit.ai` and its alias `agent-deck.devopstoolkit.ai`.
+    let host = "deck.devopstoolkit.ai";
     let mut found = Vec::new();
     for name in output.stdout.split(|b| *b == 0) {
         let Ok(name) = std::str::from_utf8(name) else {
@@ -1135,7 +1239,7 @@ fn the_real_landing_page_hands_off_to_the_docs_in_plain_html() {
     let end = body + hero[body..].find("</pre>").unwrap();
     assert_eq!(
         &hero[body..end],
-        "Read https://agent-deck.devopstoolkit.ai/llms.txt, then install dot-agent-deck, \
+        "Read https://deck.devopstoolkit.ai/llms.txt, then install dot-agent-deck, \
          set it up for me, and explain what it does and how to use it."
     );
     assert!(
@@ -1247,4 +1351,322 @@ fn the_real_landing_page_hands_off_to_the_docs_in_plain_html() {
     assert!(!html.contains("{{"));
     assert!(!html.contains("docs/develop"));
     assert!(site.files.contains_key("landing.css"));
+}
+
+// ---------------------------------------------------------------------------
+// The HTML pages (issue #2664)
+// ---------------------------------------------------------------------------
+
+/// The `content` attribute or `href` of the first tag in `html` that starts
+/// with `prefix`, up to its closing quote.
+fn attr_after<'a>(html: &'a str, prefix: &str) -> &'a str {
+    let start = html
+        .find(prefix)
+        .unwrap_or_else(|| panic!("no `{prefix}` in:\n{html}"))
+        + prefix.len();
+    &html[start..start + html[start..].find('"').unwrap()]
+}
+
+#[test]
+fn every_page_has_an_html_page_with_its_manifest_head() {
+    let fx = Fixture::new();
+    let site = build(&fx.config).unwrap();
+    let html = site.text("docs/start/index.html").unwrap();
+    assert!(html.starts_with("<!doctype html>\n"), "{html}");
+    assert!(html.contains(&format!("<title>Start — {}</title>", html::SITE_NAME)));
+    assert_eq!(
+        attr_after(html, "<meta name=\"description\" content=\""),
+        "Begin here."
+    );
+    assert_eq!(
+        attr_after(html, "<link rel=\"canonical\" href=\""),
+        "https://example.test/docs/start/"
+    );
+    assert_eq!(
+        attr_after(
+            html,
+            "<link rel=\"alternate\" type=\"text/markdown\" href=\""
+        ),
+        "https://example.test/docs/start.md"
+    );
+    assert_eq!(
+        attr_after(html, "<meta property=\"og:title\" content=\""),
+        "Start"
+    );
+    assert_eq!(
+        attr_after(html, "<meta property=\"og:description\" content=\""),
+        "Begin here."
+    );
+    assert_eq!(
+        attr_after(html, "<meta property=\"og:url\" content=\""),
+        "https://example.test/docs/start/"
+    );
+    // The header line, once, above the content.
+    assert_eq!(html.matches(html::AGENT_LINE_HTML).count(), 1);
+    assert!(html.find(html::AGENT_LINE_HTML) < html.find("<article"));
+    // The desktop page: a `<dir>/index` page at its directory's URL.
+    let desktop = site.text("docs/desktop/index.html").unwrap();
+    assert_eq!(
+        attr_after(desktop, "<link rel=\"canonical\" href=\""),
+        "https://example.test/docs/desktop/"
+    );
+    let html_pages = site
+        .files
+        .keys()
+        .filter(|p| p.starts_with("docs/") && p.ends_with(".html"))
+        .count();
+    assert_eq!(html_pages, 2);
+}
+
+#[test]
+fn the_html_is_rendered_from_the_markdown_with_links_to_html_pages() {
+    let fx = Fixture::new();
+    fs::write(
+        fx.docs().join("start.md"),
+        "# Start\n\nSee [the app](desktop/index.md#desktop), [here](#start) and \
+         [the raw page](https://example.test/docs/desktop/index.md).\n\n\
+         ![rel](img/rel.png)\n\n| a | b |\n|---|---|\n| `x` | y |\n",
+    )
+    .unwrap();
+    let site = build(&fx.config).unwrap();
+    let html = site.text("docs/start/index.html").unwrap();
+    assert!(html.contains("<h1 id=\"start\">Start</h1>"), "{html}");
+    assert!(
+        html.contains("<a href=\"/docs/desktop/#desktop\">the app</a>"),
+        "{html}"
+    );
+    assert!(html.contains("<a href=\"#start\">here</a>"), "{html}");
+    assert!(
+        html.contains("<a href=\"/docs/desktop/\">the raw page</a>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<img src=\"/docs/img/rel.png\" alt=\"rel\" />"),
+        "{html}"
+    );
+    assert!(html.contains("<td><code>x</code></td>"), "{html}");
+    // The Markdown keeps its own links: the rewrite is the HTML's alone.
+    let md = site.text("docs/start.md").unwrap();
+    assert!(md.contains("](desktop/index.md#desktop)"), "{md}");
+    // The page links its own Markdown for a person, too.
+    assert!(
+        html.contains("<a href=\"/docs/start.md\">/docs/start.md</a>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_html_navigation_follows_the_manifest_and_marks_the_page() {
+    let fx = Fixture::new();
+    let site = build(&fx.config).unwrap();
+    let html = site.text("docs/desktop/index.html").unwrap();
+    let nav = &html[html.find("<nav class=\"docsNav\"").unwrap()..];
+    let nav = &nav[..nav.find("</nav>").unwrap()];
+    let start = nav
+        .find("<a href=\"/docs/start/\">Start</a>")
+        .expect("start in nav");
+    let desktop = nav
+        .find("<a href=\"/docs/desktop/\" aria-current=\"page\">Desktop</a>")
+        .expect("current page marked");
+    assert!(start < desktop, "{nav}");
+    assert_eq!(nav.matches("aria-current").count(), 1, "{nav}");
+    // Previous and next follow the same order.
+    assert!(
+        html.contains("rel=\"prev\" href=\"/docs/start/\""),
+        "{html}"
+    );
+    assert!(!html.contains("rel=\"next\""), "{html}");
+}
+
+#[test]
+fn link_check_rejects_an_html_link_to_a_missing_heading_on_another_page() {
+    let fx = Fixture::new();
+    fs::write(
+        fx.docs().join("start.md"),
+        "# Start\n\nSee [the app](desktop/index.md#no-such-heading).\n",
+    )
+    .unwrap();
+    let err = build(&fx.config).unwrap_err();
+    assert!(
+        err.contains(
+            "docs/start/index.html: `/docs/desktop/#no-such-heading` names no element on \
+             `/docs/desktop/index.html`"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_search_index_covers_every_page_and_parses() {
+    let fx = Fixture::new();
+    let site = build(&fx.config).unwrap();
+    let index: serde_json::Value =
+        serde_json::from_str(site.text(html::SEARCH_INDEX_PATH).unwrap()).unwrap();
+    let pages = index["pages"].as_array().unwrap();
+    let urls: Vec<&str> = pages.iter().map(|p| p["u"].as_str().unwrap()).collect();
+    assert_eq!(urls, ["/docs/start/", "/docs/desktop/"]);
+    let sections = index["sections"].as_array().unwrap();
+    for p in 0..pages.len() {
+        assert!(
+            sections.iter().any(|s| s["p"] == p),
+            "page {p} has no section in the index"
+        );
+    }
+    // Each page links the stylesheet, the script, and nothing else of ours
+    // that the site does not publish (the link check would say).
+    for asset in [html::CSS_PATH, html::JS_PATH] {
+        assert!(site.files.contains_key(asset), "{asset}");
+    }
+}
+
+#[test]
+fn the_real_site_has_an_html_page_for_every_published_page() {
+    let config = SiteConfig::from_workspace(&workspace_root());
+    let site = build(&config).unwrap();
+    let pages = published_docs::read(&config.docs_dir).unwrap();
+    for page in &pages {
+        let html = site
+            .text(&html::html_file(page))
+            .unwrap_or_else(|| panic!("no HTML page for {}", page.slug));
+        assert!(
+            html.contains(&format!("<title>{} — ", html_escape(&page.title))),
+            "{}",
+            page.slug
+        );
+        assert!(html.contains(html::AGENT_LINE_HTML), "{}", page.slug);
+        // Every page links every page, in manifest order.
+        let mut at = 0;
+        for other in &pages {
+            let link = format!("<a href=\"{}\"", html::html_url_path(other));
+            let found = html[at..]
+                .find(&link)
+                .unwrap_or_else(|| panic!("{}: nav lacks {} in order", page.slug, other.slug));
+            at += found + link.len();
+        }
+    }
+    let index: serde_json::Value =
+        serde_json::from_str(site.text(html::SEARCH_INDEX_PATH).unwrap()).unwrap();
+    assert_eq!(index["pages"].as_array().unwrap().len(), pages.len());
+}
+
+/// `docs.css` carries a copy of the landing page's colour tokens, so the docs
+/// match it in both themes; the two copies must stay identical.
+#[test]
+fn docs_css_carries_the_landing_page_colour_tokens() {
+    let tokens = |css: &str| -> String {
+        let start = css
+            .find("/* ---------- 1. colour tokens ---------- */")
+            .expect("no colour tokens section");
+        let end = css.find("/* ---------- 2. base ---------- */").unwrap();
+        css[start..end].to_string()
+    };
+    let landing = fs::read_to_string(workspace_root().join("site/landing/landing.css")).unwrap();
+    assert_eq!(tokens(html::CSS), tokens(&landing));
+}
+
+// ---------------------------------------------------------------------------
+// The llms bundles by area (issue #2664)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bundles_split_the_pages_by_area_and_llms_txt_links_each() {
+    let fx = Fixture::new();
+    let site = build(&fx.config).unwrap();
+    // `start` is named by no area, so it lands in the first; `desktop/index`
+    // matches `desktop/*`.
+    let first = site
+        .text(&bundles::bundle_file(&bundles::AREAS[0]))
+        .unwrap();
+    assert!(first.contains("<!-- page: start https://example.test/docs/start.md -->"));
+    assert!(!first.contains("<!-- page: desktop/index"));
+    let desktop = site.text("llms-desktop.txt").unwrap();
+    assert!(
+        desktop.contains("<!-- page: desktop/index https://example.test/docs/desktop/index.md -->")
+    );
+    assert!(desktop.ends_with(&fs::read_to_string(fx.docs().join("desktop/index.md")).unwrap()));
+    // An area with no page gets no bundle.
+    assert!(!site.files.contains_key("llms-remote.txt"));
+    let llms = site.text("llms.txt").unwrap();
+    for file in [
+        bundles::bundle_file(&bundles::AREAS[0]),
+        "llms-desktop.txt".into(),
+    ] {
+        assert!(
+            llms.contains(&format!("[{file}](https://example.test/{file})")),
+            "{llms}"
+        );
+        assert!(
+            site.text("_headers")
+                .unwrap()
+                .contains(&format!("/{file}\n  Content-Type: {LLMS_CONTENT_TYPE}\n"))
+        );
+    }
+}
+
+#[test]
+fn the_real_bundles_hold_every_page_once_in_manifest_order() {
+    let config = SiteConfig::from_workspace(&workspace_root());
+    let site = build(&config).unwrap();
+    let pages = published_docs::read(&config.docs_dir).unwrap();
+    let marker = |page: &Page| {
+        format!(
+            "<!-- page: {} {DEFAULT_BASE_URL}/docs/{} -->",
+            page.slug,
+            page.file_name()
+        )
+    };
+    let bundle_texts: Vec<&str> = bundles::AREAS
+        .iter()
+        .filter_map(|area| site.text(&bundles::bundle_file(area)))
+        .collect();
+    assert!(bundle_texts.len() > 1, "expected several bundles");
+    for page in &pages {
+        let holders = bundle_texts
+            .iter()
+            .filter(|text| text.contains(&marker(page)))
+            .count();
+        assert_eq!(holders, 1, "{} is in {holders} bundles", page.slug);
+    }
+    for text in &bundle_texts {
+        let order: Vec<usize> = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, page)| text.find(&marker(page)).map(|at| (i, at)))
+            .map(|(i, _)| i)
+            .collect();
+        let mut by_position: Vec<(usize, usize)> = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, page)| text.find(&marker(page)).map(|at| (at, i)))
+            .collect();
+        by_position.sort();
+        assert_eq!(
+            by_position.into_iter().map(|(_, i)| i).collect::<Vec<_>>(),
+            order,
+            "a bundle is out of manifest order"
+        );
+        assert!(!text.contains("/docs/develop/"));
+    }
+}
+
+/// A new page lands in the first bundle until an area names it; this is what
+/// says so, so each page's bundle is chosen rather than defaulted.
+#[test]
+fn every_real_page_is_named_by_an_area() {
+    let pages = published_docs::read(&workspace_root().join("docs")).unwrap();
+    let unnamed: Vec<&str> = pages
+        .iter()
+        .filter(|page| {
+            !bundles::AREAS.iter().any(|area| {
+                area.slugs
+                    .iter()
+                    .any(|e| bundles::entry_matches(e, &page.slug))
+            })
+        })
+        .map(|page| page.slug.as_str())
+        .collect();
+    assert!(
+        unnamed.is_empty(),
+        "add these pages to an area in xtask/site/src/bundles.rs: {unnamed:?}"
+    );
 }
