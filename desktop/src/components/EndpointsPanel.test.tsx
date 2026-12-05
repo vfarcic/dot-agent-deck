@@ -751,6 +751,58 @@ describe("EndpointsPanel", () => {
   });
 
   /**
+   * Scenario (issue #2663): Test connection discovers a socket and a daemon
+   * answers there with a version this app will not connect to. The report
+   * carries the socket, since a daemon answered whatever its verdict, and the
+   * panel saves it even though the deck is not usable yet.
+   */
+  it("saves a discovered socket a daemon answered at, whatever the verdict", async () => {
+    const testEndpoint = vi.fn(async () =>
+      report({
+        state: "contract_differs",
+        ok: false,
+        message: "build-box answered, but it is a different version from this app.",
+        discoveredSocket: "/run/user/1000/dot-agent-deck-attach.sock",
+      }),
+    );
+    const { onSave } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const saved = onSave.mock.calls[0][0] as DesktopSettingsDto;
+    expect(saved.endpoints?.remote[0].socket).toBe("/run/user/1000/dot-agent-deck-attach.sock");
+  });
+
+  /**
+   * Scenario (issue #2663): Test connection discovers a socket path but no
+   * daemon answers there — discovery can print a computed path nothing
+   * listens on. The report hands no socket back, and the panel saves
+   * nothing, so the row stays unconfigured for the next test.
+   */
+  it("saves no socket when no daemon answered at the discovered path", async () => {
+    const testEndpoint = vi.fn(async () =>
+      report({
+        state: "deck_not_answering",
+        ok: false,
+        message: "No daemon answered at build-box.",
+      }),
+    );
+    const { onSave } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    await waitFor(() => expect(screen.getByTestId("deck-result")).toHaveAttribute("data-state", "deck_not_answering"));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  /**
    * Scenario: a probe is running — ssh takes seconds — and the user edits
    * another field of the same deck while it runs. When the probe's socket
    * write-back lands it must build on the document as it is NOW, not on the one

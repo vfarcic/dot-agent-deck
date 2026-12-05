@@ -13,13 +13,15 @@ Before registering a host, check it against [Remote Environment Requirements](re
 
 Real machines need more than the install, and what differs cannot be predicted: joining a Tailscale network, turning on Remote Login on a Mac, setting up an ssh key, installing an agent CLI on the host. So instead of a form, the deck can start an agent on your laptop, briefed to install and register the deck on the host with you. Start it from either client or the CLI:
 
-- **Desktop:** press **Add a deck** at the bottom of the Dashboard, always shown however many daemons you have added, or say "add a deck" with voice control on.
+- **Desktop:** press **Add a deck** at the bottom of the Dashboard, always shown however many daemons you have added, or say "add a deck" with voice control on ("add a deck using codex" names the agent).
 - **TUI:** press `Ctrl+n` and choose **add a deck** on **Mode**.
 - **CLI:** `dot-agent-deck remote setup`, or `dot-agent-deck remote setup --command <cmd>` to name the command that starts the agent.
 
 In the desktop app, **Add a deck** starts your `default_command` when one is set ([Configuration](configuration.md)). Otherwise it looks for the agents installed on your laptop: one found starts straight away; several found show one button per agent, and the app remembers your pick; none found says so and points you to installing one or to `remote add` below. The choice always offers **Other…** for a command you type, such as a `devbox run …` launcher. An agent that is installed but not logged in asks you to log in, in its pane.
 
-In the TUI, **add a deck** starts what the form's **Command** holds, or, left empty, your `default_command`, or `claude` when none is set. `remote setup` starts the agent on the daemon already running on your laptop, in your home directory, and prints where its pane is; with no daemon running it says so and starts nothing. With `--command` it starts that command; without it, your `default_command` when one is set, else the one supported agent installed on your laptop; with several installed it lists them and asks for `--command`, and with none it says so and points to the installation docs and to `remote add` below.
+With voice, "add a deck using <agent>" starts that agent when it is installed on your laptop, and otherwise opens the choice saying it is not; the words only ever pick an installed agent and are never run as a command.
+
+In the TUI, **add a deck** starts what the form's **Command** holds, or, left empty, your `default_command`, or `claude` when none is set. When the daemon on your laptop is from a release before **add a deck**, the TUI starts nothing and says to upgrade the daemon. `remote setup` starts the agent on the daemon already running on your laptop, in your home directory, and prints where its pane is; with no daemon running it says so and starts nothing. With `--command` it starts that command; without it, your `default_command` when one is set, else the one supported agent installed on your laptop; with several installed it lists them and asks for `--command`, and with none it says so and points to the installation docs and to `remote add` below.
 
 The agent runs on your laptop, where your ssh keys, ssh config and Tailscale are. In its pane it:
 
@@ -462,7 +464,7 @@ The desktop app shows a remote daemon's agents alongside the local ones, reached
 
 1. Install the deck on the host, most simply with `dot-agent-deck remote add my-vm deck@198.51.100.10` from a machine with the CLI.
 2. Keep a daemon running on the host. A daemon with no agents exits about 30 seconds after its last client disconnects, so either leave agents running under it (start them with `connect` and detach), or run the daemon as a service: pass `--service` to `remote add`, or run `daemon install` on the host, as [Run the Daemon as a Service](daemon-service.md) shows.
-3. In the app, open **Settings → Daemons** and press **Add a daemon**, fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Then, in **Settings → Daemons** with the new daemon chosen, press **Test connection**, which also finds the daemon's socket.
+3. In the app, open **Settings → Daemons** and press **Add a daemon**, fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Then, in **Settings → Daemons** with the new daemon chosen, press **Test connection**, which also finds the daemon's socket and saves it once the daemon answers there.
 4. Pick the daemon in the **Daemon** selector on the Dashboard, or **All daemons**.
 
 [Daemons](desktop/daemons.md) explains the fields and every **Test connection** result. The app runs ssh non-interactively too, so the same key and host-key rules as `remote add` apply.

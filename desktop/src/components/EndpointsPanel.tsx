@@ -334,7 +334,10 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // The discovered socket path is written back HERE rather than in Rust,
       // so the document has one writer: `useDesktopSettings` already serialises
       // this side's read-modify-write. Only when the row still lacks one — a
-      // probe never overwrites a path the user typed.
+      // probe never overwrites a path the user typed. The report carries a
+      // socket only when a daemon answered the handshake at it (issue #2663,
+      // decided in Rust by the rule `remote test` records by), so a computed
+      // path nothing listens on is never saved.
       //
       // Read off `latest`, never off the `settings`/`section` this call closed
       // over: the probe has been running for seconds and the user may have

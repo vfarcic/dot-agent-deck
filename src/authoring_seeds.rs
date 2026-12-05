@@ -334,6 +334,21 @@ impl AuthoringKind {
         AuthoringKind::AddDeck,
     ];
 
+    /// Issue #2663: whether every daemon that decodes a kind field on
+    /// `StartAgent` (`authoring_kind`, `client_seeded_kind`) knows this kind.
+    /// `schedule` and `dispatcher` predate both fields; a later kind does not,
+    /// and the set is closed, so an older daemon refuses the whole frame. A
+    /// client sends a later kind only to a daemon whose
+    /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] lists it —
+    /// [`crate::daemon_client::DaemonClient`]'s start helpers check, so every
+    /// sender is gated.
+    pub fn known_to_every_daemon(self) -> bool {
+        match self {
+            AuthoringKind::Schedule | AuthoringKind::Dispatcher => true,
+            AuthoringKind::AddDeck => false,
+        }
+    }
+
     /// The wire spelling — identical to what serde writes for this value.
     pub fn as_str(self) -> &'static str {
         match self {

@@ -206,13 +206,13 @@ reason = "The none-installed note's link to the installation docs: opens a web p
 file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
 code = "() => setChoice(agent.id)"
-reason = "Gap: choosing which installed agent Add a deck starts, in its picker (issue #2663). Voice's `add_daemon` opens the picker, and starts at once when the daemon has a default command or one agent is installed, but cannot yet name an agent in it."
+reason = "Selects an installed agent in Add a deck's picker and starts nothing; Start does. Voice makes the same choice and its start in one utterance, `add_deck_with_agent` (\"add a deck using codex\"), which resolves the name against the installed agents and runs the start Start runs, so a separate spoken select would only add a step."
 
 [[site]]
 file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
 code = '() => setChoice("other")'
-reason = "Gap: Add a deck's Other…, which opens a field for a typed command (issue #2663); the command itself is typed, not spoken."
+reason = "Add a deck's Other…, which opens a field for a typed command such as a launcher (issue #2663). Kept off voice on purpose: the spoken route to Add a deck starts only an installed agent's registered command and never runs the user's words as a shell command, so an agent briefed to log in to other machines is never started from a misheard command line. A command that is not an installed agent is typed."
 
 [[site]]
 file = "desktop/src/components/AddDeck.tsx"
@@ -224,7 +224,7 @@ reason = "Typing the command Add a deck's Other… starts: field editing."
 file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
 code = "startChosen"
-reason = "Gap: Add a deck's Start, which starts the agent chosen in its picker (issue #2663). Voice's `add_daemon` reaches the same start without the picker when the daemon has a default command or one agent is installed."
+reason = "Add a deck's Start, which starts the agent chosen in its picker (issue #2663). Voice reaches the same start for any installed agent with `add_deck_with_agent`, and without the picker through `add_daemon` when the daemon has a default command or one agent is installed. The one start voice does not make is a typed Other… command, kept off voice on purpose (see Other… above)."
 
 # --- desktop/src/components/AddDaemonForm.tsx ---
 

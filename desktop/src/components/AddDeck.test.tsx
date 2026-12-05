@@ -16,7 +16,7 @@ vi.mock("./VoiceControlPanel", () => ({
   VoiceControlPanel: ({ onDispatch }: { onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>) => void }) => (
     <>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
-      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "codex", label: "codex", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
     </>
   ),
 }));

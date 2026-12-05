@@ -686,9 +686,25 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * Dashboard's Add a deck button, the Daemon selector's entry and voice's
    * `add_daemon` all reach it through `VOICE_ACTIONS.addDaemon`.
    */
-  // voice-registry-exempt: this IS the dispatch context's `openAddDaemon`, which every control reaches through `VOICE_ACTIONS.addDaemon`
-  const openAddDaemon = useCallback(() => setOverlay(screen, "addDaemon", true), [screen, setOverlay]);
+  // voice-registry-exempt: the agent voice's `add_deck_with_agent` named for Add a deck, written only by the two openers below, which the registry's `addDaemon` and `addDeckWithAgent` reach
+  const [addDeckAgent, setAddDeckAgent] = useState<string | undefined>(undefined);
+  const openAddDaemon = useCallback(() => {
+    setAddDeckAgent(undefined);
+    // voice-registry-exempt: this IS the dispatch context's `openAddDaemon`, which every control reaches through `VOICE_ACTIONS.addDaemon`
+    setOverlay(screen, "addDaemon", true);
+  }, [screen, setOverlay]);
   const closeAddDaemon = useCallback(() => setOverlay(screen, "addDaemon", false), [screen, setOverlay]);
+  /* Issue #2663 — voice's `add_deck_with_agent`: Add a deck, told which agent
+     the user named. Refused while the dialog is already open, which asked its
+     question once as it opened and may be starting an agent. */
+  const addDeckOpen = overlaysOpen.addDaemon ?? false;
+  const openAddDeckWithAgent = useCallback((agent: string): string | undefined => {
+    if (addDeckOpen) return "Add a deck is already open; choose the agent in it.";
+    setAddDeckAgent(agent);
+    // voice-registry-exempt: this IS the dispatch context's `openAddDeckWithAgent`, which voice reaches through `VOICE_ACTIONS.addDeckWithAgent`
+    setOverlay(screen, "addDaemon", true);
+    return undefined;
+  }, [addDeckOpen, screen, setOverlay]);
   /**
    * `Escape` closes Settings over the overview. The deck's own blanket
    * dismissal covers it there, and the overview has no such handler.
@@ -1849,6 +1865,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       switchDeck: (selection, identity) => chooseDeckSelection(latestSettings.current, selection, identity),
       /* Add a deck, which the Dashboard's button and the selector's entry open too (issue #2663). */
       openAddDaemon,
+      /* Add a deck with the agent the user named (issue #2663). */
+      openAddDeckWithAgent,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
          nothing over it, a page turn there scrolls it by about a screen. */
@@ -1892,7 +1910,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, base, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, features.showDeck, onPrBrowserPage, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, screen, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, base, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, features.showDeck, onPrBrowserPage, openAddDeckWithAgent, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, screen, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */
@@ -2046,7 +2064,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {/* The newer-release dialog asks before upgrading anything, so it counts as a confirmation for voice too (issue #1635). */}
         {/* PRD #1401: with the pull request browser open, voice is on the browser's screen. */}
         <VoiceControlPanel runtime={runtime} screen={prBrowser ? "pull_request" : view.kind} onDispatch={dispatchVoice} channel={panelVoiceContext} directories={readDirectories} newAgent={readNewAgent} newAgentInstance={readNewAgentInstance} endpoints={readEndpoints} pane={voicePane} fleet={runtime.fleet} selectedDeckId={selectedDeckId} confirmationOpen={confirmationOpen || selfUpgradeOpen} reading={settings.loaded ? readingSwitch : undefined} readingAgents={readingAgents} readingDecks={readingDecks} onReadingSwitch={switchReading} onReadingNoticeShown={readingNoticeShown} onVoiceChange={setVoiceOn} agentIncarnations={readAgentIncarnations} numbered={readNumbered} pages={readPager} dashboard={readDashboard} onChoiceChange={setChoiceOpen} keyboard={panelKeyboard} />
-        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay(screen, "settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} />
+        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay(screen, "settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckAgent={addDeckAgent} onCloseAddDaemon={closeAddDaemon} />
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due} onChoose={star.choose} />
@@ -3639,7 +3657,7 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
  * holds the runtime, so this is where the bridge is; see
  * `lib/settingsBridge.tsx` for why it is a context and not a fifth panel prop.
  */
-function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false, onCloseAddDaemon }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; open: boolean; onClose: () => void; addDaemonOpen?: boolean; onCloseAddDaemon?: () => void }) {
+function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false, addDeckAgent, onCloseAddDaemon }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; open: boolean; onClose: () => void; addDaemonOpen?: boolean; addDeckAgent?: string; onCloseAddDaemon?: () => void }) {
   // Memoised so the context value is stable across renders; `runtime.testEndpoint`
   // is itself stable for the lifetime of the bridge.
   //
@@ -3690,7 +3708,7 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       />
       {/* Issue #2663 — Add a deck, which starts the agent that installs the
           deck on another machine; Settings → Daemons keeps the form. */}
-      {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} onClose={onCloseAddDaemon} />}
+      {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} requestedAgent={addDeckAgent} onClose={onCloseAddDaemon} />}
     </SettingsBridgeProvider>
   );
 }

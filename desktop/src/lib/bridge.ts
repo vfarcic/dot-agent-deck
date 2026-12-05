@@ -1967,7 +1967,11 @@ export interface EndpointTestReportDto {
   remedy?: string;
   /** ssh's own words, when there were any. */
   detail?: string;
-  /** A socket path the probe learned. The panel writes it into the row. */
+  /**
+   * A socket path the probe learned, present only when a daemon then answered
+   * the handshake there, whatever the verdict (issue #2663). The panel writes
+   * it into a row that has none.
+   */
   discoveredSocket?: string;
   /**
    * Whether `forwards` and `knownHosts` are answers or absences. `false` means

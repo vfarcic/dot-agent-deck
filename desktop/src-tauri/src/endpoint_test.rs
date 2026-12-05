@@ -22,8 +22,13 @@
 //!    OpenSSH expands neither `~` nor an environment variable on the remote side
 //!    of `-L`, and the far host's `XDG_RUNTIME_DIR` and uid are not knowable
 //!    from here. So this probe asks, over the round trip it is making anyway —
-//!    see `remote_tunnel::REMOTE_SOCKET_PROBE` — and hands the answer back for
-//!    the panel to write into the row, so the next connection needs no probe.
+//!    see `remote_tunnel::REMOTE_SOCKET_PROBE` — and, once a daemon has
+//!    answered the handshake at that path (issue #2663,
+//!    `dot_agent_deck::remote_test::socket_to_record`, the rule `remote test`
+//!    records by), hands it back for the panel to write into the row, so the
+//!    next connection needs no probe. Discovery's fallback rungs print a
+//!    computed path even when nothing listens there, so a path no daemon
+//!    answered at is not handed back.
 //!    **The write-back is the webview's**, deliberately: `useDesktopSettings`
 //!    already serialises the document's read-modify-write, and a second writer
 //!    in Rust would race it. Since [#828](https://github.com/vfarcic/dot-agent-deck/issues/828)
@@ -123,9 +128,10 @@ pub struct EndpointTestReport {
     /// ssh's own words, scrubbed. Absent when there were none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// The remote attach socket path this probe learned, when it learned one.
-    /// The panel writes it into the row; see the module docs for why the
-    /// write-back is not made here.
+    /// The remote attach socket path this probe learned, when it learned one
+    /// AND a daemon answered the handshake at it (issue #2663). The panel
+    /// writes it into the row; see the module docs for why the write-back is
+    /// not made here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovered_socket: Option<String>,
     /// Whether [`Self::forwards`] and [`Self::known_hosts`] are answers or
@@ -446,11 +452,15 @@ async fn test_remote(
     report.forwards = disclosure.forwards;
     report.known_hosts = disclosure.known_hosts;
 
+    // Issue #2663: what discovery learned is held here and reported for the
+    // panel to write back only once a daemon has answered at it (see the end
+    // of this function); the early returns below report none.
+    let mut discovered = None;
     let socket = match row.socket.clone() {
         Some(socket) => socket,
         None => match discover_socket(&ssh, &destination).await {
             Ok(socket) => {
-                report.discovered_socket = Some(socket.as_str().to_string());
+                discovered = Some(socket.as_str().to_string());
                 socket
             }
             Err(failure) => {
@@ -501,9 +511,19 @@ async fn test_remote(
             report.message = message_for(report.state, &deck, None);
         }
     }
+    report.discovered_socket = socket_to_report(discovered, report.state);
 
     release_if_not_observed(tunnels, &endpoint).await;
     report
+}
+
+/// Issue #2663: the discovered socket the report hands the panel to write
+/// back — only when a daemon answered the handshake at it, whatever its
+/// verdict. `remote test`'s rule, through the same function, so the CLI and
+/// the app record the same paths.
+#[cfg(unix)]
+fn socket_to_report(discovered: Option<String>, state: EndpointTestState) -> Option<String> {
+    dot_agent_deck::remote_test::socket_to_record(discovered, state)
 }
 
 /// Give a probe's transport back unless the app is actually using it
@@ -1346,5 +1366,45 @@ mod tests {
         );
 
         crate::dto::apply_settings_selection(&DesktopSettings::default());
+    }
+
+    /// Issue #2663: Test connection hands a discovered socket back for the
+    /// panel to save only when a daemon answered the handshake at it —
+    /// whatever its verdict, classified here by the app's own handshake
+    /// classifier — and never when nothing answered there.
+    #[cfg(unix)]
+    #[test]
+    fn a_discovered_socket_is_reported_only_after_a_daemon_answered() {
+        let discovered = || Some("/run/user/1000/dot-agent-deck/attach.sock".to_string());
+        let mut refused = hello_with_build(None);
+        refused.ok = false;
+        refused.error = Some("busy".to_string());
+        let mut other_protocol = hello_with_build(None);
+        other_protocol.server_version = Some(PROTOCOL_VERSION + 1);
+        for (reply, expected) in [
+            (hello_with_build(None), EndpointTestState::Reachable),
+            (other_protocol, EndpointTestState::ProtocolRefused),
+            (refused, EndpointTestState::HandshakeRefused),
+        ] {
+            let state = state_from_handshake(&info(&reply, "local-build"));
+            assert_eq!(state, expected);
+            assert_eq!(
+                socket_to_report(discovered(), state),
+                discovered(),
+                "{state:?}"
+            );
+        }
+        assert_eq!(
+            socket_to_report(discovered(), EndpointTestState::ContractDiffers),
+            discovered()
+        );
+        for state in [
+            EndpointTestState::DeckNotAnswering,
+            EndpointTestState::TransportFailed,
+            EndpointTestState::HostUnreachable,
+            EndpointTestState::AuthFailed,
+        ] {
+            assert_eq!(socket_to_report(discovered(), state), None, "{state:?}");
+        }
     }
 }

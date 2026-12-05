@@ -371,6 +371,17 @@ export type VoiceActionContext = {
    */
   openAddDaemon: () => void;
   /**
+   * Issue #2663 — open Add a deck asking it to start the agent the user named
+   * (`agent`, the user's own words). The dialog resolves the name against the
+   * agents this machine's daemon reports installed and starts that agent's
+   * registered command — never the words themselves — through the start its
+   * Start button makes; a name that is not an installed agent opens the
+   * picker with a sentence saying so. Answers `undefined` when it opened, or
+   * the sentence saying why not (Add a deck is already open). Served by the
+   * shell, as {@link openAddDaemon} is.
+   */
+  openAddDeckWithAgent: (agent: string) => string | undefined;
+  /**
    * PR #1451 round 3, change 4 — turn the page of the list on screen that is
    * split into pages while voice is on: the New agent dialog's while it has
    * one, else the Daemons screen's. On the agent dashboard, which scrolls
@@ -1385,6 +1396,20 @@ export const VOICE_ACTIONS = {
     voice: true,
     needs: ["openAddDaemon"],
     run: (context: Pick<VoiceActionContext, "openAddDaemon">) => context.openAddDaemon(),
+  },
+
+  /* Issue #2663 — Add a deck with the agent the user names: the voice route
+     to the picker's agent buttons and its Start, for a user who cannot press
+     them. The words are a NAME the dialog looks up among the installed
+     agents; what starts is that agent's registered command. */
+  addDeckWithAgent: {
+    label: "Add a deck using a named agent",
+    voice: true,
+    needs: ["openAddDeckWithAgent"],
+    run: (context: Pick<VoiceActionContext, "openAddDeckWithAgent"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
+      const refused = context.openAddDeckWithAgent(target.commandText ?? "");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
   },
 
   /* PR #1451 round 3, change 4 — a page turn changes which items of a list
@@ -3136,7 +3161,7 @@ export type VoiceScreenContext = Omit<VoiceActionContext, keyof VoicePanelContex
  * on the overview and over the Runs screen on the deck. Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

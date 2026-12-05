@@ -18,7 +18,7 @@ Its last entry, below a line, is **Add a deck…**, which does what the Dashboar
 
 ## Add a deck on another machine
 
-To put the deck on another machine and add it to your Dashboard, press **Add a deck** at the bottom of the Dashboard. The button is always there, however many daemons you have added. With [voice control](voice.md) on, saying "add a deck" does the same.
+To put the deck on another machine and add it to your Dashboard, press **Add a deck** at the bottom of the Dashboard. The button is always there, however many daemons you have added. With [voice control](voice.md) on, saying "add a deck" does the same, and naming the agent, such as "add a deck using codex", starts that agent without the picker when it is installed on this machine; when it is not, the picker opens and says so.
 
 **Add a deck** does not open a form. It starts an agent in a pane on **this** machine's daemon, briefed to do the job with you, because this machine has the ssh keys, ssh config and network (Tailscale, for example) you will reach the new deck through. Which agent starts:
 
@@ -57,7 +57,7 @@ The app reaches a remote daemon through an ssh tunnel, using the `ssh` program o
 3. **Add the daemon in the app.** Open **Settings** in the rail, choose **Daemons** and press **Add a daemon**.
 
    Fill in the fields (below), check the **Daemon name** the app suggests or type your own, and press **Add this daemon**. The daemon is added and chosen, and the Dashboard shows it; from then on, changes to its fields are saved in **Settings → Daemons** as you make them. A host you registered with `dot-agent-deck remote add` is already listed, and the app picks up one registered from a terminal within a few seconds.
-4. **Press Test connection.** It is in **Settings → Daemons**: open **Settings** in the rail, choose **Daemons**, and choose the daemon you added (it is already chosen when you added it there). **Test connection** checks the daemon and, when **Daemon socket** is empty, finds the socket path on the host and saves it. From a terminal, `dot-agent-deck remote test <name>` runs the same checks, and saves the socket it finds once a daemon answers there ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
+4. **Press Test connection.** It is in **Settings → Daemons**: open **Settings** in the rail, choose **Daemons**, and choose the daemon you added (it is already chosen when you added it there). **Test connection** checks the daemon and, when **Daemon socket** is empty, finds the socket path on the host and saves it once a daemon answers there; when none answers, it saves nothing, so start the daemon on the host and test again. From a terminal, `dot-agent-deck remote test <name>` runs the same checks, and saves the socket it finds once a daemon answers there ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
 5. **Choose the daemon** in the Dashboard's **Daemon** selector, or choose **All daemons**.
 
 **Check it worked:** **Test connection** reports `<daemon> answered and is compatible with this app.`, and on the Dashboard the daemon's section lists its agents (or **No agents are running yet**) instead of a title such as **Daemon disconnected**.
@@ -72,7 +72,7 @@ A remote daemon has these fields:
 | **Port** | The ssh port, 1 to 65535. | No, `22` by default |
 | **Key file** | The ssh identity file to offer (`ssh -i`), as a path starting with `/` or `~/`, for example `~/.ssh/id_ed25519`. Empty uses ssh's defaults. | No |
 | **Jump host** | The name of a `Host` block in your `~/.ssh/config` to connect through (`ssh -J`). The jump host's own address, user and key stay in that config. | No |
-| **Daemon socket** | The path of the daemon's attach socket on the host. Leave it empty: **Test connection** finds it and fills it in. | No |
+| **Daemon socket** | The path of the daemon's attach socket on the host. Leave it empty: **Test connection** finds it and fills it in once the daemon answers there. | No |
 
 A field whose value the app refuses (a character ssh would misread, a key path that is not absolute) shows the problem under it, and **Test connection** stays disabled until it is fixed. A **Daemon name** the app cannot use, such as one another daemon already has, is refused with the reason under the field; a daemon you were adding stays on screen so you can pick another name.
 

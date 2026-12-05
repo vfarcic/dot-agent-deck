@@ -27,10 +27,10 @@
 //! when all of these hold: the row had no socket when the run started and
 //! still has none, its route is unchanged ([`crate::remote::RemoteEntry::same_route`]),
 //! and a daemon answered the handshake at the discovered path, whatever its
-//! verdict. That is narrower than the desktop's write-back, which records any
-//! path discovery printed: discovery's fallback rungs print a computed path
-//! even when no daemon runs there, and recording that would store a path no
-//! daemon may ever bind.
+//! verdict ([`socket_to_record`]): discovery's fallback rungs print a computed
+//! path even when no daemon runs there, and recording that would store a path
+//! no daemon may ever bind. The desktop's Test connection reports a socket to
+//! write back through the same function, so the two clients agree.
 
 use std::path::Path;
 
@@ -97,6 +97,20 @@ pub enum EndpointTestState {
 }
 
 impl EndpointTestState {
+    /// Whether this verdict says a daemon answered the handshake — usable or
+    /// not. `HandshakeRefused`, `ProtocolRefused`, `ContractDiffers` and
+    /// `Reachable` are each classified from a daemon's `Hello` reply; every
+    /// other state is reached before or without one.
+    pub fn daemon_answered(self) -> bool {
+        matches!(
+            self,
+            Self::HandshakeRefused
+                | Self::ProtocolRefused
+                | Self::ContractDiffers
+                | Self::Reachable
+        )
+    }
+
     /// Whether this state means the deck can be used right now.
     ///
     /// `ContractDiffers` is deliberately **not** ok, for either deck kind. The
@@ -386,6 +400,17 @@ pub fn discover_socket(
     })
 }
 
+/// Issue #2663: the socket a Test connection records — the one discovery
+/// learned this run, and only when a daemon then answered the handshake at it
+/// ([`EndpointTestState::daemon_answered`]), whatever its verdict. Discovery's
+/// fallback rungs print a computed path even when nothing listens there, and
+/// recording that would store a path no daemon may ever bind. `remote test`
+/// and the desktop's Test connection both decide through this, so the two
+/// clients record the same paths.
+pub fn socket_to_record<T>(discovered: Option<T>, state: EndpointTestState) -> Option<T> {
+    discovered.filter(|_| state.daemon_answered())
+}
+
 /// What [`record_discovered_socket`] did with a socket `remote test`
 /// discovered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,8 +532,6 @@ struct Probe {
     detail: Option<String>,
     /// The socket discovery learned this run, when the row had none.
     discovered: Option<crate::remote_tunnel::RemoteSocketPath>,
-    /// Whether a daemon answered the handshake.
-    answered: bool,
 }
 
 /// Run `remote test <name>` against the deck list at `remotes_path`, printing
@@ -561,7 +584,7 @@ fn report(
         recorded: false,
         record_failed: false,
     };
-    if let Some(socket) = probe.discovered.filter(|_| probe.answered) {
+    if let Some(socket) = socket_to_record(probe.discovered, state) {
         match record_discovered_socket(remotes_path, entry, &socket) {
             Ok(SocketRecord::Recorded) => {
                 outcome.recorded = true;
@@ -676,7 +699,6 @@ fn probe(
         .block_on(async { tokio::time::timeout(HELLO_TIMEOUT, client.hello_response()).await });
     match reply {
         Ok(Ok(resp)) => {
-            probe.answered = true;
             probe.state = Some(state_from_hello(&resp));
             probe.detail = Some(hello_detail(&resp));
         }
@@ -1047,6 +1069,43 @@ mod tests {
         );
     }
 
+    /// Issue #2663: the record rule both clients share — a discovered socket
+    /// is recorded after any verdict a daemon's `Hello` produced, and after
+    /// no other.
+    #[test]
+    fn a_socket_is_recorded_only_after_a_daemon_answered() {
+        use EndpointTestState::*;
+        for state in [
+            HandshakeRefused,
+            ProtocolRefused,
+            ContractDiffers,
+            Reachable,
+        ] {
+            assert_eq!(
+                socket_to_record(Some("/run/d.sock"), state),
+                Some("/run/d.sock"),
+                "{state:?}"
+            );
+        }
+        for state in [
+            UnknownDeck,
+            SshUnavailable,
+            NoRemoteSocket,
+            HostUnreachable,
+            HostKeyUnverified,
+            AuthFailed,
+            TransportFailed,
+            DeckNotAnswering,
+        ] {
+            assert_eq!(
+                socket_to_record(Some("/run/d.sock"), state),
+                None,
+                "{state:?}"
+            );
+        }
+        assert_eq!(socket_to_record::<&str>(None, Reachable), None);
+    }
+
     /// Issue #2663: a run in which no daemon answered records nothing, so a
     /// path discovery merely computed never reaches the deck list; one in
     /// which a daemon answered records it and says so.
@@ -1063,7 +1122,6 @@ mod tests {
             Probe {
                 state: Some(EndpointTestState::DeckNotAnswering),
                 discovered: Some(socket("/run/user/1000/computed.sock")),
-                answered: false,
                 ..Probe::default()
             },
             &mut out,
@@ -1087,7 +1145,6 @@ mod tests {
             Probe {
                 state: Some(EndpointTestState::Reachable),
                 discovered: Some(socket("/run/user/1000/live.sock")),
-                answered: true,
                 ..Probe::default()
             },
             &mut out,

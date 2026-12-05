@@ -9,7 +9,7 @@
 //! watching is an agent nobody can answer.
 
 use crate::authoring_seeds::AuthoringKind;
-use crate::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
+use crate::daemon_client::{ClientError, DaemonClient, GatedQuery, StartAgentOptions};
 use crate::new_agent_options::NewAgentOptions;
 
 /// The name the started agent's card carries.
@@ -116,12 +116,19 @@ pub async fn run(
     let options = match client.new_agent_options().await {
         Ok(GatedQuery::Answered(options)) => Some(options),
         Ok(GatedQuery::Unsupported) => None,
-        Err(error) => {
+        Err(error) if nothing_listens(&error) => {
             return SetupOutput::failed(format!(
                 "No daemon is running on this machine ({socket}: {error}), so no agent was \
                  started. Start one first: open the TUI (`dot-agent-deck`), or the desktop app \
                  and press Start daemon, or run `dot-agent-deck daemon serve`; then run \
                  `dot-agent-deck remote setup` again."
+            ));
+        }
+        Err(error) => {
+            return SetupOutput::failed(format!(
+                "The daemon on this machine ({socket}) could not answer which agents it can \
+                 start ({error}), so no agent was started. Try `dot-agent-deck remote setup` \
+                 again in a moment."
             ));
         }
     };
@@ -191,9 +198,33 @@ pub async fn run(
              started. Upgrade it onto this build with `dot-agent-deck daemon restart`."
                 .to_string(),
         ),
-        Err(error) => SetupOutput::failed(format!(
-            "The daemon did not start the agent ({error}); nothing was started."
+        Err(ClientError::Server(error)) => SetupOutput::failed(format!(
+            "The daemon refused to start the agent ({error}); nothing was started."
         )),
+        Err(error) if nothing_listens(&error) => SetupOutput::failed(format!(
+            "The daemon on this machine stopped answering before the start was sent ({error}); \
+             nothing was started. Start it again, then run `dot-agent-deck remote setup` again."
+        )),
+        Err(error) => SetupOutput::failed(format!(
+            "The start of the agent that adds a deck could not be confirmed ({error}): the \
+             daemon may have started it. Check the Dashboard, or run `dot-agent-deck list`, for \
+             a card named \"{DISPLAY_NAME}\" before you retry, so you do not start a second one."
+        )),
+    }
+}
+
+/// Whether `error` means nothing answered at the attach socket, so no request
+/// reached a daemon. A daemon that answered with an error, or a connection that
+/// broke after a request was sent, is not this: the daemon is running, and for
+/// a start it may have acted.
+fn nothing_listens(error: &ClientError) -> bool {
+    match error {
+        ClientError::SocketMissing(_) => true,
+        ClientError::Io(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        ),
+        _ => false,
     }
 }
 

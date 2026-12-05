@@ -103,6 +103,15 @@ pub enum ClientError {
     /// [`DaemonClient::stop_agent_keeping_worktree`].
     #[error("{KEEP_WORKTREE_UNSUPPORTED}")]
     KeepWorktreeUnsupported,
+    /// Issue #2663: a start carrying an authoring kind reached a daemon whose
+    /// `authoring_kinds` does not list it
+    /// ([`crate::authoring_seeds::AuthoringKind::known_to_every_daemon`]), so
+    /// nothing was sent — that daemon would refuse the whole frame.
+    #[error(
+        "the running deck daemon is too old to start a `{}` agent; nothing was started — upgrade it with `dot-agent-deck daemon restart`",
+        .0.as_str()
+    )]
+    AuthoringKindUnsupported(crate::authoring_seeds::AuthoringKind),
 }
 
 /// Issue #1958: what a client says when a close that asked to keep its
@@ -2415,6 +2424,11 @@ impl DaemonClient {
         opts: StartAgentOptions,
         kind: Option<crate::authoring_seeds::AuthoringKind>,
     ) -> Result<FormStart, ClientError> {
+        if let Some(kind) = kind
+            && !self.advertises_authoring_kind(kind).await?
+        {
+            return Err(ClientError::AuthoringKindUnsupported(kind));
+        }
         let keeper = LastCommandKeeper::from_capabilities(&self.capabilities().await?);
         let (agent_id, incarnation) = self
             .send_start_agent_learning(
@@ -2444,7 +2458,9 @@ impl DaemonClient {
         kind: crate::authoring_seeds::AuthoringKind,
     ) -> Result<GatedQuery<FormStart>, ClientError> {
         let capabilities = self.fresh_capabilities().await?;
-        if !capabilities.supports(crate::daemon_protocol::CAP_AUTHORING_KIND) {
+        if !capabilities.supports(crate::daemon_protocol::CAP_AUTHORING_KIND)
+            || !self.advertises_authoring_kind(kind).await?
+        {
             return Ok(GatedQuery::Unsupported);
         }
         let keeper = LastCommandKeeper::from_capabilities(&capabilities);
@@ -2743,12 +2759,34 @@ impl DaemonClient {
             .fresh_capabilities()
             .await?
             .supports(crate::daemon_protocol::CAP_AUTHORING_KIND)
+            || !self.advertises_authoring_kind(kind).await?
         {
             return Ok(GatedQuery::Unsupported);
         }
         self.send_start_agent(opts, StartKind::daemon_seeded(kind), false)
             .await
             .map(GatedQuery::Answered)
+    }
+
+    /// Issue #2663: whether a start may carry `kind`. A kind every daemon
+    /// knows needs no question; a later one is sent only when the daemon's
+    /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] lists it,
+    /// because the kind set is closed and an older daemon refuses the frame.
+    /// A daemon with no options query lists nothing.
+    async fn advertises_authoring_kind(
+        &self,
+        kind: crate::authoring_seeds::AuthoringKind,
+    ) -> Result<bool, ClientError> {
+        if kind.known_to_every_daemon() {
+            return Ok(true);
+        }
+        Ok(match self.new_agent_options().await? {
+            GatedQuery::Answered(options) => options
+                .authoring_kinds
+                .iter()
+                .any(|advertised| advertised == kind.as_str()),
+            GatedQuery::Unsupported => false,
+        })
     }
 
     /// The one `start-agent` sender. `kind.authoring_kind` is `Some` only from

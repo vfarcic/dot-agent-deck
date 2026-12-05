@@ -13,8 +13,11 @@
  *
  * The Dashboard's **Add a deck** button, the Daemon selector's **Add a deck…**
  * entry and voice's `add_daemon` all open this, through
- * `VOICE_ACTIONS.addDaemon`. Editing a deck that is already added stays in
- * Settings → Daemons.
+ * `VOICE_ACTIONS.addDaemon`. Voice's `add_deck_with_agent` ("add a deck
+ * using codex", `VOICE_ACTIONS.addDeckWithAgent`) opens it with the agent the
+ * user named, which it starts at once when that agent is installed, and
+ * otherwise shows the picker saying why. Editing a deck that is already added
+ * stays in Settings → Daemons.
  */
 import { Play, Server, X } from "lucide-react";
 import { createContext, useEffect, useRef, useState } from "react";
@@ -79,16 +82,48 @@ export function localDeckId(runtime: Pick<DeckRuntimeState, "fleet">): string | 
   return runtime.fleet.find((deck) => (deck.connection.deckKind ?? "local") === "local")?.connection.deckId;
 }
 
-export function AddDeckDialog({ runtime, onClose }: { runtime: DeckRuntimeState; onClose: () => void }) {
+/** Lower-cased, with punctuation and spacing dropped: "Claude Code." and "claudecode" read alike. */
+function agentKey(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/**
+ * What a spoken agent name `requested` refers to among the deck's registry
+ * `agents` (by id or display name), and whether that agent is one of the
+ * `installed` ones. `undefined` when it names no registry agent.
+ */
+export function namedAgent(requested: string, agents: NewAgentOption[], installed: NewAgentOption[]): { agent: NewAgentOption; installed: boolean } | undefined {
+  const key = agentKey(requested);
+  if (!key) return undefined;
+  const matches = (agent: NewAgentOption) => agentKey(agent.id) === key || agentKey(agent.displayName) === key;
+  const ready = installed.find(matches);
+  if (ready) return { agent: ready, installed: true };
+  const known = agents.find(matches);
+  return known ? { agent: known, installed: false } : undefined;
+}
+
+/**
+ * `requestedAgent` is the agent voice's `add_deck_with_agent` named, in the
+ * user's words: the dialog starts that installed agent's registered command
+ * at once, ahead of `default_command`, and otherwise opens the picker saying
+ * why it did not.
+ */
+export function AddDeckDialog({ runtime, requestedAgent, onClose }: { runtime: DeckRuntimeState; requestedAgent?: string; onClose: () => void }) {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  const [notice, setNotice] = useState<string | undefined>(undefined);
   const [choice, setChoice] = useState<Choice>(undefined);
   const [otherCommand, setOtherCommand] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  /* Set in setup as well as cleared in cleanup: StrictMode's setup, cleanup,
+     setup replay would otherwise leave it false for the dialog's whole life. */
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const deckId = localDeckId(runtime);
 
-  const start = async (target: { deckId: string; home: string }, command: string, remember?: string) => {
+  const start = async (target: { deckId: string; home: string }, command: string, remember?: string, fallback?: Phase) => {
     setError(undefined);
     const previous = phase;
     setPhase({ kind: "starting" });
@@ -107,7 +142,7 @@ export function AddDeckDialog({ runtime, onClose }: { runtime: DeckRuntimeState;
     } catch (cause) {
       if (!mounted.current) return;
       setError(messageOf(cause));
-      setPhase(previous.kind === "pick" ? previous : { kind: "blocked", message: messageOf(cause) });
+      setPhase(fallback ?? (previous.kind === "pick" ? previous : { kind: "blocked", message: messageOf(cause) }));
     }
   };
 
@@ -139,14 +174,37 @@ export function AddDeckDialog({ runtime, onClose }: { runtime: DeckRuntimeState;
           return;
         }
         const target = { deckId, home: listing.path };
+        const installed = (options.installedAgents ?? [])
+          .map((id) => options.agents.find((agent) => agent.id === id))
+          .filter((agent): agent is NewAgentOption => agent !== undefined && Boolean(agent.defaultCommand?.trim()));
+        if (requestedAgent !== undefined) {
+          /* Voice named the agent: start THAT installed agent's registered
+             command, or say why not over the picker. The spoken words are
+             only ever a name to look up. */
+          const named = namedAgent(requestedAgent, options.agents, installed);
+          const remembered = rememberedAgent();
+          const pick: Phase = { kind: "pick", ...target, installed };
+          if (named?.installed) {
+            void start(target, named.agent.defaultCommand!.trim(), named.agent.id, pick);
+            return;
+          }
+          const spoken = requestedAgent.trim().replace(/[.!?]+$/, "");
+          setNotice(
+            named
+              ? `${named.agent.displayName} is not installed on this machine. Choose an installed agent, or Other… to type the command that starts yours.`
+              : spoken
+                ? `“${spoken}” is not an agent the deck knows. Choose one below, or Other… to type the command that starts yours.`
+                : "No agent was named. Choose one below.",
+          );
+          if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
+          setPhase(pick);
+          return;
+        }
         const configured = options.defaultCommand?.trim();
         if (configured) {
           void start(target, configured);
           return;
         }
-        const installed = (options.installedAgents ?? [])
-          .map((id) => options.agents.find((agent) => agent.id === id))
-          .filter((agent): agent is NewAgentOption => agent !== undefined && Boolean(agent.defaultCommand?.trim()));
         if (installed.length === 1) {
           void start(target, installed[0].defaultCommand!.trim());
           return;
@@ -219,6 +277,7 @@ export function AddDeckDialog({ runtime, onClose }: { runtime: DeckRuntimeState;
         {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
         {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}
         {phase.kind === "blocked" && <p className="settings-error" role="alert" data-testid="add-deck-blocked">{phase.message}</p>}
+        {notice && picked && <p className="add-deck-status" role="status" data-testid="add-deck-notice">{notice}</p>}
         {picked && picked.installed.length === 0 && (
           <div className="add-deck-none" data-testid="add-deck-none">
             <p>No supported agent is installed on this machine.</p>
