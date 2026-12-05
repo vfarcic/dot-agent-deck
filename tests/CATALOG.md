@@ -1308,7 +1308,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude with an attested conversation.
-- **Asserts:** SIGTERM then restart restores once, posts exactly the Restore-only note, records an automatic successor and closes the restored item.
+- **Asserts:** SIGTERM then restart restores once, posts exactly the Restore-only note, records an automatic successor and closes the restored item; the human-readable CLI list still names the returned conversation in the TUI's after-restart wording when no interrupted item remains.
 - **Does not assert:** real-agent obedience (`114`); a saved workspace (`112`).
 - **Platform coverage:** mac+linux.
 
@@ -1340,7 +1340,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`), the dashboard's spoken command behind a dialog (`desktop/src/components/SavedTaskCovered.test.tsx`, vitest) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry. In the desktop app, "send saved task" by voice sends nothing while a dialog is open over the dashboard, a stop confirmation or the shell's upgrade confirmation, and says something is open there, also for an answer worked out before the dialog opened; once the dialog is cancelled the same command sends the task once; the voice panel's own numbered choice is not such a dialog, so choosing the command from it still sends the task.
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; the human-readable CLI list names the start over and its reason using the TUI's after-restart notice; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry. In the desktop app, "send saved task" by voice sends nothing while a dialog is open over the dashboard, a stop confirmation or the shell's upgrade confirmation, and says something is open there, also for an answer worked out before the dialog opened; once the dialog is cancelled the same command sends the task once; the voice panel's own numbered choice is not such a dialog, so choosing the command from it still sends the task.
+- **Also asserts:** after a successor's natural exit leaves the original unit recoverable, CLI show explains the earlier start over and its reason with the TUI's per-agent outcome words.
 - **Does not assert:** real Devin; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
 - **Platform coverage:** mac+linux.
 
@@ -1348,7 +1349,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude reporting a wrong session.
-- **Asserts:** the failed agent is stopped, nothing is mailed, Start over stays available, and no automatic fresh launch follows.
+- **Asserts:** the failed agent is stopped, nothing is mailed, Start over stays available, and no automatic fresh launch follows; the human-readable CLI list carries the TUI's after-restart notice and show carries its per-agent outcome detail, both explaining the failure to resume.
 - **Does not assert:** a person choosing Start over (`014`); wrapper diagnostics.
 - **Platform coverage:** mac+linux.
 
@@ -1692,7 +1693,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon restart, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic resumable Claude orchestrator and worker; no credentials.
-- **Asserts:** roles lists both under their orchestration after automatic restore; only Restore-only notes arrive, the worker's pre-restart task id is accepted by work-done and its report reaches the restored orchestrator, which delegates again.
+- **Asserts:** roles lists both under their orchestration after automatic restore; each role receives one note preserving the Restore-only text unchanged, naming its new pane id, role, orchestration and outstanding task id; the worker's note names its orchestrator and work-done obligation, and the orchestrator's names the worker whose report it awaits. The worker's original task id is accepted by work-done and its report reaches the restored orchestrator, which delegates again.
 - **Does not assert:** real conversation recall (`journal/restore/155`); clear-on-delegate workers (`journal/restore/153`).
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1700,7 +1701,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 real dispatch CLI and sandbox daemon restart, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic resumable Claude dispatcher and unit; no credentials.
-- **Asserts:** both conversations return without replaying the task, the original unit id stays listed, and the unit's late completion reaches the dispatcher that started it.
+- **Asserts:** both conversations return without replaying the task; the unit's one note preserves the Restore-only text unchanged and names its new pane id, its unit role, original unit id, dispatcher by its original display name and work-done obligation. The original unit id stays listed, and the unit's late completion reaches the dispatcher that started it.
 - **Does not assert:** a dispatched orchestration or real agent execution.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1716,7 +1717,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon restart and CLI, lane 1 (`tests/e2e_agent_restore.rs`), with one orchestrator case and one dispatcher case.
 - **Agent:** synthetic resumable Claude roles and dispatched unit; no credentials.
-- **Asserts:** the restored reader gets only its Restore-only note, which counts one kept report without including its body; interrupted show still shows that report with its work.
+- **Asserts:** the restored reader gets only its Restore-only note, which counts one kept report without including its body; interrupted show still shows that report with its work. In the team case, the orchestrator's note also names its new pane id, role and orchestration; the finished non-clear worker's sole note names its new pane id, role, orchestration and orchestrator, explicitly says it owes no task, and omits the completed task id.
 - **Does not assert:** new client wording; the count is agent-facing inbox text. Existing TUI `journal/interrupted/010` and desktop InterruptedWork details tests pin on-demand report rendering.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1724,7 +1725,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon restart and delegation/work-done CLI, lane 1 (`tests/e2e_agent_restore.rs`), two cases.
 - **Agent:** synthetic resumable Claude orchestrator and clear-on-delegate worker; no credentials.
-- **Asserts:** an unfinished task reopens its native session using --resume and accepts its original task id, without task replay; a worker that completed its task returns fresh without --resume or replaying the task.
+- **Asserts:** an unfinished task reopens its native session using --resume and accepts its original task id, without task replay; its sole note preserves the Restore-only text unchanged and names its new pane id, role, orchestration, orchestrator, original task id and work-done obligation. A worker that completed its task returns fresh without --resume or replaying the task.
 - **Does not assert:** real agent conversation memory (`journal/restore/155`).
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1772,7 +1773,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic resumable Claude team; no credentials.
-- **Asserts:** restoring one member at a time, worker before orchestrator, reconnects the original task's report to its now-live recipient.
+- **Asserts:** restoring one member at a time, worker before orchestrator, reconnects the original task's report to its now-live recipient; their sole notes preserve the Restore-only text unchanged and name their new pane ids, roles, orchestration and outstanding task, with the worker's note naming its orchestrator and work-done obligation and the orchestrator's naming the worker it awaits.
 - **Does not assert:** an orchestrator that never comes back.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1836,7 +1837,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic resumable Claude; no credentials.
-- **Asserts:** manual unit-first restoration reconnects its later completion to the returned dispatcher; another agent receives no report and cannot close it by name or id. A second ordering reports into recovery before its dispatcher returns: the report stays readable without replay and only its dispatcher regains name/id close authority.
+- **Asserts:** manual unit-first restoration reconnects its later completion to the returned dispatcher; the unit's sole note preserves the Restore-only text unchanged and names its new pane id, unit role, original unit id, dispatcher by its original display name and work-done obligation. Another agent receives no report and cannot close it by name or id. A second ordering reports into recovery before its dispatcher returns: the report stays readable without replay and only its dispatcher regains name/id close authority.
 - **Does not assert:** automatic planning.
 - **Platform coverage:** mac+linux (Unix).
 

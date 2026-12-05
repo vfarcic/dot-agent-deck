@@ -227,16 +227,11 @@ pub fn idle_clear_worker(lines: &[Line], record: &LaunchRecord) -> bool {
     crate::state::role_is_clear(cwd, &name, &role_name) && !owes_task(lines, &record.attempt)
 }
 
-/// Decision D8: how many reports addressed to the work `reader` served are
-/// kept rather than delivered: a `reported` line sent to it whose report the
-/// store holds unread and left for a caller that is gone, or set aside, as
-/// the interrupted-work list counts them ([`crate::interrupted_work`]).
-///
-/// A restored agent serves a work of its own, so the works the generations
-/// it was restored from served are `reader`'s too (each `attempt_restored`
-/// joins the work its new generation started under to the work of the one it
-/// came from), up to [`MAX_LINEAGE`] works, `reader`'s own included.
-pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) -> usize {
+/// The works the agent that served `work` served: `work`, and the works of
+/// the generations it was restored from (each `attempt_restored` joins the
+/// work its new generation started under to the work of the one it came
+/// from), up to [`MAX_LINEAGE`] works.
+fn served_works<'a>(lines: &'a [Line], work: &'a WorkId) -> HashSet<&'a WorkId> {
     let mut work_of: HashMap<&AttemptId, &WorkId> = HashMap::new();
     for line in lines {
         if let Event::AttemptStarted { work, attempt, .. } = &line.event {
@@ -252,20 +247,34 @@ pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) ->
             earlier.entry(now).or_default().push(work);
         }
     }
-    let mut readers: HashSet<&WorkId> = HashSet::from([reader]);
-    let mut queue: Vec<&WorkId> = vec![reader];
+    let mut served: HashSet<&WorkId> = HashSet::from([work]);
+    let mut queue: Vec<&WorkId> = vec![work];
     'walk: while let Some(at) = queue.pop() {
         for before in earlier.get(at).into_iter().flatten() {
-            if readers.contains(before) {
+            if served.contains(before) {
                 continue;
             }
-            if readers.len() >= MAX_LINEAGE {
+            if served.len() >= MAX_LINEAGE {
                 break 'walk;
             }
-            readers.insert(before);
+            served.insert(before);
             queue.push(before);
         }
     }
+    served
+}
+
+/// Decision D8: how many reports addressed to the work `reader` served are
+/// kept rather than delivered: a `reported` line sent to it whose report the
+/// store holds unread and left for a caller that is gone, or set aside, as
+/// the interrupted-work list counts them ([`crate::interrupted_work`]).
+///
+/// A restored agent serves a work of its own, so the works the generations
+/// it was restored from served are `reader`'s too (each `attempt_restored`
+/// joins the work its new generation started under to the work of the one it
+/// came from), up to [`MAX_LINEAGE`] works, `reader`'s own included.
+pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) -> usize {
+    let readers = served_works(lines, reader);
     let mut counted: HashSet<&str> = HashSet::new();
     for line in lines {
         let Event::Reported {
@@ -315,6 +324,248 @@ pub fn kept_reports_sentence(kept: usize) -> String {
              `dot-agent-deck interrupted show` shows them."
         ),
     }
+}
+
+/// How many owed tasks a restart note names; the rest are counted.
+const MAX_NOTED_TASKS: usize = 10;
+
+/// PRD #1790: what a restored orchestration role or dispatched unit is told
+/// after its restart note: the pane it runs in now, its role and
+/// orchestration, who it reports to, and what it still owes. `None` for an
+/// agent that is neither, which is told nothing more.
+///
+/// `record` is the launch record of the generation being restored, `pane`
+/// the pane its successor runs in, and `record_of` reads another
+/// generation's launch record (the orchestrator's, the dispatcher's). The
+/// facts are what the journal `lines` say when the agent is restored; the
+/// ledgers its tasks and unit are bound to again are joined after it
+/// ([`relink`]), from the same journal. Sends nothing, and says nothing
+/// about whether to go on: the restart note's own instruction stays in
+/// charge.
+pub fn restart_facts(
+    lines: &[Line],
+    record: &LaunchRecord,
+    pane: &str,
+    record_of: &dyn Fn(&AttemptId) -> Option<LaunchRecord>,
+) -> Option<String> {
+    let shown = crate::interrupted_work::display_value;
+    let works = served_works(lines, &record.work);
+    let mut said: Vec<String> = Vec::new();
+    let is_start_role = record.seat.as_ref().is_some_and(|seat| seat.is_start_role);
+    if let (Some(role), Some(orchestration)) = (&record.role, &record.orchestration) {
+        let (role, orchestration) = (shown(role), shown(orchestration));
+        let owed = owed_tasks(lines);
+        if is_start_role {
+            said.push(format!(
+                "After the restart you run in pane `{pane}`, as the `{role}` role that starts \
+                 orchestration `{orchestration}`."
+            ));
+            let awaited: Vec<String> = owed
+                .iter()
+                .filter(|task| {
+                    task.orchestration
+                        .as_ref()
+                        .is_some_and(|o| works.contains(o))
+                })
+                .map(|task| match &task.role {
+                    Some(worker) => {
+                        format!("task `{}` from the `{}` role", task.task_id, shown(worker))
+                    }
+                    None => format!("task `{}`", task.task_id),
+                })
+                .collect();
+            if awaited.is_empty() {
+                said.push(
+                    "No task you delegated before the restart is still waiting for a report."
+                        .to_string(),
+                );
+            } else {
+                said.push(format!(
+                    "You are still waiting for the report on {}.",
+                    listed(&awaited)
+                ));
+            }
+        } else {
+            said.push(format!(
+                "After the restart you run in pane `{pane}`, as the `{role}` role of \
+                 orchestration `{orchestration}`."
+            ));
+            match orchestrator_role(lines, &works, record, record_of) {
+                Some(orchestrator) => said.push(format!(
+                    "You report to its `{}` role, the one that starts it.",
+                    shown(&orchestrator)
+                )),
+                None => said.push("You report to its orchestrator.".to_string()),
+            }
+            let mine: Vec<String> = owed
+                .iter()
+                .filter(|task| task.worker == record.attempt)
+                .map(|task| format!("`{}`", task.task_id))
+                .collect();
+            match mine.len() {
+                0 => said.push(
+                    "You owe no task: nothing delegated to you before the restart is waiting \
+                     for your report."
+                        .to_string(),
+                ),
+                1 => said.push(format!(
+                    "You still owe a `work-done` report for task {}, the task id it goes to \
+                     your orchestrator under.",
+                    mine[0]
+                )),
+                _ => said.push(format!(
+                    "You still owe `work-done` reports for tasks {}, each under its own task id.",
+                    listed(&mine)
+                )),
+            }
+        }
+    }
+    if let Some(unit) = dispatched_unit(lines, &works, record.is_role(), is_start_role) {
+        if said.is_empty() {
+            said.push(format!("After the restart you run in pane `{pane}`."));
+        }
+        let name = unit
+            .refs
+            .unit_name
+            .as_deref()
+            .map(shown)
+            .unwrap_or_else(|| unit.unit_id.to_string());
+        said.push(format!(
+            "Your work is dispatched unit `{name}`, unit id `{}`.",
+            unit.unit_id
+        ));
+        let dispatcher = unit
+            .refs
+            .caller
+            .as_ref()
+            .and_then(record_of)
+            .and_then(|caller| caller.name);
+        match dispatcher {
+            Some(dispatcher) => said.push(format!(
+                "It was dispatched by `{}`, its dispatcher, which its report goes to.",
+                shown(&dispatcher)
+            )),
+            None => said.push("Its report goes to its dispatcher.".to_string()),
+        }
+        if unit.settled {
+            said.push(
+                "That unit has reported or ended already; you owe no report for it.".to_string(),
+            );
+        } else {
+            said.push(format!(
+                "You still owe a `work-done` report for unit `{}`.",
+                unit.unit_id
+            ));
+        }
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// `items` as one phrase, at most [`MAX_NOTED_TASKS`] of them, the rest
+/// counted.
+fn listed(items: &[String]) -> String {
+    let mut phrase = items
+        .iter()
+        .take(MAX_NOTED_TASKS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > MAX_NOTED_TASKS {
+        phrase.push_str(&format!(" and {} more", items.len() - MAX_NOTED_TASKS));
+    }
+    phrase
+}
+
+/// The role that starts the orchestration of the worker `record`, from the
+/// launch record of an agent started under the works it served.
+fn orchestrator_role(
+    lines: &[Line],
+    works: &HashSet<&WorkId>,
+    record: &LaunchRecord,
+    record_of: &dyn Fn(&AttemptId) -> Option<LaunchRecord>,
+) -> Option<String> {
+    let mut asked: HashSet<&AttemptId> = HashSet::new();
+    for line in lines {
+        let Event::AttemptStarted { work, attempt, .. } = &line.event else {
+            continue;
+        };
+        if !works.contains(work) || *attempt == record.attempt || !asked.insert(attempt) {
+            continue;
+        }
+        if asked.len() > MAX_LINEAGE {
+            return None;
+        }
+        let Some(other) = record_of(attempt) else {
+            continue;
+        };
+        if other.orchestration_id == record.orchestration_id
+            && other.seat.as_ref().is_some_and(|seat| seat.is_start_role)
+            && let Some(role) = other.role
+        {
+            return Some(role);
+        }
+    }
+    None
+}
+
+/// A dispatch a restored agent is the terminal agent of.
+struct UnitFacts<'a> {
+    unit_id: &'a str,
+    refs: &'a crate::work_journal::Refs,
+    /// It reported, or its work was closed for good.
+    settled: bool,
+}
+
+/// The dispatch whose terminal agent served `works`: the unit's one agent
+/// (not a role), or the orchestrator of the orchestration it opened. A
+/// worker of a dispatched orchestration is not its terminal agent.
+fn dispatched_unit<'a>(
+    lines: &'a [Line],
+    works: &HashSet<&WorkId>,
+    is_role: bool,
+    is_start_role: bool,
+) -> Option<UnitFacts<'a>> {
+    if is_role && !is_start_role {
+        return None;
+    }
+    let dispatches: HashSet<&WorkId> = if is_role {
+        lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                Event::Opened {
+                    work,
+                    launch: Launch::Orchestration,
+                    parent: Some(parent),
+                    ..
+                } if works.contains(work) => Some(parent),
+                _ => None,
+            })
+            .collect()
+    } else {
+        works.clone()
+    };
+    let (work, unit_id, refs) = lines.iter().find_map(|line| match &line.event {
+        Event::Opened {
+            work,
+            launch: Launch::Dispatch,
+            refs,
+            ..
+        } if dispatches.contains(work) => Some((work, refs.unit_id.as_deref()?, refs.as_ref())),
+        _ => None,
+    })?;
+    let settled = lines.iter().any(|line| match &line.event {
+        Event::Reported {
+            unit_id: Some(reported),
+            ..
+        } => reported == unit_id,
+        Event::Closed { work: closed, how } => closed == work && settles(*how),
+        _ => false,
+    });
+    Some(UnitFacts {
+        unit_id,
+        refs,
+        settled,
+    })
 }
 
 /// The attempts whose launch records a relink of the journal `lines` looks

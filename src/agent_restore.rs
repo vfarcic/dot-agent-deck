@@ -2595,18 +2595,27 @@ async fn start(
     {
         return refuse(RestoreRefusal::TaskUnsafe);
     }
+    // The pane the agent comes back in, named before its note is written:
+    // a restored role or unit is told it.
+    let pane_id = restored_pane_id(target.record.name.as_deref());
     // PRD #1790 decision D8: reports a restored orchestrator or dispatcher
-    // had not read are not delivered again; its note gives their count.
+    // had not read are not delivered again; its note gives their count. A
+    // restored role or unit is also told its new pane, its role, who it
+    // reports to and what it still owes.
     let note = match mode {
-        Some(mode) if crate::team_restore::reads_reports(&target.record) => {
-            let kept = kept_reports_for(daemon, journal, &target.record.work).await;
-            Some(format!(
+        Some(mode) => {
+            let (kept, facts) = note_extras(daemon, journal, &target.record, &pane_id).await;
+            let mut note = format!(
                 "{}{}",
                 mode.note(),
                 crate::team_restore::kept_reports_sentence(kept)
-            ))
+            );
+            if let Some(facts) = facts {
+                note.push_str("\n\n");
+                note.push_str(&facts);
+            }
+            Some(note)
         }
-        Some(mode) => Some(mode.note().to_string()),
         None => None,
     };
     // Review R#4: the restart note is admitted before anything is started,
@@ -2658,7 +2667,6 @@ async fn start(
     }
 
     let record = &target.record;
-    let pane_id = restored_pane_id(record.name.as_deref());
     let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.clone())];
     // Round 7: the launch this start makes, named before it exists, in the
     // fence below and in the agent's launch record (the daemon takes it out
@@ -3173,26 +3181,44 @@ async fn start(
     )
 }
 
-/// PRD #1790 decision D8: the reports kept for the agent that served
-/// `reader` ([`crate::team_restore::kept_reports_for`]); 0 when the journal
-/// or the store cannot be read.
+/// What a restart note adds for the agent `record` restores into `pane`:
+/// PRD #1790 decision D8's count of the reports kept for an orchestrator or
+/// dispatcher ([`crate::team_restore::kept_reports_for`]), and a restored
+/// role's or unit's place ([`crate::team_restore::restart_facts`]). Nothing
+/// when the journal cannot be read; no count when the store cannot be.
 #[cfg(unix)]
-async fn kept_reports_for(daemon: &Daemon<'_>, journal: &WorkJournal, reader: &WorkId) -> usize {
-    let Some(store) = daemon.registry.inbox().retained_store() else {
-        return 0;
-    };
+async fn note_extras(
+    daemon: &Daemon<'_>,
+    journal: &WorkJournal,
+    record: &LaunchRecord,
+    pane: &str,
+) -> (usize, Option<String>) {
+    let store = crate::team_restore::reads_reports(record)
+        .then(|| daemon.registry.inbox().retained_store())
+        .flatten();
     let journal = journal.clone();
-    let reader = reader.clone();
+    let record = record.clone();
+    let pane = pane.to_string();
     tokio::task::spawn_blocking(move || {
         journal.flush();
         let Ok(read) = journal.read() else {
-            return 0;
+            return (0, None);
         };
-        let kept = store.kept_reports();
-        crate::team_restore::kept_reports_for(&read.lines, &kept.reports, &reader)
+        let kept = store.map_or(0, |store| {
+            let kept = store.kept_reports();
+            crate::team_restore::kept_reports_for(&read.lines, &kept.reports, &record.work)
+        });
+        let state_dir = journal.state_dir();
+        let record_of = |attempt: &AttemptId| {
+            crate::launch_records::read_attempt(state_dir?, attempt)
+                .ok()
+                .flatten()
+        };
+        let facts = crate::team_restore::restart_facts(&read.lines, &record, &pane, &record_of);
+        (kept, facts)
     })
     .await
-    .unwrap_or(0)
+    .unwrap_or((0, None))
 }
 
 /// What a start that succeeded leaves its caller to close: the item's works,

@@ -23,8 +23,8 @@ use crate::close_cli::{
 };
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery, PinnedQuery};
 use crate::interrupted_work::{
-    self as words, DismissOutcome, InterruptedItem, InterruptedList, InterruptedShow, ItemKind,
-    ReclaimOutcome, ReclaimVerdict, RefusalReason,
+    self as words, AutoRestoreStatus, DismissOutcome, InterruptedItem, InterruptedList,
+    InterruptedShow, ItemKind, ReclaimOutcome, ReclaimVerdict, RefusalReason,
 };
 use crate::roles_cli::CliOutput;
 
@@ -113,14 +113,27 @@ pub async fn run_list(client: &DaemonClient, json: bool, git: bool) -> CliOutput
     }
 }
 
-/// The list as text: the title, the units, orchestrations and issue
-/// dispatches, then plain agents under their own heading (decision D1), and
-/// the footer.
+/// The list as text: the title, the after-restart notice, the units,
+/// orchestrations and issue dispatches, then plain agents under their own
+/// heading (decision D1), and the footer.
 pub fn render_list(list: &InterruptedList) -> String {
     let mut out = format!("{}\n", words::INTERRUPTED_WORK_TITLE);
     if list.incomplete {
         out.push_str(&format!("{}\n", words::LIST_INCOMPLETE));
     }
+    // PRD #1790 stage 6: what the automatic restore after the daemon's
+    // start did, in the TUI's words, also when nothing is left interrupted.
+    if let Some(notice) = list
+        .auto_restore
+        .as_ref()
+        .and_then(words::auto_restore_notice)
+    {
+        out.push_str(&format!(
+            "\n{}\n",
+            crate::untrusted_text::escape_control_and_bidi(&notice)
+        ));
+    }
+    let auto = list.auto_restore.as_ref();
     if list.items.is_empty() {
         out.push_str(&format!("\n{}\n", words::NOTHING_INTERRUPTED));
         return out;
@@ -131,13 +144,13 @@ pub fn render_list(list: &InterruptedList) -> String {
         .partition(|item| item.kind == ItemKind::Agent);
     for item in &work {
         out.push('\n');
-        out.push_str(&render_item(item));
+        out.push_str(&render_item_paged(item, None, auto));
     }
     if !agents.is_empty() {
         out.push_str(&format!("\n{}\n", words::OTHER_AGENTS_GROUP));
         for item in &agents {
             out.push('\n');
-            out.push_str(&render_item(item));
+            out.push_str(&render_item_paged(item, None, auto));
         }
     }
     out.push('\n');
@@ -154,12 +167,17 @@ pub fn render_list(list: &InterruptedList) -> String {
 /// list carries it: its first report entries, the next page starting after
 /// them.
 pub fn render_item(item: &InterruptedItem) -> String {
-    render_item_paged(item, None)
+    render_item_paged(item, None, None)
 }
 
 /// [`render_item`] for an item a show carries, whose report entries are the
-/// page `(reports_from, next_reports_from)` of its kept reports.
-fn render_item_paged(item: &InterruptedItem, page: Option<(usize, Option<usize>)>) -> String {
+/// page `(reports_from, next_reports_from)` of its kept reports; under each
+/// agent, what `auto`, the daemon's automatic restore, did with it.
+fn render_item_paged(
+    item: &InterruptedItem,
+    page: Option<(usize, Option<usize>)>,
+    auto: Option<&AutoRestoreStatus>,
+) -> String {
     let mut out = format!("{}  {}", item.id, words::kind_label(item.kind));
     if let Some(name) = &item.name {
         out.push_str(&format!("  {}", shown(name)));
@@ -246,6 +264,14 @@ fn render_item_paged(item: &InterruptedItem, page: Option<(usize, Option<usize>)
             agent.attempt,
             words::restore_verdict_sentence(agent.restore)
         ));
+        // PRD #1790 stage 6 (review R12): what the automatic restore did
+        // with it, and why, in the TUI's words.
+        if let Some(said) = words::auto_outcome_detail(auto, agent.attempt.as_str()) {
+            out.push_str(&format!(
+                "        {}\n",
+                crate::untrusted_text::escape_control_and_bidi(&said)
+            ));
+        }
     }
     if item.agents_omitted > 0 {
         out.push_str(&format!(
@@ -278,14 +304,34 @@ pub async fn run_show(
         .show_interrupted_page(id, report, reports_from, None)
         .await
     {
-        Ok(GatedQuery::Answered(shown)) => ok(render_show(&shown)),
+        Ok(GatedQuery::Answered(shown)) => {
+            // PRD #1790 stage 6: a show carries no automatic restore status,
+            // so it is read from the list, which the same daemon serves. A
+            // daemon that does not answer it, or has none, gives no outcome
+            // lines; the item is shown all the same.
+            let auto = if shown.item.agents.is_empty() {
+                None
+            } else {
+                match client.list_interrupted_work(false, None).await {
+                    Ok(GatedQuery::Answered(list)) => list.auto_restore,
+                    _ => None,
+                }
+            };
+            ok(render_show_with(&shown, auto.as_ref()))
+        }
         Ok(GatedQuery::Unsupported) => unsupported(),
         Err(e) => client_error(e),
     }
 }
 
-/// [`run_show`]'s text.
+/// [`run_show`]'s text, without the automatic restore's outcomes.
 pub fn render_show(show: &InterruptedShow) -> String {
+    render_show_with(show, None)
+}
+
+/// [`run_show`]'s text; under each agent, what `auto`, the daemon's
+/// automatic restore, did with it.
+pub fn render_show_with(show: &InterruptedShow, auto: Option<&AutoRestoreStatus>) -> String {
     let mut out = String::new();
     if show.incomplete {
         out.push_str(&format!("{}\n", words::LIST_INCOMPLETE));
@@ -293,6 +339,7 @@ pub fn render_show(show: &InterruptedShow) -> String {
     out.push_str(&render_item_paged(
         &show.item,
         Some((show.reports_from, show.next_reports_from)),
+        auto,
     ));
     if show.bodies_omitted > 0 {
         out.push_str(&format!(

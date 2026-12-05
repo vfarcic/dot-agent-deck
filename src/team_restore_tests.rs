@@ -256,3 +256,141 @@ fn an_idle_clear_worker_starting_over_loses_nothing() {
     assert!(ComesBack::start_over(RestoreReason::ClearWorker).loses_nothing());
     assert!(!ComesBack::start_over(RestoreReason::NoSessionId).loses_nothing());
 }
+
+fn launch(work: &WorkId, attempt: &AttemptId, role: Option<&str>, start: bool) -> LaunchRecord {
+    LaunchRecord {
+        v: crate::launch_records::SCHEMA_VERSION,
+        work: work.clone(),
+        attempt: attempt.clone(),
+        command: None,
+        shell: None,
+        agent_type: None,
+        cwd: Some("/abs/folder".into()),
+        cwd_moved_from: None,
+        cwd_identity: None,
+        name: Some(format!("name-{}", attempt.as_str().replace('/', "-"))),
+        role: role.map(str::to_string),
+        orchestration: role.map(|_| "team".to_string()),
+        orchestration_id: role.map(|_| "team-1".to_string()),
+        ts_ms: 1,
+        pid: None,
+        pid_start: None,
+        launch_nonce: None,
+        outside_launcher: false,
+        seat: role.map(|_| crate::launch_records::RoleSeat {
+            role_index: usize::from(!start),
+            is_start_role: start,
+            orchestration_cwd: None,
+            display_title: None,
+        }),
+    }
+}
+
+fn dispatched(j: &mut Journal, w: &WorkId, parent: &WorkId, unit: &str, caller: &AttemptId) {
+    j.push(
+        OLD,
+        Event::Opened {
+            work: w.clone(),
+            launch: Launch::Dispatch,
+            parent: Some(parent.clone()),
+            refs: Box::new(Refs {
+                unit_id: Some(unit.to_string()),
+                unit_name: Some("fix-login".to_string()),
+                caller: Some(caller.clone()),
+                ..Refs::default()
+            }),
+            workspace: None,
+        },
+    );
+}
+
+#[test]
+fn a_restored_worker_is_told_its_pane_role_orchestrator_and_owed_task() {
+    let (orch, task) = (work(1), work(2));
+    let (boss, coder) = (attempt(OLD, 1), attempt(OLD, 2));
+    let mut j = Journal::default();
+    j.started(&orch, &boss, "pane-1")
+        .started(&orch, &coder, "pane-2")
+        .delegated(&task, &orch, "t-1")
+        .started(&task, &coder, "pane-2");
+    let records = [
+        launch(&orch, &boss, Some("lead"), true),
+        launch(&orch, &coder, Some("coder"), false),
+    ];
+    let record_of = |a: &AttemptId| records.iter().find(|r| r.attempt == *a).cloned();
+    let said = restart_facts(&j.lines, &records[1], "new-pane-2", &record_of).unwrap();
+    for fact in [
+        "`new-pane-2`",
+        "`coder`",
+        "`team`",
+        "`lead`",
+        "`t-1`",
+        "work-done",
+    ] {
+        assert!(said.contains(fact), "{fact}: {said}");
+    }
+    let said = restart_facts(&j.lines, &records[0], "new-pane-1", &record_of).unwrap();
+    for fact in ["`new-pane-1`", "`lead`", "`team`", "`t-1`", "`coder` role"] {
+        assert!(said.contains(fact), "{fact}: {said}");
+    }
+    assert!(!said.contains("You report to"), "no superior: {said}");
+}
+
+#[test]
+fn a_worker_whose_task_was_reported_is_told_it_owes_none() {
+    let (orch, task) = (work(1), work(2));
+    let (boss, coder) = (attempt(OLD, 1), attempt(OLD, 2));
+    let mut j = Journal::default();
+    j.started(&orch, &boss, "pane-1")
+        .started(&orch, &coder, "pane-2")
+        .delegated(&task, &orch, "t-1")
+        .started(&task, &coder, "pane-2")
+        .reported(&task, "r-1", Some("t-1"), &orch);
+    let records = [
+        launch(&orch, &boss, Some("lead"), true),
+        launch(&orch, &coder, Some("coder"), false),
+    ];
+    let record_of = |a: &AttemptId| records.iter().find(|r| r.attempt == *a).cloned();
+    let said = restart_facts(&j.lines, &records[1], "new-pane-2", &record_of).unwrap();
+    assert!(said.contains("You owe no task"), "{said}");
+    assert!(!said.contains("t-1"), "{said}");
+    let said = restart_facts(&j.lines, &records[0], "new-pane-1", &record_of).unwrap();
+    assert!(said.contains("No task you delegated"), "{said}");
+}
+
+#[test]
+fn a_restored_unit_is_told_its_unit_id_and_dispatcher_by_name() {
+    let (caller_work, unit_work) = (work(1), work(2));
+    let (dispatcher, unit) = (attempt(OLD, 1), attempt(OLD, 2));
+    let mut j = Journal::default();
+    j.started(&caller_work, &dispatcher, "pane-1");
+    dispatched(&mut j, &unit_work, &caller_work, "u-1", &dispatcher);
+    j.started(&unit_work, &unit, "pane-2");
+    let records = [
+        launch(&caller_work, &dispatcher, None, false),
+        launch(&unit_work, &unit, None, false),
+    ];
+    let record_of = |a: &AttemptId| records.iter().find(|r| r.attempt == *a).cloned();
+    let said = restart_facts(&j.lines, &records[1], "new-pane-2", &record_of).unwrap();
+    for fact in [
+        "`new-pane-2`",
+        "`fix-login`",
+        "`u-1`",
+        "`name-runold-1`",
+        "dispatcher",
+        "work-done",
+    ] {
+        assert!(said.contains(fact), "{fact}: {said}");
+    }
+    // Its dispatcher is a plain agent, told nothing more.
+    assert_eq!(
+        restart_facts(&j.lines, &records[0], "new-pane-1", &record_of),
+        None
+    );
+    // Without the dispatcher's record, it is still told where its report goes.
+    let said = restart_facts(&j.lines, &records[1], "p", &|_| None).unwrap();
+    assert!(
+        said.contains("Its report goes to its dispatcher."),
+        "{said}"
+    );
+}

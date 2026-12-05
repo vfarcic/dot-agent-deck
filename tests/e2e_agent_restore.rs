@@ -357,6 +357,24 @@ impl Decks {
         body
     }
 
+    /// Check facts in the one delivered note, without prescribing its prose.
+    fn restart_context_missing(&self, started: &Value, facts: &[&str]) -> Vec<String> {
+        let body = self.only_restart_note(started);
+        let pane = string(started, "pane");
+        let mut missing = Vec::new();
+        for fact in std::iter::once(pane.as_str()).chain(facts.iter().copied()) {
+            if !body.contains(fact) {
+                missing.push(format!("pane {pane}: missing {fact:?}; note: {body}"));
+            }
+        }
+        if !body.contains(ONLY_NOTE) || body.contains(CONTINUE_NOTE) {
+            missing.push(format!(
+                "pane {pane}: keep the unchanged Restore-only note, without permission to continue; note: {body}"
+            ));
+        }
+        missing
+    }
+
     /// Call after auto_status("settled"): startup has finished spawning.
     fn relationship_successor(&self, original: &Value) -> Value {
         let starts = self.starts();
@@ -372,7 +390,7 @@ impl Decks {
     }
 }
 
-/// Scenario: Delegate a task to a synthetic worker, fetch it, then restart the sandbox daemon. Both roles return under their orchestration with only waiting notes; the worker's report names the original task id and reaches its orchestrator, which can delegate another task.
+/// Scenario: Delegate a task to a synthetic worker, fetch it, then restart the sandbox daemon. Each role's sole waiting note names its new pane identity, role and outstanding task, and the worker's note names its orchestrator; the worker's report reaches that orchestrator, which can delegate again.
 #[spec("journal/restore/149")]
 #[test]
 fn journal_restore_149_a_team_returns_and_finishes_its_pre_restart_task() {
@@ -393,8 +411,25 @@ fn journal_restore_149_a_team_returns_and_finishes_its_pre_restart_task() {
     );
     let next_orchestrator = decks.relationship_successor(&orchestrator);
     let next_worker = decks.relationship_successor(&worker);
-    decks.only_restart_note(&next_orchestrator);
-    decks.only_restart_note(&next_worker);
+    let mut missing = decks.restart_context_missing(
+        &next_worker,
+        &[
+            "coder",
+            "orchestrator",
+            "restore-team",
+            &task_id,
+            "work-done",
+        ],
+    );
+    missing.extend(decks.restart_context_missing(
+        &next_orchestrator,
+        &["orchestrator", "restore-team", "coder", &task_id],
+    ));
+    assert!(
+        missing.is_empty(),
+        "restart context missing:\n{}",
+        missing.join("\n")
+    );
     exit(
         &decks.actor(
             &next_worker,
@@ -418,7 +453,7 @@ fn journal_restore_149_a_team_returns_and_finishes_its_pre_restart_task() {
     decks.delegate_task(&next_orchestrator, "TEAM-TASK-149-after-restart");
 }
 
-/// Scenario: A resumable dispatcher starts a unit and the unit fetches its task before their daemon stops. After automatic restore neither gets the task again, and the unit's late completion is delivered only to the dispatcher that started the original unit.
+/// Scenario: A resumable dispatcher starts a unit and the unit fetches its task before their daemon stops. After automatic restore the unit's sole waiting note names its new pane, unit id and dispatcher without replaying the task, and its late completion reaches the original dispatcher.
 #[spec("journal/restore/150")]
 #[test]
 fn journal_restore_150_a_unit_reports_to_its_restored_dispatcher() {
@@ -430,7 +465,21 @@ fn journal_restore_150_a_unit_reports_to_its_restored_dispatcher() {
     let next_dispatcher = decks.relationship_successor(&dispatcher);
     let next_unit = decks.relationship_successor(&unit);
     decks.only_restart_note(&next_dispatcher);
-    decks.only_restart_note(&next_unit);
+    let missing = decks.restart_context_missing(
+        &next_unit,
+        &[
+            "unit",
+            &unit_id,
+            "dispatcher",
+            "dispatcher-150",
+            "work-done",
+        ],
+    );
+    assert!(
+        missing.is_empty(),
+        "restart context missing:\n{}",
+        missing.join("\n")
+    );
     exit(
         &decks.actor(
             &next_unit,
@@ -559,6 +608,31 @@ fn kept_report_is_not_replayed(team: bool) {
         !note.contains("KEPT-REPORT-152"),
         "kept reports are not delivered in the restart note"
     );
+    if team {
+        let reporter = decks.relationship_successor(&reporter);
+        let missing =
+            decks.restart_context_missing(&reporter, &["coder", "orchestrator", "restore-team"]);
+        let worker_note = decks.only_restart_note(&reporter).to_lowercase();
+        let says_none = [
+            "none",
+            "no task",
+            "no outstanding",
+            "nothing owed",
+            "nothing to report",
+        ]
+        .iter()
+        .any(|phrase| worker_note.contains(phrase));
+        assert!(
+            missing.is_empty() && says_none && !worker_note.contains(task_id.as_deref().unwrap()),
+            "finished worker's restart note must name its identity and role and explicitly say it owes no task, without reviving the completed id; missing: {missing:?}; note: {worker_note}"
+        );
+        let missing = decks.restart_context_missing(&reader, &["orchestrator", "restore-team"]);
+        assert!(
+            missing.is_empty(),
+            "restart context missing:\n{}",
+            missing.join("\n")
+        );
+    }
     let shown = decks.person(&["interrupted", "show", &work]);
     exit(&shown, 0);
     assert!(
@@ -568,7 +642,7 @@ fn kept_report_is_not_replayed(team: bool) {
     );
 }
 
-/// Scenario: Keep one unread worker report for an orchestrator and restart its daemon. The restored orchestrator receives only its waiting note with the report count; the report itself remains available in the work's details.
+/// Scenario: Keep one unread worker report for an orchestrator and restart its daemon. The orchestrator's waiting note keeps the report count and names its identity and role, while the finished worker's note names its identity, role and orchestrator and says it owes no task; the kept report remains in the work's details.
 #[spec("journal/restore/152")]
 #[test]
 fn journal_restore_152_an_orchestrators_kept_reports_are_counted_not_delivered() {
@@ -582,7 +656,7 @@ fn journal_restore_152_a_dispatchers_kept_reports_are_counted_not_delivered() {
     kept_report_is_not_replayed(false);
 }
 
-/// Scenario: A clear-on-delegate worker fetches its task before the daemon stops. Automatic restore reopens that task's conversation, sends no task again, and accepts a report naming the task delegated before the restart.
+/// Scenario: A clear-on-delegate worker fetches its task before the daemon stops. Automatic restore reopens that conversation and its sole waiting note names its new identity, role, orchestrator and owed task without replaying it; a report naming the original task is accepted.
 #[spec("journal/restore/153")]
 #[test]
 fn journal_restore_153_a_clear_worker_mid_task_keeps_its_conversation() {
@@ -609,7 +683,15 @@ fn journal_restore_153_a_clear_worker_mid_task_keeps_its_conversation() {
             .any(|arg| arg == "--resume"),
         "resume must reach the launched agent: {next_worker}"
     );
-    decks.only_restart_note(&next_worker);
+    let missing = decks.restart_context_missing(
+        &next_worker,
+        &["coder", "orchestrator", "restore-team", &task, "work-done"],
+    );
+    assert!(
+        missing.is_empty(),
+        "restart context missing:\n{}",
+        missing.join("\n")
+    );
     exit(
         &decks.actor(
             &next_worker,
@@ -952,7 +1034,7 @@ fn journal_restore_192_a_superseded_carried_task_stays_settled() {
     );
 }
 
-/// Scenario: A person restores only a worker by CLI, then restores its orchestrator separately. The worker's original-task report is delivered to the now-live orchestrator rather than remaining in recovery.
+/// Scenario: A person restores only a worker by CLI, then restores its orchestrator separately. Their sole waiting notes name their new identities, roles and outstanding task, and the worker's note names its orchestrator; its original-task report reaches the returned orchestrator.
 #[spec("journal/restore/193")]
 #[test]
 fn journal_restore_193_worker_first_manual_restore_reconnects_its_report() {
@@ -981,6 +1063,19 @@ fn journal_restore_193_worker_first_manual_restore_reconnects_its_report() {
         decks.list()
     );
     let orchestrator = decks.relationship_successor(&orchestrator);
+    let mut missing = decks.restart_context_missing(
+        &worker,
+        &["coder", "orchestrator", "restore-team", &task, "work-done"],
+    );
+    missing.extend(decks.restart_context_missing(
+        &orchestrator,
+        &["orchestrator", "restore-team", "coder", &task],
+    ));
+    assert!(
+        missing.is_empty(),
+        "restart context missing:\n{}",
+        missing.join("\n")
+    );
     let reported = decks.actor(
         &worker,
         &[
@@ -1182,18 +1277,33 @@ fn journal_restore_200_a_second_restart_still_counts_kept_reports() {
     );
 }
 
-/// Scenario: Restore a dispatched unit before its dispatcher, then restore the dispatcher and leave another agent running. The unit's later report reaches only its returned dispatcher, only that dispatcher can close it, and its original dispatch name still resolves.
+/// Scenario: Restore a dispatched unit before its dispatcher, then restore the dispatcher and leave another agent running. The unit's sole waiting note names its new identity, original unit id and dispatcher; its report reaches only that dispatcher, which alone can close it by its original name or id.
 #[spec("journal/restore/203")]
 #[test]
 fn journal_restore_203_unit_first_manual_restore_adopts_its_dispatcher() {
     let mut decks = Decks::start();
     let dispatcher = decks.start_pane("dispatcher-203");
-    let (unit, _) = decks.dispatch_from(&dispatcher, "adopt-203");
+    let (unit, unit_id) = decks.dispatch_from(&dispatcher, "adopt-203");
     let caller_attempt = string(&decks.attempt(&string(&dispatcher, "agent")), "attempt");
     let unit_attempt = string(&decks.attempt(&string(&unit, "agent")), "attempt");
     decks.restart();
     let unit = decks.restore_member(&unit, &unit_attempt);
     let dispatcher = decks.restore_member(&dispatcher, &caller_attempt);
+    let missing = decks.restart_context_missing(
+        &unit,
+        &[
+            "unit",
+            &unit_id,
+            "dispatcher",
+            "dispatcher-203",
+            "work-done",
+        ],
+    );
+    assert!(
+        missing.is_empty(),
+        "restart context missing:\n{}",
+        missing.join("\n")
+    );
     let stranger = decks.start_pane("stranger-203");
     assert_returned_dispatch(
         &decks,
@@ -4050,7 +4160,7 @@ fn automatic_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> common:
     inbox::daemon_unbound(&env)
 }
 
-/// Scenario: Stop a sandbox daemon with SIGTERM and start its replacement without asking for a restore. The named agent comes back in its conversation, receives one Restore-only note, and its work leaves Interrupted work.
+/// Scenario: Stop a sandbox daemon with SIGTERM and start its replacement without asking for a restore. The named agent comes back in its conversation, receives one Restore-only note, and leaves Interrupted work; the human-readable CLI list still names its conversation return using the TUI's notice.
 #[spec("journal/restore/100")]
 #[test]
 fn journal_restore_100_restart_restores_only_without_a_request() {
@@ -4090,6 +4200,25 @@ fn journal_restore_100_restart_restores_only_without_a_request() {
     });
     decks.assert_gone_from_list(&string(&attempt, "work"));
     assert_eq!(decks.starts().len(), 2);
+    assert_cli_restart_notice(&decks);
+}
+
+fn assert_cli_restart_notice(decks: &Decks) {
+    let list: dot_agent_deck::interrupted_work::InterruptedList =
+        serde_json::from_value(decks.list()).unwrap();
+    let status = list
+        .auto_restore
+        .as_ref()
+        .expect("automatic restore status");
+    let expected = dot_agent_deck::interrupted_work::auto_restore_notice(status)
+        .expect("this restore has an after-restart notice");
+    let listed = decks.person(&["interrupted", "list", "--no-git"]);
+    exit(&listed, 0);
+    assert!(
+        text(&listed).contains(&expected),
+        "human-readable interrupted list must show the TUI's after-restart notice {expected:?}; output:\n{}",
+        text(&listed)
+    );
 }
 
 /// Scenario: Restart a daemon that ran an agent with automatic restore on, then restart its successor too. Each start's automatic status names, as the runs it decided, the daemon process it replaced and that process alone, so a client can tell which stopped agents each notice accounts for.
@@ -4426,7 +4555,7 @@ fn explicit_stop_restores_again(team: bool) {
     );
 }
 
-/// Scenario: A dispatched synthetic Devin unit that cannot resume is automatically started fresh in its worktree. It receives neither its saved task nor a restart note until a person invokes Send saved task, which sends that task once.
+/// Scenario: A dispatched synthetic Devin unit that cannot resume is automatically started fresh in its worktree, and the CLI list explains the start over and its reason with the TUI's words. It receives neither its saved task nor a restart note until a person invokes Send saved task, which sends that task once.
 #[spec("journal/restore/104")]
 #[test]
 fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it() {
@@ -4466,6 +4595,7 @@ fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it()
         "saved task stays untouched"
     );
     decks.assert_gone_from_list(&work);
+    assert_cli_restart_notice(&decks);
     let sent = decks.person(&["send-saved-task", &string(&fresh, "agent")]);
     exit(&sent, 0);
     decks.assert_first_message(&fresh, "saved task", TASK);
@@ -4478,7 +4608,7 @@ fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it()
     assert_eq!(decks.inbox(None).len(), 1);
 }
 
-/// Scenario: A dispatched unit starts over automatically, then either exits or is closed by a person before its held task is sent. Send saved task refuses and its offer disappears; a natural exit leaves the saved task recoverable through Interrupted work, while a person's close keeps the unit closed.
+/// Scenario: A dispatched unit starts over automatically, then either exits or is closed by a person before its held task is sent. Send saved task refuses and its offer disappears; a natural exit leaves the task recoverable and CLI show explains the start over and its reason using the TUI's words, while a person's close keeps the unit closed.
 #[spec("journal/restore/104")]
 #[test]
 fn journal_restore_104_an_exited_successors_task_stays_recoverable_without_an_offer() {
@@ -4559,6 +4689,17 @@ fn successor_task_stays_recoverable(person_closes: bool) {
         return;
     }
     let item = decks.item_for(&attempt);
+    let status: dot_agent_deck::interrupted_work::AutoRestoreStatus =
+        serde_json::from_value(after).unwrap();
+    let expected = dot_agent_deck::interrupted_work::auto_outcome_detail(Some(&status), &attempt)
+        .expect("the original attempt has a started-over outcome");
+    let shown = decks.person(&["interrupted", "show", &string(&item, "id")]);
+    exit(&shown, 0);
+    assert!(
+        text(&shown).contains(&expected),
+        "human-readable interrupted show must explain the earlier start over using the TUI's words {expected:?}; output:\n{}",
+        text(&shown)
+    );
     let recovered = decks.person(&[
         "interrupted",
         "start-over",
@@ -4773,7 +4914,7 @@ fn unsent_task_survives_restart(mode: &str) {
     decks.assert_gone_from_list(&work);
 }
 
-/// Scenario: An automatic resume reports a different conversation. The blank process is stopped, the interrupted work offers Start over, and the daemon does not automatically start it fresh.
+/// Scenario: An automatic resume reports a different conversation. The blank process is stopped and no fresh fallback starts; both CLI list and show explain that the agent did not come back and why using the TUI's words, while Start over remains available.
 #[spec("journal/restore/105")]
 #[test]
 fn journal_restore_105_a_failed_resume_does_not_start_over_automatically() {
@@ -4796,6 +4937,26 @@ fn journal_restore_105_a_failed_resume_does_not_start_over_automatically() {
         "{item}"
     );
     assert!(decks.inbox(None).is_empty());
+    let list: dot_agent_deck::interrupted_work::InterruptedList =
+        serde_json::from_value(decks.list()).unwrap();
+    let expected =
+        dot_agent_deck::interrupted_work::auto_outcome_detail(list.auto_restore.as_ref(), &attempt)
+            .expect("failed resume has an outcome explanation");
+    let notice =
+        dot_agent_deck::interrupted_work::auto_restore_notice(list.auto_restore.as_ref().unwrap())
+            .unwrap();
+    let listed = decks.person(&["interrupted", "list", "--no-git"]);
+    let shown = decks.person(&["interrupted", "show", &string(&item, "id")]);
+    exit(&listed, 0);
+    exit(&shown, 0);
+    assert!(
+        text(&listed).contains(&notice) && text(&shown).contains(&expected),
+        "CLI must explain a failed automatic restore with the TUI's words; list missing notice={}; show missing detail={}; expected notice: {notice}; expected detail: {expected}; list:\n{}\nshow:\n{}",
+        !text(&listed).contains(&notice),
+        !text(&shown).contains(&expected),
+        text(&listed),
+        text(&shown)
+    );
 }
 
 /// Scenario: Two agents in the same folder have separate conversations when their daemon stops. Its replacement brings both back without treating the first successor as unrelated newer work.

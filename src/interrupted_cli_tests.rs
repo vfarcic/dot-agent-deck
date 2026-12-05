@@ -29,6 +29,22 @@ fn item(id: &str, kind: ItemKind, name: &str) -> InterruptedItem {
 const UNIT_ID: &str = "w-abcdefgh-0000000000000001";
 const AGENT_ID: &str = "w-abcdefgh-0000000000000002";
 
+fn restart_outcomes() -> words::AutoRestoreStatus {
+    serde_json::from_value(serde_json::json!({
+        "process": "cli-outcomes-process",
+        "phase": "settled",
+        "outcomes": [
+            {"attempt": "a-returned", "name": "returned-coder", "outcome": "restored"},
+            {"attempt": "a-fresh", "name": "fresh-unit", "outcome": "started_over",
+             "reason": "unsupported"},
+            {"attempt": "a-failed", "name": "failed-worker", "outcome": "not_restored",
+             "reason": "not-resumed"}
+        ]
+    }))
+    .unwrap()
+}
+
+/// Scenario: List interrupted work with a plain agent, a unit and three automatic restore outcomes. The CLI keeps the work before the agents and prints the TUI's after-restart notice naming the conversation return, start over and failed return with their reasons.
 #[test]
 fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fix-login");
@@ -44,7 +60,7 @@ fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
         items: vec![item(AGENT_ID, ItemKind::Agent, "shell"), unit],
         incomplete: false,
         omitted: 0,
-        auto_restore: None,
+        auto_restore: Some(restart_outcomes()),
     };
     let text = render_list(&list);
     let title = text.find(words::INTERRUPTED_WORK_TITLE).unwrap();
@@ -66,13 +82,33 @@ fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
         text.trim_end().ends_with(&words::interrupted_footer(2)),
         "{text}"
     );
+    let notice = words::auto_restore_notice(list.auto_restore.as_ref().unwrap()).unwrap();
+    assert!(
+        text.contains(&notice),
+        "CLI list must show the TUI's after-restart notice {notice:?}; output:\n{text}"
+    );
 }
 
+/// Scenario: List no interrupted items, then list no items after a conversation returned automatically. The CLI says no work is interrupted in both cases and still names the returned agent in the TUI's after-restart wording.
 #[test]
 fn an_empty_list_says_so_and_has_no_footer() {
     let text = render_list(&InterruptedList::default());
     assert!(text.contains(words::NOTHING_INTERRUPTED), "{text}");
     assert!(!text.contains("from before the restart"), "{text}");
+    let mut status = restart_outcomes();
+    status
+        .outcomes
+        .retain(|outcome| outcome.outcome == words::AutoRestoreOutcomeKind::Restored);
+    let notice = words::auto_restore_notice(&status).unwrap();
+    let text = render_list(&InterruptedList {
+        auto_restore: Some(status),
+        ..Default::default()
+    });
+    assert!(text.contains(words::NOTHING_INTERRUPTED), "{text}");
+    assert!(
+        text.contains(&notice),
+        "CLI list must retain the conversation-return notice when no item remains: {notice:?}; output:\n{text}"
+    );
 }
 
 #[test]
