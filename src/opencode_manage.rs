@@ -228,15 +228,6 @@ fn xdg_default_root() -> PathBuf {
 /// it names another directory, since OpenCode 1.x loads plugins from it too.
 /// The first root stays `$XDG_CONFIG_HOME/opencode`, 1.x's global root, where
 /// the 1.x TUI half goes; OpenCode 2.x's global root is [`v2_global_root`].
-/// Issue #2663: whether OpenCode is installed here, by the test its install
-/// asks ([`refresh_install`]): one of its configuration roots exists. A root
-/// that cannot be inspected reads as absent.
-pub(crate) fn opencode_present() -> bool {
-    candidate_roots()
-        .iter()
-        .any(|root| root.try_exists().unwrap_or(false))
-}
-
 fn candidate_roots() -> Vec<PathBuf> {
     roots_from(
         &home_dir(),
@@ -244,6 +235,42 @@ fn candidate_roots() -> Vec<PathBuf> {
         opencode_config_dir().as_deref(),
     )
     .0
+}
+
+/// Issue #2663 review E: what [`opencode_presence`] found across the
+/// candidate roots: whether any exists, and the reason for every root that
+/// could not be inspected (`could not inspect <path>: <error>`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct RootsPresence {
+    pub found: bool,
+    pub failed: Vec<String>,
+}
+
+/// Issue #2663 review E: whether OpenCode's configuration is here, read
+/// without writing anything: [`candidate_roots`] folded through
+/// [`crate::agent_registry::dir_presence`]. The install ([`refresh_install`])
+/// and the Add a deck picker ([`opencode_present`]) both ask it.
+pub(crate) fn opencode_presence() -> RootsPresence {
+    roots_presence(&candidate_roots())
+}
+
+fn roots_presence(roots: &[PathBuf]) -> RootsPresence {
+    let mut presence = RootsPresence::default();
+    for root in roots {
+        match crate::agent_registry::dir_presence(root) {
+            crate::agent_registry::Presence::Present => presence.found = true,
+            crate::agent_registry::Presence::Absent => {}
+            crate::agent_registry::Presence::Uninspectable(why) => presence.failed.push(why),
+        }
+    }
+    presence
+}
+
+/// Issue #2663: whether OpenCode is installed here, by the test its install
+/// asks ([`opencode_presence`]): one of its configuration roots exists. A
+/// root that cannot be inspected reads as absent.
+pub(crate) fn opencode_present() -> bool {
+    opencode_presence().found
 }
 
 /// All plugin artifacts that currently exist on disk across candidate roots (XDG
@@ -4863,14 +4890,7 @@ pub fn auto_install() -> Vec<crate::hook_binary::HookPin> {
 /// only logs. A root that cannot be inspected is a failure, not absence: only
 /// every root confirmed missing leaves OpenCode out.
 pub fn refresh_install() -> crate::hooks_refresh::InstallAttempt {
-    let mut found = false;
-    let mut failed = Vec::new();
-    for root in candidate_roots() {
-        match root.try_exists() {
-            Ok(exists) => found |= exists,
-            Err(e) => failed.push(format!("could not inspect {}: {e}", root.display())),
-        }
-    }
+    let RootsPresence { found, mut failed } = opencode_presence();
     if !found && failed.is_empty() {
         return crate::hooks_refresh::InstallAttempt::Absent;
     }
@@ -13633,5 +13653,42 @@ await emit("location.shutdown", {});"#,
             Some("session.deleted"),
             "{events:?}"
         );
+    }
+
+    /// Issue #2663 review E: [`roots_presence`], which both the install and
+    /// the Add a deck picker read, finds OpenCode when any root exists, and
+    /// keeps the `could not inspect <root>: <error>` reason for a root it
+    /// could not inspect rather than reading it as absent.
+    #[cfg(unix)]
+    #[test]
+    fn roots_presence_reports_found_and_every_uninspectable_root() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = crate::test_temp::tempdir().unwrap();
+        let xdg = fixture.path().join("xdg");
+        let legacy = fixture.path().join("legacy");
+        let roots = vec![xdg.clone(), legacy.clone()];
+        assert_eq!(roots_presence(&roots), RootsPresence::default());
+        std::fs::create_dir(&legacy).unwrap();
+        assert_eq!(
+            roots_presence(&roots),
+            RootsPresence {
+                found: true,
+                failed: Vec::new()
+            }
+        );
+
+        let locked = fixture.path().join("locked");
+        let hidden = locked.join("opencode");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let presence = roots_presence(&[xdg.clone(), hidden.clone()]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if presence.found {
+            // Running with CAP_DAC_OVERRIDE (root): permissions cannot hide it.
+            return;
+        }
+        assert_eq!(presence.failed.len(), 1, "{presence:?}");
+        let prefix = format!("could not inspect {}: ", hidden.display());
+        assert!(presence.failed[0].starts_with(&prefix), "{presence:?}");
     }
 }

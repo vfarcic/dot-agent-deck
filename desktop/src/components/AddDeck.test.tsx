@@ -218,4 +218,13 @@ describe("Add a deck from the Dashboard", () => {
     expect(row).toMatch(/kind\s*=\s*"command_text"/);
     expect(row).toMatch(/add a deck (?:using|with)/i);
   });
+
+  /// Scenario: Claude and Codex are installed, so Add a deck opens its picker. The explanation says the agent stops for what only the user can do, and that a password or sudo prompt is a command the user runs in their own terminal rather than typing a secret into the agent's pane.
+  it("desktop/add-deck/004: tells the user a password or sudo prompt is run in their own terminal", async () => {
+    await mount(runtime({ installedAgents: ["claude", "codex"] }));
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByTestId("add-deck-dialog");
+    expect(dialog).toHaveTextContent("stops for anything only you can do: a password or sudo prompt is a command it gives you to run in your own terminal.");
+    expect(dialog).not.toHaveTextContent(/type it into|into the pane|in this pane/i);
+  });
 });

@@ -831,6 +831,12 @@ enum RemoteCmd {
         /// on the remote and require version match.
         #[arg(long = "no-install")]
         no_install: bool,
+        /// Also run the deck's daemon on the host as a service (`daemon
+        /// install` there, through the binary just installed), so it is up
+        /// whenever you connect and comes back after a crash or a reboot. Runs
+        /// before the remote is registered: if it fails, nothing is registered.
+        #[arg(long)]
+        service: bool,
     },
     /// Print the configured remotes from the local registry. Offline metadata
     /// only — does not probe remote hosts.
@@ -850,6 +856,19 @@ enum RemoteCmd {
     /// determined.
     Doctor {
         /// Friendly name of the registry entry to diagnose.
+        name: String,
+    },
+    /// Check a registered remote from this machine with the same steps as the
+    /// desktop app's Test connection (issue #2663): find where the deck's
+    /// daemon listens over there when the remote has no socket recorded,
+    /// open the same ssh tunnel, and check that the daemon answers and is
+    /// compatible with this deck. When a daemon answered at a socket it found,
+    /// it records that socket for the remote, which is what lets the desktop
+    /// app connect to it. Exits 0 when the remote is reachable and compatible,
+    /// 1 for any other result, and 2 when the remote is unknown or cannot be
+    /// tested.
+    Test {
+        /// Friendly name of the registry entry to test.
         name: String,
     },
     /// Start an agent that installs the deck on another machine and registers
@@ -3039,6 +3058,7 @@ fn main() -> ExitCode {
                 key,
                 version,
                 no_install,
+                service,
             } => {
                 let opts = dot_agent_deck::remote::AddOptions {
                     name,
@@ -3052,6 +3072,7 @@ fn main() -> ExitCode {
                     version,
                     no_install,
                     release_base: dot_agent_deck::remote::RELEASE_BASE.to_string(),
+                    service,
                 };
                 let path = dot_agent_deck::remote::default_remotes_path();
                 let executor = dot_agent_deck::remote::SystemSshExecutor::new();
@@ -3099,6 +3120,7 @@ fn main() -> ExitCode {
                 }
             }
             RemoteCmd::Doctor { name } => run_remote_doctor(&name),
+            RemoteCmd::Test { name } => run_remote_test(&name),
             RemoteCmd::Setup { command } => run_remote_setup(command),
             RemoteCmd::Upgrade {
                 name,
@@ -3779,6 +3801,25 @@ fn run_remote_doctor(name: &str) -> ExitCode {
             // rather than `2`: the command itself failed, which is a different
             // thing from a diagnosis that ran and could not see everything.
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `dot-agent-deck remote test <name>` (issue #2663): exit 0 for a reachable,
+/// compatible remote, 1 for any other result, 2 when it could not be tested.
+fn run_remote_test(name: &str) -> ExitCode {
+    let registry_path = dot_agent_deck::remote::default_remotes_path();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    match dot_agent_deck::remote_test::run(name, &registry_path, &mut out) {
+        Ok(outcome) => {
+            let _ = out.flush();
+            ExitCode::from(outcome.exit_code())
+        }
+        Err(e) => {
+            let _ = out.flush();
+            eprintln!("{e}");
+            ExitCode::from(2)
         }
     }
 }

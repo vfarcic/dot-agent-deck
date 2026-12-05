@@ -105,7 +105,7 @@ export interface DesktopSettingsState {
 }
 
 export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsState {
-  const { getSettings, saveSettings } = runtime;
+  const { getSettings, saveSettings, subscribeDeckList } = runtime;
   const [settings, setSettings] = useState<DesktopSettingsDto>(DEFAULT_DESKTOP_SETTINGS);
   // The document as last COMMITTED to the screen (issue #828). A save sends it
   // as the `base` its edit was made against, so the Rust side writes only what
@@ -211,6 +211,38 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       .finally(() => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
   }, [getSettings]);
+
+  // Issue #2663: a deck list changed outside this app — a deck registered from
+  // a terminal or by the Add a deck agent, a socket `remote test` recorded —
+  // arrives as the whole document the backend just put into force. Queued
+  // behind any save in flight, so it lands after that save rather than being
+  // overwritten by its reply, and dropped when a save or write was made after
+  // it arrived: that write's reply is the newer file. Not an edit, so it does
+  // not set `edited`; a save's base (issue #828) keeps a row this window had
+  // not seen from being deleted by a later save either way.
+  useEffect(() => {
+    if (!subscribeDeckList) return;
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void subscribeDeckList((disk) => {
+      if (cancelled) return;
+      const ticket = newest.current;
+      queue.current = queue.current.then(() => {
+        if (cancelled || newest.current !== ticket) return;
+        setSettings(disk);
+        setRead(true);
+      });
+    })
+      .then((unsubscribe) => {
+        if (cancelled) unsubscribe();
+        else stop = unsubscribe;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [subscribeDeckList]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change

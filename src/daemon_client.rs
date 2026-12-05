@@ -2903,6 +2903,26 @@ impl DaemonClient {
         Ok(self.store_capabilities_from_hello(&resp))
     }
 
+    /// Issue #2663: one `Hello`, with this build's protocol and build stamp,
+    /// returning the daemon's reply as it came, `ok` or not, and caching
+    /// nothing. It is the frame the desktop's `Test connection` sends, so
+    /// `remote test` can classify the reply exactly as the app does
+    /// ([`crate::remote_test::state_from_hello`]). Only a transport failure
+    /// is `Err`.
+    pub async fn hello_response(&self) -> Result<AttachResponse, ClientError> {
+        let (mut rd, mut wr) = self.connect().await?;
+        issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::Hello {
+                client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+                client_build_version: Some(crate::build_id::local_build_id()),
+                follow_on: false,
+            },
+        )
+        .await
+    }
+
     /// Seed the cache from a `Hello` reply the caller already has.
     ///
     /// The handshake this PRD wants the set captured at is the one that already

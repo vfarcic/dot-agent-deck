@@ -2199,6 +2199,14 @@ export interface DeckBridge {
    */
   saveSettings(settings: DesktopSettingsDto, base?: DesktopSettingsDto): Promise<DesktopSettingsDto>;
   /**
+   * Issue #2663 — the settings document each time the deck list changes
+   * outside this app (`desktop://deck-list-changed`): a deck registered or
+   * removed from a terminal, or a socket `remote test` recorded. The backend
+   * has already put that deck list into force when it fires. Optional: a
+   * bridge without it never changes the deck list behind the window's back.
+   */
+  subscribeDeckList?(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe>;
+  /**
    * Test one deck end to end and resolve with a **named state** (PRD #741 M10).
    *
    * `selection` is a `Selection` token: `local`, or a row's `id`. The whole
@@ -6591,6 +6599,15 @@ export class TauriDeckBridge implements DeckBridge {
       throw new PartialSettingsSaveError(partial.message, written);
     }
     return this.afterSettingsWrite(normalizeDesktopSettings(raw));
+  }
+
+  async subscribeDeckList(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe> {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<unknown>("desktop://deck-list-changed", (event) => {
+      // The backend wrote nothing here, but the deck section on disk moved, so
+      // it is recorded and the fleet re-established as after a save.
+      void this.afterSettingsWrite(normalizeDesktopSettings(event.payload)).then(listener, () => undefined);
+    });
   }
 
   /**

@@ -214,7 +214,7 @@ export function AddDeckDialog({ runtime, onClose }: { runtime: DeckRuntimeState;
           <h2 id="add-deck-title">Add a deck</h2>
         </header>
         <p className="add-daemon-lead">
-          An agent on this machine installs the deck on another machine and adds it to this Dashboard. It asks you for the machine's address, the user to log in as and a name, and stops for anything only you can do, such as a password.
+          An agent on this machine installs the deck on another machine and adds it to this Dashboard. It asks you for the machine's address, the user to log in as and a name, and stops for anything only you can do: a password or <code>sudo</code> prompt is a command it gives you to run in your own terminal.
         </p>
         {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
         {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}

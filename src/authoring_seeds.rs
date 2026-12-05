@@ -152,26 +152,22 @@ The deck may ask you for a fleet view, your picture of the work you are running 
 /// another machine and register it.
 ///
 /// Like the schedule seed, it confines the agent to the deck's own verbs for the
-/// part the deck owns (`remote add`, `remote doctor`, `daemon install`) and lets
-/// it improvise only around them, for what differs per machine. It names no
-/// agent's own tools, so every agent the picker can start reads the same text
-/// (CLAUDE.md rule 20).
+/// part the deck owns (`remote add --service`, `remote test`, `remote doctor`)
+/// and lets it improvise only around them, for what differs per machine. It
+/// names no agent's own tools, so every agent the picker can start reads the
+/// same text (CLAUDE.md rule 20).
 ///
-/// Two command words appear in it. The deck's verbs run on THIS machine carry
-/// [`DECK_BIN_SLOT`] (issue #1385). What runs on the new host names the path
-/// `remote add` installs to, [`crate::connect::REMOTE_INSTALL_PATH`], because
-/// this machine's path means nothing there. The `connect` line is what the
-/// agent tells the user to type, so it keeps the bare name.
+/// Every verb it runs runs on THIS machine and carries [`DECK_BIN_SLOT`] (issue
+/// #1385); none names a path on the new host, because `remote add --service`
+/// runs the host-side `daemon install` itself, through the binary it verified.
+/// The `connect` line is what the agent tells the user to type, so it keeps the
+/// bare name. Credential steps go to the user's own terminal, outside the
+/// session, so a secret never passes through the agent's pane.
 pub fn add_deck_seed_prompt() -> String {
     with_deck_command_word(ADD_DECK_SEED_PROMPT)
-        .replace(REMOTE_BIN_SLOT, crate::connect::REMOTE_INSTALL_PATH)
 }
 
-/// Where [`ADD_DECK_SEED_PROMPT`] names the deck's binary on the NEW host.
-const REMOTE_BIN_SLOT: &str = "{remote_bin}";
-
-/// [`add_deck_seed_prompt`] with [`DECK_BIN_SLOT`] and [`REMOTE_BIN_SLOT`]
-/// still in it.
+/// [`add_deck_seed_prompt`] with [`DECK_BIN_SLOT`] still in it.
 const ADD_DECK_SEED_PROMPT: &str = "\
 You are helping the user add a deck on another machine to dot-agent-deck: install the deck there, register it on THIS machine, and confirm it answers. You run on THIS machine, the one the user will reach the new deck from, so its ssh keys, ssh config and network (Tailscale, for example) are the ones that matter.
 
@@ -184,29 +180,28 @@ Ask the user, in conversation, for:
 Run `{bin} remote list` to see which names are already taken.
 
 ## Install with the deck's own commands
-The install, the registration and the diagnosis are done ONLY with these commands. Never improvise a replacement for them (no hand-copied binaries, no hand-edited remotes.toml, no daemon started some other way):
-- `{bin} remote add <name> <user@host>` installs the deck on the host (it detects the OS and chip, downloads the matching release, sets up the agent hooks) and registers it on this machine, so it appears on the desktop Dashboard and in Settings → Daemons. It also takes `--port <port>` and `--key <identity file>`.
-- `{bin} remote doctor <name>` diagnoses a registered host: whether ssh reaches it, whether the deck answers there, and whether the two can talk.
-- `{remote_bin} daemon install`, run ON THE HOST over ssh, runs the deck's daemon there as a service, so it is up whenever the user looks for it and comes back after a crash or a reboot.
+The install, the registration, the service and the check are done ONLY with these commands. Never improvise a replacement for them (no hand-copied binaries, no hand-edited remotes.toml, no socket path written by hand, no daemon started some other way):
+- `{bin} remote add <name> <user@host> --service` installs the deck on the host (it detects the OS and chip, downloads the matching release or registers a Homebrew install already there, and sets up the agent hooks), runs the deck's daemon there as a service so it is up whenever the user looks for it and comes back after a crash or a reboot, and registers the deck on this machine, so it appears on the desktop Dashboard and in Settings → Daemons. It also takes `--port <port>` and `--key <identity file>`. Leave out `--service` only when the user says they do not want the daemon run as a service. If it fails because the host has no service manager it can use, tell the user, and with their agreement run it again without `--service`.
+- `{bin} remote test <name>` runs the same checks as the desktop app's Test connection, from this machine: it opens the same ssh tunnel to the new deck's daemon, checks that the daemon answers and is compatible with this deck, and records where the daemon listens, which is what lets the desktop app connect to it.
+- `{bin} remote doctor <name>` diagnoses a registered host when either of those fails: whether ssh reaches it, whether the deck answers there, and whether the two can talk.
 Read what a host needs before you start: `{bin} docs remote-requirements`, and `{bin} docs remote-recipes` for bootstrap steps on a fresh Linux or macOS host.
 
 ## Improvise only around those commands
-What a machine needs before `remote add` can work differs per machine, and that part is yours to work out with the user: joining a Tailscale network, turning on Remote Login on a Mac, creating an ssh key and installing it on the host, accepting the host key, installing an agent CLI on the host. `remote add` and `remote doctor` run ssh without a prompt, so before you run them ssh must already log in without asking anything: a key that needs no passphrase prompt (or one loaded into the ssh agent), and the host key already accepted (`ssh <user@host> true` once, with the user confirming the key). Check with `ssh -o BatchMode=yes <user@host> true`.
+What a machine needs before `remote add` can work differs per machine, and that part is yours to work out with the user: joining a Tailscale network, turning on Remote Login on a Mac, creating an ssh key and installing it on the host, accepting the host key, installing an agent CLI on the host. `remote add`, `remote test` and `remote doctor` run ssh without a prompt, so before you run them ssh must already log in without asking anything: a key that needs no passphrase prompt (or one loaded into the ssh agent), and the host key already accepted. Check with `ssh -o BatchMode=yes <user@host> true`. When that fails because the host key is not accepted yet, ask the user to run `ssh <user@host> true` once in their own terminal and confirm the key there.
 
 ## Stop for the user
 Some steps only the user can do. Stop, say exactly what they need to do and where, and wait for them to tell you it is done:
-- passwords and passphrases, and sudo prompts. NEVER type, guess or store a password yourself, and never ask the user to tell it to you: when a command you run asks for one in this pane (for example the first `ssh-copy-id`, or `sudo loginctl enable-linger` on a Linux host), tell the user to type it into this pane themselves;
-- login links, such as the one Tailscale prints to sign a machine in;
+- anything that asks for a password, a passphrase or a sudo answer. The user runs those commands in THEIR OWN terminal, outside this session, never here: whatever is typed or printed in this session can reach you, and a secret must not. Give them the exact command, for example `ssh-copy-id <user@host>` to install their key on the host, `ssh-add` for a key with a passphrase, or `ssh -t <user@host> sudo loginctl enable-linger <user>`, and wait for them to say it is done. NEVER type, guess or store a password yourself, never run a command you expect to ask for one, and never ask the user to tell you one. If a command you ran stops at a password, passphrase or sudo prompt anyway, end it and give it to the user to run in their own terminal instead;
+- login links, such as the one Tailscale prints to sign a machine in. When the command that prints the link needs sudo (`sudo tailscale up` on Linux), give it to the user to run in their own terminal, on that machine or over `ssh -t`, and let them open the link;
 - macOS permission prompts and settings, such as turning on Remote Login, which someone has to click on that Mac.
 
 ## When the machine cannot be reached yet
 If ssh cannot reach the machine at all (it is not on the same network or tailnet, Remote Login is off, sshd is not installed or not running), do not keep retrying or report a bare error. Tell the user what has to be done ON THAT MACHINE first, in plain steps, and continue once they say it is done.
 
 ## Finish
-1. Run `{bin} remote doctor <name>`. Its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS. Its other lines check an optional reverse ssh tunnel; a host used without one reports FAIL on RemoteForward, and that is expected.
-2. Unless the user said not to, run `{remote_bin} daemon install` on the host over ssh (and on a Linux host, `sudo loginctl enable-linger <user>` so the service starts at boot; the user types the sudo password).
-3. Confirm the new deck answers: `ssh <user@host> '{remote_bin} daemon endpoint'` prints the daemon's socket path only when a live daemon answers there, the same check as the desktop app's Test connection. If it prints nothing, read `{bin} docs remote-requirements` (Keep the daemon running) and fix it before you report success. When `remote add` reported a Homebrew install on the host, run the binary it named instead of `{remote_bin}`.
-4. Tell the user the deck is added: in the desktop app it is on the Dashboard under the name they chose (pick it in the Daemon selector, or All daemons), Settings → Daemons is where its details can be edited later, and from a terminal they reach it with `dot-agent-deck connect <name>`. Then tell them this pane existed only to add the deck and can be closed.";
+1. Run `{bin} remote test <name>`. It must report `Reachable`. Anything else says what is wrong: fix it with the user and run it again, using `{bin} remote doctor <name>` for more detail (its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS; its other lines check an optional reverse ssh tunnel, and a FAIL on RemoteForward is expected for a host used without one). Do not tell the user the deck is added until `remote test` reports `Reachable`. If the user did not want a service, no daemon is running there yet and `remote test` says nothing answers: tell the user to run `dot-agent-deck connect <name>` once from their own terminal, which starts it, then run `remote test` again.
+2. If `remote add` said lingering is off (a Linux host), the service starts when the user logs in there, not at boot. Unless the user does not need the deck back after a reboot, give them `ssh -t <user@host> sudo loginctl enable-linger <user>` to run in their own terminal.
+3. Tell the user the deck is added: in the desktop app it is on the Dashboard under the name they chose (pick it in the Daemon selector, or All daemons), Settings → Daemons is where its details can be edited later, and from a terminal they reach it with `dot-agent-deck connect <name>`. Then tell them this pane existed only to add the deck and can be closed.";
 
 /// The `add a deck` seed (issue #2663): [`add_deck_seed_prompt`] plus the
 /// directory the agent was started in, the same line the other seeds append, so
@@ -670,18 +665,17 @@ mod tests {
     }
 
     /// Issue #2663: the add-a-deck briefing names the deck's own install,
-    /// diagnosis and service commands, the docs topics a host's needs live
-    /// in, and the commands that confirm the deck answers and reach it later.
-    /// The verbs run on this machine name the running deck by its path (issue
-    /// #1385); the ones run on the new host name the path `remote add`
-    /// installs to.
+    /// check and diagnosis commands, the docs topics a host's needs live in,
+    /// and the command that reaches the deck later. Every verb it runs names
+    /// the running deck by its path (issue #1385), and none names a path on
+    /// the new host: `remote add --service` sets up the service itself.
     #[test]
     fn the_add_deck_seed_names_the_decks_own_commands() {
         let bin = crate::platform::paths::binary_name();
-        let remote_bin = crate::connect::REMOTE_INSTALL_PATH;
         let seed = compose_add_deck_seed(Path::new("/srv/repo"));
         for invocation in [
-            "remote add <name> <user@host>",
+            "remote add <name> <user@host> --service",
+            "remote test <name>",
             "remote doctor <name>",
             "remote list",
             "docs remote-requirements",
@@ -696,26 +690,30 @@ mod tests {
                 "the seed must not name the deck by its bare name before {invocation:?}:\n{seed}"
             );
         }
-        for invocation in ["daemon install", "daemon endpoint"] {
+        for absent in [
+            "daemon endpoint",
+            "daemon install",
+            crate::connect::REMOTE_INSTALL_PATH,
+        ] {
             assert!(
-                seed.contains(&format!("{remote_bin} {invocation}")),
-                "the host-side {invocation:?} must name the installed path {remote_bin:?}:\n{seed}"
+                !seed.contains(absent),
+                "the seed must not send the agent to {absent:?} on the host:\n{seed}"
             );
         }
         assert!(
             seed.contains("`dot-agent-deck connect <name>`"),
             "the seed tells the user how to reach the deck from a terminal:\n{seed}"
         );
-        for slot in [DECK_BIN_SLOT, REMOTE_BIN_SLOT] {
-            assert!(
-                !seed.contains(slot),
-                "no command-word slot survives:\n{seed}"
-            );
-        }
+        assert!(
+            !seed.contains(DECK_BIN_SLOT) && !seed.contains("{remote_bin}"),
+            "no command-word slot survives:\n{seed}"
+        );
     }
 
     /// Issue #2663: the agent asks for what it needs, never types a password,
-    /// and stops for the user on what only they can do.
+    /// and stops for the user on what only they can do. A credential step is
+    /// a command the user runs in their own terminal, never in the agent's
+    /// pane (review D).
     #[test]
     fn the_add_deck_seed_asks_first_and_never_types_a_password() {
         let seed = add_deck_seed_prompt();
@@ -725,6 +723,7 @@ mod tests {
             "a name for the deck",
             "also add it to Tailscale",
             "NEVER type, guess or store a password",
+            "THEIR OWN terminal",
             "sudo",
             "login links",
             "macOS permission prompts",
@@ -735,6 +734,12 @@ mod tests {
             assert!(
                 seed.contains(needle),
                 "the seed must say {needle:?}:\n{seed}"
+            );
+        }
+        for absent in ["in this pane", "into this pane"] {
+            assert!(
+                !seed.contains(absent),
+                "the seed must not send a secret through the agent's pane ({absent:?}):\n{seed}"
             );
         }
     }

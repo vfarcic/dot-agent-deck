@@ -3,6 +3,7 @@ mod agent_view;
 mod antigravity_notice;
 mod appearance;
 mod daemon_bridge;
+mod deck_list_watch;
 mod decks;
 mod dto;
 mod endpoint_test;
@@ -4008,32 +4009,54 @@ async fn desktop_set_settings(
     // is what is on disk. Re-read both, put that deck list into force — so a
     // removed deck's tunnel closes and an added one is watched — and hand it to
     // the window with the error, so it shows what is actually there.
-    let Ok(disk) =
-        tauri::async_runtime::spawn_blocking(|| crate::settings::load_snapshot().settings).await
-    else {
+    let Some(disk) = load_disk_settings().await else {
         return Err(message.into());
     };
-    state.saved_selections.publish(&disk);
-    voice_state
-        .put_saved_in_force(
-            order,
-            &disk,
-            |consented| {
-                if consented {
-                    emit_reading_consent_on(&app)
-                } else {
-                    emit_reading_consent_off(&app)
-                }
-            },
-            apply_selection(&app, &state),
-        )
-        .await;
+    put_settings_in_force(&app, &state, &voice_state, order, &disk).await;
     Err(crate::dto::DesktopSettingsSaveError::Partial(Box::new(
         crate::dto::DesktopPartialSettingsSave {
             message,
             written: disk,
         },
     )))
+}
+
+/// The settings as they are on disk, the deck list included, read on a
+/// blocking worker; `None` when the task did not complete.
+async fn load_disk_settings() -> Option<DesktopSettings> {
+    tauri::async_runtime::spawn_blocking(|| crate::settings::load_snapshot().settings)
+        .await
+        .ok()
+}
+
+/// Put `settings`, read from disk, into force as a settings save's are: publish
+/// its deck list while `order` (the saves' order) is still held, then its voice
+/// settings, then the deck work (watchers for decks that arrived, the
+/// selection retargeted). The partial-save path and the deck-list watch
+/// (issue #2663, [`deck_list_watch`]) share it, so a deck list changed outside
+/// the app goes into force exactly as one the app wrote.
+async fn put_settings_in_force(
+    app: &AppHandle,
+    state: &DesktopState,
+    voice_state: &VoiceState,
+    order: tokio::sync::MutexGuard<'_, ()>,
+    settings: &DesktopSettings,
+) {
+    state.saved_selections.publish(settings);
+    voice_state
+        .put_saved_in_force(
+            order,
+            settings,
+            |consented| {
+                if consented {
+                    emit_reading_consent_on(app)
+                } else {
+                    emit_reading_consent_off(app)
+                }
+            },
+            apply_selection(app, state),
+        )
+        .await;
 }
 
 /// Rename a remote deck (issue #1426) and return the settings as they are now
@@ -8702,6 +8725,13 @@ pub fn run() {
             // connection banner renders — a silent substitution is how a user
             // ends up acting on the wrong machine's agents.
             crate::dto::apply_settings_selection(&stored);
+            // Issue #2663: a deck list changed outside the app (`remote add`,
+            // `remote test`, `remote remove` in a terminal, or the Add a deck
+            // agent) goes into force within a poll, without a restart.
+            tauri::async_runtime::spawn(deck_list_watch::run(
+                app.handle().clone(),
+                deck_list_watch::rows_of(&stored),
+            ));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
                 // PRD #1105 M11: seed the focus state, in case the window came up

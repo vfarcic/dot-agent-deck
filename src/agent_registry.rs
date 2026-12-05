@@ -3389,6 +3389,32 @@ pub static NONE: AgentSpec = AgentSpec {
 /// dispatch. Detection and startup auto-install iterate this slice.
 pub static ALL: &[&AgentSpec] = &[&CLAUDE_CODE, &OPEN_CODE, &PI, &CODEX, &DEVIN, &ANTIGRAVITY];
 
+/// Issue #2663 review E: whether an agent's configuration is on this machine,
+/// read without writing anything. The hook installers and the Add a deck
+/// picker ask through the same helpers ([`crate::hooks_manage::claude_presence_at`],
+/// [`crate::opencode_manage::opencode_presence`]), so the two cannot disagree
+/// about what "installed" means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// The directory exists.
+    Present,
+    /// The directory is confirmed missing.
+    Absent,
+    /// The directory could not be inspected; the text is the reason, worded
+    /// `could not inspect <path>: <error>`.
+    Uninspectable(String),
+}
+
+/// [`Presence`] of one directory: `try_exists`, with an inspection failure
+/// kept as its reason rather than folded into absence.
+pub(crate) fn dir_presence(dir: &std::path::Path) -> Presence {
+    match dir.try_exists() {
+        Ok(true) => Presence::Present,
+        Ok(false) => Presence::Absent,
+        Err(e) => Presence::Uninspectable(format!("could not inspect {}: {e}", dir.display())),
+    }
+}
+
 /// Issue #2663: whether `agent_type` is installed on this machine, by the same
 /// test its startup hook install guards on — Claude Code and OpenCode by their
 /// configuration directory, Codex, Devin, Antigravity and Pi by an executable

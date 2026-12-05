@@ -2546,6 +2546,14 @@ export interface DeckRuntimeState {
     base?: import("./lib/bridge").DesktopSettingsDto,
   ) => Promise<import("./lib/bridge").DesktopSettingsDto>;
   /**
+   * Issue #2663 — the settings document each time the deck list changes
+   * outside this app, already in force on the backend. Optional: a runtime
+   * without it shows the deck list it loaded and saved.
+   */
+  subscribeDeckList?: (
+    listener: (settings: import("./lib/bridge").DesktopSettingsDto) => void,
+  ) => Promise<() => void>;
+  /**
    * Test one deck end to end and resolve with a named state (PRD #741 M10).
    *
    * Rejects only when the call itself could not be made: a deck that failed is

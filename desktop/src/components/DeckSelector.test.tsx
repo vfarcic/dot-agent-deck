@@ -134,6 +134,26 @@ describe("DeckSelector", () => {
     expect(within(menu).getByTestId(`deck-selector-option-${BUILD_BOX}`)).toBeInTheDocument();
   });
 
+  /// Scenario: The app is open on This machine when a deck is registered from a terminal (or by the Add a deck agent); the deck-list event arrives and the new deck is listed in the Daemon selector, with no restart and without changing the selection.
+  it("desktop/add-deck/005: lists a deck registered outside the app as soon as the deck-list event arrives", async () => {
+    const listeners: ((settings: DesktopSettingsDto) => void)[] = [];
+    await mountShell({
+      subscribeDeckList: vi.fn(async (listener: (settings: DesktopSettingsDto) => void) => {
+        listeners.push(listener);
+        return () => undefined;
+      }),
+    });
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    let menu = await openMenu();
+    expect(within(menu).getAllByRole("radio")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("deck-selector-toggle"));
+
+    await act(async () => { for (const listener of listeners) listener(settingsWith(twoDaemons("local"))); });
+    menu = await openMenu();
+    expect(within(menu).getByTestId(`deck-selector-option-${BUILD_BOX}`)).toHaveTextContent("vf@build-box.example.com");
+    expect(within(menu).getByTestId("deck-selector-option-local")).toHaveAttribute("aria-checked", "true");
+  });
+
   /// Scenario: The selector shows the CLI name for a named remote deck, its address for a legacy deck, and keeps the local label.
   it("shows remote deck names with address fallback without changing This machine", async () => {
     const endpoints = twoDaemons(BUILD_BOX);

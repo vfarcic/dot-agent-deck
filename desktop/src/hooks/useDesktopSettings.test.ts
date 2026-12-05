@@ -399,3 +399,104 @@ describe("useDesktopSettings save outcomes and rename refusal", () => {
     await waitFor(() => expect(result.current.settings).toEqual(disk));
   });
 });
+
+/**
+ * Issue #2663: a deck list changed outside the app (a deck `remote add` or the
+ * Add a deck agent registered, a socket `remote test` recorded) reaches the
+ * window as `desktop://deck-list-changed`, carrying the whole document the
+ * backend just put into force.
+ */
+describe("useDesktopSettings deck-list event", () => {
+  const NEW_DECK = { id: "deck00000000new1", host: "new-host.example", port: 22, name: "new", socket: "/run/user/1000/dot-agent-deck-attach.sock" };
+  const withNewDeck = (from: DesktopSettingsDto = DEFAULT_DESKTOP_SETTINGS): DesktopSettingsDto => ({
+    ...from,
+    endpoints: { remote: [NEW_DECK], selection: "local" },
+  });
+
+  /** A runtime whose deck-list subscription the test fires by hand. */
+  function withDeckList(saveSettings: DeckRuntimeState["saveSettings"], getSettings?: DeckRuntimeState["getSettings"]) {
+    const listeners: ((settings: DesktopSettingsDto) => void)[] = [];
+    const unsubscribe = vi.fn();
+    const value = {
+      ...runtime(saveSettings),
+      ...(getSettings ? { getSettings } : {}),
+      subscribeDeckList: vi.fn(async (listener: (settings: DesktopSettingsDto) => void) => {
+        listeners.push(listener);
+        return unsubscribe;
+      }),
+    } as unknown as DeckRuntimeState;
+    const fire = (settings: DesktopSettingsDto) => { for (const listener of listeners) listener(settings); };
+    return { value, fire, listeners, unsubscribe };
+  }
+
+  /// Scenario: The app is open when a deck is registered from a terminal; the event arrives and the new deck is in the settings document the window shows, with no restart.
+  it("shows the deck a terminal registered", async () => {
+    const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings));
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    await act(async () => { fire(withNewDeck()); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+  });
+
+  /// Scenario: A save is in flight when the event arrives; the event is applied after the save's reply, so the reply does not hide the new deck and the event does not undo the save.
+  it("desktop/add-deck/006: lands after a save in flight and keeps that save", async () => {
+    const { pending, saveSettings } = deferredSaves();
+    const { value, fire, listeners } = withDeckList(saveSettings);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    await act(async () => { hook.result.current.save(withMode("dark")); });
+    // Read by the backend after the save's write, so it carries the save too.
+    await act(async () => { fire(withNewDeck(withMode("dark"))); });
+    // Not applied ahead of the save's reply.
+    expect(hook.result.current.settings.endpoints).toBeUndefined();
+
+    await act(async () => { pending[0].resolve(withMode("dark")); });
+    await waitFor(() => expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]));
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+  });
+
+  /// Scenario: The user saves right after the event arrives; that save's reply is the newer file, so the event's document is dropped rather than shown over the user's choice.
+  it("is dropped when a save is made after it arrived", async () => {
+    const { pending, saveSettings } = deferredSaves();
+    const { value, fire, listeners } = withDeckList(saveSettings);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    await act(async () => { hook.result.current.save(withMode("dark")); });
+    await act(async () => { fire(withNewDeck()); });
+    await act(async () => { hook.result.current.save(withMode("light")); });
+    await act(async () => { pending[0].resolve(withMode("dark")); });
+    expect(hook.result.current.settings.appearance.mode).toBe("light");
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => { pending[1].resolve(withNewDeck(withMode("light"))); });
+    expect(hook.result.current.settings).toEqual(withNewDeck(withMode("light")));
+  });
+
+  /// Scenario: The event arrives while the first settings read is still in flight; it is not an edit, so the read still lands when it resolves rather than being discarded as superseded by a user change.
+  it("is not an edit: a settings read in flight still lands", async () => {
+    let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
+    const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    await act(async () => { fire(withNewDeck()); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    await act(async () => { resolveLoad({ settings: withNewDeck(withMode("dark")), path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+  });
+
+  /// Scenario: The window unmounts; the deck-list subscription is ended.
+  it("unsubscribes on unmount", async () => {
+    const { value, listeners, unsubscribe } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings));
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    hook.unmount();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+});

@@ -18754,6 +18754,27 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** a microphone, model phrase matching or native speech recognition.
 - **Platform coverage:** jsdom on Node.
 
+##### desktop/add-deck/004 — Add a deck sends credential prompts to the user's own terminal.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime.
+- **Asserts:** the Add a deck dialog's explanation says a password or `sudo` prompt is a command the agent gives the user to run in their own terminal, and never asks for one to be typed into the pane.
+- **Does not assert:** the briefing itself (`authoring_seeds`' unit tests pin it) or a live agent.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/005 — A deck registered outside the app appears in the Daemon selector without a restart.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckSelector.test.tsx`).
+- **Agent:** none; synthetic runtime whose `subscribeDeckList` the test fires.
+- **Asserts:** with the app open on This machine, a `desktop://deck-list-changed` document carrying a new remote deck lists that deck in the Daemon selector, by its address, and leaves the selection on This machine.
+- **Does not assert:** the backend poll of `remotes.toml` (`deck_list_watch`'s unit tests), the overview's fleet groups, which the backend's snapshot drives, or a native webview.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/006 — A deck-list event is ordered with the window's own saves.
+- **Layer:** desktop jsdom Vitest (`desktop/src/hooks/useDesktopSettings.test.ts`).
+- **Agent:** none; deferred saves the test settles by hand.
+- **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save is dropped in favour of that save's reply; an event does not count as an edit, so a settings read in flight still lands; the subscription ends on unmount.
+- **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
+- **Platform coverage:** jsdom on Node.
+
 ## Desktop native driver scenarios
 
 These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[spec]` scanner, and run in CI's advisory `desktop-driver` job. `docs/develop/desktop-gui.md` ("The driver tier") describes the harness.
