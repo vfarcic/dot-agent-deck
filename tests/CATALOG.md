@@ -2309,7 +2309,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_startup_hydration_restart.rs`): the real TUI against the protocol-faithful synthetic startup daemon, whose startup listing fails once; its event stream then draws a shell card, renames it and announces its pane closed (`daemon_pane_closed`), as another client's rename and close reach the TUI, and the TUI quits through its quit dialog.
 - **Agent:** none (a synthetic saved shell and synthetic events; no credentials).
 - **Asserts:** the saved shell is held, the reopened shell's card shows the new name and the saved workspace follows it (the card took the held shell), the close removes the card, and after the quit the saved workspace no longer holds the shell under either name.
-- **Does not assert:** a real desktop app or production daemon producing the close, a rename made in the desktop app (the daemon tells the TUI of none), or a close the TUI is never told of.
+- **Does not assert:** a real desktop app or production daemon producing the close, a rename made in the desktop app itself (`dashboard/rename/003` covers one sent through the daemon by another client), or a close the TUI is never told of.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/276 — A card that cannot show its command takes no held pane.
@@ -3323,6 +3323,20 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Agent:** none.
 - **Asserts:** the card title row shows the new name; a subsequent `list_agents` from a parallel daemon client returns the same `display_name`.
 - **Does not assert:** persistence across daemon restart (covered by `session/restore/*`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/003 — A rename made by another client retitles the attached TUI's card and is saved under that name.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket lists the agents and sends `SetAgentLabel`, as the desktop app's Rename does.
+- **Agent:** none (a `sleep 600` pane; no credentials).
+- **Asserts:** with no key pressed in the TUI, its card shows the name the other client set, and the saved workspace (`DOT_AGENT_DECK_SESSION`) holds the pane under that name.
+- **Does not assert:** the desktop app itself sending the rename, a held saved pane handed over to the renamed pane (its saved name follows `pane_display_names` each frame, which this updates), a cleared name (`dashboard/rename/004` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), or a daemon too old to send label changes (the TUI then learns the name at its next reconnect, as before).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/004 — Label changes reach only the event subscriptions that asked for them, in the wire shape older peers read.
+- **Layer:** protocol round trip (`tests/daemon_protocol.rs`): an in-process attach server, two `SubscribeEventsWithSnapshot` streams (one with `agent_labels`, one without), and `SetAgentLabel` from a third connection; plus the serde shape of the request and of `BroadcastMsg::AgentLabel`.
+- **Agent:** none (a `cat` agent).
+- **Asserts:** the request without the flag serializes as it did before the flag existed and decodes from that form; the flag round-trips; the daemon advertises `agent-label-events`; a rename and then a clear each reach the stream that asked, with the agent id, the pane id and the name (left out when cleared); the stream that did not ask receives no label change.
+- **Does not assert:** a real older binary on either side (the CI `cross-version` job pairs previous releases), or the TUI applying the change (`dashboard/rename/003`).
 - **Platform coverage:** mac+linux.
 
 #### dashboard/help

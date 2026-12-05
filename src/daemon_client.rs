@@ -5647,10 +5647,13 @@ impl DaemonClient {
             Some(connection) => connection,
             None => self.connect().await?,
         };
+        // PR #2660 fix24: label changes made by any client, where the
+        // daemon sends them.
+        let agent_labels = capabilities.supports(crate::daemon_protocol::CAP_AGENT_LABEL_EVENTS);
         let resp = issue_command(
             &mut rd,
             &mut wr,
-            &AttachRequest::SubscribeEventsWithSnapshot,
+            &AttachRequest::SubscribeEventsWithSnapshot { agent_labels },
         )
         .await?;
         if !resp.ok {
@@ -6034,6 +6037,21 @@ pub struct EventSubscription {
     incarnation: Option<Incarnation>,
 }
 
+/// PR #2660 fix24: whether a [`BroadcastMsg::AgentLabel`] names an agent and
+/// a pane as the deck's ids are spelled and carries a name a rename could
+/// have set ([`crate::agent_pty::is_valid_display_name`]).
+fn agent_label_is_valid(label: &crate::event::AgentLabelUpdate) -> bool {
+    crate::agent_pty::is_valid_pane_id_env(&label.agent_id)
+        && label
+            .pane_id
+            .as_deref()
+            .is_none_or(crate::agent_pty::is_valid_pane_id_env)
+        && label
+            .display_name
+            .as_deref()
+            .is_none_or(crate::agent_pty::is_valid_display_name)
+}
+
 impl EventSubscription {
     /// PRD #1666 part 2 (G-fix6): the daemon process this stream comes from —
     /// see the field.
@@ -6096,6 +6114,19 @@ impl EventSubscription {
                         // sanitised here, as `list_agents_detailed` does.
                         Ok(BroadcastMsg::RoleEnded(role)) => {
                             return Ok(Some(BroadcastMsg::RoleEnded(role.sanitized())));
+                        }
+                        // PR #2660 fix24: a label bound for a card title, held
+                        // to the same rules a rename's is; a frame that breaks
+                        // them is dropped rather than shown or cleared.
+                        Ok(BroadcastMsg::AgentLabel(label)) => {
+                            if agent_label_is_valid(&label) {
+                                return Ok(Some(BroadcastMsg::AgentLabel(label)));
+                            }
+                            tracing::warn!(
+                                "subscribe_events: dropping an invalid agent label (failed \
+                                 wire-boundary validation)"
+                            );
+                            continue;
                         }
                         Ok(msg) => return Ok(Some(msg)),
                         Err(e) => {

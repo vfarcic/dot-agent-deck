@@ -292,6 +292,8 @@ The position is saved with the rest of the workspace, one per user account on th
 
 The workspace is saved after every new agent, rename, tab change and agent change, and when you disconnect, so after an unexpected shutdown you come back to your latest setup.
 
+A rename made somewhere else counts too. When you rename an agent in the desktop app, or in another TUI on the same deck, the TUI's card shows the new name straight away and the workspace is saved under it. A rename made in the TUI shows in the desktop app within a few seconds. With a deck from an earlier version, the TUI shows a rename made elsewhere only after it reconnects.
+
 ### Orchestration tabs come back too
 
 Orchestration tabs return with the orchestrator and its prompt, the role panes in their original order, and the start-role cursor where you left it. When the agents are gone and the deck starts the roles again, it starts only the roles that had a pane when the workspace was last saved. A role whose pane you had closed comes back as an empty card with nothing running in it; to start it, have the orchestrator run [`dot-agent-deck pane spawn <role>`](orchestration.md#commands). A workspace saved by an earlier version of the deck starts every role. If the project's `.dot-agent-deck.toml` has changed since (the file is missing, the orchestration was renamed or a role was removed), that orchestration is not restored and nothing from it starts; when you quit the TUI, it prints a warning naming the orchestration. Open it again from the New Agent form. Earlier releases restored such an orchestration as a plain dashboard pane running its saved command; that no longer happens, because the command would run without your approval.

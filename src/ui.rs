@@ -11292,6 +11292,71 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
     }
 }
 
+/// PR #2660 fix24: put the display name the daemon now holds for an agent,
+/// set through it by any client ([`crate::event::BroadcastMsg::AgentLabel`]),
+/// on the cards of the pane attached to that agent, as a rename made here
+/// would ([`apply_rename_outcome`]), with no call back to the daemon. The
+/// saved workspace follows it: its pane names are read from
+/// `pane_display_names`, and a held saved pane handed over to this pane takes
+/// its name from there each frame. A name a rename could not have set
+/// ([`RenameOutcome::Rejected`]) is ignored; a cleared one gives the card its
+/// default name back. It is also the name a refused rename of this pane, still
+/// unanswered, goes back to: the deck confirmed it.
+fn apply_daemon_label(
+    ui: &mut UiState,
+    embedded: &EmbeddedPaneController,
+    sessions: &HashMap<String, crate::state::SessionState>,
+    label: &crate::event::AgentLabelUpdate,
+) {
+    let name = match RenameOutcome::applied(label.display_name.as_deref().unwrap_or_default()) {
+        RenameOutcome::Applied(name) => Some(name),
+        RenameOutcome::Cleared => None,
+        RenameOutcome::Rejected => return,
+    };
+    let Some(pane_id) = embedded.apply_daemon_label(label, name.as_deref()) else {
+        return;
+    };
+    let cards: Vec<&str> = sessions
+        .iter()
+        .filter(|(_, session)| session.pane_id.as_deref() == Some(pane_id.as_str()))
+        .map(|(sid, _)| sid.as_str())
+        .collect();
+    apply_pane_label(ui, &cards, &pane_id, name);
+}
+
+/// [`apply_daemon_label`]'s change to the dashboard's names for `pane_id`,
+/// whose cards are the sessions `cards`.
+fn apply_pane_label(ui: &mut UiState, cards: &[&str], pane_id: &str, name: Option<String>) {
+    let mut changed = false;
+    for sid in cards {
+        changed |= set_name(&mut ui.display_names, sid, name.as_deref());
+    }
+    changed |= set_name(&mut ui.pane_display_names, pane_id, name.as_deref());
+    // A name still waiting for this pane's card is superseded too.
+    if ui.pane_names.contains_key(pane_id) {
+        set_name(&mut ui.pane_names, pane_id, name.as_deref());
+    }
+    if let Some(entry) = ui.renamed_from.get_mut(pane_id) {
+        entry.1 = name.clone();
+        entry.2 = name;
+    }
+    if changed {
+        ui.mark_session_dirty();
+    }
+}
+
+/// Set or clear `key`'s name in `names`; whether it changed.
+fn set_name(names: &mut HashMap<String, String>, key: &str, name: Option<&str>) -> bool {
+    match name {
+        Some(name) if names.get(key).map(String::as_str) != Some(name) => {
+            names.insert(key.to_string(), name.to_string());
+            true
+        }
+        Some(_) => false,
+        None => names.remove(key).is_some(),
+    }
+}
+
 fn take_back_rename(ui: &mut UiState, pane_id: &str) {
     let Some((sid, display, pane_display)) = ui.renamed_from.remove(pane_id) else {
         return;
@@ -16284,6 +16349,53 @@ mod saved_restore_tests {
         );
     }
 
+    /// PR #2660 fix24: a name set through the daemon by another client
+    /// retitles every card of its pane and the pane's saved name, replaces a
+    /// name still waiting for the card and the one an unanswered rename would
+    /// go back to, and marks the saved workspace for a write; a cleared name
+    /// gives the cards their default back; the same name again changes
+    /// nothing.
+    #[test]
+    fn a_daemon_label_retitles_the_cards_of_its_pane() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.display_names.insert("s1".into(), "old".into());
+        ui.display_names.insert("other".into(), "other".into());
+        ui.pane_display_names.insert("p1".into(), "old".into());
+        ui.pane_names.insert("p1".into(), "pending".into());
+        ui.renamed_from.insert(
+            "p1".into(),
+            ("s1".into(), Some("older".into()), Some("older".into())),
+        );
+        apply_pane_label(&mut ui, &["s1", "s2"], "p1", Some("new".into()));
+        assert_eq!(ui.display_names["s1"], "new");
+        assert_eq!(ui.display_names["s2"], "new");
+        assert_eq!(ui.display_names["other"], "other");
+        assert_eq!(ui.pane_display_names["p1"], "new");
+        assert_eq!(ui.pane_names["p1"], "new");
+        assert_eq!(
+            ui.renamed_from["p1"],
+            ("s1".into(), Some("new".into()), Some("new".into()))
+        );
+        assert!(ui.session_coalescer.is_due(std::time::Duration::ZERO));
+        ui.session_coalescer.record_write(std::time::Duration::ZERO);
+        apply_pane_label(&mut ui, &["s1", "s2"], "p1", Some("new".into()));
+        assert!(
+            !ui.session_coalescer
+                .is_due(std::time::Duration::from_secs(3600)),
+            "the same name again changes nothing"
+        );
+        apply_pane_label(&mut ui, &["s1", "s2"], "p1", None);
+        assert!(!ui.display_names.contains_key("s1"));
+        assert!(!ui.display_names.contains_key("s2"));
+        assert!(!ui.pane_display_names.contains_key("p1"));
+        assert!(!ui.pane_names.contains_key("p1"));
+        assert_eq!(ui.renamed_from["p1"], ("s1".into(), None, None));
+        assert!(
+            ui.session_coalescer
+                .is_due(std::time::Duration::from_secs(3600))
+        );
+    }
+
     fn team_snapshot() -> config::OrchestrationSnapshot {
         serde_json::from_value(serde_json::json!({
             "config_name": "team", "project_path": "/work/team",
@@ -19600,6 +19712,15 @@ pub fn run_tui(
         // arrived.
         interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
         interrupted_work_view::drain(&mut ui);
+
+        // PR #2660 fix24: names another client (or this one) set through the
+        // daemon, onto the cards of the panes attached to those agents.
+        let labels = state.blocking_write().take_agent_labels();
+        if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
+            for label in labels {
+                apply_daemon_label(&mut ui, embedded, &snapshot.sessions, &label);
+            }
+        }
 
         // Apply pending pane names to sessions that have appeared
         if !ui.pane_names.is_empty() {

@@ -3466,6 +3466,16 @@ pub enum BroadcastMsg {
     /// tag as [`Self::Unknown`] and the stream survives.
     #[serde(rename = "restore_warning")]
     RestoreWarning(crate::launch_mark::RestoreWarningNotice),
+    /// PR #2660 fix24: an agent's display name was set through the daemon
+    /// ([`crate::daemon_protocol::AttachRequest::SetAgentLabel`]), by any
+    /// client: the desktop app's Rename, or a TUI's. Sent only on a
+    /// subscription that asked for it (`agent_labels`), which a client asks
+    /// for only when the daemon's `Hello` advertised
+    /// [`crate::daemon_protocol::CAP_AGENT_LABEL_EVENTS`], so no older reader
+    /// is sent one and no `PROTOCOL_VERSION` bump. A reader of a build with
+    /// [`Self::Unknown`] that were sent one anyway would ignore it.
+    #[serde(rename = "agent_label")]
+    AgentLabel(AgentLabelUpdate),
     /// A `kind` tag this build has never heard of (issue #801 item 3, applied
     /// by PRD #741 M8).
     ///
@@ -3514,6 +3524,20 @@ pub enum BroadcastMsg {
     /// makes the NEXT `BroadcastMsg` variant additive.
     #[serde(other)]
     Unknown,
+}
+
+/// PR #2660 fix24: the payload of [`BroadcastMsg::AgentLabel`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentLabelUpdate {
+    /// The agent the label is now on.
+    pub agent_id: String,
+    /// Its pane (`DOT_AGENT_DECK_PANE_ID`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// The display name the daemon now holds for it; absent when it was
+    /// cleared, so the agent goes back to its default name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// PRD #1666 part 3 (Q35-20e): the payload of [`BroadcastMsg::InputHeld`].

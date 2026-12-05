@@ -4266,3 +4266,140 @@ async fn start_agent_refuses_a_cwd_that_is_not_a_directory() {
     assert_eq!(server.registry.agent_records().len(), spawned_before);
     server.registry.shutdown_all();
 }
+
+/// Scenario: Two clients subscribe to one daemon, one asking for label changes (`agent_labels`) and one with the plain subscription an older client sends. A third client renames an agent through the daemon and then clears its name. The client that asked receives each label change, the one that did not receives none, and the request and message keep the wire shape older peers read.
+#[spec("dashboard/rename/004")]
+#[tokio::test]
+async fn rename_004_a_rename_reaches_only_the_subscriptions_that_asked() {
+    use dot_agent_deck::daemon_protocol::{CAP_AGENT_LABEL_EVENTS, KIND_EVENT};
+    use dot_agent_deck::event::{AgentLabelUpdate, BroadcastMsg};
+
+    // The wire shape: the flag is left out when false, so the request is the
+    // one a client sent before it existed, and that request still decodes.
+    let plain = AttachRequest::SubscribeEventsWithSnapshot {
+        agent_labels: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        serde_json::json!({"op": "subscribe-events-with-snapshot"})
+    );
+    let decoded: AttachRequest =
+        serde_json::from_value(serde_json::json!({"op": "subscribe-events-with-snapshot"}))
+            .unwrap();
+    assert!(matches!(
+        decoded,
+        AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false
+        }
+    ));
+    let asked =
+        serde_json::to_value(AttachRequest::SubscribeEventsWithSnapshot { agent_labels: true })
+            .unwrap();
+    assert_eq!(
+        asked,
+        serde_json::json!({"op": "subscribe-events-with-snapshot", "agent_labels": true})
+    );
+    assert!(matches!(
+        serde_json::from_value::<AttachRequest>(asked).unwrap(),
+        AttachRequest::SubscribeEventsWithSnapshot { agent_labels: true }
+    ));
+    assert!(DAEMON_CAPABILITIES.contains(&CAP_AGENT_LABEL_EVENTS));
+    // The message, with a cleared name left out.
+    let cleared = BroadcastMsg::AgentLabel(AgentLabelUpdate {
+        agent_id: "7".into(),
+        pane_id: Some("p7".into()),
+        display_name: None,
+    });
+    let wire = serde_json::to_value(&cleared).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({"kind": "agent_label", "agent_id": "7", "pane_id": "p7"})
+    );
+    assert!(matches!(
+        serde_json::from_value::<BroadcastMsg>(wire).unwrap(),
+        BroadcastMsg::AgentLabel(AgentLabelUpdate {
+            display_name: None,
+            ..
+        })
+    ));
+
+    let server = start_server().await;
+    let id = start_agent_for_pane(&server, "cat", "label-pane").await;
+    let subscribe = |agent_labels: bool| {
+        let path = server.path.clone();
+        async move {
+            let mut stream = UnixStream::connect(&path).await.unwrap();
+            write_request(
+                &mut stream,
+                &AttachRequest::SubscribeEventsWithSnapshot { agent_labels },
+            )
+            .await;
+            let resp = read_response(&mut stream).await;
+            assert!(resp.ok, "subscribe failed: {:?}", resp.error);
+            stream
+        }
+    };
+    let mut labels = subscribe(true).await;
+    let mut older = subscribe(false).await;
+
+    let set_label = |display_name: Option<&str>| {
+        let path = server.path.clone();
+        let id = id.clone();
+        let display_name = display_name.map(str::to_owned);
+        async move {
+            let mut stream = UnixStream::connect(&path).await.unwrap();
+            write_request(
+                &mut stream,
+                &AttachRequest::SetAgentLabel {
+                    id,
+                    display_name,
+                    cwd: None,
+                },
+            )
+            .await;
+            assert!(read_response(&mut stream).await.ok);
+        }
+    };
+    // The next label change on `stream`, skipping other broadcasts.
+    async fn next_label(stream: &mut UnixStream, within: Duration) -> Option<AgentLabelUpdate> {
+        tokio::time::timeout(within, async {
+            loop {
+                let (kind, payload) = read_frame(stream).await?;
+                if kind != KIND_EVENT {
+                    continue;
+                }
+                if let Ok(BroadcastMsg::AgentLabel(label)) = serde_json::from_slice(&payload) {
+                    return Some(label);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    set_label(Some("renamed elsewhere")).await;
+    assert_eq!(
+        next_label(&mut labels, Duration::from_secs(5)).await,
+        Some(AgentLabelUpdate {
+            agent_id: id.clone(),
+            pane_id: Some("label-pane".into()),
+            display_name: Some("renamed elsewhere".into()),
+        })
+    );
+    set_label(None).await;
+    assert_eq!(
+        next_label(&mut labels, Duration::from_secs(5)).await,
+        Some(AgentLabelUpdate {
+            agent_id: id.clone(),
+            pane_id: Some("label-pane".into()),
+            display_name: None,
+        })
+    );
+    assert_eq!(
+        next_label(&mut older, Duration::from_millis(500)).await,
+        None,
+        "a subscription that did not ask for labels is sent none"
+    );
+    server.registry.close_agent(&id).unwrap();
+}

@@ -1306,6 +1306,15 @@ pub const CAP_KEEP_WORKTREE: &str = "keep-worktree";
 /// platform: none of the three arms is `#[cfg]`-gated.
 pub const CAP_AGENT_CARDS: &str = "agent-cards";
 
+/// Capability string for PR #2660 fix24's label events: the `agent_labels`
+/// flag of [`AttachRequest::SubscribeEventsWithSnapshot`], which opts the
+/// subscription into [`crate::event::BroadcastMsg::AgentLabel`], sent for
+/// every [`AttachRequest::SetAgentLabel`] the daemon applies.
+/// [`crate::daemon_client::DaemonClient::subscribe_events_with_snapshot`]
+/// sets the flag only when the `Hello` on the same connection named this, so
+/// no [`PROTOCOL_VERSION`] bump. Advertised on every platform.
+pub const CAP_AGENT_LABEL_EVENTS: &str = "agent-label-events";
+
 /// Capability string for issue #2418's card tree: the optional `parent`,
 /// `rollup` and `checked_refs` of each [`crate::agent_cards::AgentCardEntry`]
 /// that [`AttachRequest::ListAgentCards`] answers, and the list's order (each
@@ -1654,6 +1663,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TRUST_REQUESTS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
+    CAP_AGENT_LABEL_EVENTS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
     CAP_AGENT_CARDS_CATALOG_EDIT,
@@ -1699,6 +1709,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TRUST_REQUESTS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
+    CAP_AGENT_LABEL_EVENTS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
     CAP_AGENT_CARDS_CATALOG_EDIT,
@@ -3070,7 +3081,18 @@ pub enum AttachRequest {
     /// [`crate::daemon_client::DaemonClient::subscribe_events_with_snapshot`],
     /// which a client falls back from to `SubscribeEvents` plus `ListAgents`.
     /// An older daemon refuses the unknown variant and opens nothing.
-    SubscribeEventsWithSnapshot,
+    ///
+    /// PR #2660 fix24: `agent_labels` opts this subscription into
+    /// [`crate::event::BroadcastMsg::AgentLabel`], one per
+    /// [`Self::SetAgentLabel`] any client sends, so a client attached on an
+    /// uninterrupted stream learns a rename made elsewhere. Additive: omitted
+    /// when false, so the request is byte for byte the one a client sent
+    /// before it existed, and sent only to a daemon whose `Hello` advertised
+    /// [`CAP_AGENT_LABEL_EVENTS`]; no [`PROTOCOL_VERSION`] bump.
+    SubscribeEventsWithSnapshot {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agent_labels: bool,
+    },
     /// PRD #1497: long-lived subscription to the finished-turn replies of the
     /// agent `id` names. The daemon answers an OK `RESP`, then writes one
     /// `KIND_EVENT` frame carrying a JSON [`TurnReply`] per turn of that agent
@@ -9142,7 +9164,12 @@ async fn handle_connection(
             display_name,
             cwd,
         } => match registry.set_agent_label(&id, display_name, cwd) {
-            Ok(()) => write_resp(&mut stream, &AttachResponse::ok()).await?,
+            Ok(label) => {
+                // PR #2660 fix24: to the subscriptions that follow labels
+                // (`agent_labels`); no other subscriber is sent it.
+                let _ = event_tx.send(BroadcastMsg::AgentLabel(label));
+                write_resp(&mut stream, &AttachResponse::ok()).await?
+            }
             Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
         },
         AttachRequest::Snapshot { id } => match registry.snapshot(&id) {
@@ -9606,10 +9633,17 @@ async fn handle_connection(
             crate::doorbell::record_for_test("subscribe-events");
             handle_subscribe_events(stream, event_tx, agent_cards).await?;
         }
-        AttachRequest::SubscribeEventsWithSnapshot => {
+        AttachRequest::SubscribeEventsWithSnapshot { agent_labels } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("subscribe-events-with-snapshot");
-            handle_subscribe_events_with_snapshot(stream, event_tx, &registry, &state).await?;
+            handle_subscribe_events_with_snapshot(
+                stream,
+                event_tx,
+                &registry,
+                &state,
+                agent_labels,
+            )
+            .await?;
         }
         AttachRequest::SubscribeTurnReplies { id } => {
             handle_subscribe_turn_replies(stream, &registry, id).await?;
@@ -11623,7 +11657,11 @@ async fn handle_subscribe_events(
 ) -> io::Result<()> {
     let rx = event_tx.subscribe();
     let _opted_in = agent_cards.then(AgentCardSubscriber::enter);
-    forward_event_stream(stream, rx, &AttachResponse::ok(), agent_cards).await
+    let carried = EventFrames {
+        agent_cards,
+        agent_labels: false,
+    };
+    forward_event_stream(stream, rx, &AttachResponse::ok(), carried).await
 }
 
 /// How many open event subscriptions opted into agent-card doorbells.
@@ -11694,6 +11732,7 @@ async fn handle_subscribe_events_with_snapshot(
     event_tx: broadcast::Sender<BroadcastMsg>,
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
+    agent_labels: bool,
 ) -> io::Result<()> {
     let guard = Arc::clone(state).read_owned().await;
     let registry_for_snapshot = Arc::clone(registry);
@@ -11731,7 +11770,11 @@ async fn handle_subscribe_events_with_snapshot(
     // reply, on the stream, or both; every list carries its revision and a
     // client keeps the newest.
     resp.trust_requests = crate::trust_requests::list();
-    forward_event_stream(stream, rx, &resp, false).await
+    let carried = EventFrames {
+        agent_cards: false,
+        agent_labels,
+    };
+    forward_event_stream(stream, rx, &resp, carried).await
 }
 
 /// PRD #1497: [`AttachRequest::SubscribeTurnReplies`]. The receiver is opened
@@ -11798,27 +11841,40 @@ async fn forward_event_stream(
     stream: IpcStream,
     rx: broadcast::Receiver<BroadcastMsg>,
     resp: &AttachResponse,
-    agent_cards: bool,
+    carried: EventFrames,
 ) -> io::Result<()> {
     forward_broadcast(
         stream,
         rx,
         resp,
         "subscribe-events",
-        |msg| event_frame(msg, agent_cards),
+        |msg| event_frame(msg, carried),
         std::future::pending(),
     )
     .await
 }
 
+/// The opt-in messages an event subscription asked for.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EventFrames {
+    /// Agent-card doorbells (PRD #2374, review B1).
+    pub agent_cards: bool,
+    /// Label changes, [`BroadcastMsg::AgentLabel`] (PR #2660 fix24).
+    pub agent_labels: bool,
+}
+
 /// The `KIND_EVENT` payload of one broadcast on an event subscription, or
 /// `None` for a message it does not carry: an agent-card doorbell on a
-/// subscription that did not opt in (PRD #2374, review B1).
+/// subscription that did not opt in (PRD #2374, review B1), or a label
+/// change on one that did not ask for labels (PR #2660 fix24).
 pub(crate) fn event_frame(
     msg: &BroadcastMsg,
-    agent_cards: bool,
+    carried: EventFrames,
 ) -> Option<serde_json::Result<Vec<u8>>> {
-    if !agent_cards && crate::agent_cards::is_doorbell(msg) {
+    if !carried.agent_cards && crate::agent_cards::is_doorbell(msg) {
+        return None;
+    }
+    if !carried.agent_labels && matches!(msg, BroadcastMsg::AgentLabel(_)) {
         return None;
     }
     Some(serde_json::to_vec(msg))
@@ -13361,7 +13417,10 @@ mod tests {
             .into_split();
         let mut guard = state.write().await;
         let receivers = event_tx.receiver_count();
-        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot).unwrap();
+        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false,
+        })
+        .unwrap();
         write_frame(&mut wr, KIND_REQ, &request)
             .await
             .expect("send the request");
@@ -13551,7 +13610,10 @@ mod tests {
             .expect("connect for the ordered subscription")
             .into_split();
         let receivers = event_tx.receiver_count();
-        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot).unwrap();
+        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false,
+        })
+        .unwrap();
         write_frame(&mut wr, KIND_REQ, &request)
             .await
             .expect("send the request");
@@ -13671,7 +13733,10 @@ mod tests {
             .expect("connect for the ordered subscription")
             .into_split();
         let receivers = event_tx.receiver_count();
-        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot).unwrap();
+        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false,
+        })
+        .unwrap();
         write_frame(&mut wr, KIND_REQ, &request)
             .await
             .expect("send the request");
@@ -17199,7 +17264,10 @@ mod tests {
     fn the_ordered_subscription_is_advertised_under_its_op_name() {
         assert!(DAEMON_CAPABILITIES.contains(&CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT));
         assert_eq!(
-            serde_json::to_value(AttachRequest::SubscribeEventsWithSnapshot).unwrap()["op"],
+            serde_json::to_value(AttachRequest::SubscribeEventsWithSnapshot {
+                agent_labels: false
+            })
+            .unwrap()["op"],
             CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT
         );
     }

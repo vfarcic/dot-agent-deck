@@ -2041,6 +2041,10 @@ struct PromptTurnOpen {
 /// holds for the render loop.
 pub const MAX_PENDING_ENDED_ROLES: usize = 64;
 
+/// PR #2660 fix24: the most label changes held for the render loop
+/// ([`AppState::queue_agent_label`]); the oldest goes first.
+pub const MAX_PENDING_AGENT_LABELS: usize = 256;
+
 /// PRD #1790 PR C: the most panes whose restore-warning decision
 /// [`AppState`] remembers for startup hydration to defer to. A pane keeps one
 /// decision, its current agent's, so this counts panes; past it, the pane
@@ -2442,6 +2446,10 @@ pub struct AppState {
     /// on their cards. Bounded at [`MAX_PENDING_ENDED_ROLES`]; the oldest goes
     /// first when a burst outruns the render loop.
     pub pending_ended_roles: Vec<(crate::ended_role::EndedRole, Incarnation)>,
+    /// PR #2660 fix24: display names set through the daemon by any client
+    /// (`BroadcastMsg::AgentLabel`), for the render loop to put on the cards
+    /// of their panes. Bounded at [`MAX_PENDING_AGENT_LABELS`].
+    pub pending_agent_labels: Vec<crate::event::AgentLabelUpdate>,
     /// PRD #1401: how a pull request launch from the `o` key settled — the
     /// launch's number and the status-line message for it — waiting for the
     /// render loop. Filled by the thread that watches the browser
@@ -10313,6 +10321,21 @@ impl AppState {
     /// each with the daemon process that reported it.
     pub fn take_ended_roles(&mut self) -> Vec<(crate::ended_role::EndedRole, Incarnation)> {
         std::mem::take(&mut self.pending_ended_roles)
+    }
+
+    /// PR #2660 fix24: record a display name the daemon now holds for an
+    /// agent, set by any client, for the render loop.
+    pub fn queue_agent_label(&mut self, label: crate::event::AgentLabelUpdate) {
+        if self.pending_agent_labels.len() >= MAX_PENDING_AGENT_LABELS {
+            self.pending_agent_labels.remove(0);
+        }
+        self.pending_agent_labels.push(label);
+    }
+
+    /// PR #2660 fix24: the label changes queued since the last call, oldest
+    /// first.
+    pub fn take_agent_labels(&mut self) -> Vec<crate::event::AgentLabelUpdate> {
+        std::mem::take(&mut self.pending_agent_labels)
     }
 
     /// PRD #1401: record how pull request launch `launch` settled, for the

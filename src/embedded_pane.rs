@@ -1298,6 +1298,36 @@ impl EmbeddedPaneController {
         std::mem::take(&mut *self.rename_refusals.lock().unwrap())
     }
 
+    /// PR #2660 fix24: take on the display name the daemon now holds for
+    /// agent `label.agent_id`, set by any client
+    /// ([`crate::event::BroadcastMsg::AgentLabel`]): the pane attached to
+    /// that agent, and, where the label names one, with that pane id, is
+    /// renamed here with no call back to the daemon, and so is the name a
+    /// refused rename of it would go back to, since this is the name the
+    /// deck confirmed. `name` is what the label resolves to
+    /// ([`RenameOutcome::applied`]: a label, or `None` for a cleared one).
+    /// The pane's id; `None` when no pane here is attached to that agent.
+    pub fn apply_daemon_label(
+        &self,
+        label: &crate::event::AgentLabelUpdate,
+        name: Option<&str>,
+    ) -> Option<String> {
+        let mut panes = self.panes.lock().unwrap();
+        let (pane_id, pane) = panes.iter_mut().find(|(pane_id, pane)| {
+            label
+                .pane_id
+                .as_deref()
+                .is_none_or(|wanted| wanted == pane_id.as_str())
+                && pane.backend.attached.lock().unwrap().agent_id == label.agent_id
+        })?;
+        let name = name.unwrap_or_default().to_string();
+        pane.name = name.clone();
+        if let Some(baseline) = self.rename_baselines.lock().unwrap().get_mut(pane_id) {
+            baseline.name = name;
+        }
+        Some(pane_id.clone())
+    }
+
     /// PRD #1666 part 2 (G-fix6): this controller's client, bound to the daemon
     /// process every request about `card`'s pane goes to
     /// ([`held_incarnation`]).

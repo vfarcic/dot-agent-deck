@@ -21926,7 +21926,7 @@ impl AgentPtyRegistry {
         id: &str,
         display_name: Option<String>,
         cwd: Option<String>,
-    ) -> Result<(), AgentPtyError> {
+    ) -> Result<crate::event::AgentLabelUpdate, AgentPtyError> {
         let display_name = display_name.and_then(|v| {
             if is_valid_display_name(&v) {
                 Some(v)
@@ -21967,7 +21967,13 @@ impl AgentPtyRegistry {
                 agent.root_dirs.push(dir);
             }
         }
-        Ok(())
+        // PR #2660 fix24: what the agent is now called, for the clients
+        // that follow labels ([`crate::event::BroadcastMsg::AgentLabel`]).
+        Ok(crate::event::AgentLabelUpdate {
+            agent_id: id.to_string(),
+            pane_id: agent.pane_id_env.clone(),
+            display_name: agent.display_name.clone(),
+        })
     }
 
     /// Persist the agent type the daemon *learned from a hook event* into the
