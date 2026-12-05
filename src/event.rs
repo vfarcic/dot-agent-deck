@@ -458,13 +458,13 @@ pub const DISPLAY_NAME_METADATA_KEY: &str = "display_name";
 ///
 /// Not the SESSION's identity: the event's own `agent_id` stays `None` so the
 /// agent's real `SessionStart` still supersedes the placeholder (see
-/// `surface_spawned_pane`). For the card it is order only. PRD #1666 §2.8 adds
-/// one identity use: it names the agent generation the start's
-/// [`SURFACED_INBOX_METADATA_KEY`] summary belongs to, which becomes the
-/// pane's inbox owner. The key is producer-writable, so a hook can forge it to
-/// reorder a card, but not that inbox use: the hook ingress strips the
-/// companion summary from producer frames, and without one this key
-/// establishes no inbox. Additive on the wire: an older daemon sends no key
+/// `surface_spawned_pane`). PRD #1666 §2.8 adds one identity use: it names
+/// the agent generation the start's [`SURFACED_INBOX_METADATA_KEY`] summary
+/// belongs to, which becomes the pane's inbox owner; and PR #2660 fix30 a
+/// second: a client matches a daemon label to the card by it
+/// (`state::card_agent`). **Daemon-authoritative** since PR #2660 fix34: the
+/// hook socket strips it, and the card-surface marker, from every producer
+/// frame (`daemon::admit_producer_event`). Additive on the wire: an older daemon sends no key
 /// and the card falls back to the pane-id order, and an older TUI ignores it.
 pub const SURFACED_AGENT_ID_METADATA_KEY: &str = "surfaced_agent_id";
 
@@ -892,9 +892,11 @@ pub const WRAPPER_FORK_SESSION_START_ORIGIN: &str = "wrapper_fork";
 /// `agent_id` also describes a legacy untagged hook, and the permissive
 /// both-absent branch of `apply_event`'s reuse guard exists precisely to keep
 /// serving those — so inferring provenance from the shape would have taken the
-/// generation away from real conversations too. Producer-writable like every
-/// value on this key, and safe in the only direction it can be abused: a forged
-/// marker makes an event LOSE generation standing, never gain any.
+/// generation away from real conversations too. The hook socket strips this
+/// value, and the [`SURFACED_AGENT_ID_METADATA_KEY`] beside it, from every
+/// producer frame (PR #2660 fix34, `daemon::admit_producer_event`): the agent
+/// id a marked start names decides which agent's labels reach the card. The
+/// key's wrapper values stay producer-writable.
 pub const CARD_SURFACE_SESSION_START_ORIGIN: &str = "daemon_card_surface";
 
 /// The [`SESSION_START_ORIGIN_METADATA_KEY`] value meaning "`dot-agent-deck wrap`
@@ -3466,6 +3468,16 @@ pub enum BroadcastMsg {
     /// tag as [`Self::Unknown`] and the stream survives.
     #[serde(rename = "restore_warning")]
     RestoreWarning(crate::launch_mark::RestoreWarningNotice),
+    /// PR #2660 fix24: an agent's display name was set through the daemon
+    /// ([`crate::daemon_protocol::AttachRequest::SetAgentLabel`]), by any
+    /// client: the desktop app's Rename, or a TUI's. Sent only on a
+    /// subscription that asked for it (`agent_labels`), which a client asks
+    /// for only when the daemon's `Hello` advertised
+    /// [`crate::daemon_protocol::CAP_AGENT_LABEL_EVENTS`], so no older reader
+    /// is sent one and no `PROTOCOL_VERSION` bump. A reader of a build with
+    /// [`Self::Unknown`] that were sent one anyway would ignore it.
+    #[serde(rename = "agent_label")]
+    AgentLabel(AgentLabelUpdate),
     /// A `kind` tag this build has never heard of (issue #801 item 3, applied
     /// by PRD #741 M8).
     ///
@@ -3514,6 +3526,20 @@ pub enum BroadcastMsg {
     /// makes the NEXT `BroadcastMsg` variant additive.
     #[serde(other)]
     Unknown,
+}
+
+/// PR #2660 fix24: the payload of [`BroadcastMsg::AgentLabel`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentLabelUpdate {
+    /// The agent the label is now on.
+    pub agent_id: String,
+    /// Its pane (`DOT_AGENT_DECK_PANE_ID`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// The display name the daemon now holds for it; absent when it was
+    /// cleared, so the agent goes back to its default name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// PRD #1666 part 3 (Q35-20e): the payload of [`BroadcastMsg::InputHeld`].

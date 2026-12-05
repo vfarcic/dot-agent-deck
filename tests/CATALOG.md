@@ -1332,15 +1332,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude.
-- **Asserts:** daemon stop succeeds without force immediately after automatic restore; the next daemon restores again instead of holding a crash loop.
-- **Does not assert:** teams; stopping an unrestorable agent.
+- **Asserts:** daemon stop succeeds without force immediately after automatic restore for a standalone conversation, and for a live two-role resumable orchestration; the next daemon restores every conversation instead of holding a crash loop.
+- **Does not assert:** stopping an unrestorable agent (`orchestration/orphan/003`, `journal/restore/128`).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/104 — Automatic start over holds a unit's saved task until a person sends it.
 
-- **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
+- **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`), the dashboard's spoken command behind a dialog (`desktop/src/components/SavedTaskCovered.test.tsx`, vitest) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry.
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry. In the desktop app, "send saved task" by voice sends nothing while a dialog is open over the dashboard, a stop confirmation or the shell's upgrade confirmation, and says something is open there, also for an answer worked out before the dialog opened; once the dialog is cancelled the same command sends the task once; the voice panel's own numbered choice is not such a dialog, so choosing the command from it still sends the task.
 - **Does not assert:** real Devin; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
 - **Platform coverage:** mac+linux.
 
@@ -1540,7 +1540,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude.
-- **Asserts:** Stop plus confirmation exits both TUI and daemon when its only agent returns with its conversation.
+- **Asserts:** Stop plus confirmation exits both TUI and daemon for either a single resumable agent or a two-role resumable orchestration; no blanket orchestration-role refusal remains for work that returns.
 - **Does not assert:** the following daemon restart.
 - **Platform coverage:** mac+linux.
 
@@ -1686,6 +1686,726 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none; persisted standalone Devin and Claude launch records and conversation reports.
 - **Asserts:** 65 ordinary startup candidates exceed the 64-slot limit; when the earliest candidate is a non-resumable Devin with no pid or process start, its forecast stays `old-process-unknown` and the last conversation stays `auto-too-many`. At the 64-candidate boundary the other 63 conversations still forecast a return.
 - **Does not assert:** which agents automatic startup selects or actually restores; real agent execution, daemon startup or client rendering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/149 — A restored team finishes an old task and delegates another.
+
+- **Layer:** L2 headless daemon restart, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude orchestrator and worker; no credentials.
+- **Asserts:** roles lists both under their orchestration after automatic restore; only Restore-only notes arrive, the worker's pre-restart task id is accepted by work-done and its report reaches the restored orchestrator, which delegates again.
+- **Does not assert:** real conversation recall (`journal/restore/155`); clear-on-delegate workers (`journal/restore/153`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/150 — A restored unit reports to its original dispatcher.
+
+- **Layer:** L2 real dispatch CLI and sandbox daemon restart, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude dispatcher and unit; no credentials.
+- **Asserts:** both conversations return without replaying the task, the original unit id stays listed, and the unit's late completion reaches the dispatcher that started it.
+- **Does not assert:** a dispatched orchestration or real agent execution.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/151 — An ordinary pre-restart message id cannot complete a task.
+
+- **Layer:** L2 sandbox daemon restart and work-done CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude and an unrelated bystander; no credentials.
+- **Asserts:** a numeric agent id reused after restart cannot turn an ordinary message's old id into a task completion; the refusal explains itself and no inbox receives the report.
+- **Does not assert:** a generic reply-by-message-id command (none exists); task and unit ids are covered by `/149` and `/150`.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/152 — Kept reports are counted in the waiting note and stay with the work.
+
+- **Layer:** L2 sandbox daemon restart and CLI, lane 1 (`tests/e2e_agent_restore.rs`), with one orchestrator case and one dispatcher case.
+- **Agent:** synthetic resumable Claude roles and dispatched unit; no credentials.
+- **Asserts:** the restored reader gets only its Restore-only note, which counts one kept report without including its body; interrupted show still shows that report with its work.
+- **Does not assert:** new client wording; the count is agent-facing inbox text. Existing TUI `journal/interrupted/010` and desktop InterruptedWork details tests pin on-demand report rendering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/153 — Clear-on-delegate workers resume mid-task and return fresh between tasks.
+
+- **Layer:** L2 sandbox daemon restart and delegation/work-done CLI, lane 1 (`tests/e2e_agent_restore.rs`), two cases.
+- **Agent:** synthetic resumable Claude orchestrator and clear-on-delegate worker; no credentials.
+- **Asserts:** an unfinished task reopens its native session using --resume and accepts its original task id, without task replay; a worker that completed its task returns fresh without --resume or replaying the task.
+- **Does not assert:** real agent conversation memory (`journal/restore/155`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/154 — Hello advertises restored teams.
+
+- **Layer:** L2 sandbox daemon Hello, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** none.
+- **Asserts:** the daemon advertises the additive restore-teams capability.
+- **Does not assert:** withholding a new request: these scenarios use existing requests only and need no new client verb.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/155 — A real interactive Haiku team returns and reports its original task.
+
+- **Layer:** L2 PTY/vt100 attached TUI and sandbox daemon restart, lane 2 (`tests/e2e_agent_restore_live.rs`), developer machine only.
+- **Agent:** two REAL interactive Claude Code agents, model claude-haiku-4-5-20251001, no print mode. Durable isolated HOME, trust, credentials and hooks use the existing `/114` fixture.
+- **Asserts:** the real orchestrator delegates once; the worker writes a uniquely named READY sentinel and waits; both roles return in their team and native sessions without task replay, each acknowledges only a Restore-only note, and the completion sentinel stays absent for twelve seconds after idle; a person resumes the worker, which reports its original task id from its conversation using `work-done --task-file` with a fixture report body and writes REPORTED only on success; the restored orchestrator acknowledges that report with its exact fixture token. `DAD_TRACE_RESTORE_FOCUS=1` opts into PTY focus and sandbox focus-log diagnostics.
+- **Does not assert:** other agent types, a clear-on-delegate worker, or a dispatched team.
+- **Platform coverage:** Linux verified by the recorded local run; macOS intended.
+
+##### journal/restore/190 — A role's restored unit retains its original dispatcher.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude roles and unit; no credentials.
+- **Asserts:** the unit report reaches the orchestrator that dispatched it, never its coder; the coder cannot close it and the original dispatcher can.
+- **Does not assert:** real-agent work or disk tampering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/191 — A dispatched orchestration retains its terminal return route.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude dispatcher and orchestration; no credentials.
+- **Asserts:** the restored terminal role can finish its unit, its report reaches its dispatcher, and the original unit id can close it.
+- **Does not assert:** real conversation memory.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/192 — Supersession survives carrying a task and restarting again.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** after carrying T1, superseding it with T2 and restarting again, T1 is refused while T2 reaches its orchestrator.
+- **Does not assert:** clear-on-delegate workers.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/193 — Worker-first manual restoration reconnects its report.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** restoring one member at a time, worker before orchestrator, reconnects the original task's report to its now-live recipient.
+- **Does not assert:** an orchestrator that never comes back.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/194 — A report accepted during task relinking remains complete after restart.
+
+- **Layer:** L1 real report transaction, retained store and fresh-registry restart (`src/agent_pty_report_tests.rs`); a `#[cfg(test)]` pause in `src/team_restore.rs` controls the publication window.
+- **Agent:** synthetic cat roles; no credentials.
+- **Asserts:** a report accepted between task binding and carry-over bookkeeping cannot be accepted again by a fresh registry reconstructed from the durable journal.
+- **Does not assert:** OS process restart or real-agent timing.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/195 — An uncertain list or listed unit cannot authorize saved-team replay.
+
+- **Layer:** L1 actual saved-orchestration restore decision (`src/ui.rs`, `saved_restore_tests`).
+- **Agent:** none.
+- **Asserts:** an unavailable list and a listed dispatched orchestration both hold the saved team's prompt back.
+- **Does not assert:** transport error classification; the current decision receives the same unavailable result for failure and timeout.
+- **Platform coverage:** all.
+
+##### journal/restore/196 — An orphaned restored single unit retains its terminal report.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude unit; no credentials.
+- **Asserts:** work-done --done succeeds without its dispatcher, keeping the report listed and readable on demand.
+- **Does not assert:** later delivery when the dispatcher returns.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/197 — A restored unit keeps its original close-by-name identity.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude dispatcher and unit; no credentials.
+- **Asserts:** close resolves the original dispatch name after restart despite the dispatch-prefixed card label.
+- **Does not assert:** duplicate dispatch names.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/198 — An idle clear worker's restart notice agrees with its forecast.
+
+- **Layer:** L2 sandbox daemon and client JSON, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude team and non-resumable Devin worker; no credentials.
+- **Asserts:** the after-restart outcome preserves the clear-worker reason from the forecast, supplying the correct explanation to both clients. Devin's idle clear worker also loses nothing at Stop despite having no resume support; desktop reason mapping is covered by `journal/restore/009`.
+- **Does not assert:** client-specific rendering of the shared reason sentence.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/199 — A hydrated team's display title suppresses saved replay.
+
+- **Layer:** L1 actual saved-orchestration restore decision (`src/ui.rs`, `saved_restore_tests`).
+- **Agent:** none.
+- **Asserts:** a live tab with a custom display title and matching folder prevents replay after its interrupted row disappears.
+- **Does not assert:** duplicate display titles in different folders.
+- **Platform coverage:** all.
+
+##### journal/restore/200 — A second restart still counts an orchestrator's kept reports.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** an unread report stays counted in the second restart's note and readable on demand without automatic body replay.
+- **Does not assert:** report acknowledgement or retention expiry.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/203 — A unit restored first adopts its returned dispatcher.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** manual unit-first restoration reconnects its later completion to the returned dispatcher; another agent receives no report and cannot close it by name or id. A second ordering reports into recovery before its dispatcher returns: the report stays readable without replay and only its dispatcher regains name/id close authority.
+- **Does not assert:** automatic planning.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/204 — Automatic unit-first restoration reconnects the dispatcher.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** persisted item timestamps force unit-before-dispatcher planning, restore edges confirm that order, the later report reaches its dispatcher, and original-name close belongs only to that dispatcher.
+- **Does not assert:** concurrent manual restores or live agent instruction fidelity.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/205 — Older worker dispatches stay orphaned.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** a non-start worker dispatches without `refs.caller`; restoring its orchestrator and unit first gives that orchestrator neither the report nor name/id/all close authority. Terminal completion succeeds into readable recovery.
+- **Does not assert:** ambiguous history (206, 208) or a report sent before restoration.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/206 — Older dispatch journals leave ambiguous readers unbound.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** two synthetic resumable Claude report readers of one persisted work; no credentials.
+- **Asserts:** with two readers back before the unit and no `refs.caller`, neither gets its completion or can close it; its report stays readable in Interrupted work.
+- **Does not assert:** partially restored history (208) or live agent behavior.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/207 — An unavailable team listing holds saved work and names it in a warning.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** none; a narrow attach proxy refuses only interrupted-work listings and relays the actual sandbox daemon otherwise.
+- **Asserts:** the TUI reaches the empty dashboard without replaying the saved team command or prompt; a warning naming its saved display title appears during the running session and again on detach.
+- **Does not assert:** a timeout rather than an explicit listing failure.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/208 — Partly restored legacy readers establish no dispatcher identity.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** two readers exist in the older worker dispatch's history but only one returns; that reader gains neither report delivery nor name/id/all close authority, while the accepted report remains readable in recovery.
+- **Does not assert:** live agent behavior.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/209 — Partial answered listings hold saved teams back.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), production startup listing and decision via a narrow attach proxy.
+- **Agent:** none; no credentials.
+- **Asserts:** separate incomplete, omitted-item, present-team-with-unreadable-folder, omitted-agent and cut-name answers hold the saved command and prompt back and warn in the running session and at detach.
+- **Does not assert:** transport failure (207) or every possible field cut by the reply budget.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/210 — Fresh delegation wins over a stale relink snapshot.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only pause after snapshot and before old-task carry-over.
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** delegate T2 while the restored worker's T1 relink is paused; T1 completion is refused before and after another restart, while T2 completes to the restored orchestrator.
+- **Does not assert:** live agent instruction fidelity or every possible concurrent ordering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/217 — A held saved team survives detach until replay or hydration.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy for an unrelated unit's omitted member.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** holding the saved team starts nothing and sends no prompt; detach preserves its saved pane, layout and prompt; reopening with a complete listing replays once; a further attach to the live team neither starts another agent nor duplicates the saved tab or prompt.
+- **Does not assert:** real agents or every cause of an uncertain listing (207 and 209 cover suppression for other listing failures).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/224 — Warm attach preserves a held team's saved layout and prompt.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings.
+- **Agent:** synthetic dashboard Claude and bounded shell orchestrator; no credentials.
+- **Asserts:** after the first held-team detach retains the complete saved pane (control), a second attach hydrates an unrelated live dashboard agent, with and without a saved plain shell; detaching retains the unevaluated held team and prompt without running either. The shell variant also verifies the saved shell returns.
+- **Does not assert:** concurrent TUIs, real agents, or eventual replay (217).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/225 — Closing a manually saved live team consumes its earlier hold.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings before manual startup.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** manually opening the held identity saves a single live tab without the old prompt (control); the person's tab close actually stops its agent (control); detaching does not restore the old held entry and a later attach with a complete empty listing neither replays its command nor restarts its work.
+- **Does not assert:** concurrent TUIs or real agent completion behavior.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/226 — Independently titled held instances survive a sibling's manual startup.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** two held instances share a project and configuration but differ in title and prompt; manually opening only the first starts one agent and saves that live title once with its replacement prompt rather than the held prompt (controls), while detach retains the second instance's complete saved pane and distinct prompt.
+- **Does not assert:** concurrent TUIs, real agents, or two live instances.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/227 — A clean retry after a partial close consumes the replaced hold.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing interrupted-work listings and one worker's StopAgent until retry.
+- **Agent:** bounded synthetic shell orchestrator and worker; no credentials.
+- **Asserts:** the manually opened team replaces its hold in a save; the first close stops the start role and retains the worker and held snapshot; a clean retry stops the worker, consumes the hold and prevents replay of its command and prompt on a later empty-daemon attach.
+- **Does not assert:** the start role exiting independently, concurrent TUIs, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/228 — Replaying a same-title team preserves an earlier uncertain team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy supplying an unreadable-folder interrupted-team listing.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** two configurations in one project share the title Work; A's unknown folder holds its command while B visibly replays its command and prompt; detaching retains A's complete saved pane and original prompt.
+- **Does not assert:** real agents, concurrent TUIs, or an already hydrated daemon team.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/229 — A temporarily missing project preserves its held team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), renamed sandbox project folder and an empty daemon.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** after holding and detaching a valid team, a start with its folder unavailable warns and carries its saved pane; after restoring the folder, a later attach visibly replays the team, command and saved prompt.
+- **Does not assert:** tab rebuild errors, trust refusal, removed configurations, concurrent TUIs, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/230 — A failed tab rebuild preserves its held team for retry.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing StartAgent while rebuilding a saved team.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** after holding and detaching a valid team, a failed rebuild warns and carries its saved pane; a later attach without the refusal visibly replays the team, command and saved prompt.
+- **Does not assert:** trust refusal, removed configurations, concurrent TUIs, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/231 — An external start-role close does not resurrect a consumed hold.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), isolated daemon, a second attach client and a narrow proxy delaying an unrelated pane creation.
+- **Agent:** bounded synthetic shell roles; no credentials.
+- **Asserts:** manually opening a held two-role team replaces its saved snapshot; an external start-role close during a delayed dashboard pane creation and subsequent clean worker close consume the hold; later startup executes neither the command again nor the old prompt.
+- **Does not assert:** real agents or every possible snapshot/event scheduling interleaving.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/232 — Warm hydration distinguishes configurations sharing a title.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy returning an uncertain interrupted-team listing.
+- **Agent:** bounded synthetic shell orchestrators; no credentials.
+- **Asserts:** configuration A stays held while B replays in the same folder under their shared Work title; after detach and another warm attach, A's complete saved entry and original prompt survive and B's command runs once.
+- **Does not assert:** real agents or concurrent TUIs.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/233 — A partially started rebuild drops its saved replay entry.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing only the second StartAgent after the first command writes a sentinel.
+- **Agent:** bounded synthetic shell roles; no credentials.
+- **Asserts:** rollback stops the first role; the saved team is dropped with a named warning explaining work already started; another startup does not repeat the first role's command.
+- **Does not assert:** a rebuild failing before any role starts (230), Pi seeding, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/234 — Invalid configuration preserves held work until repaired.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), invalid TOML in a sandbox project.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** parse failure warns by team name and starts neither command nor prompt; detach carries the complete saved entry; after repairing the file, another startup visibly replays the team and its command and prompt once.
+- **Does not assert:** permissions errors, trust review cancellation, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/235 — Absent configuration preserves held work until restored.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), temporarily removed sandbox configuration file.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** missing configuration warns by team name and starts neither command nor prompt; detach carries the complete saved entry; restoring the file lets another startup visibly replay the team and its command and prompt once.
+- **Does not assert:** missing project directory (229), unreadable files, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/236 — An approval query error carries unstarted saved work.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing ProjectTrustState.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** the actual approval query fails with a named warning; no command or prompt starts; detach retains the complete saved entry; a later attach without the error visibly replays it once.
+- **Does not assert:** approval timeouts, old-daemon capability negotiation, approval recording errors, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/237 — A removed orchestration permanently drops its saved entry.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), readable valid configuration without the saved orchestration.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** warning names the saved team and missing configuration name; detach drops the saved entry; another attach starts neither its command nor its prompt.
+- **Does not assert:** changed role sequences, mismatched canonical paths, invalid start indices, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/238 — A rebuild whose attach is refused after its start drops the saved team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy refusing only AttachStream once the role's command has written a sentinel.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** the one-role team's start is accepted and its command runs once; the refused attach leaves the daemon empty; the warning names the team and says it may have started; detach drops the saved entry; a later start against the empty daemon does not run the command again.
+- **Does not assert:** an attach that times out rather than being refused, multi-role teams (233), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/239 — A rebuild whose start reply is lost drops the saved team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), narrow proxy relaying StartAgent to the daemon and closing the connection without its reply; the fixture stops the started agent so the daemon is empty.
+- **Agent:** bounded synthetic shell orchestrator; no credentials.
+- **Asserts:** the daemon accepts the start and the command runs once; the warning names the team and says it may have started; detach drops the saved entry; a later start against the empty daemon does not run the command again.
+- **Does not assert:** a start that times out (classified the same way, not driven here because its bound is 15 s), what becomes of the unanswered agent on the daemon, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/240 — A rebuild whose seed is refused after its spawn drops the saved team.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), the real daemon with no proxy; a plain file at `.dot-agent-deck` in the project folder and in the deck's state folder leaves a long first prompt nowhere to be saved.
+- **Agent:** bounded synthetic shell orchestrator declared as Pi, so its saved prompt is the start's seed; no credentials.
+- **Asserts:** the daemon spawns the role, refuses its first prompt and closes it; the warning names the team and says it may have started; detach drops the saved entry; a later start with both folders writable again does not run the command again.
+- **Does not assert:** whether the role's command ran before the daemon closed it, a seed refused because the deck filled up, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/241 — A start error says whether the daemon spawned the agent.
+
+- **Layer:** L1 real attach handler over a Unix socket, raw request and reply frames, fast tier (`src/daemon_protocol.rs`); test-only seams for a failed long-prompt save and the post-fork admission check.
+- **Agent:** `/bin/cat`; no credentials.
+- **Asserts:** a blank command and a missing folder are refused with `spawned: false`; a refused first prompt and a post-fork refusal are answered with `spawned: true`, and the seeded agent is gone.
+- **Does not assert:** how the client reads the field (`journal/restore/242`), every pre-fork refusal of the handler, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/242 — Only a start error that says nothing was spawned counts as not started.
+
+- **Layer:** L1 pure client mapping, fast tier (`src/embedded_pane.rs`): a decoded start error reply through `daemon_client::start_error` and `embedded_pane::start_may_have_run`.
+- **Agent:** none.
+- **Asserts:** `spawned: false` reads as not started; `spawned: true` and an older daemon's reply without the field (decoded as `None`) read as may-have-started; all three render the same message; a reply that is not about a start does not write the field.
+- **Does not assert:** the daemon's choice of value (`journal/restore/241`), the TUI's warning (`journal/restore/240`), or the desktop's classification.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/243 — A team relink whose journal read fails once is tried again.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only one-shot `restore-relink-read` fault in the relink's read of the work journal and launch records.
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** after a restart the orchestrator is restored first; the read fails once as the worker, the last member, is restored; the worker's report of its task from before the restart is still accepted and reaches the restored orchestrator.
+- **Does not assert:** a read that keeps failing past the retries, a unit's relink (same read), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/244 — Startup listings that were all dropped do not replay the saved workspace.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), protocol-faithful synthetic daemon that restarts twice during startup (A to B to C), each while the previous process's startup listing attaches.
+- **Agent:** none (synthetic shell records).
+- **Asserts:** both startup listings are dropped; C's running shell, matching the saved one, stays the only shell card and no shell is started.
+- **Does not assert:** an orchestration saved in the workspace (decided the same way), a listing that fails outright, or the desktop app.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/245 — Agents sharing a label keep their own restart forecasts.
+
+- **Layer:** L1 pure merge of the two forecasts and the daemon's running-agents summary on the wire, fast tier (`src/build_version_handshake.rs`).
+- **Agent:** none.
+- **Asserts:** two agents both labelled `coder`, one coming back with its conversation and one starting over, each keep their own forecast; a label two agents share never hands the first one's forecast to both; the summary names each agent's id beside its label, in order.
+- **Does not assert:** the rendered mismatch prompt (`render_interrupted_work`), the local forecast's own reading of the state directory, or the desktop app.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/246 — A stop before the planned starts leaves them for the next start.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan reaching the disk and the first start.
+- **Agent:** synthetic resumable Claude stand-in; no credentials.
+- **Asserts:** the plan claims the agent and nothing starts; a graceful stop then, and a new start, bring the agent back once with its conversation and one Restore-only note, and the new start is not held.
+- **Does not assert:** a crash in the same window (the crash-loop guard's, `journal/restore/101`), a start in flight when the stop arrives, the restart forecast, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/247 — A start that times out before it was sent did not start.
+
+- **Layer:** L1 TUI pane controller against a scripted socket, fast tier (`src/embedded_pane.rs`), with a test-only shorter start bound.
+- **Agent:** none.
+- **Asserts:** a daemon that never answers `Hello` gets no start request, and the timeout reads as not started; one that answers `Hello` and never answers the start it was sent reads as may-have-started.
+- **Does not assert:** the saved team carried by the TUI's restore (`journal/restore/236` for not-started starts), the desktop's own start bound, or a real daemon.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/248 — A carried-over task refused as retired stays retired after a restart.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause after its snapshot and a pause after a clear worker's older tasks are retired.
+- **Agent:** synthetic resumable Claude team with a clear-on-delegate worker; no credentials.
+- **Asserts:** a fresh delegation retires the restored worker's older tasks while the relink is paused; the relink's carry-over is refused; the daemon stops before the worker restarts; after the next start the worker's report of the old task is refused and nothing of it reaches the orchestrator.
+- **Does not assert:** a task delegated in the same run whose restart did not happen (residual), the delegation that retired it (never posted here), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/249 — A launch record the relink skipped is read again.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only one-shot `restore-relink-record-read` fault that leaves one named launch record out of the relink's listing, as a failed read of that file does.
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** after a restart the orchestrator is restored first; the listing skips the worker's own launch record once as the worker, the last member, is restored; the worker's report of its task from before the restart is still accepted and reaches the restored orchestrator.
+- **Does not assert:** a record that stays unreadable past the retries, a listing cut short at its size limit (read the same way), a unit's relink, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/250 — Agents a stopped restore left unstarted count toward the startup limit.
+
+- **Layer:** L1 pure restart forecast against a real journal and launch records in a temp dir, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** none (synthetic resumable Claude records).
+- **Asserts:** with 64 resumable agents of the running deck, a stopped run's `unstarted` agent, which the next start carries, makes every one of the 64 read `AutoTooMany`, and so does the running deck's own restore while it still has that agent claimed; a stopped run that left nothing unstarted, one another start already took over, one that stays live through the restart, and a settled restore of the running deck do not.
+- **Does not assert:** which of the agents the next start would bring back (the forecast names none once the limit is passed), the planner itself, or the stop that reads the forecast.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/251 — A stop between a team's starts leaves the members not begun for the next start.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-member-started` pause between one agent of an automatic restore's batch coming back and the next being begun.
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** the next start's plan claims the worker and brings the orchestrator back first; a graceful stop then, and another start, bring the worker back once in its conversation with one restart note, beside the orchestrator in the team's orchestration, neither refused `directory-in-use` although they return from two runs; the worker's report of its task from before the first stop reaches the orchestrator; the new start is not held.
+- **Does not assert:** a stop while one agent's start is under way (that agent is not carried), a crash in the same window (`journal/restore/101`), the restart forecast (`journal/restore/250`), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/252 — A failed startup listing does not replay the saved workspace.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), protocol-faithful synthetic daemon that refuses the TUI's startup `ListAgents`.
+- **Agent:** none (synthetic shell records).
+- **Asserts:** with the deck already running the saved shell and the startup listing refused, no shell is started and the status line says the saved workspace was not restored because the deck's agents could not be listed.
+- **Does not assert:** the timeout variant (the same failure to the TUI, reached through its listing bound), the exit warning (`ui::tests::saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit`), or the desktop app, which replays no saved workspace.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/253 — A shared first run does not make two teams one.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal and launch records in a temp dir, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records).
+- **Asserts:** an interrupted member of team A is refused `directory-in-use` beside a live member of team B in its folder when both teams first ran in one daemon run, and so is it when only the orchestration instance or only the team folder matches, or the live launch names no team; a live member of the same instance and team folder brought back from the same first run is not refused; the agent's own live successor still is.
+- **Does not assert:** a restore end to end (`journal/restore/251` covers the partial team), or the same-run rule's own cases (`journal/restore/039`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/254 — A first run that cannot be told grants no folder exemption.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal and launch records in a temp dir, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records).
+- **Asserts:** with restore links that loop, or that run past the walk's bound, a live member of the same team in the folder refuses the restore `directory-in-use`; a chain within the bound still finds the sibling of the same first run.
+- **Does not assert:** how such links could be written (the journal writes one link per restore), or a restore end to end.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/255 — A same-run sibling must have recorded the same folder string.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent symlink, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic plain launch records).
+- **Asserts:** with A started in `a/repo` and B through `alias/repo` in one run, `alias` then retargeted from `b` to `a` and B brought back, restoring A is refused `directory-in-use` beside live B; a predecessor that recorded the same folder string is still a sibling; a predecessor with no launch record, or with two, grants nothing.
+- **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the team rule's cases (`journal/restore/253`, `254`), or a restore end to end (`journal/restore/039`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/256 — A team sibling must have recorded the same folder string.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent symlink, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records of one orchestration instance and team folder).
+- **Asserts:** with team members A started in `a/repo` and B through `alias/repo` in one run, `alias` then retargeted from `b` to `a` and B brought back, restoring A is refused `directory-in-use` beside live B although both first ran in that run as one team; a member that recorded the same folder string is still a sibling, both in that run and when only the first run is shared and the first run's records are gone; a target record with no folder grants nothing.
+- **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the same-run rule's cases (`journal/restore/255`), or a restore end to end (`journal/restore/251`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/257 — A carried team member in a symlinked folder returns beside its teammate.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), `journal/restore/251`'s fixture with the team's folder named by a symlink to the directory and its e2e-only `auto-restore-member-started` pause, then a manual restore on the third start.
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** with every start naming the folder by its symlink, an automatic restore stopped after the orchestrator came back, and the orchestrator then brought back by hand once more, restoring the worker the stopped restore never began is not refused `directory-in-use`; the worker's report of its task from before the first stop reaches the orchestrator.
+- **Does not assert:** what a launch record says when the symlink is retargeted between restores (`journal/restore/256` covers the refusal at L1), the automatic restore bringing both back (`journal/restore/251`), a folder reached through a symlinked parent rather than a final symlink, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/258 — A quit after a failed startup listing keeps the saved workspace.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_startup_hydration_restart.rs`), `journal/restore/252`'s protocol-faithful synthetic daemon refusing the first start's `ListAgents`, then a second TUI started on the `session.toml` the first one left.
+- **Agent:** none (synthetic records: an ordinary agent the deck runs and a saved shell it does not).
+- **Asserts:** with the startup listing refused, nothing is started and the status line says the saved workspace was not restored; quitting that TUI leaves the saved shell in `session.toml`; the next start, whose listing works, starts the saved shell and shows its card.
+- **Does not assert:** that a pane the person opened in the first run is saved beside the carried ones, or that one opened again by hand is saved once (`ui::tests::a_session_save_keeps_the_panes_a_failed_listing_held_back` at L1), what happens when the person closes or renames a reopened one, or reopens one of two alike (`journal/restore/260`–`263` at L1), saved orchestrations (carried by `carried_saved_teams`, PRD #1790 Stage 4), the timeout variant, or the desktop app, which neither replays nor saves a workspace.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/260 — A reopened held shell the person closes stays closed.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): the New agent form's `adopt_opened_plain_pane`, then `SavedSession::snapshot` and `keep_held_trust_restores`, the two steps every session save composes. L1 rather than beside `journal/restore/258` at L2 because that fixture's synthetic daemon answers no close request and its New agent form would have to be driven through the folder picker to the saved shell's folder.
+- **Agent:** none (synthetic saved panes).
+- **Asserts:** with a saved shell held back by a failed startup listing, a shell the person opens by hand with the same folder, name and command, then closes, is not in the next save.
+- **Does not assert:** the close key and its confirmation, the quit dialog, or the next start reading the file (`journal/restore/258` covers that half at L2).
+- **Platform coverage:** all.
+
+##### journal/restore/261 — A reopened held shell the person renames is saved once.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`), as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes).
+- **Asserts:** with a saved shell held back by a failed startup listing, reopened by hand and then renamed, the save holds exactly one shell, under the new name.
+- **Does not assert:** the rename dialog, or the daemon learning the new name.
+- **Platform coverage:** all.
+
+##### journal/restore/262 — One reopened shell stands for one held shell.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`), as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes).
+- **Asserts:** with two held saved shells of the same folder, name and command, reopening one by hand leaves the other held, so the save holds two shells.
+- **Does not assert:** which of two alike entries is handed over (they save the same), or saved orchestrations, which are carried by `carried_saved_teams`.
+- **Platform coverage:** all.
+
+##### journal/restore/263 — A shell already on screen stands for one held shell.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes`, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then the save as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes and a pane and card as startup hydration records them).
+- **Asserts:** when a start rebuilt a shell from the daemon's listing and then could not list the daemon again, and the saved session holds two shells alike, the save after the first frame holds the rebuilt shell once and the other one once.
+- **Does not assert:** the startup path that reaches that state (`journal/restore/223` covers the failed re-list at L2).
+- **Platform coverage:** all.
+
+##### journal/restore/264 — A restore does not follow a retargeted symlink into another project.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), `Decks::start_linked`'s folder named by a symlink, pointed at a second private git project between the runs and back again.
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** with the symlink pointed at the other project, the stop forecast says the agent will not come back, reason `folder-moved`; after a restart its restore is refused `folder-moved` with the sentence both clients show, nothing is started, and the agent stays listed; with the symlink pointed back at its own folder, the same restore brings it back.
+- **Does not assert:** a Start over or the automatic restore through the same check (they share `verified_folder`), a record an older deck wrote without the folder's identity (restored by its path alone), the desktop app's rendering of the refusal, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/265 — One live tab stands for one of two alike held teams.
+
+- **Layer:** L1 session save and tab close (`src/ui.rs`, `tests`): `keep_held_trust_restores`, then `close_tab_by_index` on a real orchestration tab.
+- **Agent:** none (synthetic saved orchestrations).
+- **Asserts:** with two held saved orchestrations of one project, configuration and title and one live tab of that team, a save keeps the tab and one held team; closing the tab consumes one held team and leaves the other.
+- **Does not assert:** how the two came to be held (`journal/restore/266`), the startup path, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/266 — A rebuilt tab holds one of two alike saved teams.
+
+- **Layer:** L1 `carried_saved_teams` (`src/ui.rs`, `tests`).
+- **Agent:** none (synthetic saved orchestrations).
+- **Asserts:** a start that finds two saved orchestrations alike and one tab of that team the daemon rebuilt carries the second one forward.
+- **Does not assert:** the cold start's own verdict, which claims each rebuilt tab once in the same way (`SavedTeamDecider`), or what the daemon's list says of the second team (`journal/restore/274`).
+- **Platform coverage:** all.
+
+##### journal/restore/267 — A tab open at the carry neither hides nor consumes a held team.
+
+- **Layer:** L1 carry, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `keep_held_trust_restores` and `close_tab_by_index`.
+- **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
+- **Asserts:** with the rebuilt tab holding one of two alike saved teams and the other carried, a save keeps both, and closing the rebuilt tab leaves the carried team held.
+- **Does not assert:** a tab reopened from its own saved entry later (marked the same way in `restore_orchestration_tab`), a start role that stops while the tab lives (`journal/restore/272`), or a start-role pane replaced while its tab lives (`journal/restore/273`).
+- **Platform coverage:** all.
+
+##### journal/restore/268 — A shell the restart took stands for no held shell.
+
+- **Layer:** L1 startup hold, restart cleanup and session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes` after the event stream moved from daemon A to daemon B, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then `SavedSession::snapshot` and `keep_held_trust_restores`.
+- **Agent:** none (a synthetic saved shell, and a pane, card and record as startup hydration leaves them).
+- **Asserts:** with daemon A's rebuilt shell still on screen when the start holds the saved shell, and the stream already on daemon B, the save after the first frame holds the saved shell once; without the restart, the rebuilt shell stands for the saved one and the save holds it once too.
+- **Does not assert:** the startup path that reaches that state through a real restart (`journal/restore/223` covers it at L2), or a restart that takes a pane later in the run, after it took a held entry (it goes as any pane the restart takes).
+- **Platform coverage:** all.
+
+##### journal/restore/269 — A held shell reopened elsewhere stays saved once after its close.
+
+- **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): a card that reaches the dashboard without a New agent form submission, one frame's `hand_over_held_saved_panes`, the Ctrl+W close and its confirmation through `dispatch_action`, then the save as `journal/restore/268`.
+- **Agent:** none (synthetic saved shells and card).
+- **Asserts:** with two alike saved shells held back by a failed listing and one of them reopened elsewhere, the pane takes neither: a save holds the two saved shells once each, and not the open one beside them; after the person closes the reopened card, the save still holds the two saved shells.
+- **Does not assert:** which client or path opened the pane (the desktop app, the Interrupted list, a schedule and the CLI all reach the TUI as such a card), or an L2 run (`journal/restore/275` is one).
+- **Platform coverage:** all.
+
+##### journal/restore/270 — A held shell reopened elsewhere and renamed is saved once, as it was.
+
+- **Layer:** L1 render frame, rename and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with `commit_rename` on the card instead of the close.
+- **Agent:** none (a synthetic saved shell and card).
+- **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the open card takes its new name, and the save holds exactly one shell, the saved one under its saved name.
+- **Does not assert:** a rename made in the desktop app, or the daemon learning the new name.
+- **Platform coverage:** all.
+
+##### journal/restore/271 — A project created again at the agent's path restores nothing, even with a reused inode.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`): the agent's checkout is deleted between the runs, a different git project is created at its path, and the launch record's device and inode numbers are set to the new directory's, which is what a filesystem reusing the inode produces; the reuse itself is not left to chance, since it does not happen on every run.
+- **Agent:** synthetic resumable Claude; no credentials.
+- **Asserts:** before deleting the checkout, the test reads its birth time and (on Linux) its inode generation straight from the filesystem, and the launch record must keep each field the filesystem reports, with the same value (PR #2660 fix36). Where the filesystem reports either, the restore is refused `folder-moved`, nothing is started in the new project, and the agent stays listed: that field, kept beside the numbers, tells the new directory from the deleted one. Where it reports neither, the test prints a note and asserts the documented residual instead: the numbers alone are compared, they match, and the agent comes back (PR #2660 fix34). Which branch ran is decided by the filesystem's own answer, not by the record under test or the platform, so a record that loses a field fails the test rather than taking the residual branch.
+- **Does not assert:** both branches in one run (a run sees one filesystem; `launch_records::tests::a_directory_created_again_at_its_path_is_not_the_one_deleted` covers the comparison at L1), a record an older deck wrote without the fields, the forecast, Start over or the automatic restore (they share `verified_folder`), or real agents.
+- **Platform coverage:** mac+linux (Unix); the generation is read on Linux only.
+
+##### journal/restore/272 — A tab whose start role stopped still stands for its own saved team.
+
+- **Layer:** L1 carry, pane closure, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `apply_pane_closure` on the start role, `keep_held_trust_restores` and `close_tab_by_index`.
+- **Agent:** none (synthetic saved orchestrations and a real two-role orchestration tab).
+- **Asserts:** with a rebuilt tab holding one of two alike saved teams and the other carried, after the tab's start role stops while its other role runs on, a save still keeps the carried team, and closing the rest of the tab leaves it held.
+- **Does not assert:** a partial close that stopped the start role but failed to stop a worker (the same tab-level mark decides it), or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/273 — A new start-role pane keeps the tab standing for its own saved team.
+
+- **Layer:** L1 carry and session save (`src/ui.rs`, `tests`): as `journal/restore/272`, with the tab's start role moved to a new pane that carries the tab's saved snapshot, then `keep_held_trust_restores`.
+- **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
+- **Asserts:** a save keeps both the tab, through its new start-role pane, and the carried team.
+- **Does not assert:** how a start role comes to run in a new pane, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/274 — One listed team stands for one of two alike saved teams.
+
+- **Layer:** L1 cold-start verdict and carry (`src/ui.rs`, `saved_restore_tests`): `SavedTeamDecider::verdict` for each saved tab in turn, then `carried_saved_teams`.
+- **Agent:** none (synthetic saved orchestrations and a synthetic Interrupted work list).
+- **Asserts:** with two saved tabs of one team alike, each with its own task, and a list showing that team as one item, the first is left to the daemon and the second is held and carried with its own task; with the team listed as two items, both are left to the daemon and nothing is carried.
+- **Does not assert:** the status-line warning that names the held team, the startup loop's other paths, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/275 — Another client's rename and close of a reopened shell keep the held shell saved once.
+
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_startup_hydration_restart.rs`): the real TUI against the protocol-faithful synthetic startup daemon, whose startup listing fails once; its event stream then draws a shell card in the held shell's folder under its name, renames it and announces its pane closed (`daemon_pane_closed`), as another client's rename and close reach the TUI, and the TUI quits through its quit dialog.
+- **Agent:** none (a synthetic saved shell and synthetic events; no credentials).
+- **Asserts:** the saved shell is held, the reopened shell's card shows the new name, the close removes the card, and after the quit the saved workspace holds exactly one pane, the saved shell under its saved name.
+- **Does not assert:** a real desktop app or production daemon producing the close, the coalesced save between the events (`journal/restore/269` covers the save at L1), or a close the TUI is never told of.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/276 — A pane the TUI keeps no record of takes no held pane.
+
+- **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with a Claude card.
+- **Agent:** none (synthetic saved panes and card).
+- **Asserts:** with saved panes of one folder and name held (`claude --model opus` and `claude --model haiku`; `claude --model opus` alone; a plain shell; a bare `claude`), a Claude card of that folder and name opened outside the New agent form takes none of them, a save holds each held pane once, and so does a save after the person closes the card.
+- **Does not assert:** a pane opened from the New agent form (`journal/restore/260`-`262` cover it), or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/277 — A card that shows its agent later takes no held pane.
+
+- **Layer:** L1 render frames, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with the card's agent changed between two frames.
+- **Agent:** none (a synthetic saved Claude pane and card).
+- **Asserts:** a card opened outside the New agent form takes a held `claude` pane neither while it shows no agent nor once it shows Claude, and after the person closes it a save holds the saved `claude` pane once, as it was.
+- **Does not assert:** a real hook identifying the agent, or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/278 — A save before the restart cleanup holds the saved shell once.
+
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): `build_session_snapshot`, the builder both the coalesced save and the final save (a terminal hangup's included) use, before the frame's `process_restart_drops`, then the frame and the save as `journal/restore/268`.
+- **Agent:** none (a synthetic saved shell, and a pane, card and record as startup hydration leaves them).
+- **Asserts:** with daemon A's rebuilt shell on screen, the stream already on daemon B and the saved shell held, a save before the restart cleanup holds the saved shell once, and so does the save after it.
+- **Does not assert:** a real terminal hangup, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/279 — A partly restored team stands for one of two alike saved teams.
+
+- **Layer:** L1 cold-start verdict and carry (`src/ui.rs`, `saved_restore_tests`): as `journal/restore/274`, with one tab rebuilt from the daemon under an orchestration instance and the list's item naming an instance on its role.
+- **Agent:** none (synthetic saved orchestrations, a synthetic rebuilt tab and a synthetic Interrupted work list).
+- **Asserts:** with two saved tabs of one team alike, each with its own task, the team's tab open and its unreturned role listed under the same instance, the first saved tab is left to the daemon and the second is held and carried with its own task; the same when the listed role names no instance (an older daemon); with the listed role naming another instance, both are left to the daemon and nothing is carried.
+- **Does not assert:** the status-line warning that names the held team, the daemon's list carrying the instance (`journal/restore/002`'s seated case does), or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/280 — A save before the restart cleanup keeps a pane the cleanup keeps.
+
+- **Layer:** L1 session save and restart cleanup (`src/ui.rs`, `tests`): `build_session_snapshot` before the frame's `process_restart_drops` and after it, with a pane controller that reports the pane's attachment and the process it is on; both read the cleanup's one plan (`plan_restart_cleanup`).
+- **Agent:** none (a synthetic recorded Claude pane, a card from daemon A, and a held placeholder from daemon C).
+- **Asserts:** with A's card on the pane dropped when the stream moved to daemon B, and the pane already attached to an agent of daemon C whose card is held for the stream, the restart cleanup keeps the pane's record, and a save before the cleanup and a save after it each hold the pane once.
+- **Does not assert:** three real daemon processes, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/281 — A restart cleanup cleans up after every card it takes.
+
+- **Layer:** L1 restart cleanup and session save (`src/ui.rs`, `tests`): `process_restart_drops` with a pane controller whose first read of a pane's process queues a write of the event subscriber's on the state lock (learning daemon C, as `event_subscriber` does on a new process), then `build_session_snapshot`, another `process_restart_drops` and another save.
+- **Agent:** none (synthetic recorded shells, cards from daemons A and B, and a local attachment on B).
+- **Asserts:** with A's card waiting for the cleanup and the stream moving to daemon C while the cleanup runs, a save after the cleanup holds neither shell; the next frame's cleanup takes B's card, drops B's pane and its record, and a save then holds neither shell; the notice names both shells.
+- **Does not assert:** three real daemon processes, a real terminal hangup, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/282 — The save on the way out holds no pane a restart took meanwhile.
+
+- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot`, which the save after the render loop writes, with a pane controller whose first read of the panes lost to a restart made while the state lock is held queues a write of the event subscriber's on that lock (learning daemon B, as `event_subscriber` does on a new process).
+- **Agent:** none (a synthetic recorded shell, a card from daemon A, and a local attachment on A).
+- **Asserts:** with nothing waiting for the restart cleanup and the stream moving to daemon B while the save on the way out reads the state, the session it returns holds no shell, the shell's pane is dropped with its card, and its record goes.
+- **Does not assert:** that the session reaches the file on disk, a real terminal hangup, two real daemon processes, a card queued after the save's last look, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/283 — The save on the way out sees a card queued while it checks whether to run again.
+
+- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot` with a pane controller whose second read of the panes lost to a restart made without the state lock (the check after the session is built; the first is the restart cleanup's) runs the event subscriber's write learning daemon B, which queues the shell's card.
+- **Agent:** none (a synthetic recorded shell, a card from daemon A, and a local attachment on A).
+- **Asserts:** the card is queued during the check, and the session the save returns holds no shell, the shell's pane is dropped with its card, and its record goes.
+- **Does not assert:** that the session reaches the file on disk, a card queued after the check, the cap on attempts, two real daemon processes, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/284 — The save on the way out saves no position on a tab and pane a restart took.
+
+- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot` with a one-role orchestration tab, active, whose role pane is attached on daemon A, after `track_session_focus` remembered that position as a frame does.
+- **Agent:** none (a synthetic card from daemon A and a local attachment on A).
+- **Asserts:** with daemon B's restart queuing the role's card before the save, the cleanup drops the orchestration tab with its pane, and the session the save returns carries no position.
+- **Does not assert:** that the session reaches the file on disk, what a restore does with a position, a tab that keeps another live pane, or a PTY run.
+- **Platform coverage:** all.
+
+##### journal/restore/259 — The launch-record index tells one record from none and from two.
+
+- **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records).
+- **Asserts:** an attempt with exactly one launch record yields that record; one with two is ambiguous and one with none, or an empty read, has none, and neither of those yields a record to go by.
+- **Does not assert:** how `Sessions::folder_in_use` uses the answer (`journal/restore/255`, `256`), or how fast a large restore is checked.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.
+- **Agent:** synthetic resumable Claude team with a clear-on-delegate worker; no credentials.
+- **Asserts:** delegate T2 while T1 relinking is paused; after G1 exits and G2 starts in the same pane, resuming relink leaves only T2 in the open ledger; T1 reports fail and T2 completes to the orchestrator after another restart.
+- **Does not assert:** real agent instruction fidelity or the interval before respawn (219).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/219 — Retiring clear-worker tasks prevents relink before respawn.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only pauses after the relink snapshot and task retirement, plus an open-task diagnostic snapshot.
+- **Agent:** synthetic resumable Claude team with a clear-on-delegate worker; no credentials.
+- **Asserts:** with G1 still running after T2 retires its previous debt, resuming relink leaves no open T1 and refuses G1's old-task report; after replacement and another restart only T2 can complete to the orchestrator.
+- **Does not assert:** real agent instruction fidelity or every possible scheduling interleaving.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.
@@ -2643,6 +3363,48 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Agent:** none.
 - **Asserts:** the card title row shows the new name; a subsequent `list_agents` from a parallel daemon client returns the same `display_name`.
 - **Does not assert:** persistence across daemon restart (covered by `session/restore/*`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/003 — A rename made by another client retitles the attached TUI's card and is saved under that name.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket lists the agents and sends `SetAgentLabel`, as the desktop app's Rename does.
+- **Agent:** none (a `sleep 600` pane; no credentials).
+- **Asserts:** with no key pressed in the TUI, its card shows the name the other client set, and the saved workspace (`DOT_AGENT_DECK_SESSION`) holds the pane under that name.
+- **Does not assert:** the desktop app itself sending the rename, a cleared name (`dashboard/rename/004`, `dashboard/rename/006` and the L1 `a_daemon_label_retitles_the_cards_of_its_pane` cover it), a card the TUI never opened (`dashboard/rename/005`), or a daemon too old to send label changes (it sends none, so a running TUI's card keeps the name it had).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/004 — Label changes reach only the event subscriptions that asked for them, in the wire shape older peers read.
+- **Layer:** protocol round trip (`tests/daemon_protocol.rs`): an in-process attach server, two `SubscribeEventsWithSnapshot` streams (one with `agent_labels`, one without), and `SetAgentLabel` from a third connection; plus the serde shape of the request and of `BroadcastMsg::AgentLabel`.
+- **Agent:** none (a `cat` agent).
+- **Asserts:** the request without the flag serializes as it did before the flag existed and decodes from that form; the flag round-trips; the daemon advertises `agent-label-events`; a rename and then a clear each reach the stream that asked, with the agent id, the pane id and the name (left out when cleared); the stream that did not ask receives no label change.
+- **Does not assert:** a real older binary on either side (the CI `cross-version` job pairs previous releases), or the TUI applying the change (`dashboard/rename/003`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/005 — A rename made by another client retitles a card the TUI never opened, and a clear takes the name off.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket starts a named agent (`StartAgent`, as the desktop app's New agent does), then sends `SetAgentLabel` with a name and then with none.
+- **Agent:** none (a `sleep 600` agent; no credentials).
+- **Asserts:** the TUI shows the other client's agent as a card under its start name without opening its terminal; with no key pressed and the card never focused, the card then shows the new name, and after the clear it shows neither name.
+- **Does not assert:** a label from a replaced daemon process reaching the successor's cards under reused ids (the units `a_replaced_process_must_not_leave_its_queued_label_for_the_successor` and `a_daemon_label_renames_its_agents_cards_from_the_same_process_only` in `src/state.rs`, and `a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids` in `src/embedded_pane.rs`, cover it), a still-attached predecessor's label reaching its successor's card on the same pane (the units `an_old_attachment_does_not_rename_the_new_agents_card_on_the_same_process`, `a_surfaced_successor_is_not_renamed_by_its_predecessors_label` and `a_replaced_processs_surfaced_agent_does_not_claim_the_successors_card` in `src/state.rs`, and `a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card` and `a_stale_attachment_renames_no_card_the_daemon_surfaced_for_another_agent` in `src/ui.rs` cover it), a label taken off the queue before the stream moved to a successor process (the units `a_label_from_a_process_the_stream_moved_past_renames_no_card` in `src/state.rs` and `a_drained_label_from_a_replaced_process_renames_nothing_of_its_successor` in `src/ui.rs`), a label looked up before the pane was reattached (`dashboard/rename/008`), the saved workspace (`dashboard/rename/003`, `dashboard/rename/006`), or a rename made while the TUI's event stream is down.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/006 — A name another client clears is saved cleared, not under the name the pane had before.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon, its saved workspace redirected (`DOT_AGENT_DECK_SESSION`); a second client on the deck's attach socket sends `SetAgentLabel` with a name and then with none, as the desktop app's Rename does.
+- **Agent:** none (a `sleep 600` pane; no credentials).
+- **Asserts:** a pane opened under `person-name` is saved under it; after the other client's rename the card shows and the workspace saves `remote-name`; after its clear the card shows neither name and the saved workspace holds the pane with an empty name and neither old name.
+- **Does not assert:** a restore from that saved workspace (the saved name is what a restore reads, `session/restore/*`), a clear made in the TUI (`dashboard/rename/007`), or the L1 seam (`a_cleared_name_leaves_the_saved_pane_without_it` in `src/ui.rs`, which also covers a refused rename taken back to no name).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/007 — A name cleared in the TUI is saved cleared, not under the name the pane had before.
+- **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon, its saved workspace redirected (`DOT_AGENT_DECK_SESSION`).
+- **Agent:** none (a `sleep 600` pane; no credentials).
+- **Asserts:** a pane opened under `person-name` is saved under it; after `r` on its selected card, an emptied rename field and Enter, the card no longer shows the name and the saved workspace holds the pane with an empty name.
+- **Does not assert:** the `[Save]` button (it commits through the same function as Enter), a restore from that saved workspace, or the desktop app clearing a name (`dashboard/rename/006`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/rename/008 — A daemon label looked up before its pane was reattached to a successor does not rename the successor's pane.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI's sandbox daemon and a real `EmbeddedPaneController` on its attach socket, whose own IO worker reattaches the pane; a second client stops the pane's agent and starts a successor under the same pane id (`StopAgent`, `StartAgent`).
+- **Agent:** none (`printf …; sleep 600` panes; no credentials).
+- **Asserts:** the pane attached to the old agent is found for that agent's label; after the controller's IO worker has reattached the pane to the successor, committing the label found before (`rename_from_daemon`) answers `Refused` and the pane keeps the title it had.
+- **Does not assert:** the render loop naturally reaching that interleaving (the lookup and the commit are ordered by hand around a real reattach), the TUI's dashboard or saved names (the L1 units in `src/ui.rs` named under `dashboard/rename/005` cover the render loop's half), or the controller's check alone (`a_daemon_rename_is_refused_unless_the_pane_is_still_attached_to_its_agent` in `src/embedded_pane.rs`).
 - **Platform coverage:** mac+linux.
 
 #### dashboard/help
@@ -8551,6 +9313,13 @@ These entries cover PRD #89 Phase 1: the saved-session snapshot must be kept con
 - **Does not assert:** that both save paths call it (the detach save is driven by `session/restore/008` and `session/restore/025`); what restore does with the list (`config/saved-session/003`, `session/restore/025`).
 - **Platform coverage:** mac+linux+windows.
 
+##### session/save/006 — A terminal I/O error that ends the render loop still runs the save on the way out.
+- **Layer:** L2 (real-binary PTY; `DOT_AGENT_DECK_SESSION` redirected to a test-owned path; an e2e build's `DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS` holds coalesced saves, and `DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR` makes the render loop's wait for terminal input fail while its sentinel file exists).
+- **Agent:** none (the panes run `sleep 600` and `sleep 601`; no LLM).
+- **Asserts:** with coalesced saves held for ten minutes, a second dashboard pane is not on disk two seconds after it appears; once the sentinel exists the deck leaves, the snapshot's parsed `[[panes]]` carry exactly the commands `sleep 600` and `sleep 601`, in that order (each spawn clears the form's pre-filled command before typing, so the second is not appended to the first), and the deck's output still reports the terminal error.
+- **Does not assert:** a real terminal failing (the error is injected at the input wait, so the draw's and the event drain's error returns are covered by the same closure, not by this test); that both panes are still running when the fault fires; a failed save during that exit; the terminal-mode restore on that path.
+- **Platform coverage:** mac+linux.
+
 ### Saved-session schema (orchestration metadata, PRD #89 Phase 2b)
 
 This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option<OrchestrationSnapshot>` (role order, `start_role_index`, `orchestrator_prompt`, resolved config name + project path, `version`, and which roles were started) so the daemon-empty restore path can rebuild an orchestration tab. The field is `Option` + `#[serde(default)]` so old `session.toml` files still parse.
@@ -10210,6 +10979,13 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 - **Agent:** none (the `alpha` and `beta` orchestration start roles emit unique sentinel text).
 - **Asserts:** with `BETA_TAB_SENTINEL` active, clicking the inactive alpha tab's `×` arms alpha with tab-scoped copy; Ctrl+PageUp and Ctrl+PageDown leave beta rendered; confirmation removes alpha while beta and its single remaining `×` survive.
 - **Does not assert:** dashboard-session identity replacement (covered by `prompt/close-confirm/005`).
+- **Platform coverage:** mac+linux.
+
+##### mouse/tabstrip/004 — A digit typed in the same input burst as a tab-header click acts on the clicked tab.
+- **Layer:** L2 (real-binary PTY, one write carrying an SGR press/release on the tab header and the digit).
+- **Agent:** none (synthetic `demo-orch` roles running `cat`).
+- **Asserts:** from the Dashboard (whose card list is empty while the roles live in their tab), a click on the orchestration tab's header followed in the same write by `1` switches tabs and focuses that tab's first card, entering pane input.
+- **Does not assert:** which pane the switch restores before the digit (`tabs/orchestration` focus memory); a keyboard tab switch in the same burst.
 - **Platform coverage:** mac+linux.
 
 #### mouse/dashboard

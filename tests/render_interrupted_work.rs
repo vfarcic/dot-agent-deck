@@ -521,11 +521,7 @@ fn interrupted_009_the_list_groups_work_before_other_agents() {
     );
 }
 
-/// Scenario: In the "Interrupted work" list, `Enter` on the unit opens its
-/// details: its kind, branch, worktree, launcher, last entry, progress and
-/// its kept report with "kept until <date>", but not the report's text.
-/// `Enter` again asks for the text; when the daemon answers, it is shown as
-/// the framed untrusted text the daemon sent. `Esc` goes back to the list.
+/// Scenario: In Interrupted work, open a unit's details and then its kept reports: metadata appears first and the untrusted body only on demand. The report remains available when its reader has returned through automatic restore, and Esc returns to the list.
 #[spec("journal/interrupted/010")]
 #[test]
 fn interrupted_010_details_show_every_field_and_kept_reports() {
@@ -591,6 +587,22 @@ fn interrupted_010_details_show_every_field_and_kept_reports() {
         agent_details[2].contains(&format!("{LABEL_FOLDER}: /home/me/notes")),
         "a plain agent's directory is its folder, as the CLI says:\n{}",
         agent_details[2]
+    );
+
+    let mut returned = serde_json::to_value(only(unit())).unwrap();
+    returned["auto_restore"] = serde_json::json!({"process":INTERRUPTED_SEAM_FIRST_DAEMON,
+        "phase":"settled", "claimed":[], "outcomes":[{"attempt":"old-reader/1",
+            "name":"dispatcher", "outcome":"restored", "successor_agent":"1"}]});
+    let returned: InterruptedList = serde_json::from_value(returned).unwrap();
+    let shown = frames(&returned, &[ch('I'), key(KeyCode::Enter)]);
+    at(
+        &shown[2],
+        &format!("{LABEL_REPORT}: {REPORT_ID}, {}", kept_until(Some(KEPT_TS))),
+    );
+    assert!(
+        !shown[2].contains("Login fixed"),
+        "a restored reader does not expose a kept report automatically:\n{}",
+        shown[2]
     );
 }
 
@@ -2456,6 +2468,7 @@ fn restore_fixture(id: &str, attempt: &str, name: &str, resume: bool) -> Interru
         }),
         role: None,
         folder: listed.worktree.clone(),
+        orchestration_id: None,
         restore: if resume {
             RestoreVerdict::Resume
         } else {

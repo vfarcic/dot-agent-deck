@@ -1,0 +1,1 @@
+A key typed right after switching tabs in the TUI, such as a card number pressed straight after clicking a tab, now acts on the tab you switched to. Before, a key that arrived before the deck had redrawn could act on the previous tab's cards, so pressing `2` after clicking a team's tab sometimes did nothing.

@@ -277,9 +277,11 @@ describe("the Interrupted work dialog", () => {
     expect(rowOf(AGENT_ID)).toHaveTextContent("Folder: /home/me/notes");
   });
 
-  /** Scenario: Details on the unit show its branch, worktree, launcher, last entry, progress and its kept report "kept until 2026-11-26 10:00 UTC", without the report's text; "Show reports" asks the daemon for the first page and shows the text framed, its control and bidi characters escaped. */
-  it("shows details, and a report's text only on demand", async () => {
-    const { bridge, calls } = recordingBridge({ list: three() });
+  /** Scenario: Details on the unit show its kept report and removal date without its text, including after its dispatcher returned through automatic restore. Show reports asks for the body, framed as untrusted with control and bidi characters escaped. */
+  it.each([false, true])("shows details, and a report's text only on demand (reader restored: %s)", async (restored) => {
+    const list = three();
+    if (restored) list.auto_restore = { process: "process-a", phase: "settled", claimed: [], outcomes: [{ attempt: "old-reader/1", name: "dispatcher", outcome: "restored", successor_agent: "1" }] };
+    const { bridge, calls } = recordingBridge({ list });
     render(<Overview bridge={bridge} deck={deckOf("process-a")} />);
     const dialog = await openDialog();
     await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });

@@ -326,6 +326,20 @@ struct RenameBaseline {
     unanswered: u32,
 }
 
+/// PR #2660 fix30: what [`EmbeddedPaneController::rename_from_daemon`] did
+/// with a daemon label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonRename {
+    /// The pane was still attached to the label's agent, as the label's daemon
+    /// process accepted it, and was renamed.
+    Renamed,
+    /// The pane is attached to another agent, or under another process, and
+    /// was left as it was.
+    Refused,
+    /// No pane here has that id.
+    NoSuchPane,
+}
+
 /// PRD #1666 part 2 (G-fix7): the deck's answer to one rename, for the render
 /// loop to bring the dashboard's names in line with the pane's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1298,6 +1312,106 @@ impl EmbeddedPaneController {
         std::mem::take(&mut *self.rename_refusals.lock().unwrap())
     }
 
+    /// PR #2660 fix24: the pane here attached to agent `label.agent_id`, the
+    /// agent whose display name the daemon now holds, set by any client
+    /// ([`crate::event::BroadcastMsg::AgentLabel`]), and, where the label
+    /// names one, with that pane id. `None` when no pane here is attached to
+    /// that agent. fix30: a lookup only; the render loop no longer finds the
+    /// pane to rename through it, and the rename itself checks the attachment
+    /// again under this controller's lock ([`Self::rename_from_daemon`]),
+    /// since the pane can be reattached to another agent in between.
+    ///
+    /// PR #2660 fix26: `from` is the daemon process whose stream carried the
+    /// label. Agent ids are daemon-local and start over in a successor, so
+    /// only a pane whose attachment that same process accepted is that agent's
+    /// ([`crate::state::label_reaches`]); an attachment with no process named
+    /// (an ungated controller's) takes only a label from an unnamed stream.
+    pub fn daemon_label_pane(
+        &self,
+        label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
+    ) -> Option<String> {
+        let panes = self.panes.lock().unwrap();
+        panes
+            .iter()
+            .find(|(pane_id, pane)| {
+                let attached = pane.backend.attached.lock().unwrap();
+                label
+                    .pane_id
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == pane_id.as_str())
+                    && attached.agent_id == label.agent_id
+                    && crate::state::label_reaches(
+                        attached
+                            .incarnation
+                            .as_ref()
+                            .unwrap_or(&Incarnation::UNNAMED),
+                        from,
+                    )
+            })
+            .map(|(pane_id, _)| pane_id.clone())
+    }
+
+    /// PR #2660 fix24: rename pane `pane_id` to `name`, the display name the
+    /// daemon now holds for agent `label.agent_id`, with no call back to the
+    /// daemon, and the name a refused rename of it would go back to, since
+    /// this is the name the deck confirmed. `name` is what the label resolves
+    /// to ([`RenameOutcome::applied`]: a label, or `None` for a cleared one).
+    ///
+    /// fix30: a check-and-set. The pane is renamed only while it is attached
+    /// to that agent as daemon process `from`, which sent the label, accepted
+    /// it ([`crate::state::label_reaches`]), checked under the pane's
+    /// attachment lock and held through both writes, so the IO worker cannot
+    /// reattach the pane to another agent between the check and the rename.
+    /// A pane attached to anything else is left as it was
+    /// ([`DaemonRename::Refused`]).
+    pub fn rename_from_daemon(
+        &self,
+        pane_id: &str,
+        label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
+        name: Option<&str>,
+    ) -> DaemonRename {
+        let name = name.unwrap_or_default().to_string();
+        let mut panes = self.panes.lock().unwrap();
+        let Some(pane) = panes.get_mut(pane_id) else {
+            return DaemonRename::NoSuchPane;
+        };
+        let attachment = Arc::clone(&pane.backend.attached);
+        let attached = attachment.lock().unwrap();
+        let attached_here = attached.agent_id == label.agent_id
+            && crate::state::label_reaches(
+                attached
+                    .incarnation
+                    .as_ref()
+                    .unwrap_or(&Incarnation::UNNAMED),
+                from,
+            );
+        if !attached_here {
+            return DaemonRename::Refused;
+        }
+        pane.name = name.clone();
+        if let Some(baseline) = self.rename_baselines.lock().unwrap().get_mut(pane_id) {
+            baseline.name = name;
+        }
+        drop(attached);
+        DaemonRename::Renamed
+    }
+
+    /// Test-only: [`Self::daemon_label_pane`] and, when it finds one,
+    /// [`Self::rename_from_daemon`] on it; the pane's id.
+    #[cfg(test)]
+    fn apply_daemon_label(
+        &self,
+        label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
+        name: Option<&str>,
+    ) -> Option<String> {
+        let pane_id = self.daemon_label_pane(label, from)?;
+        (self.rename_from_daemon(&pane_id, label, from, name) == DaemonRename::Renamed)
+            .then_some(pane_id)
+    }
+
     /// PRD #1666 part 2 (G-fix6): this controller's client, bound to the daemon
     /// process every request about `card`'s pane goes to
     /// ([`held_incarnation`]).
@@ -1445,6 +1559,53 @@ impl EmbeddedPaneController {
     #[cfg(test)]
     pub fn for_render_only_tests() -> Self {
         Self::new(render_only_socket_path(), render_only_runtime())
+    }
+
+    /// Test-only: an inert pane `pane_id`, named after its id, whose
+    /// attachment is agent `agent_id` as daemon process `incarnation`
+    /// accepted it.
+    #[cfg(test)]
+    pub(crate) fn insert_attached_pane_for_tests(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        incarnation: Option<Incarnation>,
+    ) {
+        let (pane, _input) = Self::seam_pane(pane_id, 24, 80, b"", false, false);
+        *pane.backend.attached.lock().unwrap() = PaneAttachment {
+            agent_id: agent_id.into(),
+            viewer: None,
+            incarnation,
+        };
+        self.panes.lock().unwrap().insert(pane_id.into(), pane);
+    }
+
+    /// Test-only: reattach pane `pane_id` to agent `agent_id` as daemon process
+    /// `incarnation` accepted it, keeping the pane and its name, as the IO
+    /// worker's auto-reattach does.
+    #[cfg(test)]
+    pub(crate) fn reattach_pane_for_tests(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        incarnation: Option<Incarnation>,
+    ) {
+        let panes = self.panes.lock().unwrap();
+        *panes[pane_id].backend.attached.lock().unwrap() = PaneAttachment {
+            agent_id: agent_id.into(),
+            viewer: None,
+            incarnation,
+        };
+    }
+
+    /// Test-only: pane `pane_id`'s name.
+    #[cfg(test)]
+    pub(crate) fn pane_name_for_tests(&self, pane_id: &str) -> Option<String> {
+        self.panes
+            .lock()
+            .unwrap()
+            .get(pane_id)
+            .map(|pane| pane.name.clone())
     }
 
     /// PRD #341 M1 — L1 render-seam constructor: a controller carrying exactly
@@ -2056,6 +2217,12 @@ impl EmbeddedPaneController {
         // Cleanup on `attach` error OR `attach` timeout is best-effort
         // and bounded by `CREATE_PANE_STOP_TIMEOUT`; the original attach
         // error (or synthesized timeout error) is what propagates.
+        let start_bound = create_pane_start_timeout();
+        // `journal/restore/247`: one bound covers the `Hello` that binds the
+        // handle and the start itself, so whether the start request was
+        // written decides what running out of it means.
+        let start_sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client = client.with_start_sent(start_sent.clone());
         let (agent_id, conn) = runtime
             .block_on(async move {
                 // PRD #1666 part 2 (G-fix4): the start, the attach and the
@@ -2079,15 +2246,34 @@ impl EmbeddedPaneController {
                     Ok::<_, ClientError>((id, client_for_calls))
                 };
                 let (id, client_for_calls) = match tokio::time::timeout(
-                    CREATE_PANE_START_TIMEOUT,
+                    start_bound,
                     start,
                 )
                 .await
                 {
                     Ok(Ok(started)) => started,
-                    Ok(Err(e)) => return Err(e),
+                    Ok(Err(e)) if start_may_have_run(&e) => {
+                        return Err(CreateFailure::MayHaveStarted(e));
+                    }
+                    Ok(Err(e)) => return Err(CreateFailure::NotStarted(e)),
+                    // `journal/restore/247`: the bound ran out before the
+                    // start was written (the binding `Hello` or the start's
+                    // own connect never answered), so the daemon has nothing
+                    // to finish and the start did not happen.
+                    Err(_) if !start_sent.load(std::sync::atomic::Ordering::SeqCst) => {
+                        return Err(CreateFailure::NotStarted(ClientError::Io(
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                format!(
+                                    "the daemon did not answer within {}s, before the start \
+                                     was sent; the agent was not started",
+                                    CREATE_PANE_START_TIMEOUT.as_secs()
+                                ),
+                            ),
+                        )));
+                    }
                     Err(_) => {
-                        return Err(ClientError::Io(std::io::Error::new(
+                        return Err(CreateFailure::MayHaveStarted(ClientError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             // Issue #2421: the daemon may still finish the
                             // start, as the desktop app tells its user too.
@@ -2097,7 +2283,7 @@ impl EmbeddedPaneController {
                                  it again",
                                 CREATE_PANE_START_TIMEOUT.as_secs()
                             ),
-                        )));
+                        ))));
                     }
                 };
 
@@ -2116,7 +2302,7 @@ impl EmbeddedPaneController {
                 )
                 .await
                 {
-                    Ok(Ok(conn)) => return Ok::<_, ClientError>((id, conn)),
+                    Ok(Ok(conn)) => return Ok::<_, CreateFailure>((id, conn)),
                     Ok(Err(e)) => e,
                     Err(_) => ClientError::Io(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
@@ -2150,9 +2336,16 @@ impl EmbeddedPaneController {
                     ),
                 }
 
-                Err(attach_err)
+                // PRD #1790 audit 7: the daemon accepted the start, so the
+                // agent's command ran, whatever became of the cleanup.
+                Err(CreateFailure::MayHaveStarted(attach_err))
             })
-            .map_err(|e| PaneError::CommandFailed(format!("daemon: {e}")))?;
+            .map_err(|failure| match failure {
+                CreateFailure::NotStarted(e) => PaneError::CommandFailed(format!("daemon: {e}")),
+                CreateFailure::MayHaveStarted(e) => {
+                    PaneError::MayHaveStarted(format!("daemon: {e}"))
+                }
+            })?;
 
         let name = label;
         let command = command.map(|c| c.to_string());
@@ -2363,8 +2556,10 @@ impl EmbeddedPaneController {
     /// current screen on first paint.
     ///
     /// Errors are absorbed rather than propagated:
-    /// - `list_agents` failure (transient daemon hiccup): logged at debug,
-    ///   treated as empty. The user can retry by reconnecting.
+    /// - `list_agents` failure or timeout: logged at debug, and answered
+    ///   `None`, never as an empty listing: what the daemon runs is then not
+    ///   known, which is not the same as nothing running (PR #2660 review,
+    ///   journal/restore/252). The user can retry by reconnecting.
     /// - Per-agent `attach` failure (race: the agent terminated between
     ///   list and attach): logged at debug, that agent is skipped, others
     ///   continue.
@@ -2375,14 +2570,14 @@ impl EmbeddedPaneController {
     /// maps from `HydratedPane::display_name` (falling back to `agent_id`
     /// when the daemon has no recorded label — M2.11 added persistence,
     /// older daemons or unlabelled agents still come back as `None`).
-    pub fn hydrate_from_daemon(&self) -> Vec<HydratedPane> {
+    pub fn hydrate_from_daemon(&self) -> Option<Vec<HydratedPane>> {
         let client = self.client.clone();
         let runtime = self.runtime.clone();
 
         // Bounded list_agents call: a parked or hostile same-user daemon
         // could otherwise hang TUI startup on the blocking `block_on`. On
-        // timeout we treat the result as empty (the user can reconnect)
-        // and emit a debug line so the cause is observable.
+        // timeout the listing is reported as failed (the user can reconnect)
+        // and a debug line makes the cause observable.
         let list_client = client.clone();
         let (records, incarnation) = match runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
@@ -2391,16 +2586,16 @@ impl EmbeddedPaneController {
             Ok(Err(e)) => {
                 tracing::debug!(
                     error = %e,
-                    "hydrate_from_daemon: list_agents failed, treating as empty"
+                    "hydrate_from_daemon: list_agents failed; what the daemon runs is not known"
                 );
-                return Vec::new();
+                return None;
             }
             Err(_) => {
                 tracing::debug!(
                     timeout_ms = HYDRATE_LIST_TIMEOUT.as_millis() as u64,
-                    "hydrate_from_daemon: list_agents timed out, treating as empty"
+                    "hydrate_from_daemon: list_agents timed out; what the daemon runs is not known"
                 );
-                return Vec::new();
+                return None;
             }
         };
 
@@ -2582,7 +2777,7 @@ impl EmbeddedPaneController {
                 restore_warning: record.restore_warning.clone(),
             });
         }
-        hydrated
+        Some(hydrated)
     }
 
     /// PRD #127 finding #2: wire a SINGLE daemon-side agent's pane on demand,
@@ -3072,6 +3267,56 @@ const HYDRATE_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 /// and rehydration continues with the rest.
 const HYDRATE_ATTACH_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// PRD #1790 audit 7: why `create_stream_pane` failed, split by whether the
+/// agent's command may have run.
+enum CreateFailure {
+    /// The deck knows the agent's command did not run: the daemon answered
+    /// that it refused the start, or that `spawn_command` returned an error,
+    /// before the command could run, or the start was never sent
+    /// ([`start_may_have_run`]).
+    NotStarted(ClientError),
+    /// The daemon accepted the start and a later step failed, or the deck
+    /// cannot tell whether it accepted it.
+    MayHaveStarted(ClientError),
+}
+
+/// PRD #1790 audit 7: whether a failed start request may still have started
+/// its agent. `false` only where the deck knows it did not: the daemon
+/// answered that it refused the start, or that `spawn_command` returned an
+/// error, before the agent's command could run, or the request was never
+/// sent. Any other failure — the daemon's answer that it started the agent's
+/// process before the start failed, an older daemon's error that cannot say
+/// (audit 8), a lost or garbled answer, a transport error that may have come
+/// after the request was written — may have followed a start whose command
+/// ran.
+fn start_may_have_run(error: &ClientError) -> bool {
+    match error {
+        // The daemon refused the start, or `spawn_command` returned an error,
+        // before the agent's command could run (`spawned: false`).
+        ClientError::Server(_) => false,
+        // PRD #1790 audit 8: the daemon started the agent's process and then
+        // failed the start, or it predates `spawned` and cannot say.
+        ClientError::StartMayHaveSpawned(_) => true,
+        // Refused before the start request was written.
+        ClientError::SocketMissing(_)
+        | ClientError::ProtocolMismatch { .. }
+        | ClientError::NotAdmitted(_)
+        | ClientError::DaemonRestarted
+        | ClientError::DaemonUnnamed
+        | ClientError::KeepWorktreeUnsupported => false,
+        // Raised by connecting, which happens before anything is written.
+        ClientError::Io(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
 /// Bounded wait for the `start_agent` RPC inside `create_stream_pane`. The
 /// daemon allocates a PTY and spawns the child process before replying,
 /// which is heavier than `list_agents`. Without this bound a wedged same-UID
@@ -3086,6 +3331,24 @@ const HYDRATE_ATTACH_TIMEOUT: Duration = Duration::from_secs(3);
 /// not stop the start — the daemon still creates the agent — so a restore that
 /// gave up came back as an unnamed, unfocused card.
 pub(crate) const CREATE_PANE_START_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: a shorter [`CREATE_PANE_START_TIMEOUT`] for starts made on
+    /// this thread, so a test of a start that runs out its bound does not
+    /// wait fifteen seconds.
+    pub(crate) static START_TIMEOUT_FOR_TEST: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`CREATE_PANE_START_TIMEOUT`], or a test's shorter bound.
+fn create_pane_start_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(bound) = START_TIMEOUT_FOR_TEST.with(std::cell::Cell::get) {
+        return bound;
+    }
+    CREATE_PANE_START_TIMEOUT
+}
 
 /// What an OpenCode start's reply may spend outside its `--version` probe
 /// ([`crate::opencode_version::PROBE_TIMEOUT`]) and still arrive inside
@@ -5888,6 +6151,214 @@ impl PaneController for EmbeddedPaneController {
 mod tests {
     use spec::spec;
 
+    /// PR #2660 fix30 (fix28 audit S2, the controller's half): the rename a
+    /// daemon label asks for is a check-and-set on the pane's attachment. A
+    /// pane attached to another agent, or to its agent under another process,
+    /// is refused and keeps its name and its pending rename's baseline; the
+    /// attached agent's own label renames both; a pane that is not here is
+    /// said to be missing.
+    #[test]
+    fn a_daemon_rename_is_refused_unless_the_pane_is_still_attached_to_its_agent() {
+        use super::DaemonRename;
+        use crate::daemon_client::Incarnation;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let controller = super::EmbeddedPaneController::for_render_only_tests();
+        controller.insert_attached_pane_for_tests("p1", "2", Some(named("process")));
+        controller.rename_baselines.lock().unwrap().insert(
+            "p1".into(),
+            super::RenameBaseline {
+                name: "confirmed".into(),
+                unanswered: 1,
+            },
+        );
+        let label = |agent: &str| crate::event::AgentLabelUpdate {
+            agent_id: agent.into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("x".into()),
+        };
+        let baseline = |c: &super::EmbeddedPaneController| {
+            c.rename_baselines.lock().unwrap()["p1"].name.clone()
+        };
+        assert_eq!(
+            controller.rename_from_daemon("p1", &label("1"), &named("process"), Some("stale")),
+            DaemonRename::Refused,
+            "a predecessor's label"
+        );
+        assert_eq!(
+            controller.rename_from_daemon("p1", &label("2"), &named("other"), Some("stale")),
+            DaemonRename::Refused,
+            "another process's label under the same id"
+        );
+        assert_eq!(controller.pane_name_for_tests("p1").as_deref(), Some("p1"));
+        assert_eq!(baseline(&controller), "confirmed");
+        assert_eq!(
+            controller.rename_from_daemon("p1", &label("2"), &named("process"), Some("own")),
+            DaemonRename::Renamed
+        );
+        assert_eq!(controller.pane_name_for_tests("p1").as_deref(), Some("own"));
+        assert_eq!(baseline(&controller), "own");
+        assert_eq!(
+            controller.rename_from_daemon("p9", &label("2"), &named("process"), Some("own")),
+            DaemonRename::NoSuchPane
+        );
+    }
+
+    /// PR #2660 fix26 (audit F1, the controller seam): a pane attached to
+    /// agent 1 of daemon process `new-process` is not renamed by a label that
+    /// process `old-process` sent about its own agent 1 on the same pane id,
+    /// since agent ids start over in each process; the same label from
+    /// `new-process` renames it. Controls: another agent id, another pane id,
+    /// and an attachment that names no process, which takes only a label from
+    /// an unnamed stream.
+    #[test]
+    fn a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids() {
+        use crate::daemon_client::Incarnation;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let controller = super::EmbeddedPaneController::for_render_only_tests();
+        let (pane, _input) =
+            super::EmbeddedPaneController::seam_pane("p1", 24, 80, b"", false, false);
+        *pane.backend.attached.lock().unwrap() = super::PaneAttachment {
+            agent_id: "1".into(),
+            viewer: None,
+            incarnation: Some(named("new-process")),
+        };
+        controller.panes.lock().unwrap().insert("p1".into(), pane);
+        let name = |c: &super::EmbeddedPaneController| c.panes.lock().unwrap()["p1"].name.clone();
+        let mut label = crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-process-name".into()),
+        };
+
+        let old = named("old-process");
+        assert_eq!(
+            controller.apply_daemon_label(&label, &old, Some("old-process-name")),
+            None,
+            "a replaced process's label must not rename its successor's pane"
+        );
+        assert_eq!(
+            controller.apply_daemon_label(&label, &Incarnation::UNNAMED, Some("x")),
+            None
+        );
+        assert_eq!(name(&controller), "p1");
+
+        label.agent_id = "2".into();
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("x")),
+            None
+        );
+        label.agent_id = "1".into();
+        label.pane_id = Some("p2".into());
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("x")),
+            None
+        );
+        assert_eq!(name(&controller), "p1");
+
+        label.pane_id = Some("p1".into());
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("new-name")),
+            Some("p1".to_string())
+        );
+        assert_eq!(name(&controller), "new-name");
+
+        controller
+            .panes
+            .lock()
+            .unwrap()
+            .get_mut("p1")
+            .unwrap()
+            .backend
+            .attached
+            .lock()
+            .unwrap()
+            .incarnation = None;
+        assert_eq!(
+            controller.apply_daemon_label(&label, &named("new-process"), Some("y")),
+            None
+        );
+        assert_eq!(
+            controller.apply_daemon_label(&label, &Incarnation::UNNAMED, Some("unnamed")),
+            Some("p1".to_string())
+        );
+    }
+
+    /// PRD #1790 audit 7: a failed start counts as not started only when the
+    /// daemon refused it or it was never sent; a lost, garbled or timed-out
+    /// answer, or a transport error that may have followed the request, may
+    /// have started the agent.
+    #[test]
+    fn a_failed_start_counts_as_not_started_only_when_the_deck_knows() {
+        use crate::daemon_client::ClientError;
+        use std::io::{Error, ErrorKind};
+        for (error, may_have_run) in [
+            (ClientError::Server("refused".into()), false),
+            (ClientError::SocketMissing("/nowhere".into()), false),
+            (ClientError::DaemonRestarted, false),
+            (ClientError::DaemonUnnamed, false),
+            (ClientError::NotAdmitted("no".into()), false),
+            (
+                ClientError::Io(Error::from(ErrorKind::ConnectionRefused)),
+                false,
+            ),
+            (ClientError::Io(Error::from(ErrorKind::BrokenPipe)), true),
+            (ClientError::Io(Error::from(ErrorKind::TimedOut)), true),
+            (ClientError::Malformed("closed before RESP".into()), true),
+            (ClientError::Unanswered("cut off".into()), true),
+            (
+                ClientError::TimedOut(std::time::Duration::from_secs(1)),
+                true,
+            ),
+        ] {
+            assert_eq!(super::start_may_have_run(&error), may_have_run, "{error}");
+        }
+    }
+
+    /// Scenario: Read three failed start replies the way the TUI does: one that
+    /// says the daemon spawned nothing, one that says it spawned the agent, and
+    /// one shaped as an older daemon sends it, without the field. Only the
+    /// first counts as a start that did not run; the older reply decodes with
+    /// no value and counts as may-have-started, as the spawned one does, and
+    /// all three read the same to a person.
+    #[spec("journal/restore/242")]
+    #[test]
+    fn journal_restore_242_only_a_daemon_that_says_it_spawned_nothing_counts_as_not_started() {
+        use crate::daemon_protocol::AttachResponse;
+        let reply = |json: &str| {
+            serde_json::from_str::<AttachResponse>(json).expect("a start error reply decodes")
+        };
+        let older = r#"{"ok":false,"error":"start-agent: refused"}"#;
+        assert_eq!(
+            reply(older).spawned,
+            None,
+            "an older daemon's reply decodes without the field"
+        );
+        for (json, may_have_run) in [
+            (
+                r#"{"ok":false,"error":"start-agent: refused","spawned":false}"#,
+                false,
+            ),
+            (
+                r#"{"ok":false,"error":"start-agent: refused","spawned":true}"#,
+                true,
+            ),
+            (older, true),
+        ] {
+            let error = crate::daemon_client::start_error(reply(json), "start-agent failed");
+            assert_eq!(
+                error.to_string(),
+                "daemon returned error: start-agent: refused",
+                "{json}"
+            );
+            assert_eq!(super::start_may_have_run(&error), may_have_run, "{json}");
+        }
+        let written = serde_json::to_value(AttachResponse::err("start-agent: refused")).unwrap();
+        assert!(
+            written.get("spawned").is_none(),
+            "a reply that is not about a start does not carry the field: {written}"
+        );
+    }
+
     /// PR #1735 review (4301453654): two presses whose answers come back out
     /// of order leave the later press's answer, and the earlier one's is
     /// dropped.
@@ -7598,7 +8069,7 @@ mod tests {
             let tui = controller.client_id().expect("identity").to_string();
 
             assert_eq!(
-                controller.hydrate_from_daemon().len(),
+                controller.hydrate_from_daemon().expect("listed").len(),
                 1,
                 "hydration attach"
             );
@@ -7644,7 +8115,7 @@ mod tests {
             }
 
             let other = EmbeddedPaneController::new(path, runtime.handle().clone());
-            assert_eq!(other.hydrate_from_daemon().len(), 3);
+            assert_eq!(other.hydrate_from_daemon().expect("listed").len(), 3);
             let other_id = other.client_id().expect("identity").to_string();
             assert_ne!(other_id, tui, "a second TUI is a second client");
             let by_other = all_viewer_clients(&registry)
@@ -7735,7 +8206,7 @@ mod protocol_gate_tests {
             created.is_err(),
             "a new pane on another protocol: {created:?}"
         );
-        assert!(controller.hydrate_from_daemon().is_empty());
+        assert!(controller.hydrate_from_daemon().is_none());
         assert!(!controller.hydrate_pane(&BoundPane::held_by_controller("pane")));
         assert_eq!(
             daemon.recorded(),
@@ -7761,6 +8232,127 @@ mod protocol_gate_tests {
             );
         }
         drop(controller);
+        drop(runtime);
+    }
+}
+
+/// PRD #1790 review (Qodo): a start that runs out its bound counts as
+/// may-have-started only once its request was written.
+#[cfg(all(test, unix))]
+mod start_timeout_tests {
+    use super::*;
+    use crate::daemon_protocol::{
+        AttachResponse, KIND_REQ, PROTOCOL_VERSION, bind_attach_listener, read_frame, write_resp,
+    };
+    use crate::pane::PaneController;
+    use spec::spec;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A daemon socket that holds every `Hello` unanswered when
+    /// `answer_hello` is false; otherwise it answers each `Hello` as a daemon
+    /// on this protocol does, and holds every `start-agent` it is sent
+    /// unanswered, counting it.
+    fn holding_daemon(
+        runtime: &tokio::runtime::Runtime,
+        answer_hello: bool,
+    ) -> (tempfile::TempDir, PathBuf, Arc<AtomicUsize>) {
+        // `bind_attach_listener` flips the process umask around its `bind(2)`.
+        static BIND_LOCK: Mutex<()> = Mutex::new(());
+        let (dir, path, listener) = {
+            let _guard = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let _runtime = runtime.enter();
+            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+            let path = dir.path().join("start-timeout.sock");
+            let listener = bind_attach_listener(&path).expect("bind the attach socket");
+            (dir, path, listener)
+        };
+        let starts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&starts);
+        runtime.spawn(async move {
+            while let Ok(mut stream) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    loop {
+                        let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await else {
+                            return;
+                        };
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&payload).expect("a JSON request");
+                        match request["op"].as_str() {
+                            Some("hello") if answer_hello => {
+                                let mut reply =
+                                    AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                                reply.instance_id = Some("start-timeout-247".into());
+                                let _ = write_resp(&mut stream, &reply).await;
+                                if request["follow_on"] != true {
+                                    return;
+                                }
+                            }
+                            Some("start-agent") => {
+                                seen.fetch_add(1, Ordering::SeqCst);
+                                while read_frame(&mut stream).await.ok().flatten().is_some() {}
+                                return;
+                            }
+                            Some("hello") => {
+                                while read_frame(&mut stream).await.ok().flatten().is_some() {}
+                                return;
+                            }
+                            _ => {
+                                let _ = write_resp(&mut stream, &AttachResponse::ok()).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        (dir, path, starts)
+    }
+
+    /// Scenario: Open an agent pane against a daemon socket that accepts the
+    /// connection and never answers its `Hello`, so the start request is never
+    /// written, and let the start's bound run out: the failure says nothing
+    /// started, so a saved team stays saved. Against a daemon that answers
+    /// `Hello` and then never answers the start it was sent, the same timeout
+    /// says the agent may have started.
+    #[spec("journal/restore/247")]
+    #[test]
+    fn journal_restore_247_a_start_that_timed_out_before_it_was_sent_did_not_start() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        START_TIMEOUT_FOR_TEST.with(|bound| bound.set(Some(Duration::from_millis(800))));
+        for answer_hello in [false, true] {
+            let (_dir, path, starts) = holding_daemon(&runtime, answer_hello);
+            let controller =
+                EmbeddedPaneController::new(path, runtime.handle().clone()).with_protocol_gate();
+            let created = controller.create_pane_with_options(
+                Some("cat"),
+                None,
+                crate::pane::AgentSpawnOptions::default(),
+            );
+            assert_eq!(
+                starts.load(Ordering::SeqCst),
+                usize::from(answer_hello),
+                "fixture: the start is written only once its Hello is answered"
+            );
+            match created {
+                Err(PaneError::MayHaveStarted(message)) => assert!(
+                    answer_hello,
+                    "a start whose request was never written was counted as may-have-started: \
+                     {message}"
+                ),
+                Err(PaneError::CommandFailed(message)) => assert!(
+                    !answer_hello,
+                    "a start written to the daemon and never answered was counted as not \
+                     started: {message}"
+                ),
+                other => panic!("the start must time out (answer_hello={answer_hello}): {other:?}"),
+            }
+            drop(controller);
+        }
+        START_TIMEOUT_FOR_TEST.with(|bound| bound.set(None));
         drop(runtime);
     }
 }
@@ -7805,7 +8397,7 @@ mod incarnation_binding_tests {
             let controller =
                 EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                     .with_protocol_gate();
-            let hydrated = controller.hydrate_from_daemon();
+            let hydrated = controller.hydrate_from_daemon().expect("listed");
             assert_eq!(hydrated.len(), 1);
             controller
                 .detach_pane("pane-1")
@@ -7848,7 +8440,11 @@ mod incarnation_binding_tests {
                 let controller =
                     EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                         .with_protocol_gate();
-                assert_eq!(controller.hydrate_from_daemon().len(), 1, "{case}");
+                assert_eq!(
+                    controller.hydrate_from_daemon().expect("listed").len(),
+                    1,
+                    "{case}"
+                );
                 if detached {
                     controller.detach_pane("pane-1").unwrap();
                 }
@@ -7903,7 +8499,7 @@ mod incarnation_binding_tests {
             let controller =
                 EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                     .with_protocol_gate();
-            assert_eq!(controller.hydrate_from_daemon().len(), 1);
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 1);
             controller.detach_pane("pane-1").unwrap();
             if restarted {
                 daemon.restart_as("b");
@@ -8138,7 +8734,11 @@ mod incarnation_binding_tests {
         daemon.restart_after("list-agents", "b");
         let controller = EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
             .with_protocol_gate();
-        assert!(controller.hydrate_from_daemon().is_empty());
+        assert!(
+            controller
+                .hydrate_from_daemon()
+                .is_some_and(|h| h.is_empty())
+        );
         assert!(daemon.hellos("b") > 0, "precondition: the attach asked b");
         assert_eq!(daemon.received_by("b"), Vec::<String>::new());
 
@@ -8146,7 +8746,11 @@ mod incarnation_binding_tests {
         let controller =
             EmbeddedPaneController::new(control.path.clone(), runtime.handle().clone())
                 .with_protocol_gate();
-        assert_eq!(controller.hydrate_from_daemon().len(), 1, "control");
+        assert_eq!(
+            controller.hydrate_from_daemon().expect("listed").len(),
+            1,
+            "control"
+        );
         drop(controller);
         drop(runtime);
     }
@@ -8280,7 +8884,7 @@ mod incarnation_binding_tests {
             let controller =
                 EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
                     .with_protocol_gate();
-            assert_eq!(controller.hydrate_from_daemon().len(), 1);
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 1);
             controller.detach_pane("pane-1").unwrap();
             if restarted {
                 daemon.restart_as("b");
@@ -8496,7 +9100,11 @@ mod incarnation_binding_tests {
                 let controller =
                     EmbeddedPaneController::new(startup.path.clone(), runtime.handle().clone())
                         .with_protocol_gate();
-                assert!(controller.hydrate_from_daemon().is_empty());
+                assert!(
+                    controller
+                        .hydrate_from_daemon()
+                        .is_some_and(|h| h.is_empty())
+                );
                 assert_eq!(controller.take_close_warnings(), gone, "startup hydration");
             } else {
                 assert!(hydrated, "control");

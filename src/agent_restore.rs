@@ -886,8 +886,9 @@ struct Sessions<'a> {
     fences: Vec<(&'a AttemptId, &'a [String], bool)>,
     /// PRD #1790 (§1.4): each restored agent (`attempt_restored`'s `to`) and
     /// the attempt it took the place of (`from`), so an agent brought back
-    /// beside its sibling of the same run does not count as newer work in
-    /// that folder ([`Sessions::folder_in_use`]).
+    /// beside its sibling of the same run, or of the same team and first run
+    /// ([`Sessions::origin`]), does not count as newer work in that folder
+    /// ([`Sessions::folder_in_use`]).
     restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
 }
 
@@ -1031,6 +1032,22 @@ impl<'a> Sessions<'a> {
         })
     }
 
+    /// The attempt `attempt` was first restored from, following
+    /// `restored_from` back: itself when it was not restored from another.
+    /// `None` when that cannot be told: the walk ran [`MAX_RESTORE_CHAIN`]
+    /// steps and still found a further predecessor, which is where every
+    /// cycle in the links ends up (audit fix14).
+    fn origin<'b>(&'b self, attempt: &'b AttemptId) -> Option<&'b AttemptId> {
+        let mut at = attempt;
+        for _ in 0..MAX_RESTORE_CHAIN {
+            match self.restored_from.get(at) {
+                Some(from) => at = from,
+                None => return Some(at),
+            }
+        }
+        (!self.restored_from.contains_key(at)).then_some(at)
+    }
+
     /// Review R#3, audit S1/F7: whether a launch other than `attempt`'s,
     /// not ended and of a live run, started in the directory `cwd` names:
     /// newer work in the agent's folder that a restore or start over would
@@ -1045,8 +1062,22 @@ impl<'a> Sessions<'a> {
     /// the same run as `attempt` (an `attempt_restored` whose `from` ran
     /// beside it) does not count: the two agents worked side by side in
     /// that folder before the restart, so bringing back the second is not
-    /// running beside newer work. Anything else live in the folder still
-    /// does.
+    /// running beside newer work. Only when that `from` has exactly one
+    /// launch record and it names the folder in the same string as
+    /// `attempt`'s own one record (audit fix15): a mitigation against a
+    /// symlink retargeted since, not proof that the two shared a directory.
+    /// Nor, since PR #2660's review, does one
+    /// brought back from another attempt of the run `attempt` was first
+    /// restored from ([`Sessions::origin`]), when both launch records name
+    /// the same team ([`team_of`]): one daemon run can start several teams,
+    /// so a shared first run alone is no evidence of one (audit fix14), and
+    /// when the live launch's record names the folder in the same string as
+    /// `attempt`'s (audit fix16), the same mitigation as fix15's. Where
+    /// both records keep the identity of the directory that string named at
+    /// launch, the identities must match too (PR #2660 fix20,
+    /// [`same_recorded_folder`]). An
+    /// agent's own live successor, a first run that cannot be told, and
+    /// anything else live in the folder still count.
     fn folder_in_use(
         &self,
         attempt: &AttemptId,
@@ -1055,16 +1086,56 @@ impl<'a> Sessions<'a> {
         live: &dyn Fn(&str) -> bool,
     ) -> bool {
         let target = DirKey::of(Path::new(cwd));
-        let sibling = |other: &AttemptId| {
-            self.restored_from
-                .get(other)
-                .is_some_and(|from| from.run() == attempt.run() && *from != attempt)
+        // PR #2660 review (Qodo): or of the same team by where each came
+        // from first. A stop between a team's starts leaves the members not
+        // begun to the next start, which brings them back from the run they
+        // first ran in beside the ones the stopped run brought back from it.
+        let own = self.origin(attempt);
+        // PR #2660 review (Qodo): each attempt's records are found once per
+        // check, not by a scan of every launch for every predecessor.
+        let index = LaunchIndex::of(launches);
+        let only_record = |of: &AttemptId| index.only(of).record();
+        let own_record = only_record(attempt);
+        let own_team = own_record.and_then(team_of);
+        // PR #2660 audit fix15: the same run grants the exemption only when
+        // the predecessor's one launch record names its folder in the same
+        // string as this attempt's. A retargeted symlink can make two
+        // spellings that named two folders in that run name one now, and
+        // the predecessor then never worked beside this attempt. This is a
+        // mitigation, not proof: one string can still have named another
+        // directory at another time.
+        // PR #2660 fix20: and, when both records keep the identity of the
+        // directory that string named at launch, the same identity: a string
+        // that named two directories at two launches names no shared folder.
+        let same_folder = |from: &AttemptId| {
+            own_record
+                .zip(only_record(from))
+                .is_some_and(|(own, other)| same_recorded_folder(own, other))
+        };
+        let sibling = |other: &LaunchRecord| {
+            self.restored_from.get(&other.attempt).is_some_and(|from| {
+                let same_team = || own_team.is_some() && team_of(other) == own_team;
+                let first_run = || match (own, self.origin(from)) {
+                    (Some(own), Some(first)) => first.run() == own.run() && first != own,
+                    // Audit fix14: a cycle, or a chain past the bound, tells
+                    // no first run, and so grants nothing.
+                    _ => false,
+                };
+                // Audit fix16: the team rule also needs the live member's own
+                // record to name the folder in the same string as this
+                // attempt's, for the reason fix15 gives the same-run rule.
+                // The live record, not the first run's, which a prune can
+                // remove.
+                let same_string = || own_record.is_some_and(|own| same_recorded_folder(own, other));
+                (from.run() == attempt.run() && *from != attempt && same_folder(from))
+                    || (first_run() && same_team() && same_string())
+            })
         };
         launches.iter().any(|other| {
             if other.attempt == *attempt
                 || self.ended.contains(&other.attempt)
                 || !live(other.attempt.run())
-                || sibling(&other.attempt)
+                || sibling(other)
             {
                 return false;
             }
@@ -1086,6 +1157,83 @@ impl<'a> Sessions<'a> {
         })
     }
 }
+
+/// PR #2660 audit fix15/16, fix20: whether two launch records name their
+/// folder in the same string and, where both keep the identity of the
+/// directory it named at launch ([`LaunchRecord::cwd_identity`]), the same
+/// directory. A record without the identity, written by an older deck, is
+/// compared by its string alone.
+fn same_recorded_folder(a: &LaunchRecord, b: &LaunchRecord) -> bool {
+    a.cwd.is_some()
+        && a.cwd == b.cwd
+        && match (a.cwd_identity, b.cwd_identity) {
+            (Some(a), Some(b)) => a.same_directory(&b),
+            _ => true,
+        }
+}
+
+/// What a launch-record index holds for one attempt: no record, exactly
+/// one, or more than one. Only [`OnlyRecord::One`] is a record to go by;
+/// the other two grant nothing (audit fix15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnlyRecord<'a> {
+    None,
+    One(&'a LaunchRecord),
+    Ambiguous,
+}
+
+impl<'a> OnlyRecord<'a> {
+    /// The record, when there is exactly one.
+    fn record(self) -> Option<&'a LaunchRecord> {
+        match self {
+            OnlyRecord::One(record) => Some(record),
+            OnlyRecord::None | OnlyRecord::Ambiguous => None,
+        }
+    }
+}
+
+/// PR #2660 review (Qodo): the launch records of one read, by attempt,
+/// built once so that finding an attempt's records does not scan every
+/// launch again.
+struct LaunchIndex<'a> {
+    by_attempt: HashMap<&'a AttemptId, OnlyRecord<'a>>,
+}
+
+impl<'a> LaunchIndex<'a> {
+    fn of(launches: &'a [LaunchRecord]) -> Self {
+        let mut by_attempt: HashMap<&'a AttemptId, OnlyRecord<'a>> = HashMap::new();
+        for record in launches {
+            by_attempt
+                .entry(&record.attempt)
+                .and_modify(|slot| *slot = OnlyRecord::Ambiguous)
+                .or_insert(OnlyRecord::One(record));
+        }
+        LaunchIndex { by_attempt }
+    }
+
+    /// What the read holds for `attempt`.
+    fn only(&self, attempt: &AttemptId) -> OnlyRecord<'a> {
+        self.by_attempt
+            .get(attempt)
+            .copied()
+            .unwrap_or(OnlyRecord::None)
+    }
+}
+
+/// PR #2660 audit fix14: the team a launch served, as its launch record
+/// keeps it through every restore (a restore spawns the role with the
+/// membership its record names): the orchestration instance and the folder
+/// the team was started for. `None` for a launch that is no role, or whose
+/// record names neither.
+fn team_of(launch: &LaunchRecord) -> Option<(&str, &str)> {
+    Some((
+        launch.orchestration_id.as_deref()?,
+        launch.seat.as_ref()?.orchestration_cwd.as_deref()?,
+    ))
+}
+
+/// How far [`Sessions::origin`] follows an agent's restores back.
+const MAX_RESTORE_CHAIN: usize = 256;
 
 /// Audit S1/F7: what a directory is, for telling whether two spellings name
 /// one: its canonical path and, on Unix, its device and inode.
@@ -1503,9 +1651,19 @@ fn restore_path(shim: &str, current: Option<&std::ffi::OsStr>) -> Option<String>
 
 /// The folder check of the module docs' item 5, answering the held directory
 /// the agent is started through. Blocking.
+///
+/// PR #2660 fix20: `expected` is the identity the launch record keeps for
+/// the directory `cwd` named when the agent started there
+/// ([`LaunchRecord::cwd_identity`]). The record keeps the spelling the start
+/// used, a symlink included, so the path can lead elsewhere by now: to
+/// another project its symlink was pointed at, or to a directory put where
+/// the agent's own was. A directory other than `expected` is refused
+/// `folder-moved` before anything is started in it. A record without the
+/// identity, written by an older deck, is checked by its path alone.
 #[cfg(unix)]
 fn verified_folder(
     cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
 ) -> Result<crate::project_resolve::VerifiedProjectDir, RestoreRefusal> {
     use std::os::unix::fs::MetadataExt as _;
     let path = Path::new(cwd);
@@ -1537,6 +1695,15 @@ fn verified_folder(
     let meta = std::fs::symlink_metadata(&resolved).map_err(|_| RestoreRefusal::FolderUnsafe)?;
     if crate::prep_token::inode_identity(&meta) != Some(dir.identity()) {
         return Err(RestoreRefusal::FolderUnsafe);
+    }
+    // The held directory, not the path: what the agent would be started in.
+    // PR #2660 fix22, fix24: with its birth time and generation where the
+    // filesystem reports them, so a directory created at the path after the
+    // agent's own was deleted is refused even when it reuses its inode, as
+    // long as every one of them both identities carry differs
+    // ([`crate::launch_records::FolderIdentity::same_directory`]).
+    if expected.is_some_and(|expected| !expected.same_directory(&dir.folder_identity())) {
+        return Err(RestoreRefusal::FolderMoved);
     }
     let private = if meta.mode() & 0o020 != 0 {
         crate::platform::paths::effective_private_group()
@@ -1610,8 +1777,7 @@ pub(crate) fn forecast_refusals(
         } else if in_use {
             refused.push((*at, RestoreReason::SessionInUse));
         } else if let Some(reason) = record_of(attempt)
-            .and_then(|record| record.cwd.as_deref())
-            .and_then(folder_refusal)
+            .and_then(|record| folder_refusal(record.cwd.as_deref()?, record.cwd_identity))
         {
             refused.push((*at, reason));
         }
@@ -1639,9 +1805,13 @@ fn marker_names(_marker: &claim::Marker, _attempt: &AttemptId) -> bool {
 
 /// Why [`verified_folder`] refuses the folder `cwd`, as the forecast says it.
 #[cfg(unix)]
-fn folder_refusal(cwd: &str) -> Option<RestoreReason> {
-    match verified_folder(cwd) {
+fn folder_refusal(
+    cwd: &str,
+    expected: Option<crate::launch_records::FolderIdentity>,
+) -> Option<RestoreReason> {
+    match verified_folder(cwd, expected) {
         Ok(_) => None,
+        Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
         Err(_) => Some(RestoreReason::FolderUnsafe),
@@ -1650,7 +1820,10 @@ fn folder_refusal(cwd: &str) -> Option<RestoreReason> {
 
 /// Off Unix no agent is restored, and the forecast says so before this.
 #[cfg(not(unix))]
-fn folder_refusal(_cwd: &str) -> Option<RestoreReason> {
+fn folder_refusal(
+    _cwd: &str,
+    _expected: Option<crate::launch_records::FolderIdentity>,
+) -> Option<RestoreReason> {
     None
 }
 
@@ -1867,6 +2040,19 @@ async fn restore_as(
                 .push(RestoreRefused::new(Some(target.attempt), reason));
             continue;
         }
+        // PR #2660 review (Qodo): the daemon's own restore marks each agent's
+        // start under way as it begins, not the batch's, and begins none once
+        // a graceful stop was recorded: this agent and the ones after it are
+        // then left to the next start ([`crate::auto_restore::RunFile::unstarted`]),
+        // with no outcome here.
+        if auto
+            && !daemon
+                .registry
+                .auto_restore()
+                .begin_starts(std::slice::from_ref(&target.attempt.to_string()))
+        {
+            break;
+        }
         match start(
             &daemon,
             &journal,
@@ -1881,6 +2067,11 @@ async fn restore_as(
             Started::Would(attempt) => outcome.would_restore.push(attempt),
             Started::Done(agent, done) => {
                 outcome.restored.push(agent);
+                // e2e only: one agent of the batch is back, the next not begun.
+                #[cfg(feature = "e2e")]
+                if auto {
+                    crate::task_completion::e2e_seams::pause("auto-restore-member-started").await;
+                }
                 closing = Some(match closing {
                     None => done,
                     Some(mut both) => {
@@ -1905,6 +2096,12 @@ async fn restore_as(
         for agent in &mut outcome.restored {
             agent.recorded = recorded;
         }
+    }
+    // PRD #1790 Stage 4: the restored agents' tasks and units are theirs
+    // again, with whichever of their team is already back.
+    #[cfg(unix)]
+    if !outcome.restored.is_empty() {
+        crate::team_restore::relink(&daemon, &journal).await;
     }
     outcome
 }
@@ -2028,7 +2225,16 @@ async fn start_over_as(
             Err(reason) => return refused(RestoreRefused::new(None, reason), item_id),
         }
     };
-    match start(&daemon, &journal, &item.id, target, None, dry_run, auto).await {
+    // PRD #1790 Stage 4: a team's worker started over between tasks is not a
+    // unit waiting for its saved task.
+    let role = target.record.is_role();
+    let started = start(&daemon, &journal, &item.id, target, None, dry_run, auto).await;
+    // PRD #1790 Stage 4: as after a restore.
+    #[cfg(unix)]
+    if matches!(started, Started::Done(..)) {
+        crate::team_restore::relink(&daemon, &journal).await;
+    }
+    match started {
         Started::Would(_) => StartOverOutcome {
             dry_run,
             would_start: true,
@@ -2041,7 +2247,7 @@ async fn start_over_as(
         // it ([`send_saved_task`]): should its agent exit first, the unit is
         // listed again ([`crate::interrupted_work`]). The successor link
         // keeps it off the list meanwhile.
-        Started::Done(mut agent, _) if auto && item.kind == ItemKind::Unit => {
+        Started::Done(mut agent, _) if auto && item.kind == ItemKind::Unit && !role => {
             agent.recorded = true;
             StartOverOutcome {
                 dry_run,
@@ -2083,9 +2289,10 @@ pub(crate) async fn send_saved_task(
         return Err(crate::interrupted_work::SAVED_TASK_NONE);
     };
     let cwd = held.cwd.clone();
+    let expected = held.cwd_identity;
     let work = held.work.clone();
     let task = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd).ok()?;
+        let dir = verified_folder(&cwd, expected).ok()?;
         crate::dispatch_task::read_saved_in(dir.as_fd(), &work).ok()
     })
     .await
@@ -2355,12 +2562,13 @@ async fn start(
         }
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
+    let expected = target.record.cwd_identity;
     let work = target.record.work.clone();
     // PRD #1790 decision 8: an automatic start over sends nothing, the saved
     // task included; a person sends it ([`send_saved_task`]).
     let wants_task = target.wants_task && !auto;
     let folder = tokio::task::spawn_blocking(move || {
-        let dir = verified_folder(&cwd)?;
+        let dir = verified_folder(&cwd, expected)?;
         let task = if wants_task {
             match crate::dispatch_task::read_saved_in(dir.as_fd(), &work) {
                 Ok(task) => Some(task),
@@ -2387,10 +2595,24 @@ async fn start(
     {
         return refuse(RestoreRefusal::TaskUnsafe);
     }
+    // PRD #1790 decision D8: reports a restored orchestrator or dispatcher
+    // had not read are not delivered again; its note gives their count.
+    let note = match mode {
+        Some(mode) if crate::team_restore::reads_reports(&target.record) => {
+            let kept = kept_reports_for(daemon, journal, &target.record.work).await;
+            Some(format!(
+                "{}{}",
+                mode.note(),
+                crate::team_restore::kept_reports_sentence(kept)
+            ))
+        }
+        Some(mode) => Some(mode.note().to_string()),
+        None => None,
+    };
     // Review R#4: the restart note is admitted before anything is started,
     // so an inbox that cannot take it costs no agent.
-    if let Some(mode) = mode
-        && crate::spawn::admit_seed(daemon.registry, RESTART_NOTE_REASON, mode.note()).is_err()
+    if let Some(note) = note.as_deref()
+        && crate::spawn::admit_seed(daemon.registry, RESTART_NOTE_REASON, note).is_err()
     {
         return refuse(RestoreRefusal::NoteRefused);
     }
@@ -2508,6 +2730,16 @@ async fn start(
     if target.session.is_some() || token.is_some() {
         daemon.registry.watch_restore_session(&pane_id);
     }
+    // PRD #1790 Stage 4: a role comes back in its seat, so its record, its
+    // token's seat and every client place it in its orchestration again.
+    let tab_membership = record.tab_membership();
+    let origin = tab_membership.as_ref().map(|_| {
+        if fresh_item.kind == crate::interrupted_work::ItemKind::Unit {
+            crate::hook_provenance::InstanceOrigin::Dispatched
+        } else {
+            crate::hook_provenance::InstanceOrigin::Direct
+        }
+    });
     let opts = SpawnOptions {
         command: record.command.as_deref(),
         cwd: record.cwd.as_deref(),
@@ -2515,9 +2747,9 @@ async fn start(
         rows: 24,
         cols: 80,
         env,
-        tab_membership: None,
+        tab_membership: tab_membership.clone(),
         agent_type: record.agent_type.clone(),
-        origin: None,
+        origin,
         // A fresh pane work: the agent comes back as a dashboard pane of its
         // own, which every client shows through the ordinary events.
         work_id: None,
@@ -2762,7 +2994,10 @@ async fn start(
             (
                 RestoredHow::Resumed,
                 CloseHow::Restored,
-                Some((RESTART_NOTE_REASON, mode.note().to_string())),
+                Some((
+                    RESTART_NOTE_REASON,
+                    note.clone().unwrap_or_else(|| mode.note().to_string()),
+                )),
                 Some(session.clone()),
             )
         }
@@ -2883,6 +3118,41 @@ async fn start(
     if let Some(placed) = placed.lock().unwrap_or_else(|e| e.into_inner()).take() {
         lift_marker(placed, state_dir, &target.attempt);
     }
+    // PRD #1790 Stage 4: the role is held again, so its orchestrator can
+    // delegate to it and its reports find their way, as a role a client
+    // starts is registered once its spawn is published.
+    if let Some(crate::agent_pty::TabMembership::Orchestration {
+        name,
+        role_name,
+        is_start_role,
+        orchestration_cwd,
+        display_title,
+        orchestration_id: Some(instance),
+        ..
+    }) = &tab_membership
+        && daemon.registry.agent_is_live(&agent_id)
+    {
+        let identity = crate::state::OrchestrationIdentity {
+            id: instance.clone(),
+            name: name.clone(),
+        };
+        let mut state = daemon.state.write().await;
+        state.record_orchestration_title(
+            &identity,
+            display_title.as_deref(),
+            orchestration_cwd
+                .as_deref()
+                .or(record.cwd.as_deref())
+                .unwrap_or_default(),
+        );
+        state.register_orchestration_role(
+            &pane_id,
+            role_name,
+            *is_start_role,
+            identity,
+            record.cwd.as_deref(),
+        );
+    }
     // Review (Qodo #5): the item's works are closed by the caller once every
     // agent the request selected was handled ([`settle_item`]): closing them
     // here would leave the next selected agent of the same item refused as
@@ -2901,6 +3171,28 @@ async fn start(
         },
         Closing { works, how: close },
     )
+}
+
+/// PRD #1790 decision D8: the reports kept for the agent that served
+/// `reader` ([`crate::team_restore::kept_reports_for`]); 0 when the journal
+/// or the store cannot be read.
+#[cfg(unix)]
+async fn kept_reports_for(daemon: &Daemon<'_>, journal: &WorkJournal, reader: &WorkId) -> usize {
+    let Some(store) = daemon.registry.inbox().retained_store() else {
+        return 0;
+    };
+    let journal = journal.clone();
+    let reader = reader.clone();
+    tokio::task::spawn_blocking(move || {
+        journal.flush();
+        let Ok(read) = journal.read() else {
+            return 0;
+        };
+        let kept = store.kept_reports();
+        crate::team_restore::kept_reports_for(&read.lines, &kept.reports, &reader)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 /// What a start that succeeded leaves its caller to close: the item's works,
@@ -3682,6 +3974,47 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    /// PR #2660 fix20: two records name one folder for the fix15/16 sibling
+    /// rules when their strings match and, where both keep it, so does the
+    /// identity of the directory the string named at launch.
+    #[test]
+    fn a_shared_folder_string_with_two_identities_is_no_shared_folder() {
+        let record = |cwd: Option<&str>, identity: Option<(u64, u64)>| {
+            let mut record: LaunchRecord = serde_json::from_value(serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": WorkId::mint(&crate::deck_identity::DeckId::parse("abcdefgh").unwrap())
+                    .unwrap(),
+                "attempt": "0123abcd/1",
+                "command": null, "shell": null, "agent_type": null,
+                "cwd": cwd, "name": null, "role": null, "orchestration": null,
+                "orchestration_id": null, "ts_ms": 1,
+            }))
+            .unwrap();
+            record.cwd_identity = identity
+                .map(|(dev, ino)| crate::launch_records::FolderIdentity::of_inode(dev, ino));
+            record
+        };
+        let a = |identity| record(Some("/p/alias/repo"), identity);
+        assert!(same_recorded_folder(&a(Some((1, 2))), &a(Some((1, 2)))));
+        assert!(
+            !same_recorded_folder(&a(Some((1, 2))), &a(Some((1, 3)))),
+            "one string that named two directories"
+        );
+        assert!(
+            same_recorded_folder(&a(None), &a(Some((1, 3)))),
+            "an older record"
+        );
+        assert!(!same_recorded_folder(
+            &a(None),
+            &record(Some("/p/b/repo"), None)
+        ));
+        assert!(!same_recorded_folder(
+            &record(None, None),
+            &record(None, None)
+        ));
+    }
+    use spec::spec;
+
     /// PRD #1790 stage 3 (audit "later slices" 5): the shim leads the
     /// restore's `PATH` once, and an absent or empty `PATH` never becomes
     /// `<shim>:`, which would search the current directory.
@@ -4453,6 +4786,7 @@ mod tests {
             agent_type: None,
             cwd: Some("/w".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -4462,6 +4796,7 @@ mod tests {
             pid_start,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         assert!(Sessions::of(&read).in_use(&b, SESSION, &live, &[]));
         assert!(!Sessions::of(&read).in_use(&b, OTHER, &live, &[]));
@@ -4591,6 +4926,7 @@ mod tests {
             agent_type: None,
             cwd: Some("/w".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -4600,6 +4936,7 @@ mod tests {
             pid_start,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         assert!(
             sessions.fenced(SESSION, None, &[]),
@@ -4663,6 +5000,7 @@ mod tests {
             agent_type,
             cwd: Some("/w".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -4672,6 +5010,7 @@ mod tests {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         let claude = Some(&AgentType::ClaudeCode);
         let claude_record = [record(Some(AgentType::ClaudeCode))];
@@ -4936,6 +5275,7 @@ mod tests {
             agent_type: None,
             cwd: None,
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -4945,6 +5285,7 @@ mod tests {
             pid_start: start,
             launch_nonce: nonce.map(str::to_string),
             outside_launcher: false,
+            seat: None,
         }
     }
 
@@ -5327,6 +5668,395 @@ mod tests {
         assert_eq!(works, vec![work(2)]);
     }
 
+    /// A team member's launch record for [`journal_restore_253_a_shared_first_run_is_no_team`]
+    /// and [`journal_restore_254_an_unknown_first_run_grants_no_exemption`]:
+    /// a role of orchestration instance `instance`, started for the team
+    /// folder `team`, working in `cwd`.
+    fn team_record(attempt: &AttemptId, cwd: &str, instance: &str, team: &str) -> LaunchRecord {
+        LaunchRecord {
+            v: crate::launch_records::SCHEMA_VERSION,
+            work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
+            attempt: attempt.clone(),
+            command: None,
+            shell: None,
+            agent_type: None,
+            cwd: Some(cwd.into()),
+            cwd_moved_from: None,
+            cwd_identity: None,
+            name: None,
+            role: Some("coder".into()),
+            orchestration: Some("team".into()),
+            orchestration_id: Some(instance.into()),
+            ts_ms: 1,
+            pid: None,
+            pid_start: None,
+            launch_nonce: None,
+            outside_launcher: false,
+            seat: Some(crate::launch_records::RoleSeat {
+                role_index: 1,
+                is_start_role: false,
+                orchestration_cwd: Some(team.into()),
+                display_title: None,
+            }),
+        }
+    }
+
+    /// A journal holding one `attempt_restored` per `(to, from)` pair.
+    fn restored(pairs: &[(&str, &str)]) -> crate::work_journal::JournalRead {
+        use crate::work_journal::{JournalRead, Line};
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        JournalRead {
+            lines: pairs
+                .iter()
+                .enumerate()
+                .map(|(seq, (to, from))| Line {
+                    v: 1,
+                    ts_ms: 1,
+                    run: attempt(to).run().into(),
+                    seq: seq as u64 + 1,
+                    event: Event::AttemptRestored {
+                        work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
+                        from: attempt(from),
+                        to: attempt(to),
+                        how: RestoredHow::Resumed,
+                        session: None,
+                        auto: true,
+                    },
+                })
+                .collect(),
+            ..crate::work_journal::JournalRead::default()
+        }
+    }
+
+    /// Scenario: Build a journal in which one daemon run started two different teams, A and B, each restored since, B three times, and put B's latest agent, live, in the folder of A's interrupted agent. Restoring A's agent there is refused `directory-in-use`, because a shared first run is no evidence that B is A's team; B's agent of the same team instance and team folder is not refused, and A's own live successor still is.
+    #[spec("journal/restore/253")]
+    #[test]
+    fn journal_restore_253_a_shared_first_run_is_no_team() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let w = root.path().to_str().unwrap().to_string();
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        // A0 = r-zero/1 -> A1 = r-one/1 (interrupted target);
+        // B0 = r-zero/2 -> B1 = r-one/2 -> B2 = r-two/1 -> B3 = r-three/1 (live).
+        let read = restored(&[
+            ("r-one/1", "r-zero/1"),
+            ("r-one/2", "r-zero/2"),
+            ("r-two/1", "r-one/2"),
+            ("r-three/1", "r-two/1"),
+        ]);
+        let sessions = Sessions::of(&read);
+        let live = |run: &str| run == "r-three";
+        let target = attempt("r-one/1");
+        let b3 = attempt("r-three/1");
+        let a = team_record(&target, &w, "orch-a", "/work/a");
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-b", "/work/b")],
+                &live
+            ),
+            "another team's agent that shares only a first run is newer work in the folder"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-a", "/work/b")],
+                &live
+            ),
+            "the same instance recorded for another team folder is not the same team"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-b", "/work/a")],
+                &live
+            ),
+            "another instance in the same team folder is not the same team"
+        );
+        let mut untold = team_record(&b3, &w, "orch-a", "/work/a");
+        untold.orchestration_id = None;
+        assert!(
+            sessions.folder_in_use(&target, &w, &[a.clone(), untold], &live),
+            "a live launch that records no team is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-a", "/work/a")],
+                &live
+            ),
+            "a member of the same team, brought back from the same first run, is a sibling"
+        );
+        // A's own successor, live, of the same team: still newer work.
+        let read = restored(&[("r-one/1", "r-zero/1"), ("r-three/2", "r-one/1")]);
+        let sessions = Sessions::of(&read);
+        let a2 = attempt("r-three/2");
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&a2, &w, "orch-a", "/work/a")],
+                &live
+            ),
+            "the agent's own live successor is newer work in the folder"
+        );
+    }
+
+    /// Scenario: Build a journal whose restore links loop back on themselves, or run longer than the walk follows, and put a live agent of the same team in the folder of the agent being restored. Its restore is refused `directory-in-use`, because the run either first ran in cannot be told; a chain within the walk's bound still finds the sibling.
+    #[spec("journal/restore/254")]
+    #[test]
+    fn journal_restore_254_an_unknown_first_run_grants_no_exemption() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let w = root.path().to_str().unwrap().to_string();
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let live = |run: &str| run == "r-live";
+        let target = attempt("r-target/1");
+        let other = attempt("r-live/1");
+        let launches = [
+            team_record(&target, &w, "orch-a", "/work/a"),
+            team_record(&other, &w, "orch-a", "/work/a"),
+        ];
+        // A cycle: r-origin/1 -> r-middle/1 -> r-origin/2 -> r-origin/1.
+        let read = restored(&[
+            ("r-origin/1", "r-middle/1"),
+            ("r-middle/1", "r-origin/2"),
+            ("r-origin/2", "r-origin/1"),
+            ("r-target/1", "r-origin/1"),
+            ("r-live/1", "r-middle/1"),
+        ]);
+        assert!(
+            Sessions::of(&read).folder_in_use(&target, &w, &launches, &live),
+            "a cycle in the restore links tells no first run"
+        );
+        // A chain from the target back to r-zero/1, `len` links long, and
+        // the live agent restored from r-zero/1000.
+        let chain = |len: usize| {
+            let names: Vec<(String, String)> = (1..len)
+                .map(|n| (format!("r-zero/{}", n + 1), format!("r-zero/{n}")))
+                .chain([("r-target/1".to_string(), format!("r-zero/{len}"))])
+                .chain([("r-live/1".to_string(), "r-zero/1000".to_string())])
+                .collect();
+            let pairs: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(to, from)| (to.as_str(), from.as_str()))
+                .collect();
+            restored(&pairs)
+        };
+        assert!(
+            Sessions::of(&chain(MAX_RESTORE_CHAIN + 44))
+                .folder_in_use(&target, &w, &launches, &live),
+            "a walk that ran out of its bound tells no first run"
+        );
+        assert!(
+            !Sessions::of(&chain(MAX_RESTORE_CHAIN - 56))
+                .folder_in_use(&target, &w, &launches, &live),
+            "a chain within the bound still finds the sibling of the same first run"
+        );
+    }
+
+    /// Scenario: An index is built over launch records in which one attempt has exactly one record, another has two and a third has none. The index gives the record for the first, says the second is ambiguous and the third has none, and neither of those two yields a record to go by.
+    #[spec("journal/restore/259")]
+    #[test]
+    fn journal_restore_259_the_launch_index_tells_one_record_from_none_and_two() {
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let (one, two, none) = (attempt("r-one/1"), attempt("r-one/2"), attempt("r-one/3"));
+        let launches = [
+            team_record(&one, "/work/one", "orch", "/work"),
+            team_record(&two, "/work/two", "orch", "/work"),
+            team_record(&two, "/work/elsewhere", "orch", "/work"),
+        ];
+        let index = LaunchIndex::of(&launches);
+        assert_eq!(index.only(&one), OnlyRecord::One(&launches[0]));
+        assert_eq!(index.only(&two), OnlyRecord::Ambiguous);
+        assert_eq!(index.only(&none), OnlyRecord::None);
+        assert_eq!(index.only(&one).record(), Some(&launches[0]));
+        assert!(
+            index.only(&two).record().is_none() && index.only(&none).record().is_none(),
+            "two records, or none, grant nothing"
+        );
+        assert_eq!(
+            LaunchIndex::of(&[]).only(&one),
+            OnlyRecord::None,
+            "an empty read holds no record"
+        );
+    }
+
+    /// Scenario: Two plain agents start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's predecessor recorded its folder in another spelling; one that recorded the same string is still a sibling, and one without exactly one launch record is not.
+    #[cfg(unix)]
+    #[spec("journal/restore/255")]
+    #[test]
+    fn journal_restore_255_a_same_run_sibling_must_have_recorded_the_same_folder() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name).to_str().unwrap().to_string();
+        std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
+        std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let plain = |attempt: &AttemptId, cwd: &str| {
+            let mut record = team_record(attempt, cwd, "unused", "unused");
+            record.role = None;
+            record.orchestration = None;
+            record.orchestration_id = None;
+            record.seat = None;
+            record
+        };
+        // A = r-one/1 (target) and B = r-one/2 started in one run; B came
+        // back as r-two/1, live, after `alias` was retargeted to `a`.
+        let (target, b, b1) = (attempt("r-one/1"), attempt("r-one/2"), attempt("r-two/1"));
+        assert!(
+            !DirKey::of(Path::new(&a_cwd))
+                .unwrap()
+                .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
+            "premise: B's folder was another before the retarget"
+        );
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        let read = restored(&[("r-two/1", "r-one/2")]);
+        let sessions = Sessions::of(&read);
+        let live = |run: &str| run == "r-two";
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    plain(&target, &a_cwd),
+                    plain(&b, &b_cwd),
+                    plain(&b1, &b_cwd)
+                ],
+                &live
+            ),
+            "a predecessor of the same run that recorded another spelling is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    plain(&target, &a_cwd),
+                    plain(&b, &a_cwd),
+                    plain(&b1, &a_cwd)
+                ],
+                &live
+            ),
+            "a predecessor of the same run that recorded the same folder string is a sibling"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[plain(&target, &a_cwd), plain(&b1, &a_cwd)],
+                &live
+            ),
+            "a predecessor with no launch record proves no shared folder"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    plain(&target, &a_cwd),
+                    plain(&b, &a_cwd),
+                    plain(&b, &a_cwd),
+                    plain(&b1, &a_cwd)
+                ],
+                &live
+            ),
+            "a predecessor with two launch records proves no shared folder"
+        );
+    }
+
+    /// Scenario: Two members of one team start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's record spells its folder differently from A's, although both first ran in that run as members of one team; a member that recorded the same string is still a sibling, whether it shares A's run or only its first run, and a target record without a folder grants nothing.
+    #[cfg(unix)]
+    #[spec("journal/restore/256")]
+    #[test]
+    fn journal_restore_256_a_team_sibling_must_have_recorded_the_same_folder() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name).to_str().unwrap().to_string();
+        std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
+        std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let member =
+            |attempt: &AttemptId, cwd: &str| team_record(attempt, cwd, "orch-a", "/work/a");
+        assert!(
+            !DirKey::of(Path::new(&a_cwd))
+                .unwrap()
+                .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
+            "premise: B's folder was another before the retarget"
+        );
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        let live = |run: &str| run == "r-two";
+
+        // The auditor's case: A = r-one/1 (target) and B = r-one/2 of one
+        // team started in one run; B came back as r-two/1, live.
+        let (target, b, b1) = (attempt("r-one/1"), attempt("r-one/2"), attempt("r-two/1"));
+        let read = restored(&[("r-two/1", "r-one/2")]);
+        let sessions = Sessions::of(&read);
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    member(&target, &a_cwd),
+                    member(&b, &b_cwd),
+                    member(&b1, &b_cwd)
+                ],
+                &live
+            ),
+            "a member of the same team and first run that recorded another spelling is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[
+                    member(&target, &a_cwd),
+                    member(&b, &a_cwd),
+                    member(&b1, &a_cwd)
+                ],
+                &live
+            ),
+            "a member of the same team and first run that recorded the same string is a sibling"
+        );
+
+        // Only the team rule applies: A1 = r-one/1 came back from r-zero/1,
+        // B1 = r-two/1 from r-zero/2, and the first run's records are pruned.
+        let read = restored(&[("r-one/1", "r-zero/1"), ("r-two/1", "r-zero/2")]);
+        let sessions = Sessions::of(&read);
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[member(&target, &a_cwd), member(&b1, &b_cwd)],
+                &live
+            ),
+            "a carried team member that recorded another spelling is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &a_cwd,
+                &[member(&target, &a_cwd), member(&b1, &a_cwd)],
+                &live
+            ),
+            "a carried team member that recorded the same string is a sibling"
+        );
+        let mut untold = member(&target, &a_cwd);
+        untold.cwd = None;
+        assert!(
+            sessions.folder_in_use(&target, &a_cwd, &[untold, member(&b1, &a_cwd)], &live),
+            "a target whose record names no folder proves no shared folder"
+        );
+    }
+
     /// PRD #1790 stage 3 (review R#3, audit S1/F7): a launch of a live run,
     /// not ended, in the same folder is newer work there, whichever spelling
     /// names that folder: the same path, a symlink to it, a path through
@@ -5354,6 +6084,7 @@ mod tests {
             agent_type: None,
             cwd: Some(cwd.into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -5363,6 +6094,7 @@ mod tests {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         let read = JournalRead {
             lines: vec![Line {

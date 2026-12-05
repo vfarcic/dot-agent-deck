@@ -896,6 +896,7 @@ fn show_prints_each_agent_its_attempt_and_its_verdict() {
         agent_type: Some(crate::event::AgentType::ClaudeCode),
         role: None,
         folder: Some("/work/fix-login".into()),
+        orchestration_id: None,
         restore: words::RestoreVerdict::Resume,
     });
     unit.agents.push(words::ItemAgent {
@@ -904,6 +905,7 @@ fn show_prints_each_agent_its_attempt_and_its_verdict() {
         agent_type: Some(crate::event::AgentType::Pi),
         role: None,
         folder: Some("/work/fix-login".into()),
+        orchestration_id: None,
         restore: words::RestoreVerdict::StartOver {
             reason: words::RestoreReason::NotResumed,
         },

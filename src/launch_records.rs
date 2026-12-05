@@ -137,6 +137,16 @@ pub struct LaunchRecord {
     /// the file otherwise (a record written before it existed reads `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_moved_from: Option<String>,
+    /// PR #2660 fix20: the identity of the directory [`Self::cwd`] named
+    /// when the agent started in it, a final symlink followed as `chdir`
+    /// follows it. `cwd` keeps the spelling the start used, a symlink
+    /// included, so a restore checks that the path still leads to this
+    /// directory, rather than to one a retargeted symlink leads to now.
+    /// Absent when `cwd` is, off Unix, and from every record written before
+    /// it existed (still schema v1: an older reader ignores it, and a
+    /// record without it is restored by its path alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_identity: Option<FolderIdentity>,
     /// The pane's display name.
     pub name: Option<String>,
     /// Its role, for a role pane of an orchestration.
@@ -172,9 +182,198 @@ pub struct LaunchRecord {
     /// (still schema v1: an older reader ignores it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_launcher: bool,
+    /// PRD #1790 Stage 4: for a role pane, the rest of its seat in its
+    /// orchestration, beside [`Self::role`], [`Self::orchestration`] and
+    /// [`Self::orchestration_id`], so a restart can bring the agent back in
+    /// that role ([`Self::tab_membership`]). Absent for every other launch,
+    /// and from every record written before it existed (still schema v1: an
+    /// older reader ignores it, and a team without it is not brought back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<RoleSeat>,
+}
+
+/// PR #2660 fix20: a directory's device and inode numbers, as
+/// [`LaunchRecord::cwd_identity`] keeps them.
+///
+/// PR #2660 fix22: a filesystem can hand a deleted directory's inode number
+/// to the next directory it creates, so a project made at a checkout's path
+/// after the checkout was deleted can carry the same `(dev, ino)`. Where the
+/// filesystem reports them, the directory's birth time ([`Self::born`]) and
+/// its inode generation ([`Self::generation`]) are kept beside the numbers,
+/// and two identities that both carry one of them are the same directory
+/// only when it agrees ([`Self::same_directory`]). Both are additive and
+/// optional: absent where the filesystem or platform does not report them,
+/// and from every record written before they existed, which are then
+/// compared by `(dev, ino)` alone (the residual a reused inode leaves there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    /// The directory's birth time, as seconds and nanoseconds since the Unix
+    /// epoch (`statx`'s `stx_btime` on Linux, `st_birthtime` on macOS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<(i64, u32)>,
+    /// The directory's inode generation (`FS_IOC_GETVERSION`, Linux only),
+    /// which filesystems such as ext4 and btrfs set afresh for each inode
+    /// they allocate, a reused number included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+}
+
+impl FolderIdentity {
+    /// The device and inode numbers alone, with nothing to tell a reused
+    /// inode apart.
+    pub fn of_inode(dev: u64, ino: u64) -> Self {
+        Self {
+            dev,
+            ino,
+            born: None,
+            generation: None,
+        }
+    }
+
+    /// Whether `self` and `other` name the same directory: the same device
+    /// and inode numbers, and, of the birth time and the generation, at
+    /// least one that both sides carry agrees. So it is another directory
+    /// only when every one of them both sides carry differs: a directory
+    /// deleted and made again at the path, whose inode number was reused,
+    /// differs in both where the filesystem keeps both (ext4), while, where
+    /// both sides carry both, one whose generation (`chattr -v`) or birth
+    /// time was edited in place still agrees in the other (PR #2660 fix24,
+    /// fix22 audit S2). Where both sides carry only one of them, that one
+    /// decides, so an in-place edit of it is refused: macOS records a birth
+    /// time and no generation (`generation_of`), so there an edited birth
+    /// time is refused. Where they carry neither, a record from an older deck
+    /// or a filesystem that reports neither, the numbers alone do.
+    pub fn same_directory(&self, other: &Self) -> bool {
+        /// `Some(agreed)` when both carry the field.
+        fn compare<T: PartialEq>(a: Option<T>, b: Option<T>) -> Option<bool> {
+            Some(a? == b?)
+        }
+        let compared = [
+            compare(self.born, other.born),
+            compare(self.generation, other.generation),
+        ];
+        self.dev == other.dev
+            && self.ino == other.ino
+            && (compared.iter().all(Option::is_none) || compared.contains(&Some(true)))
+    }
+
+    /// The identity of the directory `file` holds open, `None` when it is no
+    /// directory.
+    #[cfg(unix)]
+    pub fn of_open_dir(file: &std::fs::File) -> Option<Self> {
+        let meta = file.metadata().ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        Some(Self {
+            generation: generation_of(file),
+            ..Self::of_metadata(&meta)
+        })
+    }
+
+    /// The identity of the directory `path` names, a final symlink followed
+    /// as `chdir` follows it; `None` when it names no directory. The
+    /// directory is read through a descriptor where it can be opened, so its
+    /// numbers, birth time and generation are one directory's; otherwise
+    /// (a folder that can be entered but not listed) from the path, without
+    /// a generation.
+    #[cfg(unix)]
+    pub fn of_path(path: &std::path::Path) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => Self::of_open_dir(&file),
+            Err(_) => {
+                let meta = std::fs::metadata(path).ok()?;
+                meta.is_dir().then(|| Self::of_metadata(&meta))
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn of_metadata(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        let born = meta
+            .created()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| Some((i64::try_from(since.as_secs()).ok()?, since.subsec_nanos())));
+        Self {
+            born,
+            ..Self::of_inode(meta.dev(), meta.ino())
+        }
+    }
+}
+
+/// The inode generation of the file `file` holds open, where the filesystem
+/// reports one.
+#[cfg(target_os = "linux")]
+fn generation_of(file: &std::fs::File) -> Option<u64> {
+    use std::os::fd::AsRawFd as _;
+    let mut generation: libc::c_long = 0;
+    // SAFETY: `FS_IOC_GETVERSION` writes one `long` through the pointer,
+    // which points at a live, writable `c_long`; the descriptor is open for
+    // the call's duration.
+    let rc = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            libc::FS_IOC_GETVERSION,
+            &mut generation as *mut libc::c_long,
+        )
+    };
+    // Only compared for equality, so the bits are kept as they are.
+    (rc == 0).then_some(generation as u64)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn generation_of(_file: &std::fs::File) -> Option<u64> {
+    None
+}
+
+/// PRD #1790 Stage 4: what a role pane's launch record keeps of its
+/// [`crate::agent_pty::TabMembership::Orchestration`] beyond the role, the
+/// orchestration's name and its instance. A struct of its own rather than the
+/// membership enum, so a variant a newer build adds cannot make this build
+/// skip the record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleSeat {
+    pub role_index: usize,
+    #[serde(default)]
+    pub is_start_role: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_title: Option<String>,
 }
 
 impl LaunchRecord {
+    /// PRD #1790 Stage 4: the membership a restore spawns this role's agent
+    /// with, the one it was launched with; `None` for an agent that is not a
+    /// role, and for a role whose record predates [`Self::seat`] or names no
+    /// instance.
+    pub fn tab_membership(&self) -> Option<crate::agent_pty::TabMembership> {
+        let seat = self.seat.as_ref()?;
+        Some(crate::agent_pty::TabMembership::Orchestration {
+            name: self.orchestration.clone()?,
+            role_index: seat.role_index,
+            role_name: self.role.clone()?,
+            is_start_role: seat.is_start_role,
+            orchestration_cwd: seat.orchestration_cwd.clone(),
+            display_title: seat.display_title.clone(),
+            orchestration_id: Some(self.orchestration_id.clone()?),
+        })
+    }
+
+    /// Whether this launch served an orchestration's role.
+    pub fn is_role(&self) -> bool {
+        self.role.is_some() || self.orchestration.is_some()
+    }
+
     /// The agent a restore of this launch would bring back, where
     /// `reported` is the agent its latest conversation report named: the
     /// one the spawn said, else the reported one, else the one its command
@@ -743,6 +942,7 @@ mod tests {
             agent_type: Some(AgentType::ClaudeCode),
             cwd: Some("/abs/folder".into()),
             cwd_moved_from: None,
+            cwd_identity: None,
             name: Some("A name with spaces".into()),
             role: Some("coder".into()),
             orchestration: Some("tdd".into()),
@@ -752,7 +952,128 @@ mod tests {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         }
+    }
+
+    /// PR #2660 fix20: the folder's identity is an additive field. It is
+    /// written when known, read back, absent from a record without it, and
+    /// a record written before it existed still reads, as `None`.
+    #[test]
+    fn a_folder_identity_is_an_additive_field() {
+        let w = work();
+        let mut with = record(&w, 1, 1);
+        with.cwd_identity = Some(FolderIdentity::of_inode(7, 42));
+        let json = serde_json::to_value(&with).unwrap();
+        assert_eq!(
+            json["cwd_identity"],
+            serde_json::json!({"dev": 7, "ino": 42})
+        );
+        assert_eq!(serde_json::from_value::<LaunchRecord>(json).unwrap(), with);
+        let without = record(&w, 2, 1);
+        let mut json = serde_json::to_value(&without).unwrap();
+        assert!(json.get("cwd_identity").is_none(), "{json}");
+        json["v"] = serde_json::json!(SCHEMA_VERSION);
+        assert_eq!(
+            serde_json::from_value::<LaunchRecord>(json).unwrap(),
+            without
+        );
+        // PR #2660 fix22: the birth time and generation are additive too.
+        let mut born = record(&w, 3, 1);
+        born.cwd_identity = Some(FolderIdentity {
+            born: Some((1_700_000_000, 5)),
+            generation: Some(9),
+            ..FolderIdentity::of_inode(7, 42)
+        });
+        let json = serde_json::to_value(&born).unwrap();
+        assert_eq!(
+            json["cwd_identity"],
+            serde_json::json!({"dev": 7, "ino": 42, "born": [1_700_000_000, 5], "generation": 9})
+        );
+        assert_eq!(serde_json::from_value::<LaunchRecord>(json).unwrap(), born);
+    }
+
+    /// PR #2660 fix22 (fix20 audit B1), fix24 (fix22 audit S2): two
+    /// identities with the same device and inode numbers are another
+    /// directory only when every one of the birth time and the generation
+    /// that both carry differs; a side without them (a fix20 record, a
+    /// filesystem that reports neither) is compared by the numbers alone.
+    #[test]
+    fn a_reused_inode_number_is_another_directory_where_the_birth_or_generation_differs() {
+        let plain = FolderIdentity::of_inode(7, 42);
+        let at = |born: Option<(i64, u32)>, generation: Option<u64>| FolderIdentity {
+            born,
+            generation,
+            ..plain
+        };
+        assert!(plain.same_directory(&plain));
+        assert!(!plain.same_directory(&FolderIdentity::of_inode(7, 43)));
+        assert!(!plain.same_directory(&FolderIdentity::of_inode(8, 42)));
+        let both = at(Some((1, 2)), Some(3));
+        assert!(both.same_directory(&both));
+        // Another number is another directory, whatever else agrees.
+        assert!(!both.same_directory(&FolderIdentity { ino: 43, ..both }));
+        // Created again at the path with the inode number reused: both differ.
+        assert!(!both.same_directory(&at(Some((1, 3)), Some(4))));
+        // Edited in place: the generation alone (`chattr -v`), or the birth
+        // time alone (settable on macOS); the other still agrees.
+        assert!(both.same_directory(&at(Some((1, 2)), Some(4))));
+        assert!(both.same_directory(&at(Some((1, 3)), Some(3))));
+        // Only one field carried by both sides: it decides.
+        assert!(!at(Some((1, 2)), None).same_directory(&at(Some((1, 3)), None)));
+        assert!(!at(None, Some(3)).same_directory(&at(None, Some(4))));
+        assert!(at(None, Some(3)).same_directory(&at(None, Some(3))));
+        assert!(!both.same_directory(&at(None, Some(4))));
+        assert!(both.same_directory(&at(Some((1, 2)), None)));
+        assert!(!at(Some((1, 2)), Some(3)).same_directory(&at(Some((1, 3)), None)));
+        // One side missing a field the other carries, and none carried by
+        // both: the numbers decide.
+        assert!(plain.same_directory(&both));
+        assert!(both.same_directory(&plain));
+        assert!(at(Some((1, 2)), None).same_directory(&at(None, Some(3))));
+    }
+
+    /// PR #2660 fix22 (fix20 audit B1), on the real filesystem: a directory
+    /// deleted and created again at its path is another directory, even
+    /// when it is given the deleted one's inode numbers, wherever the
+    /// filesystem reports a birth time or a generation. The temporary
+    /// directory's filesystem decides which: one that reports neither is
+    /// named, and the numbers alone are compared there.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_created_again_at_its_path_is_not_the_one_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        std::fs::create_dir(&dir).unwrap();
+        let first = FolderIdentity::of_path(&dir).unwrap();
+        assert!(first.same_directory(&FolderIdentity::of_path(&dir).unwrap()));
+        std::fs::remove_dir(&dir).unwrap();
+        // A nanosecond birth time can coincide only within one tick.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::fs::create_dir(&dir).unwrap();
+        let second = FolderIdentity::of_path(&dir).unwrap();
+        // As a filesystem reusing the inode would hand it out.
+        let reused = FolderIdentity {
+            dev: first.dev,
+            ino: first.ino,
+            ..second
+        };
+        if first.born.is_none() && first.generation.is_none() {
+            eprintln!(
+                "this filesystem reports no birth time and no generation: a reused inode \
+                 number cannot be told apart here"
+            );
+            assert!(first.same_directory(&reused));
+        } else {
+            assert!(
+                !first.same_directory(&reused),
+                "{first:?} must not match {reused:?}"
+            );
+        }
+        // Not a directory: no identity.
+        std::fs::write(root.path().join("file"), "x").unwrap();
+        assert_eq!(FolderIdentity::of_path(&root.path().join("file")), None);
+        assert_eq!(FolderIdentity::of_path(&root.path().join("missing")), None);
     }
 
     #[cfg(unix)]

@@ -3122,10 +3122,18 @@ fn request_006_a_request_held_behind_a_dialog_is_said_in_the_footer() {
     deck.wait_until_grid("the review opening once Help closes", |grid| {
         grid.contains(PROMPT_TITLE) && grid.contains("Asked by: scheduled task 'held-sched'")
     });
-    deck.wait_for_string(REQUEST_FOOTER);
-    assert!(
-        !deck.snapshot_grid().contains("approval waiting"),
-        "no badge while the review is open"
+    // One bounded wait on the whole frame, not a snapshot after a wait: the
+    // harness feeds the parser in chunks, so a snapshot taken the moment the
+    // footer appears can hold a frame whose bottom row still carries the
+    // badge the redraw is about to clear. `request_tui_004` is the completed-
+    // frame control at L1.
+    deck.wait_until_grid(
+        "the review open with its footer, and no badge while it is",
+        |grid| {
+            grid.contains(PROMPT_TITLE)
+                && grid.contains(REQUEST_FOOTER)
+                && !grid.contains("approval waiting")
+        },
     );
 }
 

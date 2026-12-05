@@ -44,6 +44,106 @@ const TURN: Duration = Duration::from_secs(240);
 const SESSION_FLUSH: Duration = Duration::from_secs(75);
 const CONTROL: Duration = Duration::from_secs(90);
 
+fn trace_restore_focus() -> bool {
+    std::env::var_os("DAD_TRACE_RESTORE_FOCUS").is_some()
+}
+
+// Opt-in observations at the PTY boundary. A snapshot immediately after a
+// write may precede the TUI consuming it; the wait below records later frames.
+struct RestoreFocusTrace {
+    started: Instant,
+    last: RefCell<String>,
+}
+
+impl RestoreFocusTrace {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last: RefCell::new(String::new()),
+        }
+    }
+
+    fn observe(&self, deck: &common::TuiDeck, event: &str, force: bool) {
+        if !trace_restore_focus() {
+            return;
+        }
+        let frame = deck.snapshot_grid();
+        let chrome = frame
+            .lines()
+            .filter(|line| {
+                line.contains("COMMAND")
+                    || line.contains("Ctrl+D]")
+                    || line.contains("PaneInput")
+                    || line.contains("focus failed")
+                    || line.contains("Removed stale")
+                    || line.contains("restore-live-team")
+                    || line.contains("orchestrator")
+                    || line.contains("coder")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let styles =
+            ["orchestrator", "coder"].map(|role| (role, deck.visible_text_cell_styles(role)));
+        let observed = format!("{chrome}\ncard label styles: {styles:?}");
+        if force || *self.last.borrow() != observed {
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            eprintln!(
+                "restore-focus unix_ms={unix_ms} elapsed_us={} event={event}\n{}",
+                self.started.elapsed().as_micros(),
+                common::redact_credentials_for_output(&observed),
+            );
+            *self.last.borrow_mut() = observed;
+        }
+    }
+
+    fn click(&self, deck: &common::TuiDeck, column: u16, row: u16) {
+        self.observe(deck, &format!("send tab click ({column},{row})"), true);
+        deck.click(column, row);
+        self.observe(deck, "tab click written", true);
+    }
+
+    fn keys(&self, deck: &common::TuiDeck, bytes: &[u8]) {
+        self.observe(deck, &format!("send keys {bytes:?}"), true);
+        deck.send_keys(bytes);
+        self.observe(deck, "keys written", true);
+    }
+
+    fn logs(&self, fixture: &LiveRestore, lifetime: &str) {
+        if !trace_restore_focus() {
+            return;
+        }
+        for log in fixture.logs.iter().cloned().chain(std::iter::once(
+            fixture.state.join(format!("{lifetime}.focus.log")),
+        )) {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let relevant = text
+                .lines()
+                .filter(|line| {
+                    [
+                        "focus",
+                        "hydrate",
+                        "reconcil",
+                        "restore:",
+                        "pane input mode refused",
+                    ]
+                    .iter()
+                    .any(|needle| line.contains(needle))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            eprintln!(
+                "restore-focus log {}:\n{}",
+                log.display(),
+                common::redact_credentials_for_output(&relevant),
+            );
+        }
+        eprintln!("{}", common::load_context::failure_report());
+    }
+}
+
 thread_local! {
     /// When this thread's test runs out of [`TEST_BUDGET`].
     static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
@@ -379,7 +479,7 @@ impl LiveRestore {
         // This client does not spawn the agent; the stable daemon HOME owns
         // credentials/session files. Separate absent saved-layout paths keep
         // workspace replay (018) out of this conversation-restore test.
-        common::TuiDeck::builder()
+        let mut builder = common::TuiDeck::builder()
             .with_pty_size(180, 50)
             .with_env(
                 "DOT_AGENT_DECK_ATTACH_SOCKET",
@@ -393,8 +493,21 @@ impl LiveRestore {
                 "DOT_AGENT_DECK_SESSION",
                 self.state.join(lifetime).to_string_lossy(),
             )
-            .without_agent_credentials()
-            .launch_with_fixture("minimal")
+            .without_agent_credentials();
+        if trace_restore_focus() {
+            builder = builder
+                .with_env(
+                    "RUST_LOG",
+                    "dot_agent_deck=debug,dot_agent_deck::focus_report=trace,pane_input_mode=debug",
+                )
+                .with_env(
+                    "DOT_AGENT_DECK_LOG",
+                    self.state
+                        .join(format!("{lifetime}.focus.log"))
+                        .to_string_lossy(),
+                );
+        }
+        builder.launch_with_fixture("minimal")
     }
 
     fn start(&self, agent: Agent) -> String {
@@ -777,6 +890,254 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     );
 }
 
+/// Scenario: In an attached TUI, interactive Haiku delegates to another interactive Haiku and the worker writes a sentinel before waiting for explicit permission. Restart their sandbox daemon: both roles return in their team waiting, and only after the person resumes the worker does work-done with the remembered original task id and fixture report file reach and get acknowledged by the restored orchestrator.
+#[spec("journal/restore/155")]
+#[test]
+fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
+    skip_unless!(common::check_claude_available());
+    DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
+    let mut fixture = LiveRestore::new_with_auto(Agent::Claude, "restore-live-team", true);
+    let trace = RestoreFocusTrace::new();
+    let command = Agent::Claude.command();
+    std::fs::write(fixture.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname = 'restore-live-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'coder'\nclear = false\ncommand = {}\n",
+        serde_json::to_string(&command).unwrap(), serde_json::to_string(&command).unwrap(),
+    )).unwrap();
+    fixture.live.approve_project_trust(&fixture.repo);
+    let attached = fixture.tui("team-before.toml");
+    let start_role = |role: &str, index, is_start| {
+        let reply = inbox::attach(
+            &fixture.live,
+            json!({
+                "op":"start-agent", "command":command, "cwd":fixture.repo,
+                "display_name":role,"agent_type":"claude_code","rows":45,"cols":175,
+                "env":[["DOT_AGENT_DECK_PANE_ID",format!("live-team-{role}")]],
+                "tab_membership":{"kind":"orchestration","name":"restore-live-team",
+                    "role_name":role,"role_index":index,"is_start_role":is_start,
+                    "orchestration_id":"restore-live-instance","orchestration_cwd":fixture.repo}
+            }),
+        );
+        assert_eq!(reply["ok"], true, "interactive role start: {reply}");
+        string(&reply, "id")
+    };
+    let orchestrator = start_role("orchestrator", 0, true);
+    let worker = start_role("coder", 1, false);
+    fixture.wait_idle(&orchestrator, &attached);
+    fixture.wait_idle(&worker, &attached);
+    let (column, row) = attached.wait_for_in_grid("restore-live-team");
+    trace.click(&attached, column, row);
+    grid(&attached, "both interactive roles visible", |frame| {
+        frame.contains("orchestrator") && frame.contains("coder")
+    });
+    let file_nonce = nonce();
+    let ack_name = format!("ack-team-{file_nonce}.txt");
+    let continued_name = format!("recall-team-{file_nonce}.txt");
+    let ack_path = fixture.repo.join(&ack_name);
+    let continued_path = fixture.repo.join(&continued_name);
+    let report = format!("TEAM-RESTORED-REPORT-{}", nonce());
+    let report_path = fixture.repo.join(format!("team-report-{file_nonce}.txt"));
+    std::fs::write(&report_path, &report).unwrap();
+    let task_path = fixture.repo.join(format!("team-task-{file_nonce}.txt"));
+    std::fs::write(&task_path,format!(
+        "Use Bash to create {} containing only READY. Remember the task id in this deck message. The report body is already in {}: leave that file unchanged. Do not report completion yet. End your turn and wait. Only when a person explicitly tells you to continue after the restart, use Bash to run dot-agent-deck work-done --task-id <THIS task's original id> --task-file '{}'. Substitute only the original task id; use that exact report file rather than composing a report. Only if work-done succeeds create {} containing only REPORTED. Never delegate, dispatch, or look up a different task id.",
+        ack_path.display(), report_path.display(), report_path.display(), continued_path.display()
+    )).unwrap();
+    trace.observe(
+        &attached,
+        "before initial focus (Ctrl+D if typing, then 1)",
+        true,
+    );
+    focus(&attached, Agent::Claude);
+    trace.observe(&attached, "initial focus complete", true);
+    trace.observe(
+        &attached,
+        "submit initial delegation prompt and Enter",
+        true,
+    );
+    prompt(
+        &fixture,
+        &attached,
+        Agent::Claude,
+        &orchestrator,
+        &format!(
+            "Use Bash to run dot-agent-deck delegate --to coder --task-file {} exactly once. Then end your turn and wait. Do not send anything else and do not do the worker's task yourself.",
+            task_path.display()
+        ),
+        task_path.file_name().unwrap().to_str().unwrap(),
+    );
+    common::wait_for_file_trimmed_eq(&ack_path, "READY", turn()).unwrap_or_else(|observed| {
+        panic!(
+            "real worker never took its delegated task: {observed}\n{}",
+            attached.snapshot_grid()
+        )
+    });
+    fixture.wait_idle(&orchestrator, &attached);
+    fixture.wait_idle(&worker, &attached);
+    assert!(
+        !continued_path.exists(),
+        "worker must wait for the person before restart"
+    );
+    let old_orchestrator = fixture.attempt(&orchestrator, None);
+    let old_worker = fixture.attempt(&worker, None);
+    let worker_session = fixture.session(&old_worker);
+    let orchestrator_session = fixture.session(&old_orchestrator);
+    let worker_record = fixture
+        .records()
+        .into_iter()
+        .find(|r| r["id"] == worker)
+        .unwrap();
+    let task_messages = inbox::attach(
+        &fixture.live,
+        json!({"op":"list-inbox","pane_id":worker_record["pane_id_env"],"bodies":true}),
+    );
+    let task_id = task_messages["inbox_messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(&ack_name))
+        })
+        .map(|m| string(m, "id"))
+        .expect("the real worker's original delegated task id");
+    eprintln!("real team ready for restart: model={HAIKU_MODEL}, task={task_id}");
+    // SAFETY: this fixture owns this exact sandbox daemon pid.
+    assert_eq!(
+        unsafe { libc::kill(fixture.live.pid() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    assert!(fixture.live.wait_for_exit(control()));
+    drop(attached);
+    let log = fixture.logs[0].with_file_name("deck-team-next.log");
+    let next = spawn_with_auto(&fixture.home, &fixture.state, &fixture.path, &log, true);
+    fixture.logs.push(log);
+    fixture
+        .gone
+        .push(std::mem::replace(&mut fixture.live, next));
+    let attached = fixture.tui("team-after.toml");
+    assert!(
+        common::wait_until(control(), || {
+            let records = fixture.records();
+            records.iter().any(|r| r["display_name"] == "orchestrator")
+                && records.iter().any(|r| r["display_name"] == "coder")
+        }),
+        "both real roles must come back in their orchestration without a request\n{}\ngrid:\n{}",
+        fixture.restore_diagnostics(),
+        attached.snapshot_grid()
+    );
+    let records = fixture.records();
+    let next_orchestrator = records
+        .iter()
+        .find(|r| r["display_name"] == "orchestrator")
+        .unwrap();
+    let next_worker = records
+        .iter()
+        .find(|r| r["display_name"] == "coder")
+        .unwrap();
+    let mut roles = fixture.command();
+    roles.args(["roles", "--json"]);
+    let roles = succeeded(bounded(roles, control()));
+    let listed = String::from_utf8_lossy(&roles.stdout);
+    assert!(
+        listed.contains("restore-live-team") && listed.contains("coder"),
+        "restored roles must belong to their team: {listed}"
+    );
+    let orch_id = string(next_orchestrator, "id");
+    let worker_id = string(next_worker, "id");
+    assert_eq!(
+        fixture.session(&fixture.attempt(&orch_id, Some(&string(&old_orchestrator, "attempt")))),
+        orchestrator_session
+    );
+    assert_eq!(
+        fixture.session(&fixture.attempt(&worker_id, Some(&string(&old_worker, "attempt")))),
+        worker_session
+    );
+    for (record, id) in [(next_orchestrator, &orch_id), (next_worker, &worker_id)] {
+        let pane = string(record, "pane_id_env");
+        assert!(
+            common::wait_until(turn(), || {
+                let reply = inbox::attach(
+                    &fixture.live,
+                    json!({"op":"list-inbox","pane_id":pane,"bodies":true}),
+                );
+                reply["inbox_messages"].as_array().is_some_and(|messages| {
+                    messages.len() == 1
+                        && messages[0]["from"]["reason"] == "restart note"
+                        && messages[0]["state"] == "acknowledged"
+                })
+            }),
+            "each role gets only its Restore-only note, never the old task"
+        );
+        fixture.wait_idle(id, &attached);
+    }
+    assert!(
+        !common::wait_until(Duration::from_secs(12), || continued_path.exists()),
+        "restored worker must wait for a person"
+    );
+    trace.observe(&attached, "before command mode (Ctrl+D if typing)", true);
+    command_mode(&attached);
+    trace.observe(&attached, "command mode observed", true);
+    let (column, row) = attached.wait_for_in_grid("restore-live-team");
+    trace.click(&attached, column, row);
+    trace.keys(&attached, b"2");
+    let focused = attached.wait_for_grid_predicate_within(control(), |frame| {
+        trace.observe(&attached, "waiting for restored worker focus", false);
+        frame.contains("[Command Mode Ctrl+D]")
+    });
+    trace.observe(&attached, "restored worker focus wait ended", true);
+    trace.logs(&fixture, "team-after.toml");
+    assert!(
+        focused,
+        "restored worker focused:\n{}",
+        attached.snapshot_grid()
+    );
+    trace.observe(
+        &attached,
+        "submit restored worker resume prompt and Enter",
+        true,
+    );
+    prompt(
+        &fixture,
+        &attached,
+        Agent::Claude,
+        &worker_id,
+        "Continue the task you received before the restart. Run work-done with its original task id from your conversation and --task-file using the report file specified in that task, then write its REPORTED sentinel only if that command succeeds. Leave the report file unchanged. Do not compose a new report or look up or request another task. ResumeNow155.",
+        "ResumeNow155.",
+    );
+    trace.observe(&attached, "restored worker prompt submitted", true);
+    common::wait_for_file_trimmed_eq(&continued_path, "REPORTED", turn()).unwrap_or_else(
+        |observed| {
+            panic!(
+                "work-done for original task {task_id} was not accepted: {observed}\n{}",
+                attached.snapshot_grid()
+            )
+        },
+    );
+    let pane = string(next_orchestrator, "pane_id_env");
+    assert!(
+        common::wait_until(turn(), || {
+            let reply = inbox::attach(
+                &fixture.live,
+                json!({"op":"list-inbox","pane_id":pane,"bodies":true}),
+            );
+            reply["inbox_messages"].as_array().is_some_and(|messages| {
+                messages.iter().any(|m| {
+                    m["state"] == "acknowledged"
+                        && m["subject"] == format!("coder completed task {task_id}")
+                        && m["text"]
+                            .as_str()
+                            .is_some_and(|body| body.contains(&report))
+                })
+            })
+        }),
+        "the restored orchestrator must receive the real worker's report for task {task_id}"
+    );
+    assert_eq!(std::fs::read_to_string(&ack_path).unwrap().trim(), "READY");
+    trace.observe(&attached, "original task reported", true);
+    trace.logs(&fixture, "team-after.toml");
+}
+
 /// Scenario: Launch real interactive Haiku by Claude's absolute path in an isolated pane and ask it to write a uniquely named sentinel. After that visible turn, its TUI card warns that the agent will not come back after a restart because it bypassed the launcher.
 #[spec("journal/restore/137")]
 #[test]
@@ -868,6 +1229,12 @@ fn spawn_with_auto(
     ];
     if !automatic {
         env.push(("DOT_AGENT_DECK_AUTO_RESTORE", "off"));
+    }
+    if trace_restore_focus() {
+        env.push((
+            "RUST_LOG",
+            "dot_agent_deck=debug,dot_agent_deck::focus_report=trace,pane_input_mode=debug",
+        ));
     }
     let key = std::env::var("ANTHROPIC_API_KEY")
         .ok()

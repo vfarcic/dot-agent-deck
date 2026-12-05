@@ -167,6 +167,15 @@ pub struct ItemAgent {
     /// The folder it ran in, from its launch record; not checked to exist.
     #[serde(default)]
     pub folder: Option<String>,
+    /// PR #2660 fix24: the orchestration instance it served as a role, from
+    /// its launch record ([`crate::agent_pty::TabMembership::Orchestration`]'s
+    /// `orchestration_id`, which a restored role keeps), so a client can tell
+    /// whether an open orchestration tab is this item's team. Left out when
+    /// it is unknown, or longer than [`MAX_FIELD_BYTES`] (an identity is not
+    /// cut). Additive: absent from an older daemon, ignored by an older
+    /// client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_id: Option<String>,
     /// Whether it can be restored, from the journal and the launch records
     /// alone: the folder, the old process and the saved task are checked
     /// when a restore or start-over is asked for.
@@ -226,8 +235,14 @@ pub enum RestoreReason {
     /// Its launch record names no folder it started in.
     FolderUnknown,
     /// It served an orchestration, or a unit run by more than one agent,
-    /// which a later stage restores.
+    /// which a daemon before PRD #1790 Stage 4 does not restore. This build
+    /// never gives it; an older daemon still does.
     OrchestrationLater,
+    /// PRD #1790 Stage 4: it served as an orchestration's role, and its
+    /// launch was recorded by a deck version that did not keep which seat it
+    /// held, so it cannot be put back in its team. Additive: an older client
+    /// reads it as [`Self::Unknown`].
+    RoleSeatUnknown,
     /// An orchestration's worker that starts fresh for each task.
     ClearWorker,
     /// The pane ran the default shell, not an agent.
@@ -1324,7 +1339,10 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::FolderUnknown => "The deck does not know which folder the agent ran in.",
         RestoreReason::OrchestrationLater => "Orchestrations come back in a later version.",
         RestoreReason::ClearWorker => {
-            "This worker starts fresh for each task and comes back with its orchestration."
+            "This worker starts fresh for each task and was between tasks, so it comes back in its team without its conversation."
+        }
+        RestoreReason::RoleSeatUnknown => {
+            "An older version of the deck started this team member without recording its role, so it cannot come back in its team."
         }
         RestoreReason::DefaultShell => {
             "The pane ran a shell, not an agent, so there is no conversation to restore."
@@ -1482,7 +1500,8 @@ pub enum RestoreRefusal {
     AmbiguousRecord,
     /// No launch record says how the agent was started.
     NoLaunchRecord,
-    /// The folder it started in was moved away.
+    /// The folder it started in was moved away, or its recorded path now
+    /// leads to a different directory (PR #2660 fix20).
     FolderMoved,
     /// Its record names no folder.
     FolderUnknown,
@@ -1588,7 +1607,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         RestoreRefusal::NoLaunchRecord => {
             "Refused: the deck has no record of how the agent was started."
         }
-        RestoreRefusal::FolderMoved => "Refused: the agent's folder was moved away.",
+        RestoreRefusal::FolderMoved => {
+            "Refused: the agent's folder was moved away, or its path now leads to a different folder."
+        }
         RestoreRefusal::FolderUnknown => {
             "Refused: the deck does not know which folder the agent ran in."
         }
@@ -2061,6 +2082,16 @@ impl ComesBack {
             reason: Some(reason),
         }
     }
+
+    /// PRD #1790 decision D5: a restart loses nothing of this agent, so it
+    /// does not hold a stop up: it comes back with its conversation, or it is
+    /// a worker that starts fresh for each task and was between tasks, which
+    /// comes back fresh, the same state (decision 5 of 2026-12-01).
+    pub fn loses_nothing(&self) -> bool {
+        self.kind == ComesBackKind::Conversation
+            || (self.kind == ComesBackKind::StartOver
+                && self.reason == Some(RestoreReason::ClearWorker))
+    }
 }
 
 /// The forecast line for one agent, in the words every client shows.
@@ -2373,12 +2404,16 @@ pub fn derive_with_home(
         || launches.skipped > 0;
     let mut items = Vec::new();
     for (root, works) in &roots.under {
-        if index.closed_by_person(root) {
+        let reports = reports_of.remove(root).unwrap_or_default();
+        // PRD #1790 decision D8: an item a restore or start over closed is
+        // still listed while it holds a kept report, so the report stays
+        // readable with its work (its restored agents read only their
+        // count). One a person dismissed or reclaimed is not.
+        if index.closed_by_person(root) && (reports.is_empty() || index.dismissed(root)) {
             continue;
         }
         let interrupted = works.iter().any(|w| index.interrupted(w))
             && !works.iter().any(|w| index.has_live_attempt(w));
-        let reports = reports_of.remove(root).unwrap_or_default();
         if !interrupted && reports.is_empty() {
             continue;
         }
@@ -2493,6 +2528,14 @@ fn cut_fields(item: &mut InterruptedItem) {
             .flatten()
         {
             cut |= cut_to(field, MAX_FIELD_BYTES);
+        }
+        // An identity cut short would name another instance: left out.
+        if agent
+            .orchestration_id
+            .as_ref()
+            .is_some_and(|id| id.len() > MAX_FIELD_BYTES)
+        {
+            agent.orchestration_id = None;
         }
     }
     for report in &mut item.reports {
@@ -2708,6 +2751,10 @@ struct Index<'a> {
     /// Review (Qodo #5): attempts a restore or start over brought back
     /// (`attempt_restored`'s `from`).
     restored: HashSet<&'a AttemptId>,
+    /// The agents those became (`attempt_restored`'s `to`).
+    successors: HashSet<&'a AttemptId>,
+    /// The work each attempt's first `attempt_started` names: its own.
+    first_work: HashMap<&'a AttemptId, &'a WorkId>,
     /// PR #2646 review Q7: attempts the daemon started over on its own, and
     /// the agent each became. A dispatched unit's is closed only once a
     /// person sent that agent its saved task, so until then this is what
@@ -2753,6 +2800,8 @@ impl<'a> Index<'a> {
             role_of: HashMap::new(),
             restore_failed: HashSet::new(),
             restored: HashSet::new(),
+            successors: HashSet::new(),
+            first_work: HashMap::new(),
             auto_started_over: HashMap::new(),
             exited: HashSet::new(),
             stand_ins: HashSet::new(),
@@ -2790,6 +2839,7 @@ impl<'a> Index<'a> {
                         list.push(attempt);
                     }
                     works_of.entry(attempt).or_default().insert(work);
+                    index.first_work.entry(attempt).or_insert(work);
                     if let Some(role) = role {
                         index.role_of.entry(attempt).or_insert(role);
                         let roles = index.roles_of.entry(work).or_default();
@@ -2858,6 +2908,7 @@ impl<'a> Index<'a> {
                     ..
                 } => {
                     index.restored.insert(from);
+                    index.successors.insert(to);
                     if *auto && *how == crate::work_journal::RestoredHow::StartedOver {
                         index.auto_started_over.insert(from, to);
                     } else {
@@ -2998,6 +3049,15 @@ impl<'a> Index<'a> {
         })
     }
 
+    /// Whether a person dismissed or reclaimed `work`, as against a restore
+    /// or start over closing it.
+    fn dismissed(&self, work: &WorkId) -> bool {
+        self.closes.get(work).is_some_and(|hows| {
+            hows.iter()
+                .any(|how| matches!(how, CloseHow::Dismissed | CloseHow::Reclaimed))
+        })
+    }
+
     fn interrupted(&self, work: &WorkId) -> bool {
         !self.closes.contains_key(work)
             && self.attempts(work).any(|attempt| {
@@ -3051,12 +3111,28 @@ impl<'a> Index<'a> {
             )
     }
 
+    /// PRD #1790 Stage 4: whether `attempt` is written under `work` only
+    /// because a task delegated before a restart was carried over to it
+    /// ([`crate::work_tracking::WorkTracker::task_carried_over`]): an agent
+    /// a restore or start over brought back, under a work that is not its
+    /// own. It is not one of that work's agents.
+    fn carried_into(&self, work: &WorkId, attempt: &AttemptId) -> bool {
+        self.successors.contains(attempt)
+            && self.first_work.get(attempt).is_some_and(|own| *own != work)
+    }
+
+    /// Whether a live agent works on `work`, other than one a task was
+    /// carried over to ([`Self::carried_into`]): a team member restored on
+    /// its own is written under its team's works then, and the item stays
+    /// listed while another member is still interrupted, until every one is
+    /// restored, started over or dismissed.
     fn has_live_attempt(&self, work: &WorkId) -> bool {
         self.attempts(work).any(|attempt| {
-            matches!(
-                self.attempt_state.get(attempt),
-                Some(AttemptState::Open { live: true })
-            )
+            !self.carried_into(work, attempt)
+                && matches!(
+                    self.attempt_state.get(attempt),
+                    Some(AttemptState::Open { live: true })
+                )
         })
     }
 
@@ -3208,7 +3284,7 @@ impl<'a> Index<'a> {
             ts_ms: last.map_or(0, |line| line.ts_ms),
         };
         let progress = self.progress(&ordered);
-        let (agents, agents_omitted) = self.agents(kind, &ordered, incomplete);
+        let (agents, agents_omitted) = self.agents(&ordered, incomplete);
         InterruptedItem {
             id: root.clone(),
             kind,
@@ -3231,34 +3307,21 @@ impl<'a> Index<'a> {
     /// order its works (`ordered`, root first) name them, at most
     /// [`MAX_ITEM_AGENTS`], and how many were left out. Each verdict comes
     /// from the journal and the launch records alone.
-    fn agents(
-        &self,
-        kind: ItemKind,
-        ordered: &[&'a WorkId],
-        incomplete: bool,
-    ) -> (Vec<ItemAgent>, usize) {
+    fn agents(&self, ordered: &[&'a WorkId], incomplete: bool) -> (Vec<ItemAgent>, usize) {
         let mut attempts: Vec<&'a AttemptId> = Vec::new();
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
         for work in ordered {
             for attempt in self.attempts(work) {
+                if self.carried_into(work, attempt) {
+                    continue;
+                }
                 if seen.insert(attempt) {
                     attempts.push(attempt);
                 }
             }
         }
-        // Stage 3 restores a single agent: a plain agent, or a unit or issue
-        // dispatch one agent ran with nothing delegated and no orchestration.
-        let team = ordered.iter().any(|w| {
-            self.opened
-                .get(*w)
-                .is_some_and(|o| matches!(o.launch, Launch::Orchestration | Launch::Delegation))
-        });
-        let single = !team
-            && match kind {
-                ItemKind::Agent => true,
-                ItemKind::Unit => attempts.len() == 1,
-                ItemKind::Orchestration => false,
-            };
+        // PRD #1790 Stage 4: a team's agents are restored like any other,
+        // each in its role ([`Self::agent`]).
         let omitted = attempts.len().saturating_sub(MAX_ITEM_AGENTS);
         // Review (Qodo #6): the duplicate check runs over every attempt of
         // the item, the ones left out of the list included, so an omitted
@@ -3266,7 +3329,7 @@ impl<'a> Index<'a> {
         let mut agents: Vec<ItemAgent> = Vec::with_capacity(attempts.len().min(MAX_ITEM_AGENTS));
         let mut sessions: Vec<Option<&str>> = Vec::with_capacity(attempts.len());
         for (at, attempt) in attempts.iter().enumerate() {
-            let (agent, session) = self.agent(attempt, single, incomplete);
+            let (agent, session) = self.agent(attempt, incomplete);
             sessions.push(session);
             if at < MAX_ITEM_AGENTS {
                 agents.push(agent);
@@ -3289,12 +3352,7 @@ impl<'a> Index<'a> {
 
     /// One agent of an item, and the session it would be resumed into when
     /// its verdict is [`RestoreVerdict::Resume`].
-    fn agent(
-        &self,
-        attempt: &'a AttemptId,
-        single: bool,
-        incomplete: bool,
-    ) -> (ItemAgent, Option<&'a str>) {
+    fn agent(&self, attempt: &'a AttemptId, incomplete: bool) -> (ItemAgent, Option<&'a str>) {
         let record = self.records.get(attempt).copied();
         let session = self
             .sessions
@@ -3314,8 +3372,8 @@ impl<'a> Index<'a> {
         let mut resumed = None;
         let restore = if incomplete {
             none(RestoreReason::IncompleteRead)
-        } else if !single {
-            none(RestoreReason::OrchestrationLater)
+        } else if record.is_some_and(|r| r.is_role() && r.tab_membership().is_none()) {
+            none(RestoreReason::RoleSeatUnknown)
         } else if !interrupted {
             none(RestoreReason::NotInterrupted)
         } else if self.restored.contains(attempt) && !self.successor_exited(attempt) {
@@ -3381,6 +3439,7 @@ impl<'a> Index<'a> {
                 .and_then(|r| r.role.clone())
                 .or_else(|| self.role_of.get(attempt).map(|role| (*role).clone())),
             folder: record.and_then(|r| r.cwd.clone()),
+            orchestration_id: record.and_then(|r| r.orchestration_id.clone()),
             restore,
         };
         (agent, resumed)

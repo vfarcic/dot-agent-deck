@@ -621,7 +621,7 @@ async fn a_rename_after_its_listing_cannot_relabel_the_replacements_reused_id() 
         let renamed = crate::rename_agent_action(
             &state.daemon,
             REUSED_ID,
-            "renamed".into(),
+            Some("renamed".into()),
             &listed_process(),
         )
         .await;

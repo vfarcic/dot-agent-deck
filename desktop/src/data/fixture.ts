@@ -756,6 +756,25 @@ function autoRestoredDocsAgents(): AgentSession[] {
 }
 
 /**
+ * PRD #1790 Stage 4 — a team the deck brought back on its own after a restart
+ * (`interrupted=auto-team`): the three roles of `release-team` in
+ * `storefront`, each back in its seat, idle and up a minute: the
+ * orchestrator with its conversation, the two workers started over. The
+ * TUI's `team-restore` image runs the same team.
+ */
+function autoRestoredTeamAgents(): AgentSession[] {
+  const roles = [
+    { id: "1", role: "Orchestrator", name: "orchestrator", prompt: "Ship the checkout retry: plan it, build it, review it." },
+    { id: "2", role: "Coder", name: "coder", prompt: "Add the retry action to the checkout view." },
+    { id: "3", role: "Reviewer", name: "reviewer", prompt: "Review the checkout retry change." },
+  ];
+  return roles.map((seat, index) => ({
+    ...crowdedAgent({ id: seat.id, displayName: seat.name, role: seat.role, cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 1, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: seat.prompt, tab: orchestrationTab("release-team-instance", "release-team", "release-team", seat.name, index, index === 0, DOCS_CWD) }),
+    spawnedAtMs: Date.now() - 60_000,
+  }));
+}
+
+/**
  * PRD #1790 PR C — two of the `docs` agents as the `launcher-warning` scene
  * runs them (`launcher=bypassed`): Plan / architecture started by its name,
  * and Contract review started by its full path, which its daemon saw, so a
@@ -1706,6 +1725,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         ? launcherBypassedDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
+      : state === "docs" && sceneParam("interrupted", "auto-team")
+        ? autoRestoredTeamAgents()
         /* Held: the deck brought none of them back. */
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []
