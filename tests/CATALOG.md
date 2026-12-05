@@ -2210,9 +2210,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/263 — A shell already on screen stands for one held shell.
 
-- **Layer:** L1 session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes`, then the save as `journal/restore/260`.
-- **Agent:** none (synthetic saved panes and a pane as startup hydration records it).
-- **Asserts:** when a start rebuilt a shell from the daemon's listing and then could not list the daemon again, and the saved session holds two shells alike, the save holds the rebuilt shell once and the other one once.
+- **Layer:** L1 session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes`, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then the save as `journal/restore/260`.
+- **Agent:** none (synthetic saved panes and a pane and card as startup hydration records them).
+- **Asserts:** when a start rebuilt a shell from the daemon's listing and then could not list the daemon again, and the saved session holds two shells alike, the save after the first frame holds the rebuilt shell once and the other one once.
 - **Does not assert:** the startup path that reaches that state (`journal/restore/223` covers the failed re-list at L2).
 - **Platform coverage:** all.
 
@@ -2246,6 +2246,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
 - **Asserts:** with the rebuilt tab holding one of two alike saved teams and the other carried, a save keeps both, and closing the rebuilt tab leaves the carried team held.
 - **Does not assert:** a tab reopened from its own saved entry later (marked the same way in `restore_orchestration_tab`), or a start-role pane replaced while its tab lives.
+- **Platform coverage:** all.
+
+##### journal/restore/268 — A shell the restart took stands for no held shell.
+
+- **Layer:** L1 startup hold, restart cleanup and session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes` after the event stream moved from daemon A to daemon B, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then `SavedSession::snapshot` and `keep_held_trust_restores`.
+- **Agent:** none (a synthetic saved shell, and a pane, card and record as startup hydration leaves them).
+- **Asserts:** with daemon A's rebuilt shell still on screen when the start holds the saved shell, and the stream already on daemon B, the save after the first frame holds the saved shell once; without the restart, the rebuilt shell stands for the saved one and the save holds it once too.
+- **Does not assert:** the startup path that reaches that state through a real restart (`journal/restore/223` covers it at L2), or a restart that takes a pane later in the run, after it took a held entry (it goes as any pane the restart takes).
+- **Platform coverage:** all.
+
+##### journal/restore/269 — A held shell reopened elsewhere and closed stays closed.
+
+- **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): a card that reaches the dashboard without a New agent form submission, one frame's `hand_over_held_saved_panes`, the Ctrl+W close and its confirmation through `dispatch_action`, then the save as `journal/restore/268`.
+- **Agent:** none (synthetic saved shells and card).
+- **Asserts:** with two alike saved shells held back by a failed listing and one of them reopened elsewhere, a save holds both (the open one and the held one); after the person closes the reopened card, the save holds one.
+- **Does not assert:** which client or path opened the pane (the desktop app, the Interrupted list, a schedule and the CLI all reach the TUI as such a card), or an L2 run.
+- **Platform coverage:** all.
+
+##### journal/restore/270 — A held shell reopened elsewhere and renamed is saved once.
+
+- **Layer:** L1 render frame, rename and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with `commit_rename` on the card instead of the close.
+- **Agent:** none (a synthetic saved shell and card).
+- **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the save holds exactly one shell, under the new name.
+- **Does not assert:** a rename made in the desktop app, or the daemon learning the new name.
 - **Platform coverage:** all.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.

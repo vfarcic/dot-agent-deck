@@ -2076,12 +2076,26 @@ struct UiState {
     /// [`Self::held_saved_team_restores`], each stays in the saved session
     /// unchanged ([`keep_held_trust_restores`]), so a later start whose
     /// listing works decides about it. A live pane with the same folder,
-    /// name and command takes one entry off this list, one for one: one
-    /// already on screen when the list is made ([`hold_unlisted_saved_panes`])
-    /// and one the person opens again by hand ([`adopt_opened_plain_pane`]).
-    /// From then on that live pane alone stands for it, so closing it drops
-    /// it and renaming it saves the new name only.
+    /// name and command takes one entry off this list, one for one: one the
+    /// person opens from the New agent form ([`adopt_opened_plain_pane`]),
+    /// and any other the render loop finds on the daemon process the event
+    /// stream is on ([`hand_over_held_saved_panes`]). From then on that live
+    /// pane alone stands for it, so closing it drops it and renaming it saves
+    /// the new name only.
     held_unlisted_saved_panes: Vec<config::SavedPane>,
+    /// Journal/restore/268: the panes [`hand_over_held_saved_panes`] or
+    /// [`adopt_opened_plain_pane`] has matched against
+    /// [`Self::held_unlisted_saved_panes`] already. Each is matched once,
+    /// so a pane renamed later to look like a held entry does not take it.
+    held_handover_seen: HashSet<String>,
+    /// Journal/restore/269, 270: the held entries handed over to a live pane
+    /// this run keeps no [`Self::pane_metadata`] for (such as one opened by
+    /// the desktop app, the Interrupted list, a schedule or the CLI), by pane
+    /// id.
+    /// A save writes each under the name its card shows
+    /// ([`keep_held_trust_restores`]); closing the pane, or a restart taking
+    /// it, drops the entry ([`UiState::forget_held_pane_handover`]).
+    held_panes_handed_over: Vec<(String, config::SavedPane)>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
     /// once ([`poll_trust_requests`]).
@@ -2962,6 +2976,8 @@ impl UiState {
             held_saved_team_restores: Vec::new(),
             own_saved_team_panes: HashSet::new(),
             held_unlisted_saved_panes: Vec::new(),
+            held_handover_seen: HashSet::new(),
+            held_panes_handed_over: Vec::new(),
             trust_requests_seen: std::collections::BTreeSet::new(),
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
@@ -3087,6 +3103,14 @@ impl UiState {
     /// collapses to one or two writes.
     fn mark_session_dirty(&mut self) {
         self.session_coalescer.mark_dirty();
+    }
+
+    /// Journal/restore/269: the pane `pane_id` is gone (closed, or taken by
+    /// a restart), so a held entry handed over to it goes with it, and a pane
+    /// the daemon later starts under the same id is matched anew.
+    fn forget_held_pane_handover(&mut self, pane_id: &str) {
+        self.held_panes_handed_over.retain(|(id, _)| id != pane_id);
+        self.held_handover_seen.remove(pane_id);
     }
 
     /// PRD #196 — commit the candidate captured at form-submit
@@ -5330,6 +5354,7 @@ fn apply_pane_closure(
         }
     }
     ui.pane_metadata.remove(pane_id);
+    ui.forget_held_pane_handover(pane_id);
     ui.pane_declared_agent.remove(pane_id);
     ui.pane_display_names.remove(pane_id);
     ui.pane_names.remove(pane_id);
@@ -5564,6 +5589,7 @@ fn process_restart_drops(
         .filter(|p| pane.pane_agent_id(p).is_none())
     {
         ui.pane_metadata.remove(pane_id);
+        ui.forget_held_pane_handover(pane_id);
         ui.pane_declared_agent.remove(pane_id);
         ui.pane_display_names.remove(pane_id);
         ui.pane_names.remove(pane_id);
@@ -13035,6 +13061,7 @@ fn dispatch_action(
                             st.unregister_pane(&pane_id);
                             drop(st);
                             ui.pane_metadata.remove(&pane_id);
+                            ui.forget_held_pane_handover(&pane_id);
                             ui.pane_declared_agent.remove(&pane_id);
                             ui.status_message = Some((
                                 format!("Closed agent {pane_id}"),
@@ -14598,9 +14625,24 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
         .cloned()
         .collect();
     session.panes.extend(held);
-    // Journal/restore/258: a carried pane the person opened again left this
-    // list when they opened it ([`adopt_opened_plain_pane`]), so its live
-    // pane alone is saved for it.
+    // Journal/restore/269, 270: an entry handed over to a live pane this run
+    // keeps no record of is saved under the name that pane's card shows. One
+    // whose pane this save already wrote from a record is not written twice.
+    session.panes.extend(
+        ui.held_panes_handed_over
+            .iter()
+            .filter(|(pane_id, _)| !ui.pane_metadata.contains_key(pane_id))
+            .map(|(pane_id, entry)| {
+                let mut shown = entry.clone();
+                if let Some(name) = ui.pane_display_names.get(pane_id) {
+                    shown.name = name.clone();
+                }
+                shown
+            }),
+    );
+    // Journal/restore/258: a carried pane a live pane took over left this
+    // list then ([`adopt_opened_plain_pane`], [`hand_over_held_saved_panes`]),
+    // so its live pane alone is saved for it.
     session
         .panes
         .extend(ui.held_unlisted_saved_panes.iter().cloned());
@@ -14614,26 +14656,120 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
 /// alone stands for it: closing it drops it, renaming it saves the new name
 /// only, and a second identical held entry stays held.
 fn adopt_opened_plain_pane(ui: &mut UiState, pane_id: &str, meta: config::SavedPane) {
-    let shown = pane_as_saved(ui, pane_id, &meta);
-    take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+    if !ui.held_unlisted_saved_panes.is_empty() {
+        let shown = pane_as_saved(ui, pane_id, &meta);
+        take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+        ui.held_handover_seen.insert(pane_id.to_owned());
+    }
     ui.pane_metadata.insert(pane_id.to_owned(), meta);
 }
 
 /// Journal/restore/258: hold back `saved`, the saved panes a start could not
 /// decide about because what the daemon runs could not be listed.
-/// Journal/restore/263: each pane already on screen (rebuilt from the
-/// daemon's listing before the decision) stands for one matching entry, so
-/// it is saved from its live pane, once, and a second entry like it stays
-/// held.
+/// Journal/restore/268: nothing is handed over here. A pane already on
+/// screen may be one startup hydration rebuilt from a daemon process the
+/// stream has since moved past, which the render loop's restart cleanup
+/// drops, so the render loop hands entries over once that cleanup has run
+/// ([`hand_over_held_saved_panes`]).
 fn hold_unlisted_saved_panes<'a>(
     ui: &mut UiState,
     saved: impl IntoIterator<Item = &'a config::SavedPane>,
 ) {
-    let mut held: Vec<config::SavedPane> = saved.into_iter().cloned().collect();
-    for (pane_id, meta) in &ui.pane_metadata {
-        take_one_matching(&mut held, &pane_as_saved(ui, pane_id, meta));
+    ui.held_unlisted_saved_panes = saved.into_iter().cloned().collect();
+}
+
+/// Journal/restore/263, 268-270: hand each pane held unseen
+/// ([`UiState::held_unlisted_saved_panes`]) over to a live pane that stands
+/// for it, one for one, whatever opened that pane, such as startup
+/// hydration, the desktop app, the Interrupted list, a schedule or the CLI.
+/// A live pane here is one with a card outside every orchestration tab that
+/// was not learned from a named daemon process the event stream has moved
+/// past: such a card, which the restart cleanup ([`process_restart_drops`])
+/// drops, takes no entry (journal/restore/268). Each pane is matched once
+/// ([`UiState::held_handover_seen`]), the first time it is seen with a
+/// record or with a name on its card. A pane this
+/// run keeps a record of ([`UiState::pane_metadata`]) matches as a save
+/// writes it ([`same_plain_pane`]), and its record is saved for the entry
+/// from then on. Any other pane matches by its card's folder and name, and
+/// by the agent its card shows unless the entry is a plain shell; the entry
+/// moves to [`UiState::held_panes_handed_over`], and takes the name that
+/// pane's card shows on every call.
+fn hand_over_held_saved_panes(ui: &mut UiState, st: &AppState, tab_manager: &TabManager) {
+    // An entry already handed over follows the name its pane's card shows
+    // now, renamed here or elsewhere.
+    let mut renamed = false;
+    for (pane_id, entry) in &mut ui.held_panes_handed_over {
+        let shown = ui.pane_display_names.get(pane_id.as_str()).or_else(|| {
+            st.sessions
+                .values()
+                .find(|card| card.pane_id.as_deref() == Some(pane_id.as_str()))
+                .and_then(|card| card.display_name.as_ref())
+        });
+        if let Some(name) = shown.filter(|name| **name != entry.name) {
+            entry.name = name.clone();
+            renamed = true;
+        }
     }
-    ui.held_unlisted_saved_panes = held;
+    if renamed {
+        ui.mark_session_dirty();
+    }
+    if ui.held_unlisted_saved_panes.is_empty() {
+        return;
+    }
+    let mut cards: Vec<(&str, &SessionState)> = st
+        .sessions
+        .values()
+        .filter_map(|card| card.pane_id.as_deref().map(|pane_id| (pane_id, card)))
+        .filter(|(pane_id, card)| {
+            !ui.held_handover_seen.contains(*pane_id)
+                && tab_manager.tab_index_for_pane(pane_id).is_none()
+                && !incarnation_superseded(st, &card.incarnation)
+        })
+        .collect();
+    cards.sort_by(|a, b| a.0.cmp(b.0));
+    cards.dedup_by(|a, b| a.0 == b.0);
+    let mut taken = false;
+    for (pane_id, card) in cards {
+        if let Some(meta) = ui.pane_metadata.get(pane_id) {
+            let shown = pane_as_saved(ui, pane_id, meta);
+            taken |= take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+        } else {
+            let Some(name) = ui
+                .pane_display_names
+                .get(pane_id)
+                .or(card.display_name.as_ref())
+                .cloned()
+            else {
+                // Not matched yet: its card names it later.
+                continue;
+            };
+            if let Some(index) = ui
+                .held_unlisted_saved_panes
+                .iter()
+                .position(|held| card_stands_for(held, card, &name))
+            {
+                let entry = ui.held_unlisted_saved_panes.remove(index);
+                ui.held_panes_handed_over.push((pane_id.to_owned(), entry));
+                taken = true;
+            }
+        }
+        ui.held_handover_seen.insert(pane_id.to_owned());
+    }
+    if taken {
+        ui.mark_session_dirty();
+    }
+}
+
+/// Journal/restore/269: whether the live card `card`, shown as `name`,
+/// stands for the held saved pane `held`: one outside an orchestration in
+/// the card's folder under that name, which is a plain shell or runs the
+/// agent the card shows (a card records no command).
+fn card_stands_for(held: &config::SavedPane, card: &SessionState, name: &str) -> bool {
+    held.orchestration.is_none()
+        && card.cwd.as_deref() == Some(held.dir.as_str())
+        && held.name == name
+        && (crate::auto_restore::plain_shell(Some(&held.command))
+            || AgentType::from_command(Some(&held.command)).as_ref() == Some(&card.agent_type))
 }
 
 /// The pane `pane_id` as a session save writes it: its recorded metadata
@@ -14647,10 +14783,14 @@ fn pane_as_saved(ui: &UiState, pane_id: &str, meta: &config::SavedPane) -> confi
 }
 
 /// Remove the first of `held` that [`same_plain_pane`] matches with `live`,
-/// so one live pane stands for one held entry.
-fn take_one_matching(held: &mut Vec<config::SavedPane>, live: &config::SavedPane) {
-    if let Some(index) = held.iter().position(|entry| same_plain_pane(live, entry)) {
-        held.remove(index);
+/// so one live pane stands for one held entry; whether there was one.
+fn take_one_matching(held: &mut Vec<config::SavedPane>, live: &config::SavedPane) -> bool {
+    match held.iter().position(|entry| same_plain_pane(live, entry)) {
+        Some(index) => {
+            held.remove(index);
+            true
+        }
+        None => false,
     }
 }
 
@@ -14904,6 +15044,10 @@ fn flush_session_snapshot_if_due(ui: &mut UiState, state: &SharedState, tab_mana
     if !ui.session_coalescer.is_due(now) {
         return;
     }
+    // Journal/restore/268: a frame's save runs before that frame's restart
+    // cleanup, so the hand-over here may see a card of a process the stream
+    // has moved past; it skips such a card, which that cleanup drops.
+    hand_over_held_saved_panes(ui, &state.blocking_read(), tab_manager);
     let live_panes = state.blocking_read().managed_pane_ids.clone();
     // Issue #929: record which roles each orchestration is running now.
     tab_manager.record_started_roles(&mut ui.pane_metadata, &live_panes);
@@ -19028,6 +19172,9 @@ pub fn run_tui(
             process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
             snapshot = state.blocking_read().clone();
         }
+        // Journal/restore/268-270: once the restart cleanup above has run,
+        // hand held saved panes over to the live panes that stand for them.
+        hand_over_held_saved_panes(&mut ui, &snapshot, &tab_manager);
 
         // Issue #1635: the latest release check, and the result of an
         // upgrade the dialog started.
@@ -20131,6 +20278,7 @@ pub fn run_tui(
 
     // Snapshot the session for auto-restore on exit.
     {
+        hand_over_held_saved_panes(&mut ui, &state.blocking_read(), &tab_manager);
         let live_panes = state.blocking_read().managed_pane_ids.clone();
         // Issue #929: as in `flush_session_snapshot_if_due`.
         tab_manager.record_started_roles(&mut ui.pane_metadata, &live_panes);
@@ -50897,29 +51045,219 @@ mod tests {
 
     /// Scenario: a start rebuilds a shell from the daemon's listing, then
     /// cannot list the daemon again when it decides about the saved
-    /// workspace, which holds that shell and a second one like it. A save
-    /// holds the rebuilt shell once and the second one once: the pane already
-    /// on screen stands for one saved entry, not for both and not for none.
+    /// workspace, which holds that shell and a second one like it. After the
+    /// first frame a save holds the rebuilt shell once and the second one
+    /// once: the pane already on screen stands for one saved entry, not for
+    /// both and not for none.
     #[spec("journal/restore/263")]
     #[test]
     fn journal_restore_263_a_shell_already_on_screen_stands_for_one_held_shell() {
+        use tokio::sync::RwLock;
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
         let mut ui = default_ui();
-        let mut live = HashSet::new();
         // Hydration: the daemon's shell is on screen before the decision.
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(crate::daemon_client::Incarnation::from(Some(
+                "daemon-a".to_string(),
+            )));
+            st.register_pane("1".into());
+            st.sessions.insert(
+                "shell-a".into(),
+                plain_card("shell-a", "1", "/p/a", "shell", "daemon-a"),
+            );
+        }
         ui.pane_display_names
             .insert("1".to_string(), "shell".to_string());
         ui.pane_metadata
             .insert("1".to_string(), held_plain("/p/a", "shell"));
-        live.insert("1".to_string());
         let saved = [held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
         hold_unlisted_saved_panes(&mut ui, saved.iter());
         assert_eq!(
-            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(held_pane_frame_then_save(
+                &mut ui,
+                &state,
+                &*pc,
+                &mut tab_manager
+            ))
+            .unwrap(),
             serde_json::to_value(vec![
                 held_plain("/p/a", "shell"),
                 held_plain("/p/a", "shell")
             ])
             .unwrap()
+        );
+    }
+
+    /// A shell's dashboard card, learned from daemon process `process`, as
+    /// one the TUI did not open reaches it (the desktop app, the Interrupted
+    /// list, a schedule or the CLI), and as startup hydration seeds one.
+    fn plain_card(key: &str, pane_id: &str, cwd: &str, name: &str, process: &str) -> SessionState {
+        let mut card = restart_card(key, Some(pane_id), name, process);
+        card.cwd = Some(cwd.to_string());
+        card.agent_type = AgentType::None;
+        card
+    }
+
+    /// The render loop's restart cleanup and hand-over for one frame.
+    fn held_pane_frame(
+        ui: &mut UiState,
+        state: &SharedState,
+        pc: &dyn PaneController,
+        tab_manager: &mut TabManager,
+    ) {
+        process_restart_drops(state, pc, tab_manager, ui);
+        hand_over_held_saved_panes(ui, &state.blocking_read(), tab_manager);
+    }
+
+    /// One frame, then the session a save writes as
+    /// `flush_session_snapshot_if_due` builds it: the panes the state
+    /// manages, then what this run holds.
+    fn held_pane_frame_then_save(
+        ui: &mut UiState,
+        state: &SharedState,
+        pc: &dyn PaneController,
+        tab_manager: &mut TabManager,
+    ) -> Vec<config::SavedPane> {
+        held_pane_frame(ui, state, pc, tab_manager);
+        let live = state.blocking_read().managed_pane_ids.clone();
+        save_now(ui, &live)
+    }
+
+    /// Scenario: a start rebuilds a shell from daemon A's listing; the deck
+    /// restarts into daemon B before the start decides about the saved
+    /// workspace, which holds that shell, so B cannot be listed and the saved
+    /// shell is held. The first frame drops A's shell, and a save still holds
+    /// the saved shell once; without the restart the rebuilt shell stands for
+    /// it, and the save holds it once too.
+    #[spec("journal/restore/268")]
+    #[test]
+    fn journal_restore_268_a_shell_the_restart_took_stands_for_no_held_shell() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        for restarted in [false, true] {
+            let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+            let pc: Arc<dyn PaneController> = Arc::new(OpenTabPC::new());
+            let mut tab_manager = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            // Startup hydration committed daemon A's shell.
+            {
+                let mut st = state.blocking_write();
+                st.learn_stream_incarnation(named("daemon-a"));
+                st.register_pane("1".into());
+                st.sessions.insert(
+                    "shell-a".into(),
+                    plain_card("shell-a", "1", "/p/a", "shell", "daemon-a"),
+                );
+            }
+            ui.pane_display_names
+                .insert("1".to_string(), "shell".to_string());
+            ui.pane_metadata
+                .insert("1".to_string(), held_plain("/p/a", "shell"));
+            if restarted {
+                state
+                    .blocking_write()
+                    .learn_stream_incarnation(named("daemon-b"));
+            }
+            hold_unlisted_saved_panes(&mut ui, [held_plain("/p/a", "shell")].iter());
+            let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+            assert_eq!(
+                serde_json::to_value(&saved).unwrap(),
+                serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+                "restarted into daemon B: {restarted}"
+            );
+        }
+    }
+
+    /// Daemon B's state with `held` held back by a failed listing, and the
+    /// shell `/p/a` named `shell` opened again outside the New agent form:
+    /// its card reaches the dashboard and one frame runs.
+    fn held_shell_reopened_elsewhere(
+        held: Vec<config::SavedPane>,
+    ) -> (SharedState, Arc<OpenTabPC>, TabManager, UiState) {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        state
+            .blocking_write()
+            .learn_stream_incarnation(Incarnation::from(Some("daemon-b".to_string())));
+        ui.held_unlisted_saved_panes = held;
+        held_pane_frame(&mut ui, &state, &*pc, &mut tab_manager);
+        state.blocking_write().sessions.insert(
+            "ext".into(),
+            plain_card("ext", "ext-1", "/p/a", "shell", "daemon-b"),
+        );
+        held_pane_frame(&mut ui, &state, &*pc, &mut tab_manager);
+        (state, pc, tab_manager, ui)
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds two
+    /// saved shells alike; one of them is opened again outside the TUI's New
+    /// agent form (the desktop app, the Interrupted list, a schedule or the
+    /// CLI) and its card appears. The person closes that card with Ctrl+W
+    /// and confirms; a save then holds one shell, not two.
+    #[spec("journal/restore/269")]
+    #[test]
+    fn journal_restore_269_a_held_shell_reopened_elsewhere_and_closed_stays_closed() {
+        let (state, pc, mut tab_manager, mut ui) = held_shell_reopened_elsewhere(vec![
+            held_plain("/p/a", "shell"),
+            held_plain("/p/a", "shell"),
+        ]);
+        let live = state.blocking_read().managed_pane_ids.clone();
+        assert_eq!(
+            save_now(&mut ui, &live).len(),
+            2,
+            "control: the open shell and the other held one are both saved"
+        );
+        let snapshot = state.blocking_read().clone();
+        let filtered: Vec<(&String, &SessionState)> = snapshot.sessions.iter().collect();
+        for action in [Action::CloseSelected, Action::ConfirmCloseSelected] {
+            dispatch_action(
+                action,
+                &mut ui,
+                &*pc,
+                &state,
+                &mut tab_manager,
+                &snapshot,
+                &filtered,
+                Some("ext"),
+                Rect::new(0, 0, 80, 24),
+            );
+        }
+        assert_eq!(
+            pc.closed.lock().unwrap().as_slice(),
+            ["ext-1".to_string()],
+            "precondition: the card's pane was closed"
+        );
+        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+            "the closed shell must not be saved again"
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved shell; it is opened again outside the TUI's New agent form and
+    /// its card appears. The person renames that card; a save holds exactly
+    /// one shell, under the new name.
+    #[spec("journal/restore/270")]
+    #[test]
+    fn journal_restore_270_a_held_shell_reopened_elsewhere_and_renamed_is_saved_once() {
+        let (state, pc, mut tab_manager, mut ui) =
+            held_shell_reopened_elsewhere(vec![held_plain("/p/a", "shell")]);
+        let snapshot = state.blocking_read().clone();
+        commit_rename("renamed", &mut ui, &*pc, &snapshot, Some("ext"));
+        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "renamed")]).unwrap()
         );
     }
 
