@@ -34,20 +34,21 @@ fn restart_outcomes() -> words::AutoRestoreStatus {
         "process": "cli-outcomes-process",
         "phase": "settled",
         "outcomes": [
-            {"attempt": "a-returned", "name": "returned-coder", "outcome": "restored"},
-            {"attempt": "a-fresh", "name": "fresh-unit", "outcome": "started_over",
+            {"attempt": "runold/1", "name": "returned-coder", "outcome": "restored"},
+            {"attempt": "runold/2", "name": "fresh-unit", "outcome": "started_over",
              "reason": "unsupported"},
-            {"attempt": "a-failed", "name": "failed-worker", "outcome": "not_restored",
+            {"attempt": "runold/3", "name": "failed-worker", "outcome": "not_restored",
              "reason": "not-resumed"}
         ]
     }))
     .unwrap()
 }
 
-/// Scenario: List interrupted work with a plain agent, a unit and three automatic restore outcomes. The CLI keeps the work before the agents and prints the TUI's after-restart notice naming the conversation return, start over and failed return with their reasons.
+/// Scenario: List interrupted work with a plain agent, a unit containing two interrupted agents and three automatic restore outcomes. The CLI keeps the work before the agents, prints the TUI's after-restart notice, and places the started-over and failed-return outcome lines beneath their respective attempts.
 #[test]
 fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fix-login");
+    unit.agents = (2..=3).map(listed_agent).collect();
     unit.reports.push(ItemReport {
         report_id: "r-1".into(),
         task_id: None,
@@ -87,6 +88,136 @@ fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
         text.contains(&notice),
         "CLI list must show the TUI's after-restart notice {notice:?}; output:\n{text}"
     );
+    for (n, agent) in list.items[1].agents.iter().enumerate() {
+        let detail =
+            words::auto_outcome_detail(list.auto_restore.as_ref(), agent.attempt.as_str()).unwrap();
+        let at = text.find(agent.attempt.as_str()).unwrap();
+        let end = list.items[1]
+            .agents
+            .get(n + 1)
+            .and_then(|next| {
+                text[at..]
+                    .find(next.attempt.as_str())
+                    .map(|offset| at + offset)
+            })
+            .unwrap_or_else(|| text.find(words::OTHER_AGENTS_GROUP).unwrap());
+        assert!(
+            text[at..end].contains(&detail),
+            "agent outcome must appear beneath its own attempt, not only in the summary: {detail:?}; output:\n{text}"
+        );
+    }
+}
+
+fn listed_agent(n: u64) -> crate::interrupted_work::ItemAgent {
+    serde_json::from_value(serde_json::json!({
+        "attempt": format!("runold/{n}"),
+        "name": format!("agent-{n}"),
+        "restore": {"kind": "resume"}
+    }))
+    .expect("valid interrupted agent fixture")
+}
+
+/// Scenario: Show an interrupted item from a daemon that answers its Hello and item request, then either answers or stalls the optional outcome request. A stalled outcome lookup cannot prevent the already available item from being printed promptly, and no outcome lines are invented.
+#[cfg(unix)]
+#[test]
+fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
+    use crate::daemon_protocol::{AttachResponse, PROTOCOL_VERSION, read_frame, write_resp};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
+    for stall in [false, true] {
+        let path = dir.path().join(if stall {
+            "stalled.sock"
+        } else {
+            "control.sock"
+        });
+        let listener = {
+            let _enter = rt.enter();
+            tokio::net::UnixListener::bind(&path).unwrap()
+        };
+        let mut unit = item(UNIT_ID, ItemKind::Unit, "visible-before-outcomes");
+        unit.agents.push(listed_agent(2));
+        let shown = InterruptedShow {
+            item: unit,
+            reports: Vec::new(),
+            incomplete: false,
+            bodies_omitted: 0,
+            reports_from: 0,
+            next_reports_from: None,
+        };
+        let requested = Arc::new(AtomicBool::new(false));
+        let log = requested.clone();
+        rt.spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let shown = shown.clone();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    while let Ok(Some((_kind, payload))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        let response = match request["op"].as_str().unwrap() {
+                            "hello" => AttachResponse::hello(PROTOCOL_VERSION).with_capabilities(),
+                            "show-interrupted" => AttachResponse {
+                                interrupted_item: Some(shown.clone()),
+                                ..AttachResponse::ok()
+                            },
+                            "list-interrupted-work" => {
+                                log.store(true, Ordering::SeqCst);
+                                if stall {
+                                    // Keep this connection open without answering, rather than returning an EOF/error.
+                                    std::future::pending::<()>().await;
+                                }
+                                AttachResponse {
+                                    interrupted_work: Some(InterruptedList {
+                                        auto_restore: Some(restart_outcomes()),
+                                        ..Default::default()
+                                    }),
+                                    ..AttachResponse::ok()
+                                }
+                            }
+                            other => panic!("unexpected fake-daemon request: {other}"),
+                        };
+                        if write_resp(&mut stream, &response).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let client = DaemonClient::new(path);
+        let start = Instant::now();
+        let result = rt.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                run_show(&client, UNIT_ID, None, None),
+            )
+            .await
+        });
+        assert!(
+            requested.load(Ordering::SeqCst),
+            "fixture must reach the optional ListInterruptedWork request"
+        );
+        assert!(
+            result.is_ok(),
+            "show must print the available item within 2 seconds when the optional outcome request stalls; elapsed {:?}",
+            start.elapsed()
+        );
+        let out = result.unwrap();
+        assert_eq!(out.code, EXIT_OK, "{out:?}");
+        assert!(
+            out.stdout.contains("visible-before-outcomes") && out.stdout.contains(UNIT_ID),
+            "{out:?}"
+        );
+        let detail = words::auto_outcome_detail(Some(&restart_outcomes()), "runold/2").unwrap();
+        assert_eq!(
+            out.stdout.contains(&detail),
+            !stall,
+            "only an answered outcome request supplies outcome lines: {out:?}"
+        );
+    }
 }
 
 /// Scenario: List no interrupted items, then list no items after a conversation returned automatically. The CLI says no work is interrupted in both cases and still names the returned agent in the TUI's after-restart wording.
@@ -1202,11 +1333,11 @@ fn held_saved_task(attempt: &str, successor: &str) -> words::AutoRestoreStatus {
     .unwrap()
 }
 
-/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. The list says under the after-restart notice that its saved task was not sent and names the send-saved-task command with the new agent's id; the show says the same under the agent.
+/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. Both outputs name the send-saved-task command for a valid decimal successor id, but print no such command for missing, empty, hostile or excessively long ids; a sent task names no command.
 #[test]
 fn a_held_saved_task_names_the_command_that_sends_it() {
-    let status = held_saved_task(ATTEMPT, "new-unit-agent");
-    let command = "dot-agent-deck send-saved-task new-unit-agent";
+    let status = held_saved_task(ATTEMPT, "42");
+    let command = "dot-agent-deck send-saved-task 42";
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fresh-unit");
     unit.agents.push(words::ItemAgent {
         attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
@@ -1229,7 +1360,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
     let hint = format!(
         "fresh-unit: {} {}",
         words::SAVED_TASK_NOT_SENT_HINT,
-        words::send_saved_task_command_hint("new-unit-agent")
+        words::send_saved_task_command_hint("42")
     );
     let at_notice = list.find(&notice).expect("the after-restart notice");
     let at_hint = list
@@ -1241,7 +1372,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
 
     let show = render_show_with(
         &InterruptedShow {
-            item: unit,
+            item: unit.clone(),
             reports: Vec::new(),
             incomplete: false,
             bodies_omitted: 0,
@@ -1254,11 +1385,54 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
         show.contains(&format!(
             "{} {}",
             words::SAVED_TASK_NOT_SENT_HINT,
-            words::send_saved_task_command_hint("new-unit-agent")
+            words::send_saved_task_command_hint("42")
         )),
         "{show}"
     );
     assert!(show.contains(command), "{show}");
+    assert_eq!(show.matches(command).count(), 1, "named once:\n{show}");
+
+    let oversized = "7".repeat(256);
+    for (case, successor) in [
+        ("shell separator", Some("7; touch /tmp/x")),
+        ("command substitution", Some("$(touch /tmp/x)")),
+        ("backticks", Some("`id`")),
+        ("quotes", Some("a'b\"c")),
+        ("control characters", Some("7\n\u{001b}[31m42")),
+        ("bidi characters", Some("7\u{202e}42")),
+        ("empty", Some("")),
+        ("missing", None),
+        ("excessive length", Some(oversized.as_str())),
+        ("non-ASCII digits", Some("\u{0664}\u{0662}")),
+        ("signed decimal", Some("+42")),
+        ("leading whitespace", Some(" 42")),
+    ] {
+        let mut malformed = status.clone();
+        malformed.outcomes[0].successor_agent = successor.map(str::to_owned);
+        let list = render_list(&InterruptedList {
+            items: vec![unit.clone()],
+            auto_restore: Some(malformed.clone()),
+            ..Default::default()
+        });
+        let show = render_show_with(
+            &InterruptedShow {
+                item: unit.clone(),
+                reports: Vec::new(),
+                incomplete: false,
+                bodies_omitted: 0,
+                reports_from: 0,
+                next_reports_from: None,
+            },
+            Some(&malformed),
+        );
+        for (surface, output) in [("list", list), ("show", show)] {
+            assert!(
+                !output.contains("dot-agent-deck send-saved-task"),
+                "{surface} must not print a send-saved-task command for {case} \
+                 (successor={successor:?}):\n{output}"
+            );
+        }
+    }
 
     // Control: a start-over whose task was sent names no command.
     let mut sent = status;

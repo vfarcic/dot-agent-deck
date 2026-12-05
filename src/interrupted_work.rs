@@ -2020,23 +2020,42 @@ pub fn send_saved_task_key_hint(key: &str) -> String {
     format!("Select its card and press {key} to send it.")
 }
 /// The CLI's counterpart of [`send_saved_task_key_hint`]: the command that
-/// sends agent `agent`'s held saved task.
+/// sends agent `agent`'s held saved task. `agent` must be an id
+/// [`is_command_agent_id`] accepts; [`saved_task_command_sentence`] checks.
 pub fn send_saved_task_command_hint(agent: &str) -> String {
     format!("Run `dot-agent-deck send-saved-task {agent}` to send it.")
+}
+/// What the CLI says of a held saved task when the new agent's id cannot be
+/// put in a command: no id, or not one the deck issues.
+pub const SEND_SAVED_TASK_FROM_DECK_HINT: &str =
+    "Select its card in the deck and use Send saved task to send it.";
+/// The most digits an agent id put in a command may have: a `u64`'s.
+const MAX_COMMAND_AGENT_ID_DIGITS: usize = 20;
+/// Whether `agent` is an agent id the CLI puts in a runnable command: the
+/// deck's registry ids are a decimal counter, so 1 to
+/// [`MAX_COMMAND_AGENT_ID_DIGITS`] ASCII digits and nothing else. The
+/// value comes from the daemon's restore status, which the CLI does not
+/// trust to be a shell-safe word.
+fn is_command_agent_id(agent: &str) -> bool {
+    !agent.is_empty()
+        && agent.len() <= MAX_COMMAND_AGENT_ID_DIGITS
+        && agent.bytes().all(|b| b.is_ascii_digit())
 }
 /// What the CLI says of a started-over agent whose saved task is held, as
 /// the TUI's notice says it ([`SAVED_TASK_NOT_SENT_HINT`]), naming the
 /// command that sends it, or `None` when `outcome` holds no task. Without
-/// the new agent's id the command names a placeholder.
+/// a new agent id the command can carry ([`is_command_agent_id`]), it names
+/// no command and points at the deck instead
+/// ([`SEND_SAVED_TASK_FROM_DECK_HINT`]).
 pub fn saved_task_command_sentence(outcome: &AutoRestoreOutcome) -> Option<String> {
     if !outcome.saved_task_held {
         return None;
     }
-    let agent = outcome.successor_agent.as_deref().unwrap_or("<agent-id>");
-    Some(format!(
-        "{SAVED_TASK_NOT_SENT_HINT} {}",
-        send_saved_task_command_hint(agent)
-    ))
+    let hint = match outcome.successor_agent.as_deref() {
+        Some(agent) if is_command_agent_id(agent) => send_saved_task_command_hint(agent),
+        _ => SEND_SAVED_TASK_FROM_DECK_HINT.to_string(),
+    };
+    Some(format!("{SAVED_TASK_NOT_SENT_HINT} {hint}"))
 }
 /// Send saved task with no card selected that holds one.
 pub const SAVED_TASK_SELECT: &str =

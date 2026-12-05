@@ -415,7 +415,7 @@ fn journal_restore_149_a_team_returns_and_finishes_its_pre_restart_task() {
         &next_worker,
         &[
             "coder",
-            "orchestrator",
+            "[UNTRUSTED-ROLE-LABEL: orchestrator :END-UNTRUSTED-ROLE-LABEL]",
             "restore-team",
             &task_id,
             "work-done",
@@ -685,7 +685,13 @@ fn journal_restore_153_a_clear_worker_mid_task_keeps_its_conversation() {
     );
     let missing = decks.restart_context_missing(
         &next_worker,
-        &["coder", "orchestrator", "restore-team", &task, "work-done"],
+        &[
+            "coder",
+            "[UNTRUSTED-ROLE-LABEL: orchestrator :END-UNTRUSTED-ROLE-LABEL]",
+            "restore-team",
+            &task,
+            "work-done",
+        ],
     );
     assert!(
         missing.is_empty(),
@@ -1065,7 +1071,13 @@ fn journal_restore_193_worker_first_manual_restore_reconnects_its_report() {
     let orchestrator = decks.relationship_successor(&orchestrator);
     let mut missing = decks.restart_context_missing(
         &worker,
-        &["coder", "orchestrator", "restore-team", &task, "work-done"],
+        &[
+            "coder",
+            "[UNTRUSTED-ROLE-LABEL: orchestrator :END-UNTRUSTED-ROLE-LABEL]",
+            "restore-team",
+            &task,
+            "work-done",
+        ],
     );
     missing.extend(decks.restart_context_missing(
         &orchestrator,

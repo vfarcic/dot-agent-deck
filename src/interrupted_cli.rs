@@ -316,6 +316,10 @@ fn render_item_paged(
 // show
 // ---------------------------------------------------------------------------
 
+/// How long [`run_show`] waits for the optional automatic restore status
+/// before it prints the item without outcome lines.
+const SHOW_OUTCOMES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// `interrupted show <id> [--report <report id>] [--reports-from <n>]`: the
 /// item and the body of its first kept reports, or of the one `report`
 /// names, as the daemon framed it (untrusted text written by an agent); with
@@ -333,14 +337,23 @@ pub async fn run_show(
     {
         Ok(GatedQuery::Answered(shown)) => {
             // PRD #1790 stage 6: a show carries no automatic restore status,
-            // so it is read from the list, which the same daemon serves. A
-            // daemon that does not answer it, or has none, gives no outcome
-            // lines; the item is shown all the same.
+            // so it is read from the list, a second request on a connection
+            // of its own: it is answered by whichever daemon serves the
+            // socket then, which is not checked to be the process that
+            // answered the show. A daemon that does not answer it within
+            // `SHOW_OUTCOMES_DEADLINE` (connect, handshake, request and
+            // reply together), answers it with an error, or has no status,
+            // gives no outcome lines; the item is shown all the same.
             let auto = if shown.item.agents.is_empty() {
                 None
             } else {
-                match client.list_interrupted_work(false, None).await {
-                    Ok(GatedQuery::Answered(list)) => list.auto_restore,
+                match tokio::time::timeout(
+                    SHOW_OUTCOMES_DEADLINE,
+                    client.list_interrupted_work(false, None),
+                )
+                .await
+                {
+                    Ok(Ok(GatedQuery::Answered(list))) => list.auto_restore,
                     _ => None,
                 }
             };

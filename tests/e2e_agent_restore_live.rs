@@ -890,7 +890,7 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     );
 }
 
-/// Scenario: In an attached TUI, interactive Haiku delegates to another interactive Haiku and the worker writes a sentinel before waiting for explicit permission. Restart their sandbox daemon: both roles return in their team waiting, and only after the person resumes the worker does work-done with the remembered original task id and fixture report file reach and get acknowledged by the restored orchestrator.
+/// Scenario: In an attached TUI, interactive Haiku delegates to another interactive Haiku and the worker writes a sentinel before waiting for explicit permission. Restart their sandbox daemon: both roles return in their team waiting, and only after the person resumes the worker does work-done with the original task id and the report-file path remembered from its task reach and get acknowledged by the restored orchestrator; the restart note also supplies the task id.
 #[spec("journal/restore/155")]
 #[test]
 fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {

@@ -126,10 +126,11 @@ pub struct LaunchRecord {
     /// The agent the command runs, when the spawn said.
     pub agent_type: Option<AgentType>,
     /// The folder it started in, as an absolute path. `None` when it could
-    /// not be confirmed: a start whose folder had been moved away, replaced
-    /// or removed ([`Self::cwd_moved_from`]), and a pathname start that fell
-    /// back to `HOME` while the folder it asked for named no directory, when
-    /// that folder names one again after the spawn
+    /// not be resolved, and when it could not be confirmed: a start whose
+    /// folder had been moved away, replaced or removed
+    /// ([`Self::cwd_moved_from`]), and a pathname start that fell back to
+    /// `HOME` while the folder it asked for named no directory, when that
+    /// folder names one again after the spawn
     /// ([`crate::agent_pty::AgentPty::launch_dir`]).
     pub cwd: Option<String>,
     /// The absolute path a start's folder was moved, replaced or removed
@@ -143,10 +144,11 @@ pub struct LaunchRecord {
     /// written before it existed reads `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_moved_from: Option<String>,
-    /// PR #2660 fix20: the identity of the directory [`Self::cwd`] named
-    /// when the start was confirmed, a final symlink followed as `chdir`
-    /// follows it: a sampled check, not a proof of where the agent started. `cwd` keeps the spelling the start used, a symlink
-    /// included, so a restore checks that the path still leads to this
+    /// PR #2660 fix20: the identity of the directory [`Self::cwd`] named, a
+    /// final symlink followed as `chdir` follows it, sampled when the folder
+    /// was resolved, before the spawn, and checked again after it: a sampled
+    /// check, not a proof of where the agent started. `cwd` keeps the
+    /// spelling the start used, a symlink included, so a restore checks that the path still leads to this
     /// directory, rather than to one a retargeted symlink leads to now.
     /// Absent when `cwd` is, off Unix, and from every record written before
     /// it existed (still schema v1: an older reader ignores it, and a
