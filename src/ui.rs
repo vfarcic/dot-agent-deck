@@ -11339,17 +11339,19 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
 /// refused rename of this pane, still unanswered, goes back to: the deck
 /// confirmed it.
 ///
-/// PR #2660 fix26: `from` is the daemon process that sent the label. Renamed:
-/// the cards of that agent learned from that process, whether or not this
-/// TUI opened the agent's terminal, and, through the pane attached here to
-/// that agent on that process
-/// ([`EmbeddedPaneController::daemon_label_pane`]), that pane and those of
-/// its cards that name no agent or this one
-/// ([`crate::state::AppState::apply_agent_label`]). fix28: the attachment is
-/// not followed when a card of its pane, learned from that process or from
-/// none, names another agent and none names this one
-/// ([`crate::state::AppState::label_follows_attachment`]): it can still be a
-/// predecessor's.
+/// PR #2660 fix26: `from` is the daemon process that sent the label.
+///
+/// fix30: renamed by card identity alone. Under the state lock, the cards of
+/// that agent learned from that process, whether or not this TUI opened the
+/// agent's terminal ([`crate::state::AppState::apply_agent_label`], which
+/// also drops a label from a process the stream has since moved past). Then,
+/// for each pane one of those cards is on, the pane's own name, as a
+/// check-and-set: renamed only while the pane is still attached here to that
+/// agent as that process accepted it, checked under the controller's lock at
+/// the moment of the write ([`EmbeddedPaneController::rename_from_daemon`]).
+/// The pane's dashboard and saved names follow only a pane whose card was
+/// renamed and whose own rename, where the pane is here, was not refused.
+/// The state lock is released before any controller lock is taken.
 fn apply_daemon_label(
     ui: &mut UiState,
     embedded: Option<&EmbeddedPaneController>,
@@ -11362,34 +11364,24 @@ fn apply_daemon_label(
         RenameOutcome::Cleared => None,
         RenameOutcome::Rejected => return,
     };
-    // The panes lock is taken before, not under, the state lock.
-    let found = embedded.and_then(|e| e.daemon_label_pane(label, from));
-    let (attached, cards) = {
-        let mut state = state.blocking_write();
-        let attached = found.filter(|pane| state.label_follows_attachment(label, from, pane));
-        let cards = state.apply_agent_label(label, from, name.as_deref(), attached.as_deref());
-        (attached, cards)
-    };
-    if let (Some(embedded), Some(pane_id)) = (embedded, attached.as_deref()) {
-        embedded.rename_from_daemon(pane_id, name.as_deref());
-    }
-    for (pane_id, cards) in cards_by_pane(&cards, attached.as_deref()) {
-        apply_pane_label(ui, &cards, pane_id, name.clone());
+    let cards = state
+        .blocking_write()
+        .apply_agent_label(label, from, name.as_deref());
+    for (pane_id, cards) in cards_by_pane(&cards) {
+        let refused = embedded.is_some_and(|embedded| {
+            embedded.rename_from_daemon(pane_id, label, from, name.as_deref())
+                == crate::embedded_pane::DaemonRename::Refused
+        });
+        if !refused {
+            apply_pane_label(ui, &cards, pane_id, name.clone());
+        }
     }
 }
 
 /// [`apply_daemon_label`]'s renamed cards, `(session id, pane id)`, grouped by
-/// pane, with `attached` (the attached pane the label follows) present even
-/// when no card of it was renamed, so its saved name still follows.
-fn cards_by_pane<'a>(
-    cards: &'a [(String, String)],
-    attached: Option<&'a str>,
-) -> Vec<(&'a str, Vec<&'a str>)> {
-    let mut panes: Vec<&str> = cards
-        .iter()
-        .map(|(_, pane)| pane.as_str())
-        .chain(attached)
-        .collect();
+/// pane.
+fn cards_by_pane(cards: &[(String, String)]) -> Vec<(&str, Vec<&str>)> {
+    let mut panes: Vec<&str> = cards.iter().map(|(_, pane)| pane.as_str()).collect();
     panes.sort_unstable();
     panes.dedup();
     panes
@@ -16450,8 +16442,9 @@ mod saved_restore_tests {
     /// attached here is still agent 1's when agent 1's label, from daemon
     /// process P, is applied, but the pane's card, learned from P, already
     /// names agent 2. Neither the card, nor the pane's dashboard and saved
-    /// name, nor the pane's own name takes agent 1's label. Control: once the
-    /// card names no agent, the label follows the attachment to all three.
+    /// name, nor the pane's own name takes agent 1's label. fix30: nor once
+    /// the card names no agent (the attachment is no longer followed).
+    /// Control: once the card names agent 1, the label reaches all three.
     #[test]
     fn a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card() {
         use crate::daemon_client::Incarnation;
@@ -16497,6 +16490,17 @@ mod saved_restore_tests {
             card.agent_id = None;
         }
         apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("agent-two"),
+            "a card that names no agent does not let the attachment rename the pane"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+        for card in state.blocking_write().sessions.values_mut() {
+            card.agent_id = Some("1".into());
+        }
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
         assert!(
             state
                 .blocking_read()
@@ -16512,6 +16516,155 @@ mod saved_restore_tests {
             embedded.pane_name_for_tests("p1").as_deref(),
             Some("old-agents-name")
         );
+    }
+
+    /// The daemon's card-surfacing start for `agent` on `pane`, as the
+    /// stream carries it: the card names no agent of its own, only the start.
+    fn surfacing_start(pane: &str, agent: &str) -> crate::event::AgentEvent {
+        use crate::event::{AgentEvent, AgentType, EventType};
+        AgentEvent {
+            session_id: crate::state::placeholder_session_id(pane),
+            agent_type: AgentType::None,
+            event_type: EventType::SessionStart,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: chrono::Utc::now(),
+            user_prompt: None,
+            metadata: HashMap::from([
+                (
+                    crate::event::SESSION_START_ORIGIN_METADATA_KEY.into(),
+                    crate::event::CARD_SURFACE_SESSION_START_ORIGIN.into(),
+                ),
+                (
+                    crate::event::SURFACED_AGENT_ID_METADATA_KEY.into(),
+                    agent.to_string(),
+                ),
+            ]),
+            pane_id: Some(pane.into()),
+            agent_id: None,
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+        }
+    }
+
+    /// PR #2660 fix30 (fix28 audit B1): the pane here is still attached to
+    /// agent 1 when the daemon has already surfaced agent 2 on it, a card
+    /// with no agent id of its own. Agent 1's label, from the same daemon
+    /// process, renames neither that card, nor the pane's dashboard and saved
+    /// name, nor the pane's own name. Control: once the pane is attached to
+    /// agent 2, agent 2's label renames all three.
+    #[test]
+    fn a_stale_attachment_renames_no_card_the_daemon_surfaced_for_another_agent() {
+        use crate::daemon_client::Incarnation;
+        let daemon = Incarnation::from(Some("one-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(daemon.clone()));
+        let mut app = AppState::default();
+        app.learn_stream_incarnation(daemon.clone());
+        app.apply_event(surfacing_start("p1", "2"));
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_display_names
+            .insert("p1".into(), "agent-two".into());
+        let label = |agent: &str, name: &str| crate::event::AgentLabelUpdate {
+            agent_id: agent.into(),
+            pane_id: Some("p1".into()),
+            display_name: Some(name.into()),
+        };
+
+        apply_daemon_label(
+            &mut ui,
+            Some(&embedded),
+            &state,
+            &label("1", "old-name"),
+            &daemon,
+        );
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.as_deref() != Some("old-name")),
+            "agent 2's surfaced card took agent 1's label"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("agent-two"),
+            "the pane's dashboard and saved name stays agent 2's"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+        embedded.insert_attached_pane_for_tests("p1", "2", Some(daemon.clone()));
+        apply_daemon_label(
+            &mut ui,
+            Some(&embedded),
+            &state,
+            &label("2", "successor-name"),
+            &daemon,
+        );
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.as_deref() == Some("successor-name"))
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("successor-name")
+        );
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some("successor-name")
+        );
+    }
+
+    /// PR #2660 fix30 (fix28 audit S1): agent 1's label from daemon process P
+    /// was taken off the queue, then the stream moved to P's successor Q,
+    /// whose agent 2 has a card on the same pane id, while the pane here is
+    /// still attached to P's agent 1. The label renames neither Q's card, nor
+    /// the pane's dashboard and saved name, nor the pane's own name.
+    #[test]
+    fn a_drained_label_from_a_replaced_process_renames_nothing_of_its_successor() {
+        use crate::daemon_client::Incarnation;
+        let old = Incarnation::from(Some("old-process".to_string()));
+        let new = Incarnation::from(Some("new-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(old.clone()));
+        let mut app = AppState::default();
+        app.learn_stream_incarnation(old.clone());
+        app.queue_agent_label(crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-name".into()),
+        });
+        let (label, from) = app.take_agent_labels().pop().unwrap();
+        app.learn_stream_incarnation(new.clone());
+        app.seed_hydrated_session_learned("p1".into(), None, None, Some("2".into()), None, new);
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_display_names
+            .insert("p1".into(), "successor".into());
+
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &from);
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.is_none()),
+            "the successor's card took the replaced process's label"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("successor"),
+            "the pane's dashboard and saved name took the replaced process's label"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
     }
 
     /// PR #2660 fix28 (fix26 audit F1): a name cleared, here or by another
@@ -19891,9 +20044,8 @@ pub fn run_tui(
         // PR #2660 fix24: names another client (or this one) set through the
         // daemon, onto those agents' cards. fix26: each onto that agent's
         // cards learned from the daemon process that sent it, opened here or
-        // not, and through the pane attached to that agent on that process,
-        // onto the pane and its cards that name no other agent
-        // ([`apply_daemon_label`]).
+        // not. fix30: and onto those cards' panes' names, the pane's own only
+        // while it is still attached to that agent ([`apply_daemon_label`]).
         let labels = state.blocking_write().take_agent_labels();
         let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
         for (label, from) in labels {

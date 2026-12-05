@@ -326,6 +326,20 @@ struct RenameBaseline {
     unanswered: u32,
 }
 
+/// PR #2660 fix30: what [`EmbeddedPaneController::rename_from_daemon`] did
+/// with a daemon label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonRename {
+    /// The pane was still attached to the label's agent, as the label's daemon
+    /// process accepted it, and was renamed.
+    Renamed,
+    /// The pane is attached to another agent, or under another process, and
+    /// was left as it was.
+    Refused,
+    /// No pane here has that id.
+    NoSuchPane,
+}
+
 /// PRD #1666 part 2 (G-fix7): the deck's answer to one rename, for the render
 /// loop to bring the dashboard's names in line with the pane's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1302,10 +1316,10 @@ impl EmbeddedPaneController {
     /// agent whose display name the daemon now holds, set by any client
     /// ([`crate::event::BroadcastMsg::AgentLabel`]), and, where the label
     /// names one, with that pane id. `None` when no pane here is attached to
-    /// that agent. fix28: the render loop renames it
-    /// ([`Self::rename_from_daemon`]) only once no card of the pane names
-    /// another agent ([`crate::state::AppState::label_follows_attachment`]),
-    /// since an attachment can still be a predecessor's.
+    /// that agent. fix30: a lookup only; the render loop no longer finds the
+    /// pane to rename through it, and the rename itself checks the attachment
+    /// again under this controller's lock ([`Self::rename_from_daemon`]),
+    /// since the pane can be reattached to another agent in between.
     ///
     /// PR #2660 fix26: `from` is the daemon process whose stream carried the
     /// label. Agent ids are daemon-local and start over in a successor, so
@@ -1339,19 +1353,49 @@ impl EmbeddedPaneController {
     }
 
     /// PR #2660 fix24: rename pane `pane_id` to `name`, the display name the
-    /// daemon now holds for its agent ([`Self::daemon_label_pane`]), with no
-    /// call back to the daemon, and the name a refused rename of it would go
-    /// back to, since this is the name the deck confirmed. `name` is what the
-    /// label resolves to ([`RenameOutcome::applied`]: a label, or `None` for a
-    /// cleared one).
-    pub fn rename_from_daemon(&self, pane_id: &str, name: Option<&str>) {
+    /// daemon now holds for agent `label.agent_id`, with no call back to the
+    /// daemon, and the name a refused rename of it would go back to, since
+    /// this is the name the deck confirmed. `name` is what the label resolves
+    /// to ([`RenameOutcome::applied`]: a label, or `None` for a cleared one).
+    ///
+    /// fix30: a check-and-set. The pane is renamed only while it is attached
+    /// to that agent as daemon process `from`, which sent the label, accepted
+    /// it ([`crate::state::label_reaches`]), checked under the pane's
+    /// attachment lock and held through both writes, so the IO worker cannot
+    /// reattach the pane to another agent between the check and the rename.
+    /// A pane attached to anything else is left as it was
+    /// ([`DaemonRename::Refused`]).
+    pub fn rename_from_daemon(
+        &self,
+        pane_id: &str,
+        label: &crate::event::AgentLabelUpdate,
+        from: &Incarnation,
+        name: Option<&str>,
+    ) -> DaemonRename {
         let name = name.unwrap_or_default().to_string();
-        if let Some(pane) = self.panes.lock().unwrap().get_mut(pane_id) {
-            pane.name = name.clone();
+        let mut panes = self.panes.lock().unwrap();
+        let Some(pane) = panes.get_mut(pane_id) else {
+            return DaemonRename::NoSuchPane;
+        };
+        let attachment = Arc::clone(&pane.backend.attached);
+        let attached = attachment.lock().unwrap();
+        let attached_here = attached.agent_id == label.agent_id
+            && crate::state::label_reaches(
+                attached
+                    .incarnation
+                    .as_ref()
+                    .unwrap_or(&Incarnation::UNNAMED),
+                from,
+            );
+        if !attached_here {
+            return DaemonRename::Refused;
         }
+        pane.name = name.clone();
         if let Some(baseline) = self.rename_baselines.lock().unwrap().get_mut(pane_id) {
             baseline.name = name;
         }
+        drop(attached);
+        DaemonRename::Renamed
     }
 
     /// Test-only: [`Self::daemon_label_pane`] and, when it finds one,
@@ -1364,8 +1408,8 @@ impl EmbeddedPaneController {
         name: Option<&str>,
     ) -> Option<String> {
         let pane_id = self.daemon_label_pane(label, from)?;
-        self.rename_from_daemon(&pane_id, name);
-        Some(pane_id)
+        (self.rename_from_daemon(&pane_id, label, from, name) == DaemonRename::Renamed)
+            .then_some(pane_id)
     }
 
     /// PRD #1666 part 2 (G-fix6): this controller's client, bound to the daemon
@@ -6088,6 +6132,58 @@ impl PaneController for EmbeddedPaneController {
 #[cfg(test)]
 mod tests {
     use spec::spec;
+
+    /// PR #2660 fix30 (fix28 audit S2, the controller's half): the rename a
+    /// daemon label asks for is a check-and-set on the pane's attachment. A
+    /// pane attached to another agent, or to its agent under another process,
+    /// is refused and keeps its name and its pending rename's baseline; the
+    /// attached agent's own label renames both; a pane that is not here is
+    /// said to be missing.
+    #[test]
+    fn a_daemon_rename_is_refused_unless_the_pane_is_still_attached_to_its_agent() {
+        use super::DaemonRename;
+        use crate::daemon_client::Incarnation;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let controller = super::EmbeddedPaneController::for_render_only_tests();
+        controller.insert_attached_pane_for_tests("p1", "2", Some(named("process")));
+        controller.rename_baselines.lock().unwrap().insert(
+            "p1".into(),
+            super::RenameBaseline {
+                name: "confirmed".into(),
+                unanswered: 1,
+            },
+        );
+        let label = |agent: &str| crate::event::AgentLabelUpdate {
+            agent_id: agent.into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("x".into()),
+        };
+        let baseline = |c: &super::EmbeddedPaneController| {
+            c.rename_baselines.lock().unwrap()["p1"].name.clone()
+        };
+        assert_eq!(
+            controller.rename_from_daemon("p1", &label("1"), &named("process"), Some("stale")),
+            DaemonRename::Refused,
+            "a predecessor's label"
+        );
+        assert_eq!(
+            controller.rename_from_daemon("p1", &label("2"), &named("other"), Some("stale")),
+            DaemonRename::Refused,
+            "another process's label under the same id"
+        );
+        assert_eq!(controller.pane_name_for_tests("p1").as_deref(), Some("p1"));
+        assert_eq!(baseline(&controller), "confirmed");
+        assert_eq!(
+            controller.rename_from_daemon("p1", &label("2"), &named("process"), Some("own")),
+            DaemonRename::Renamed
+        );
+        assert_eq!(controller.pane_name_for_tests("p1").as_deref(), Some("own"));
+        assert_eq!(baseline(&controller), "own");
+        assert_eq!(
+            controller.rename_from_daemon("p9", &label("2"), &named("process"), Some("own")),
+            DaemonRename::NoSuchPane
+        );
+    }
 
     /// PR #2660 fix26 (audit F1, the controller seam): a pane attached to
     /// agent 1 of daemon process `new-process` is not renamed by a label that

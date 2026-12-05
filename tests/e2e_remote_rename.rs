@@ -3,8 +3,9 @@
 //! A rename made by another client of the deck (the desktop app, or any
 //! client sending `SetAgentLabel`) reaches a TUI that is already attached:
 //! the card is retitled and the saved workspace follows it. A name cleared,
-//! there or in the TUI itself, is saved cleared. The panes run `sleep 600`;
-//! no agent and no credential.
+//! there or in the TUI itself, is saved cleared, and a label looked up before
+//! its pane was reattached to a successor does not rename the successor's
+//! pane. The panes run `sleep 600`; no agent and no credential.
 
 dot_agent_deck_test_harness::link!();
 
@@ -281,4 +282,116 @@ fn rename_007_a_name_cleared_here_is_saved_cleared() {
         deck.snapshot_grid()
     );
     assert_saved_without_name(&session_file, &["person-name"]);
+}
+
+/// Scenario: Start the TUI and its sandbox daemon, then open a pane through a second embedded pane controller on the same deck, as the TUI's own controller does. A label for that pane's agent is looked up, the agent is stopped and a successor is started on the same pane id, and the controller's own IO worker reattaches the pane to the successor. Committing the label looked up before the reattach is refused, and the pane keeps the name it had.
+#[spec("dashboard/rename/008")]
+#[test]
+fn rename_008_a_label_looked_up_before_a_reattach_does_not_rename_the_successor() {
+    use dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID;
+    use dot_agent_deck::daemon_client::StartAgentOptions;
+    use dot_agent_deck::embedded_pane::{DaemonRename, EmbeddedPaneController};
+    use dot_agent_deck::event::AgentLabelUpdate;
+    use dot_agent_deck::pane::PaneController;
+
+    let deck = TuiDeck::builder().launch_with_fixture("plain-project");
+    deck.wait_for_string("No active agents");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let controller = EmbeddedPaneController::new(
+        deck.attach_socket_path().to_path_buf(),
+        runtime.handle().clone(),
+    )
+    .with_protocol_gate();
+    let pane = controller
+        .create_pane(
+            Some("printf old-agent-ready; sleep 600"),
+            Some(deck.workdir().to_str().expect("workdir is UTF-8")),
+        )
+        .expect("the pane opens");
+    let client = DaemonClient::new(deck.attach_socket_path().to_path_buf()).with_protocol_gate();
+    let listing = runtime
+        .block_on(client.list_agents_detailed())
+        .expect("the deck lists its agents");
+    let old = listing
+        .records
+        .iter()
+        .find(|r| r.pane_id_env.as_deref() == Some(pane.as_str()))
+        .expect("the pane's agent is listed")
+        .clone();
+    let process = listing.incarnation.expect("the deck names its process");
+    let label = AgentLabelUpdate {
+        agent_id: old.id.clone(),
+        pane_id: Some(pane.clone()),
+        display_name: Some("old-stale-label".into()),
+    };
+    let found = controller
+        .daemon_label_pane(&label, &process)
+        .expect("the label's agent is attached here");
+    assert!(common::wait_until(Duration::from_secs(5), || {
+        controller.get_screen(&pane).is_some_and(|screen| {
+            screen
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains("old-agent-ready")
+        })
+    }));
+
+    runtime
+        .block_on(client.stop_agent(&old.id))
+        .expect("the old agent stops");
+    let successor = runtime
+        .block_on(client.start_agent(StartAgentOptions {
+            command: Some("printf successor-ready; sleep 600".into()),
+            cwd: old.cwd.clone(),
+            display_name: Some("successor-name".into()),
+            rows: 24,
+            cols: 80,
+            env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane.clone())],
+            tab_membership: None,
+            agent_type: None,
+            seed: None,
+        }))
+        .expect("the successor starts on the same pane id");
+    let own_label = AgentLabelUpdate {
+        agent_id: successor.clone(),
+        pane_id: Some(pane.clone()),
+        display_name: Some("successor-name".into()),
+    };
+    let reattached = common::wait_until(Duration::from_secs(10), || {
+        controller.daemon_label_pane(&own_label, &process).is_some()
+    });
+    let title = |controller: &EmbeddedPaneController| {
+        controller
+            .list_panes()
+            .expect("panes")
+            .into_iter()
+            .find(|p| p.pane_id == pane)
+            .map(|p| p.title)
+    };
+    let before = title(&controller);
+    let outcome =
+        controller.rename_from_daemon(&found, &label, &process, label.display_name.as_deref());
+    let after = title(&controller);
+    controller.detach_all_streams();
+    let _ = runtime.block_on(client.stop_agent(&successor));
+
+    assert!(
+        reattached,
+        "the controller's IO worker did not reattach to the successor"
+    );
+    assert_eq!(
+        outcome,
+        DaemonRename::Refused,
+        "the stale label's rename is refused"
+    );
+    assert_eq!(
+        after, before,
+        "a label looked up before the reattach retitled the successor's pane"
+    );
 }

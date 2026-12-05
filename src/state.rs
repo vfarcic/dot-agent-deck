@@ -2053,12 +2053,24 @@ pub fn label_reaches(learned: &Incarnation, from: &Incarnation) -> bool {
     learned.same_process(from) || (learned.is_unnamed() && from.is_unnamed())
 }
 
-/// PR #2660 fix28: whether a card learned from `learned` is one an attachment
-/// accepted by daemon process `from` speaks for: one learned from that same
-/// process, or from no named process, such as a card drawn before the event
-/// stream named its daemon ([`AppState::apply_agent_label`]).
-fn attachment_speaks_for(learned: &Incarnation, from: &Incarnation) -> bool {
-    learned.is_unnamed() || learned.same_process(from)
+/// PR #2660 fix30: the agent a card on a pane belongs to, as a daemon label
+/// is matched against it ([`AppState::apply_agent_label`]): `agent_id`, the
+/// card's own, and `surfaced`, the agent the pane's last card-surfacing start
+/// named ([`AppState::pane_surfaced_agent_seq`]). A card with no agent id of
+/// its own is the surfaced agent's. A card that names one is that agent's,
+/// unless the surfacing start named a later agent: a surfacing start onto a
+/// card already there leaves the card's id as it was, and a daemon allocates
+/// each agent it starts an id above every earlier one (and refuses a second
+/// agent on a pane still being started), so on one pane, within one process,
+/// the higher id is the later agent. A non-numeric id is taken as it is.
+fn card_agent(agent_id: Option<&str>, surfaced: Option<u64>) -> Option<String> {
+    match (agent_id, surfaced) {
+        (Some(own), Some(seq)) if own.parse::<u64>().is_ok_and(|own| own < seq) => {
+            Some(seq.to_string())
+        }
+        (Some(own), _) => Some(own.to_string()),
+        (None, seq) => seq.map(|seq| seq.to_string()),
+    }
 }
 
 /// PRD #1790 PR C: the most panes whose restore-warning decision
@@ -2126,12 +2138,13 @@ pub struct AppState {
     /// the pane.
     ///
     /// PR #2660 fix26: [`Self::apply_agent_label`] also reads it as the agent
-    /// of that card: a daemon label renames a card with no `agent_id` of its
-    /// own when the label names this pane and the agent recorded here, and the
-    /// card was learned from the daemon process that sent the label
-    /// ([`label_reaches`]). A later card-surfacing start on the pane replaces
-    /// the entry (a listing's seed keeps one already there), so after it an
-    /// earlier agent's label no longer matches.
+    /// of the pane's card ([`card_agent`]): of a card with no `agent_id` of
+    /// its own, and, fix30, of a card whose own `agent_id` is a lower id than
+    /// the one recorded here, which a surfacing start onto a card already
+    /// there leaves in place. A later card-surfacing start on the pane
+    /// replaces the entry; a listing's seed keeps one already there. fix30:
+    /// forgotten when the stream moves to another daemon process, whose ids
+    /// start over ([`Self::learn_stream_incarnation`]).
     pane_surfaced_agent_seq: HashMap<String, u64>,
     /// PRD #1666 §2.8: per pane, what this client knows of the inbox of the
     /// agent in it — the daemon's last account of it and the messages seen
@@ -9783,6 +9796,11 @@ impl AppState {
                 // names its own agent and pane ids, which this one may reuse.
                 self.pending_agent_labels
                     .retain(|(_, from)| from.as_deref() == Some(process));
+                // fix30: and the agent a surfacing start of the replaced
+                // process named on a pane is one of that process's ids, which
+                // would otherwise stand for a successor's card on the pane
+                // ([`card_agent`]).
+                self.pane_surfaced_agent_seq.clear();
                 for inbox in self.pane_inboxes.values_mut() {
                     inbox.from_replaced_process = true;
                     inbox.held = None;
@@ -10376,96 +10394,51 @@ impl AppState {
     }
 
     /// PR #2660 fix26: put `name`, what a label from daemon process `from`
-    /// resolves to (`None` for a cleared one), on the cards it names: each
-    /// card of agent `label.agent_id` on a pane (on `label.pane_id`, where the
-    /// label names one) learned from `from`, whether or not this client opened
-    /// that agent's terminal. A card the daemon surfaced before its agent's
-    /// first report has no agent id of its own
-    /// ([`Self::pane_surfaced_agent_seq`]); it is that agent's card when the
-    /// label names its pane and the surfacing start named that agent. Where
-    /// neither the card nor the label names a process, [`label_reaches`]
-    /// takes them as the one unnamed daemon this client knows.
+    /// resolves to (`None` for a cleared one), on the cards it names.
     ///
-    /// `attached_pane` is the pane the render loop found attached to that
-    /// agent on that same process, once [`Self::label_follows_attachment`]
-    /// let the label follow it. Through it the label also reaches a card on
-    /// that pane learned from `from` or from no named process, such as a card
-    /// drawn before the stream named its daemon, which a label from a named
-    /// process does not reach above. fix28: only a card that names no agent,
-    /// or names this one; a card that names another agent is renamed by that
-    /// agent's label alone. Answers each renamed card's session id and pane
-    /// id.
+    /// fix30: matched by the card's identity alone. A card is renamed when its
+    /// agent ([`card_agent`]: its own agent id, or the agent the pane's
+    /// surfacing start named, [`Self::pane_surfaced_agent_seq`]) is
+    /// `label.agent_id`, it is on `label.pane_id` where the label names one
+    /// (and on it in any case when the card's agent comes from the surfacing
+    /// start), and it was learned from `from` ([`label_reaches`]), whether or
+    /// not this client opened that agent's terminal. A label from a process
+    /// the stream has since moved to a successor of renames nothing: it was
+    /// taken off the queue before the move ([`Self::take_agent_labels`]).
+    /// What a pane here is attached to is not consulted; the render loop
+    /// renames a pane's other names only for a pane whose card this renamed.
+    /// Answers each renamed card's session id and pane id.
     pub fn apply_agent_label(
         &mut self,
         label: &crate::event::AgentLabelUpdate,
         from: &Incarnation,
         name: Option<&str>,
-        attached_pane: Option<&str>,
     ) -> Vec<(String, String)> {
         let mut renamed = Vec::new();
+        if !self.stream_incarnation.is_unnamed() && !self.stream_incarnation.same_process(from) {
+            return renamed;
+        }
         let surfaced = &self.pane_surfaced_agent_seq;
         for (sid, card) in self.sessions.iter_mut() {
             let Some(pane_id) = card.pane_id.as_deref() else {
                 continue;
             };
-            let names_agent = match card.agent_id.as_deref() {
-                Some(agent) => agent == label.agent_id,
-                None => {
-                    label.pane_id.as_deref() == Some(pane_id)
-                        && surfaced
-                            .get(pane_id)
-                            .is_some_and(|seq| seq.to_string() == label.agent_id)
-                }
+            let seq = surfaced.get(pane_id).copied();
+            let agent = card_agent(card.agent_id.as_deref(), seq);
+            let from_surfacing = agent.is_some() && agent.as_deref() != card.agent_id.as_deref();
+            let on_pane = match label.pane_id.as_deref() {
+                Some(wanted) => wanted == pane_id,
+                None => !from_surfacing,
             };
-            let of_agent = names_agent
-                && label
-                    .pane_id
-                    .as_deref()
-                    .is_none_or(|wanted| wanted == pane_id)
-                && label_reaches(&card.incarnation, from);
-            let on_attached = attached_pane == Some(pane_id)
-                && attachment_speaks_for(&card.incarnation, from)
-                && card
-                    .agent_id
-                    .as_deref()
-                    .is_none_or(|agent| agent == label.agent_id);
-            if of_agent || on_attached {
+            if agent.as_deref() == Some(label.agent_id.as_str())
+                && on_pane
+                && label_reaches(&card.incarnation, from)
+            {
                 card.display_name = name.map(str::to_string);
                 renamed.push((sid.clone(), pane_id.to_string()));
             }
         }
         renamed
-    }
-
-    /// PR #2660 fix28: whether agent `label.agent_id`'s label from daemon
-    /// process `from` may follow the attachment the render loop found on
-    /// `pane` to that pane's cards and names. An attachment and a card are
-    /// updated apart, so the pane can still be attached to an agent whose
-    /// successor's card is already there: then a card on the pane learned
-    /// from `from` or from no named process names another agent, and the
-    /// label does not follow, unless another such card names the label's own
-    /// agent. A pane with no such card that names an agent follows its
-    /// attachment.
-    pub fn label_follows_attachment(
-        &self,
-        label: &crate::event::AgentLabelUpdate,
-        from: &Incarnation,
-        pane: &str,
-    ) -> bool {
-        let mut another_agent = false;
-        for card in self.sessions.values() {
-            if card.pane_id.as_deref() != Some(pane)
-                || !attachment_speaks_for(&card.incarnation, from)
-            {
-                continue;
-            }
-            match card.agent_id.as_deref() {
-                Some(agent) if agent == label.agent_id => return true,
-                Some(_) => another_agent = true,
-                None => {}
-            }
-        }
-        !another_agent
     }
 
     /// PRD #1401: record how pull request launch `launch` settled, for the
@@ -25305,11 +25278,9 @@ mod tests {
     /// of its agent learned from the process that sent it, on the pane it
     /// names, with no attachment here (a card another client started); a
     /// clear takes the name off. Not renamed: the same ids learned from
-    /// another process, another pane, another agent. With an attached pane
-    /// the render loop found, a card of the label's agent on it that names no
-    /// process is renamed too, and one learned from another named process is
-    /// not (fix28: nor, from any process, a card that names another agent,
-    /// `an_old_attachment_does_not_rename_the_new_agents_card_on_the_same_process`). A card the
+    /// another process, another pane, another agent, and (fix30, which
+    /// removed the attached pane's fallback) a card of the label's agent that
+    /// names no process, drawn before the stream named its daemon. A card the
     /// daemon surfaced with no agent id of its own is its surfacing start's
     /// agent's, on its pane only.
     #[test]
@@ -25359,7 +25330,7 @@ mod tests {
             pane_id: Some("p1".into()),
             display_name: Some("renamed".into()),
         };
-        let renamed = state.apply_agent_label(&label, &named("b"), Some("renamed"), None);
+        let renamed = state.apply_agent_label(&label, &named("b"), Some("renamed"));
         assert_eq!(renamed, vec![("p1-1-b".to_string(), "p1".to_string())]);
         assert_eq!(
             names(&state),
@@ -25372,7 +25343,7 @@ mod tests {
                 ("p3-9-none".into(), Some("drawn before the stream".into())),
             ]
         );
-        state.apply_agent_label(&label, &named("b"), None, None);
+        state.apply_agent_label(&label, &named("b"), None);
         assert_eq!(state.sessions["p1-1-b"].display_name, None, "a clear");
 
         let attached = crate::event::AgentLabelUpdate {
@@ -25380,11 +25351,11 @@ mod tests {
             pane_id: Some("p3".into()),
             display_name: Some("attached".into()),
         };
-        let renamed = state.apply_agent_label(&attached, &named("b"), Some("attached"), Some("p3"));
-        assert_eq!(renamed, vec![("p3-9-none".to_string(), "p3".to_string())]);
-        assert_eq!(
-            state.sessions["p3-9-a"].display_name.as_deref(),
-            Some("a's card on p3")
+        assert!(
+            state
+                .apply_agent_label(&attached, &named("b"), Some("attached"))
+                .is_empty(),
+            "neither the card drawn before the stream nor a's card on p3"
         );
 
         // A card the daemon surfaced for agent 5 on p4, before any report of
@@ -25405,13 +25376,13 @@ mod tests {
         ] {
             assert!(
                 state
-                    .apply_agent_label(&label(agent, pane), &from, Some("x"), None)
+                    .apply_agent_label(&label(agent, pane), &from, Some("x"))
                     .is_empty(),
                 "{what}"
             );
         }
         assert_eq!(
-            state.apply_agent_label(&label("5", Some("p4")), &named("b"), Some("x"), None),
+            state.apply_agent_label(&label("5", Some("p4")), &named("b"), Some("x")),
             vec![("p4-5-b".to_string(), "p4".to_string())]
         );
         assert_eq!(state.sessions["p4-5-b"].display_name.as_deref(), Some("x"));
@@ -25421,10 +25392,9 @@ mod tests {
     /// process P, reaches the render loop while the pane attached here is
     /// still agent 1's, but the pane's card, learned from P, already names its
     /// successor, agent 2. The card names an agent, so only a label for that
-    /// agent renames it: neither the label alone nor the stale attachment
-    /// retitles agent 2's card. Controls: agent 2's own label does, and so
-    /// does agent 1's label through the attachment on a card that names no
-    /// agent yet.
+    /// agent renames it. Control: agent 2's own label does. fix30: and with
+    /// the attached pane no longer consulted, a card that names no agent and
+    /// was not surfaced for one takes no agent's label.
     #[test]
     fn an_old_attachment_does_not_rename_the_new_agents_card_on_the_same_process() {
         let daemon = Incarnation::from(Some("same-process".to_string()));
@@ -25444,16 +25414,10 @@ mod tests {
             daemon.clone(),
         );
         let (label, from) = state.take_agent_labels().pop().unwrap();
-        assert!(
-            state
-                .apply_agent_label(&label, &from, Some("old-agents-name"), None)
-                .is_empty(),
-            "without the attachment the agent id fence holds"
-        );
-        let changed = state.apply_agent_label(&label, &from, Some("old-agents-name"), Some("p1"));
+        let changed = state.apply_agent_label(&label, &from, Some("old-agents-name"));
         assert!(
             changed.is_empty(),
-            "a stale attachment to agent 1 retitled agent 2's card: {changed:?}"
+            "agent 1's label retitled agent 2's card: {changed:?}"
         );
         assert!(
             state.sessions.values().all(|c| c.display_name.is_none()),
@@ -25466,7 +25430,7 @@ mod tests {
         };
         assert_eq!(
             state
-                .apply_agent_label(&own, &from, Some("new-agents-name"), None)
+                .apply_agent_label(&own, &from, Some("new-agents-name"))
                 .len(),
             1,
             "agent 2's own label renames its card"
@@ -25474,12 +25438,131 @@ mod tests {
         for card in state.sessions.values_mut() {
             card.agent_id = None;
         }
+        assert!(
+            state
+                .apply_agent_label(&label, &from, Some("unclaimed"))
+                .is_empty(),
+            "a card that names no agent and was not surfaced takes no label"
+        );
+    }
+
+    /// PR #2660 fix30 (fix28 audit S1, the state's half): agent 1's label,
+    /// sent by daemon process P, was taken off the queue before the stream
+    /// moved to its successor Q. A card learned from P still on the pane is
+    /// not renamed by it: the stream has moved past P. Control: before the
+    /// move, the same label renames that card.
+    #[test]
+    fn a_label_from_a_process_the_stream_moved_past_renames_no_card() {
+        let old = Incarnation::from(Some("old-process".to_string()));
+        let new = Incarnation::from(Some("new-process".to_string()));
+        let mut state = AppState::default();
+        state.learn_stream_incarnation(old.clone());
+        state.queue_agent_label(crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-name".into()),
+        });
+        let (label, from) = state.take_agent_labels().pop().unwrap();
+        state.seed_hydrated_session_learned(
+            "p1".into(),
+            None,
+            None,
+            Some("1".into()),
+            None,
+            old.clone(),
+        );
+        let card = state.sessions.values().next().unwrap().clone();
+        assert_eq!(
+            state.apply_agent_label(&label, &from, Some("old-name")),
+            vec![(card.session_id.clone(), "p1".to_string())],
+            "control: before the move the label renames its agent's card"
+        );
+        state.learn_stream_incarnation(new);
+        // A card of P's, still here (the move dropped the one seeded above).
+        let mut left = card;
+        left.display_name = None;
+        state.sessions.insert(left.session_id.clone(), left);
+        assert!(
+            state
+                .apply_agent_label(&label, &from, Some("old-name"))
+                .is_empty(),
+            "a label from a process the stream moved past renamed a card"
+        );
+    }
+
+    /// PR #2660 fix30 (fix28 audit B1, the identity's half): the pane's card
+    /// was agent 1's, then the daemon surfaced agent 2 on the same pane. Agent
+    /// 1's label renames neither that card nor any other. Control: agent 2's
+    /// label renames it.
+    #[test]
+    fn a_surfaced_successor_is_not_renamed_by_its_predecessors_label() {
+        let daemon = Incarnation::from(Some("same-process".to_string()));
+        let mut state = AppState::default();
+        state.learn_stream_incarnation(daemon.clone());
+        state.seed_hydrated_session_learned(
+            "p1".into(),
+            None,
+            None,
+            Some("1".into()),
+            None,
+            daemon.clone(),
+        );
+        state.apply_event(surfacing_start("p1", "2", &held_summary(0, None)));
+        let label = |agent: &str| crate::event::AgentLabelUpdate {
+            agent_id: agent.into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("x".into()),
+        };
+        let changed = state.apply_agent_label(&label("1"), &daemon, Some("old-name"));
+        assert!(
+            changed.is_empty(),
+            "agent 1's label renamed agent 2's surfaced card: {changed:?}; cards={:?}",
+            state
+                .sessions
+                .values()
+                .map(|c| (&c.session_id, &c.agent_id, &c.display_name))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             state
-                .apply_agent_label(&label, &from, Some("attached"), Some("p1"))
+                .apply_agent_label(&label("2"), &daemon, Some("successor-name"))
                 .len(),
             1,
-            "a card that names no agent takes the attached agent's label"
+            "control: agent 2's own label renames its card"
+        );
+    }
+
+    /// PR #2660 fix30: the agent a surfacing start of daemon process P named
+    /// on a pane is P's id. Once the stream moves to P's successor Q, which
+    /// numbers its agents from 1 again, Q's agent 1's card on that pane takes
+    /// Q's label for agent 1: P's higher surfaced id does not stand for it.
+    #[test]
+    fn a_replaced_processs_surfaced_agent_does_not_claim_the_successors_card() {
+        let old = Incarnation::from(Some("old-process".to_string()));
+        let new = Incarnation::from(Some("new-process".to_string()));
+        let mut state = AppState::default();
+        state.learn_stream_incarnation(old);
+        state.apply_event(surfacing_start("p1", "5", &held_summary(0, None)));
+        state.learn_stream_incarnation(new.clone());
+        state.seed_hydrated_session_learned(
+            "p1".into(),
+            None,
+            None,
+            Some("1".into()),
+            None,
+            new.clone(),
+        );
+        let label = crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("x".into()),
+        };
+        assert_eq!(
+            state
+                .apply_agent_label(&label, &new, Some("successor-name"))
+                .len(),
+            1,
+            "the replaced process's surfaced agent claimed the successor's card"
         );
     }
 
