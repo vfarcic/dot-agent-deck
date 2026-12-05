@@ -963,7 +963,7 @@ async fn handshake_013_a_rename_across_a_restart_relabels_nothing() {
         let renamed = crate::rename_agent_action(
             &state.daemon,
             &card.id,
-            "renamed".into(),
+            Some("renamed".into()),
             &card.incarnation,
         )
         .await;
@@ -982,9 +982,14 @@ async fn handshake_013_a_rename_across_a_restart_relabels_nothing() {
         );
 
         let card = listed_row(&deck, &state).await;
-        crate::rename_agent_action(&state.daemon, &card.id, "renamed".into(), &card.incarnation)
-            .await
-            .expect("control: the restarted deck's own agent is renamed");
+        crate::rename_agent_action(
+            &state.daemon,
+            &card.id,
+            Some("renamed".into()),
+            &card.incarnation,
+        )
+        .await
+        .expect("control: the restarted deck's own agent is renamed");
         assert!(
             deck.received_by("b")
                 .ends_with(&["list-agents".to_string(), "set-agent-label".to_string()]),

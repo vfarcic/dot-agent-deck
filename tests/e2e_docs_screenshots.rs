@@ -117,6 +117,159 @@ fn launch_fixture_with(
     deck
 }
 
+/// The live-rename scenes' agent: the name it is started with, the name a
+/// second client of the sandbox daemon gives it, and the line its stand-in
+/// prints, which every scene waits for in its pane.
+const RENAME_STARTED_AS: &str = "Checkout review";
+const RENAME_RECEIVED: &str = "Payment API review";
+const RENAME_PANE_LINE: &str = "Rename demo ready";
+
+/// The footer row of the TUI's Rename editor, `Rename: <text>` with its
+/// `[Save]` and `[Cancel]` buttons at the right edge, when it is on screen:
+/// what is typed in it, trimmed.
+fn rename_editor_text(grid: &str) -> Option<&str> {
+    grid.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix("Rename:")?;
+        let typed = rest.split("[Save]").next()?;
+        (rest.contains("[Save]") && rest.contains("[Cancel]")).then(|| typed.trim())
+    })
+}
+
+/// Stage one live-rename scene in a sandbox: open a pane through the New
+/// Agent form, named [`RENAME_STARTED_AS`], running a stand-in that prints
+/// [`RENAME_PANE_LINE`]. The `received`, `clear` and `cleared` scenes then
+/// have a second client of the sandbox daemon, a `DaemonClient` on its attach
+/// socket as the desktop app is, set the agent's name to [`RENAME_RECEIVED`],
+/// and `cleared` has it clear the name again; the attached TUI is sent
+/// nothing for either and shows them because the daemon tells it. The `edit`
+/// and `clear` scenes open the TUI's own Rename editor with `r` and type in it
+/// without saving.
+fn live_rename_scene(scene: &str) {
+    use dot_agent_deck::daemon_client::DaemonClient;
+    const BACKSPACE: u8 = 0x7f;
+    html_dir();
+    let deck = launch_with(|builder| builder.with_launch_subdir(LAUNCH_DIR));
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e"); // Ctrl+N -> directory picker
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" "); // confirm the launch directory -> the form
+    deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\t"); // Mode -> Name
+    deck.send_keys(&vec![BACKSPACE; LAUNCH_DIR.chars().count()]);
+    deck.send_keys(RENAME_STARTED_AS.as_bytes());
+    deck.send_keys(b"\t"); // Name -> Command
+    deck.send_keys(format!("printf '{RENAME_PANE_LINE}\\n'; sleep 600\r").as_bytes());
+    deck.wait_for_string(RENAME_PANE_LINE);
+    deck.send_keys(b"\x04"); // Ctrl+D -> back to the dashboard
+    deck.wait_for_string("[New Agent n/Ctrl+N]");
+    let record = wait_for_record(&deck, RENAME_STARTED_AS, |_| true);
+
+    if scene != "live-rename-entry" && scene != "live-rename-edit" {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the second client");
+        let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
+        let label = |name: Option<&str>| {
+            runtime
+                .block_on(client.set_agent_label(
+                    &record.id,
+                    name.map(str::to_string),
+                    record.cwd.clone(),
+                ))
+                .expect("the sandbox daemon applies the second client's label");
+        };
+        label(Some(RENAME_RECEIVED));
+        deck.wait_for_string(RENAME_RECEIVED);
+        if scene == "live-rename-cleared" {
+            label(None);
+        }
+    }
+    if scene == "live-rename-edit" || scene == "live-rename-clear" {
+        deck.send_keys(b"r");
+        deck.wait_until_grid("the Rename editor is open", |grid| {
+            rename_editor_text(grid).is_some()
+        });
+        // The editor opens holding the current name; empty it.
+        deck.send_keys(&[BACKSPACE; 64]);
+        if scene == "live-rename-edit" {
+            deck.send_keys(RENAME_RECEIVED.as_bytes());
+        }
+    }
+    capture(&deck, scene, |grid| {
+        grid.contains(RENAME_PANE_LINE)
+            && match scene {
+                "live-rename-entry" => {
+                    grid.contains(RENAME_STARTED_AS) && grid.contains("[Rename r]")
+                }
+                "live-rename-edit" => {
+                    rename_editor_text(grid) == Some(RENAME_RECEIVED)
+                        && grid.contains(RENAME_STARTED_AS)
+                }
+                "live-rename-clear" => {
+                    rename_editor_text(grid) == Some("") && grid.contains(RENAME_RECEIVED)
+                }
+                "live-rename-received" => {
+                    grid.contains(RENAME_RECEIVED) && !grid.contains(RENAME_STARTED_AS)
+                }
+                "live-rename-cleared" => {
+                    !grid.contains(RENAME_RECEIVED) && !grid.contains(RENAME_STARTED_AS)
+                }
+                other => panic!("no live-rename scene named {other}"),
+            }
+    });
+}
+
+/// Scenario: Open a pane named "Checkout review" through the New Agent form,
+/// running a stand-in, and go back to the dashboard: its card carries that
+/// name and the footer offers `[Rename r]`; that frame is written as
+/// `live-rename-entry-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_live_rename_entry() {
+    live_rename_scene("live-rename-entry");
+}
+
+/// Scenario: As `live-rename-entry`, then press `r`, empty the Rename editor
+/// and type "Payment API review" without saving: the footer reads
+/// `Rename: Payment API review` beside `[Save]` and `[Cancel]`, and that frame
+/// is written as `live-rename-edit-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_live_rename_edit() {
+    live_rename_scene("live-rename-edit");
+}
+
+/// Scenario: As `live-rename-entry`, then a second client of the sandbox
+/// daemon renames the agent "Payment API review": the TUI, sent no key, shows
+/// the new name on the agent's card, and that frame is written as
+/// `live-rename-received-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_live_rename_received() {
+    live_rename_scene("live-rename-received");
+}
+
+/// Scenario: As `live-rename-received`, then press `r` and empty the Rename
+/// editor without saving: the footer reads an empty `Rename:` beside `[Save]`
+/// and `[Cancel]`, which would clear the name, and that frame is written as
+/// `live-rename-clear-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_live_rename_clear() {
+    live_rename_scene("live-rename-clear");
+}
+
+/// Scenario: As `live-rename-received`, then the second client clears the
+/// agent's name: the TUI, sent no key, shows the card under its default name,
+/// neither of the two names it had, and that frame is written as
+/// `live-rename-cleared-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_live_rename_cleared() {
+    live_rename_scene("live-rename-cleared");
+}
+
 /// Wait until `ready` holds for the frame, render that same frame, and write
 /// it as `<scenario>-tui.html`.
 fn capture(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> bool) {

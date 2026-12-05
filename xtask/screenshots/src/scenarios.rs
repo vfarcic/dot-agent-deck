@@ -562,6 +562,31 @@ pub const SCENARIOS: &[Scenario] = &[
         description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying dot-agent-deck? dialog over an empty dashboard (PRD #2174).",
         clients: &[Client::Tui, Client::Desktop],
     },
+    Scenario {
+        name: "live-rename-entry",
+        description: "A sandbox agent named Checkout review on the TUI dashboard, with the footer's [Rename r] before any rename (PR #2660).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "live-rename-edit",
+        description: "The TUI's Rename editor holding a new name, Payment API review, beside [Save] and [Cancel], not yet saved.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "live-rename-received",
+        description: "The TUI card after a second client of the sandbox daemon renamed the agent Payment API review, with no key sent to the TUI.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "live-rename-clear",
+        description: "The TUI's Rename editor emptied after that rename: saving it would clear the name.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "live-rename-cleared",
+        description: "The TUI card under its default name after the second client cleared the agent's name.",
+        clients: &[Client::Tui],
+    },
 ];
 
 /// Look a scenario up by name.

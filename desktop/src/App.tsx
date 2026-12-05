@@ -2746,7 +2746,7 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
   };
 
   const renameAgent = async (agentId: string, displayName: string, incarnation?: string) => {
-    await perform({ type: "rename_agent", agentId, displayName, incarnation }, `Agent renamed to ${displayName}.`);
+    await perform({ type: "rename_agent", agentId, displayName, incarnation }, displayName === "" ? "Agent name cleared." : `Agent renamed to ${displayName}.`);
   };
 
   /**
