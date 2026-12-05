@@ -37,10 +37,13 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      # Generates the published Markdown, llms.txt/llms-full.txt, images, the
-      # landing page and both targets' redirects from docs/published.toml, and
-      # fails on a broken link (PRD #1419). The same layout feeds the image
-      # below and the Netlify preview.
+      # Generates the published Markdown and its HTML pages, llms.txt,
+      # llms-full.txt and the area bundles, images, the landing page and both
+      # targets' redirects from docs/published.toml, and fails on a broken
+      # link (PRD #1419, issue #2664). The same layout feeds the image below
+      # and the Netlify preview. The checkout is shallow, so the build prints
+      # that it cannot date the pages and leaves `<lastmod>` out; the
+      # production build (docs-publish.yml) checks out the whole history.
       - name: Build site
         run: cargo xtask site site/build/public --nginx-redirects site/build/nginx-redirects.conf
 

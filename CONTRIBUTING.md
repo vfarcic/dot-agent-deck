@@ -111,7 +111,7 @@ Two light asks of a fork, open to a different mechanism if one works better:
 
 Maintainer-facing references that are intentionally **not** published live under [`docs/develop/`](docs/develop/). They render as plain Markdown here on GitHub.
 
-What *is* published is listed in [`docs/published.toml`](docs/published.toml): each user page there goes to the website as raw Markdown, into its `llms.txt` and `llms-full.txt`, and into the binary's `dot-agent-deck docs`. To add a user page, add a `[[page]]` entry whose `title` equals the page's first `#` heading. `cargo xtask site <out-dir>` builds the whole site locally (landing page, Markdown, `llms` files, redirects) and runs its link check; no Node is involved. Nothing under `docs/develop/` can be published: the build refuses it, and `cargo test-fast` fails if a user page is missing from the manifest or a maintainer page reaches the output (CLAUDE.md rule 11).
+What *is* published is listed in [`docs/published.toml`](docs/published.toml): each user page there goes to the website as an HTML page and as raw Markdown, into its `llms.txt`, `llms-full.txt` and one `llms-<area>.txt` bundle, and into the binary's `dot-agent-deck docs`. To add a user page, add a `[[page]]` entry whose `title` equals the page's first `#` heading. `cargo xtask site <out-dir>` builds the whole site locally (landing page, HTML pages and their search index, Markdown, `llms` files, sitemap, redirects) and runs its link check; no Node is involved. Nothing under `docs/develop/` can be published: the build refuses it, and `cargo test-fast` fails if a user page is missing from the manifest or a maintainer page reaches the output (CLAUDE.md rule 11).
 
 The developer pages:
 
