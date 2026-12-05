@@ -1152,10 +1152,22 @@ pub(crate) fn prepared_launch_folder(
 /// (the env overlay's, else the inherited one), else the account's home from
 /// the user database, else `/`. Elsewhere only a cwd that is a directory.
 pub(crate) fn effective_launch_dir(cmd: &CommandBuilder) -> Option<String> {
-    let cwd = cmd
-        .get_cwd()
-        .map(std::path::PathBuf::from)
-        .filter(|dir| dir.is_dir());
+    resolve_launch_dir(cmd).0
+}
+
+/// [`effective_launch_dir`], and with it, when `cmd` asked for a cwd that
+/// named no directory so the folder fell back, that cwd as an absolute path
+/// (PR #2660 fix36): `portable-pty` tests it again when it spawns, so a
+/// folder created in between is where the child starts, not the fallback.
+fn resolve_launch_dir(cmd: &CommandBuilder) -> (Option<String>, Option<String>) {
+    let requested = cmd.get_cwd().map(std::path::PathBuf::from);
+    let usable = requested.as_ref().is_some_and(|dir| dir.is_dir());
+    let fell_back_from = requested
+        .as_ref()
+        .filter(|_| !usable)
+        .and_then(|dir| std::path::absolute(dir).ok())
+        .map(|path| path.to_string_lossy().into_owned());
+    let cwd = requested.filter(|_| usable);
     #[cfg(unix)]
     let dir = cwd.or_else(|| {
         Some(
@@ -1172,9 +1184,10 @@ pub(crate) fn effective_launch_dir(cmd: &CommandBuilder) -> Option<String> {
     });
     #[cfg(not(unix))]
     let dir = cwd;
-    std::path::absolute(dir?)
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned())
+    let resolved = dir
+        .and_then(|dir| std::path::absolute(dir).ok())
+        .map(|path| path.to_string_lossy().into_owned());
+    (resolved, fell_back_from)
 }
 
 /// PR #2646 audit A3: the folder a start asking for `cwd`, with the env
@@ -1231,9 +1244,20 @@ fn same_dir(
 /// a folder removed or replaced between the two is not where the child
 /// started.
 ///
+/// - When the start asked for a cwd that named no directory, so `resolved`
+///   is the fallback (`HOME`), and that cwd names a directory after the
+///   spawn, the fallback folder being unchanged proves nothing: the PTY
+///   library's own test may have found the cwd and started the child there
+///   (PR #2660 fix36, fix34 audit). On Linux the child's cwd decides: the
+///   requested cwd when the child is in the directory it names, the
+///   fallback when the child is in that, and otherwise no folder (the child
+///   has already moved, from one or the other). Elsewhere, no folder. A
+///   requested cwd still naming no directory after the spawn leaves the
+///   fallback to the rules below; one created and removed again while the
+///   child started is not seen, the same two-ends residual as below.
 /// - When the path names, after the spawn, the directory it named before
-///   it, that is the folder the command was launched from, and it is
-///   recorded as it is spelled (a symlink kept), with that identity. A
+///   it, that is treated as the folder the command was launched from, and
+///   it is recorded as it is spelled (a symlink kept), with that identity. A
 ///   restore replays the unchanged command from the recorded folder, so it
 ///   must be the launch folder even when the command has already changed
 ///   its own directory (`cd sub && exec agent`, a script using relative
@@ -1260,6 +1284,7 @@ fn same_dir(
 /// off Unix.
 fn confirm_launch_dir(
     resolved: Option<String>,
+    fell_back_from: Option<String>,
     before: Option<crate::launch_records::FolderIdentity>,
     child_pid: Option<u32>,
 ) -> (
@@ -1269,7 +1294,7 @@ fn confirm_launch_dir(
 ) {
     #[cfg(not(unix))]
     {
-        let _ = (before, child_pid);
+        let _ = (fell_back_from, before, child_pid);
         (resolved, None, None)
     }
     #[cfg(unix)]
@@ -1277,7 +1302,22 @@ fn confirm_launch_dir(
         let Some(path) = resolved else {
             return (None, None, None);
         };
-        if same_dir(dir_identity(&path), before) {
+        let unchanged = same_dir(dir_identity(&path), before);
+        if let Some(requested) = fell_back_from
+            && let Some(requested_now) = dir_identity(&requested)
+        {
+            #[cfg(target_os = "linux")]
+            if let Some((_, identity)) = child_pid.and_then(child_cwd) {
+                if requested_now.same_directory(&identity) {
+                    return (Some(requested), None, Some(requested_now));
+                }
+                if unchanged && same_dir(Some(identity), before) {
+                    return (Some(path), None, before);
+                }
+            }
+            return (None, None, None);
+        }
+        if unchanged {
             return (Some(path), None, before);
         }
         #[cfg(target_os = "linux")]
@@ -1316,6 +1356,10 @@ thread_local! {
     /// Test seam: run once by the next pathname spawn on this thread, after
     /// its launch folder was resolved and before `spawn_command`.
     static BEFORE_SPAWN_COMMAND: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Test seam: run once by the next spawn on this thread, after its cwd
+    /// passed the entry check and before its launch folder is resolved.
+    static BEFORE_LAUNCH_RESOLVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     // One-shot fault/pause after the child exists and ChildGuard owns it,
     // immediately before the fallible writer/reader operations.
@@ -2467,11 +2511,22 @@ fn spawn_with_dir(
     let prepared_identity = verified_dir.map(|dir| dir.folder_identity());
     #[cfg(not(unix))]
     let prepared_identity: Option<crate::launch_records::FolderIdentity> = None;
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_LAUNCH_RESOLVE.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+    // PR #2660 fix36: the cwd a pathname start asked for, when it named no
+    // directory here and the folder fell back ([`resolve_launch_dir`]).
+    let mut fell_back_from = None;
     let (launch_dir, launch_dir_moved_from, prepared_identity) = match prepared_launch {
         Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None, prepared_identity),
         Some(Some(PreparedLaunchFolder::MovedFrom(path))) => (None, Some(path), None),
         Some(None) => (None, None, None),
-        None => (effective_launch_dir(&cmd), None, None),
+        None => {
+            let (dir, from) = resolve_launch_dir(&cmd);
+            fell_back_from = from;
+            (dir, None, None)
+        }
     };
     // PRD #1790 (PR #2363 review): the identity of the folder a pathname
     // start resolved, re-checked once the child exists
@@ -2513,7 +2568,12 @@ fn spawn_with_dir(
     }
     ForkWatch::note(child.process_id());
     let (launch_dir, launch_dir_moved_from, launch_dir_identity) = if pathname_start {
-        confirm_launch_dir(launch_dir, launch_identity, child.process_id())
+        confirm_launch_dir(
+            launch_dir,
+            fell_back_from,
+            launch_identity,
+            child.process_id(),
+        )
     } else {
         (launch_dir, launch_dir_moved_from, prepared_identity)
     };
@@ -27574,27 +27634,30 @@ mod spawn_tests {
         let before = dir_identity(&path);
         assert!(before.is_some());
         assert_eq!(
-            confirm_launch_dir(Some(path.clone()), before, None),
+            confirm_launch_dir(Some(path.clone()), None, before, None),
             (Some(path.clone()), None, before)
         );
         // Replaced by another directory at the same path.
         std::fs::rename(&dir, root.path().join("old")).unwrap();
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(
-            confirm_launch_dir(Some(path.clone()), before, None),
+            confirm_launch_dir(Some(path.clone()), None, before, None),
             (None, Some(path.clone()), None)
         );
         // With a process whose cwd can be read (this one), that cwd.
         let own = std::env::current_dir().unwrap();
         let (recorded, moved, identity) =
-            confirm_launch_dir(Some(path.clone()), before, Some(std::process::id()));
+            confirm_launch_dir(Some(path.clone()), None, before, Some(std::process::id()));
         assert_eq!(
             std::fs::canonicalize(recorded.unwrap()).unwrap(),
             std::fs::canonicalize(&own).unwrap()
         );
         assert_eq!(moved, None);
         assert_eq!(identity, dir_identity(own.to_str().unwrap()));
-        assert_eq!(confirm_launch_dir(None, None, None), (None, None, None));
+        assert_eq!(
+            confirm_launch_dir(None, None, None, None),
+            (None, None, None)
+        );
     }
 
     /// Points the symlink `link` at `target` in one rename, as a path that
@@ -27733,6 +27796,74 @@ mod spawn_tests {
         );
         assert_eq!(moved, None);
         assert_eq!(identity, dir_identity(b.to_str().unwrap()));
+    }
+
+    /// PR #2660 fix36 (fix34 audit, blocking): a requested folder that
+    /// passes the spawn's entry check, is missing when the start resolves
+    /// its launch folder (so the resolution falls back to `HOME`), and is
+    /// created again before the PTY library spawns the child, which then
+    /// starts in the requested folder, is recorded as that folder with its
+    /// identity, not as the unchanged `HOME`: an unchanged fallback folder
+    /// is no proof the child started there. Control: a requested folder
+    /// that stays missing records `HOME`, where the child started. And the
+    /// decision itself: with the requested folder present again and a child
+    /// whose cwd is in neither folder, or unreadable, no folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_requested_folder_created_before_the_spawn_records_where_the_child_started() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = root.path().join("project");
+        let path = project.to_str().unwrap().to_string();
+        let remove_before_resolve = |dir: &std::path::Path| {
+            std::fs::create_dir(dir).expect("create the requested folder");
+            let removed = dir.to_path_buf();
+            BEFORE_LAUNCH_RESOLVE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    std::fs::remove_dir(&removed).expect("remove the requested folder");
+                }));
+            });
+        };
+
+        remove_before_resolve(&project);
+        let ((recorded, moved, identity), landed) =
+            record_through(&path, &home, &home, Box::new(|| {}), Box::new(|| {}));
+        assert!(landed, "control: a missing folder starts the child in HOME");
+        assert_eq!(
+            recorded.map(|dir| std::fs::canonicalize(dir).unwrap()),
+            Some(std::fs::canonicalize(&home).unwrap()),
+            "control: the record names HOME"
+        );
+        assert_eq!(moved, None);
+        assert_eq!(identity, dir_identity(home.to_str().unwrap()));
+
+        remove_before_resolve(&project);
+        let created = project.clone();
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &project,
+            Box::new(move || std::fs::create_dir(&created).expect("recreate the requested folder")),
+            Box::new(|| {}),
+        );
+        assert!(landed, "the child started in the requested folder");
+        assert_eq!(
+            recorded,
+            (Some(path.clone()), None, dir_identity(&path)),
+            "the record must name the requested folder the child started in, not HOME"
+        );
+
+        // This process's cwd is in neither folder.
+        let home_path = home.to_str().unwrap().to_string();
+        let before = dir_identity(&home_path);
+        for child in [Some(std::process::id()), None] {
+            assert_eq!(
+                confirm_launch_dir(Some(home_path.clone()), Some(path.clone()), before, child),
+                (None, None, None),
+                "a child in neither folder ({child:?}) proves neither"
+            );
+        }
     }
 
     /// A child that writes `marker` into its working directory and exits.

@@ -3808,7 +3808,7 @@ fn journal_restore_264_a_retargeted_symlink_restores_nothing_in_another_project(
     );
 }
 
-/// Scenario: Start a synthetic agent in project A and stop the deck. Delete A's checkout, create and commit a different project B at the same path, and give B the device and inode numbers A's launch record keeps, as a filesystem reusing A's inode would. Ask to restore the agent: where the filesystem reports a birth time or an inode generation (the record carries one), the restore is refused `folder-moved` and nothing is started in B; where it reports neither, the test prints a note and asserts the documented residual, that the agent comes back, since the device and inode numbers are then all there is to compare.
+/// Scenario: Start a synthetic agent in project A and stop the deck. Delete A's checkout, create and commit a different project B at the same path, and give B the device and inode numbers A's launch record keeps, as a filesystem reusing A's inode would. Before deleting A, read its birth time and inode generation straight from the filesystem and check the launch record kept each one the filesystem reports. Ask to restore the agent: where the filesystem reports either, the restore is refused `folder-moved` and nothing is started in B; where it reports neither, the test prints a note and asserts the documented residual, that the agent comes back.
 #[spec("journal/restore/271")]
 #[test]
 fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_with_a_reused_inode() {
@@ -3820,6 +3820,10 @@ fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_wit
     // The removal is confined to this test's own generated checkout.
     assert!(decks.repo.starts_with(decks._scratch.path()));
     assert_eq!(decks.repo.file_name().unwrap(), "restore-repo");
+    // PR #2660 fix36 (fix34 audit S): what this filesystem reports of A,
+    // read here rather than from the record under test, so a record that
+    // lost a field cannot steer the test into the residual branch.
+    let available = filesystem_identity_fields(&decks.repo);
     std::fs::remove_dir_all(&decks.repo).unwrap();
     std::fs::create_dir(&decks.repo).unwrap();
     std::fs::set_permissions(&decks.repo, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -3836,6 +3840,13 @@ fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_wit
             record["cwd_identity"].is_object(),
             "the launch record keeps its folder's identity: {record}"
         );
+        for (field, value) in &available {
+            assert_eq!(
+                &record["cwd_identity"][field], value,
+                "the launch record must keep the `{field}` the filesystem reports for its \
+                 folder: {record}"
+            );
+        }
         record["cwd_identity"]["dev"] = json!(replacement.dev());
         record["cwd_identity"]["ino"] = json!(replacement.ino());
         *recorded.borrow_mut() = record["cwd_identity"].clone();
@@ -3843,15 +3854,10 @@ fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_wit
     // PR #2660 fix34 (Qodo): two identities are compared by birth time and
     // generation where both carry one, and by device and inode alone where
     // neither does (`FolderIdentity::same_directory`). B was created on the
-    // filesystem A's record was read from, so B carries the same fields A's
-    // record does, and that record says which comparison this filesystem
-    // gets.
-    let enriched = {
-        let recorded = recorded.borrow();
-        ["born", "generation"]
-            .iter()
-            .any(|field| recorded.get(field).is_some_and(|v| !v.is_null()))
-    };
+    // filesystem A was read from, so B carries the fields A does, and the
+    // filesystem's own answer, checked against the record above, says which
+    // comparison it gets.
+    let enriched = !available.is_empty();
     let id = string(&decks.item_for(&attempt), "id");
     let reply = final_reply(&decks, restore_request(&id, &attempt));
     if enriched {
@@ -3872,8 +3878,9 @@ fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_wit
         // The documented residual: with neither field, a reused inode is not
         // told apart. Asserted, so a change to it is seen rather than skipped.
         eprintln!(
-            "NOTE journal/restore/271: the scratch filesystem reports neither a birth time nor \
-             an inode generation (recorded identity {}), so the residual is asserted: the \
+            "NOTE journal/restore/271: the scratch filesystem, probed directly, reports \
+             neither a birth time nor an inode generation (recorded identity {}), so the \
+             residual is asserted: the \
              agent comes back in the recreated folder",
             recorded.borrow()
         );
@@ -3888,6 +3895,43 @@ fn journal_restore_271_a_project_recreated_at_the_path_restores_nothing_even_wit
             decks.starts()
         );
     }
+}
+
+/// The optional identity fields the filesystem reports for the directory
+/// `dir`, read with no help from the deck, spelled as a launch record's
+/// `cwd_identity` spells them: `born` (`[secs, nanos]`, the birth time
+/// `std::fs::Metadata::created` reads) and, on Linux, `generation`
+/// (`FS_IOC_GETVERSION`). A field the filesystem does not report is absent.
+fn filesystem_identity_fields(dir: &Path) -> Vec<(&'static str, Value)> {
+    let mut fields = Vec::new();
+    let meta = std::fs::metadata(dir).unwrap();
+    if let Some(since) = meta
+        .created()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+    {
+        fields.push(("born", json!([since.as_secs(), since.subsec_nanos()])));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let file = std::fs::File::open(dir).unwrap();
+        let mut generation: libc::c_long = 0;
+        // SAFETY: `FS_IOC_GETVERSION` writes one `long` through the pointer,
+        // which points at a live, writable `c_long`; `file` stays open for
+        // the call.
+        let rc = unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                libc::FS_IOC_GETVERSION,
+                &mut generation as *mut libc::c_long,
+            )
+        };
+        if rc == 0 {
+            fields.push(("generation", json!(generation as u64)));
+        }
+    }
+    fields
 }
 
 /// The agent of `role` the daemon runs now, as its stand-in reported it.
