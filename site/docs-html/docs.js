@@ -264,6 +264,19 @@
       setOpen(false);
     }
   });
+  // Keyboard focus leaving the box (Tab past the results) closes them too;
+  // moving from the input to a result link keeps them open.
+  box.addEventListener('focusout', function (event) {
+    if (!event.relatedTarget || !box.contains(event.relatedTarget)) {
+      setOpen(false);
+    }
+  });
+  // A press on a result keeps focus in the input, so the focusout above does
+  // not close the results before the click lands in a browser that does not
+  // focus links on click.
+  results.addEventListener('mousedown', function (event) {
+    event.preventDefault();
+  });
   // "/" focuses the search box, unless the reader is typing somewhere.
   document.addEventListener('keydown', function (event) {
     var tag = document.activeElement && document.activeElement.tagName;
