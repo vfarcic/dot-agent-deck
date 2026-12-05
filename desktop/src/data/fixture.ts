@@ -599,6 +599,17 @@ export const FIXTURE_DEFAULT_COMMANDS: Readonly<Record<string, string>> = {
   [FIXTURE_REMOTE_DAEMON_ID]: "claude",
 };
 
+/**
+ * Issue #2663: the agents a fixture deck reports installed on its host — Add a
+ * deck's picker. Claude Code and Codex unless the URL's `installed` names
+ * others (`installed=claude,codex,opencode`), or none (`installed=`).
+ */
+export function fixtureInstalledAgents(): string[] {
+  const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("installed");
+  if (requested === null) return ["claude", "codex"];
+  return requested.split(",").map((id) => id.trim()).filter((id) => id.length > 0);
+}
+
 function orchestrationTab(orchestrationId: string, name: string, displayTitle: string, roleName: string, roleIndex: number, isStartRole = false, cwd?: string): AgentTab {
   return { kind: "orchestration", orchestrationId, name, displayTitle, roleName, roleIndex, isStartRole, cwd };
 }

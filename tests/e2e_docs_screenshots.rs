@@ -1006,6 +1006,29 @@ fn docs_screenshot_new_agent() {
     });
 }
 
+/// Scenario: Open the New Agent form through Ctrl+N and move its Mode to the
+/// last option, add a deck (issue #2663), before starting any command.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_new_agent_add_deck() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR)
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("No mode");
+    // The Mode field has focus; Right stops at the last option.
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    capture(&deck, "new-agent-add-deck", |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains("[add a deck]")
+            && grid.contains("add a deck mode")
+    });
+}
+
 /// Scenario: Activate the project's demo-loop orchestration with two stand-in
 /// roles, then address synthetic working events to their real pane IDs. Capture
 /// its active tab only when both role cards show their work and fixed ages.

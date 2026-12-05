@@ -15,6 +15,7 @@ expression: text
     │         [Orch: ci-deployment-bravo]                                  │    
     │         [Orch: release-pipeline-charlie]                             │    
     │         [Orch: nightly-regression-delta] [schedule] [dispatcher]     │    
+    │         [add a deck]                                                 │    
     │                                                                      │    
     │  Name:    myname                                                     │    
     │                                                                      │    

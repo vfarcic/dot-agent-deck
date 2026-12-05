@@ -568,10 +568,11 @@ fn new_pane_016_dispatcher_opens_dashboard_card_with_real_agent() {
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
     deck.wait_for_string("No mode");
 
-    // Cycle to the dispatcher option — it is the LAST slot (after No mode,
-    // schedule). Saturate with enough Rights to reach the
-    // end (the cycler caps), so this is robust against future additions.
+    // Cycle to the dispatcher option — the slot before the last (after No mode
+    // and schedule, before `add a deck`). Saturate with enough Rights to reach
+    // the end (the cycler caps), then step back one.
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8
+    deck.send_keys(b"\x1b[D"); // Left ×1 → dispatcher (`add a deck` is last, issue #2663)
     deck.wait_for_string("dispatcher mode");
 
     // Submit via the [Submit] button — deterministic, no fragile Enter count.
@@ -1687,6 +1688,7 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    deck.send_keys(b"\x1b[D"); // Left ×1 → dispatcher (`add a deck` is last, issue #2663)
     deck.wait_for_string("dispatcher mode");
     let (submit_col, submit_row) = deck.wait_for_in_grid("[Submit]");
     deck.click(submit_col, submit_row);
@@ -1991,6 +1993,7 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
     deck.send_keys(b" "); // Space -> current dir -> new-pane form
     deck.wait_for_string("No mode");
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    deck.send_keys(b"\x1b[D"); // Left ×1 → dispatcher (`add a deck` is last, issue #2663)
     deck.wait_for_string("dispatcher mode");
     let (submit_col, submit_row) = deck.wait_for_in_grid("[Submit]");
     deck.click(submit_col, submit_row);

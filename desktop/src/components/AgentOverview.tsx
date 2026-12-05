@@ -25,7 +25,7 @@ import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "../lib/
 import { NewAgentDialog, NO_DIALOG_FOR_DECK, NO_DIALOG_TO_DISCARD, NO_DIRECTORY_BROWSER, NO_NEW_AGENT_DIALOG, NO_NEW_AGENT_FORM, type NewAgentRuntime } from "./NewAgentDialog";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import { DeckSelector } from "./DeckSelector";
-import { AddDaemonOpener } from "./AddDaemonDialog";
+import { AddDeckOpener } from "./AddDeck";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { VoiceNumber } from "./VoiceNumber";
 import { PullRequestBadge } from "./PullRequestBadge";
@@ -1868,17 +1868,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      the top bar's button and each deck group's alike. */
   const openDeck = desktopFeaturesOf(runtime).showDeck ? () => VOICE_ACTIONS.openDeck.run(voiceContext) : undefined;
   /*
-    PRD #2274 — the empty-agents note offers Add a daemon only while the local
-    daemon is the only one configured: one prompt where a new user already
-    looks, and nothing extra for someone who has added a daemon already. The
-    Daemon selector's Add a daemon… entry is there for everyone, always.
+    Issue #2663 — Add a deck, at the foot of the Dashboard however many
+    daemons there are: it starts the agent that installs the deck on another
+    machine. The Daemon selector's Add a deck… entry and voice's `add_daemon`
+    open the same flow.
   */
-  const openAddDaemon = useContext(AddDaemonOpener);
-  /* `chosen`, not `loaded`: a settings read that failed is loaded with the
-     defaults standing in, and those say nothing about which daemons the user
-     has (Qodo, PR #2319). */
-  const onlyLocalDaemon = settings?.chosen === true && !settings.settings.endpoints?.remote.length;
-  const addDaemon = openAddDaemon && onlyLocalDaemon ? () => VOICE_ACTIONS.addDaemon.run({ openAddDaemon }) : undefined;
+  const openAddDeck = useContext(AddDeckOpener);
   /**
    * `Ctrl+N` / `Cmd+N`, the TUI's `Ctrl+n` (PRD #1223 M4) — on this screen only,
    * because it is the screen the flow lives on.
@@ -2766,7 +2761,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               filtering={filtering}
               fleetSize={decks.length}
               onOpenDeck={openDeck}
-              onAddDaemon={addDaemon}
               onReconnect={() => {
                 setOverrideError(undefined);
                 setStartError(deck.snapshot.connection.deckId, undefined);
@@ -2795,6 +2789,11 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               moreItems={deckMoreItems(deck)}
             />
           ))}
+          {openAddDeck && (
+            <div className="overview-add-deck" data-testid="overview-add-deck-row">
+              <button type="button" className="button secondary compact" data-testid="overview-add-deck" onClick={() => VOICE_ACTIONS.addDaemon.run({ openAddDaemon: openAddDeck })}><Server size={14} aria-hidden="true" /> Add a deck</button>
+            </div>
+          )}
           {/* PR #2491 review — last in the scroll region, so it sticks to the region's foot while cards are selected and, scrolled to the end, sits below the last card rather than over it. */}
           {cards.mode === "cards" && cards.selection && <AgentCardsSelectionBar selection={cards.selection} controls={cards.clickControls} editor={selectionEditor} />}
         </section>
@@ -2927,7 +2926,7 @@ function startErrorKey(deckId: string | undefined): string {
   return deckId ?? "";
 }
 
-function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onOpenDeck, onAddDaemon, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems }: {
+function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onOpenDeck, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems }: {
   /** PRD #1790 stage 2 — this deck's interrupted work banner, while its daemon lists any. */
   interruptedBanner?: ReactNode;
   /** PR #2491 decision 2026-11-25 — the items of this daemon's ⋯ menu; no menu while it has none. */
@@ -2964,8 +2963,6 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
   onReplaceDaemon?: () => void;
   /** Open the New agent flow with THIS deck preselected (PRD #1223 M4). Absent where the deck cannot take a spawn. */
   onNewAgent?: () => void;
-  /** PRD #2274 — Add a daemon, in the empty-agents note. Absent unless the local daemon is the only one configured. */
-  onAddDaemon?: () => void;
   /** PR #1672 — whether THIS deck's Host popover is the open one, and the two ways to change that. */
   hostOpen: boolean;
   onOpenHost: () => void;
@@ -3133,7 +3130,6 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
           onUpgrade={upgradeInNote ? onUpgrade : undefined}
           onReplaceDaemon={onReplaceDaemon}
           onNewAgent={onNewAgent}
-          onAddDaemon={onAddDaemon}
         />}
       </div>
     </section>
@@ -3155,7 +3151,7 @@ function unknownPipsTitle(connection: ConnectionView): string {
   return "Not known — this daemon is not answering, so its agents cannot be counted.";
 }
 
-function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, connection, message, compactNote, overrideError, startError, onOpenDeck, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, onReplaceDaemon, onNewAgent, onAddDaemon }: {
+function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, connection, message, compactNote, overrideError, startError, onOpenDeck, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, onReplaceDaemon, onNewAgent }: {
   agents: OverviewAgent[];
   sections: OverviewSection[];
   /** PR #2491 decision 2026-11-25 — `sections` are what Needs you only keeps in the Table view. */
@@ -3190,8 +3186,6 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
   onReplaceDaemon?: () => void;
   /** The New agent flow on this deck (PRD #1223 M4) — what the first-run note offers. */
   onNewAgent?: () => void;
-  /** PRD #2274 — Add a daemon, which the first-run note offers while this is the only daemon configured. */
-  onAddDaemon?: () => void;
 }) {
   const noteClass = compactNote ? "overview-note is-compact" : "overview-note";
   /*
@@ -3365,10 +3359,8 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
         <div className="overview-note-row-text">
           <h3>No agents are running yet</h3>
           <p className="overview-note-hint">This daemon has no agents yet. {next} Agents appear here as soon as they start.</p>
-          {onAddDaemon && <p className="overview-note-hint" data-testid="overview-first-run-add-daemon-hint">Running agents on another machine? Add it as a daemon and its agents show here too.</p>}
         </div>
         {onNewAgent && <button className="button primary compact" data-testid="overview-first-run-new-agent" onClick={onNewAgent}><Plus size={14} /> New agent</button>}
-        {onAddDaemon && <button className="button secondary compact" data-testid="overview-first-run-add-daemon" onClick={onAddDaemon}><Server size={14} /> Add a daemon</button>}
       </div>
     );
   }

@@ -1,0 +1,161 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DeckShell } from "../App";
+import { createFixtureFleet, FIXTURE_DAEMON_ID } from "../data/fixture";
+import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
+import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "../types";
+
+vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
+
+// Feed the shell the same resolved action the speech pipeline produces. This
+// keeps the test independent of a microphone, model and platform permission.
+vi.mock("./VoiceControlPanel", () => ({
+  VoiceControlPanel: ({ onDispatch }: { onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>) => void }) => (
+    <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
+  ),
+}));
+
+const HOME: Extract<DeckDirectoryListing, { kind: "listing" }> = { kind: "listing", path: "/home/dev", displayPath: "/home/dev", parent: "/home", entries: [], truncated: false };
+const AGENTS = [
+  { id: "claude", displayName: "ClaudeCode", defaultCommand: "claude" },
+  { id: "codex", displayName: "Codex", defaultCommand: "codex" },
+  { id: "pi", displayName: "Pi", defaultCommand: "pi" },
+];
+
+// installedAgents is the additive desktop projection of installed_agents.
+// The intersection permits this RED suite to type-check before it is added.
+type Options = Extract<NewAgentOptions, { kind: "deck" }> & { installedAgents: string[] };
+
+function runtime(options: Partial<Options> = {}, count = 3): DeckRuntimeState {
+  const fleet = createFixtureFleet("fleet").slice(0, count);
+  const answer: Options = { kind: "deck", agents: AGENTS, authoringKinds: ["schedule", "dispatcher", "add-deck"], installedAgents: [], ...options };
+  let settings = structuredClone(DEFAULT_DESKTOP_SETTINGS);
+  if (count > 1) settings = { ...settings, endpoints: { selection: "all", remote: [
+    { id: "remote-one", host: "build.example", port: 22 },
+    { id: "remote-two", host: "deploy.example", port: 22 },
+  ] } };
+  return {
+    mode: "live", desktopFeatures: fixtureDesktopFeatures(""),
+    // A remote snapshot is selected while the local deck is in the fleet:
+    // setup must still run on this machine.
+    snapshot: fleet.at(-1)!, fleet, terminalData: {},
+    clearError: vi.fn(),
+    runAction: vi.fn(async () => ({ ok: true })),
+    sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
+    setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),
+    listProjects: vi.fn(async () => ({ projects: [] })), resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
+    listDirectories: vi.fn(async () => structuredClone(HOME)),
+    newAgentOptions: vi.fn(async () => structuredClone(answer)),
+    getSettings: vi.fn(async () => ({ settings: structuredClone(settings) })),
+    saveSettings: vi.fn(async (next: DesktopSettingsDto) => { settings = structuredClone(next); return structuredClone(settings); }),
+    testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(),
+    setZoom: vi.fn(async (level: number) => level),
+  } as DeckRuntimeState;
+}
+
+async function mount(current: DeckRuntimeState) {
+  const view = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+  await act(async () => { await Promise.resolve(); });
+  return view;
+}
+
+const addDeck = () => screen.getByRole("button", { name: /^Add a deck$/i });
+
+async function expectStart(current: DeckRuntimeState, command: string) {
+  await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({
+    type: "start_agent", deckId: FIXTURE_DAEMON_ID,
+    authoringKind: "add-deck", command, cwd: HOME.path,
+  })));
+  expect(current.runAction).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog", { name: "Add a daemon" })).not.toBeInTheDocument();
+}
+
+async function chooseAgent(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(name, "i") }));
+  const start = screen.queryByRole("button", { name: /^Start(?: agent)?$/i });
+  if (start) fireEvent.click(start);
+}
+
+beforeEach(() => {
+  window.history.replaceState({}, "", "/");
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+
+describe("Add a deck from the Dashboard", () => {
+  /// Scenario: Open the Dashboard with one daemon, then with three configured daemons, with experimental features off. Add a deck is visible without opening a selector or Settings.
+  it.each([1, 3])("shows Add a deck with %i daemons", async (count) => {
+    await mount(runtime({}, count));
+    expect(addDeck()).toBeVisible();
+  });
+
+  /// Scenario: The local daemon has a configured launcher and the Dashboard also shows remote daemons. Press Add a deck and start that launcher locally in HOME without a picker, even when default_dir points elsewhere.
+  it("starts the local default command directly", async () => {
+    const current = runtime({ defaultCommand: "devbox run agent", defaultDir: "/projects/unrelated", installedAgents: ["claude", "codex"] });
+    await mount(current);
+    fireEvent.click(addDeck());
+    await expectStart(current, "devbox run agent");
+    expect(screen.queryByRole("button", { name: /Other…/i })).not.toBeInTheDocument();
+    expect(current.newAgentOptions).toHaveBeenCalledWith(FIXTURE_DAEMON_ID);
+  });
+
+  /// Scenario: No launcher is configured and Codex is the one detected agent. Press Add a deck and start Codex on the local daemon without asking the user to choose.
+  it("starts the single installed agent directly", async () => {
+    const current = runtime({ installedAgents: ["codex"] });
+    await mount(current);
+    fireEvent.click(addDeck());
+    await expectStart(current, "codex");
+    expect(screen.queryByRole("button", { name: /Other…/i })).not.toBeInTheDocument();
+  });
+
+  /// Scenario: Claude and Codex are installed, so Add a deck offers both and Other. Choose Codex, remount the app, and open Add a deck again; Codex remains pre-selected and nothing starts before the user chooses.
+  it("offers installed agents and remembers the chosen agent on the next opening", async () => {
+    const current = runtime({ installedAgents: ["claude", "codex"] });
+    const first = await mount(current);
+    fireEvent.click(addDeck());
+    expect(await screen.findByRole("button", { name: /ClaudeCode/i })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Codex/i })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Other…/i })).toBeVisible();
+    expect(current.runAction).not.toHaveBeenCalled();
+    await chooseAgent("Codex");
+    await expectStart(current, "codex");
+    first.unmount();
+    vi.mocked(current.runAction).mockClear();
+    await mount(current);
+    fireEvent.click(addDeck());
+    expect(await screen.findByRole("button", { name: /Codex/i })).toHaveAttribute("aria-pressed", "true");
+    expect(current.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: No supported agent is installed on this machine. Add a deck explains that, links installation instructions, names the remote add CLI as the manual route, and still offers Other for an undetected launcher.
+  it("explains the empty detection result and offers the manual and typed-command routes", async () => {
+    const current = runtime();
+    await mount(current);
+    fireEvent.click(addDeck());
+    expect(await screen.findByText(/no supported agent/i)).toBeVisible();
+    const install = screen.getByRole("link", { name: /install/i });
+    expect(install).toHaveAttribute("href", expect.stringMatching(/installation/));
+    expect(screen.getByText(/dot-agent-deck remote add/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Other…/i })).toBeVisible();
+    expect(current.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: With several agents detected, choose Other, type a project-specific launcher, and start it. The exact typed command starts an add-deck agent in HOME on the local daemon.
+  it("starts the command typed through Other", async () => {
+    const current = runtime({ installedAgents: ["claude", "codex"] });
+    await mount(current);
+    fireEvent.click(addDeck());
+    fireEvent.click(await screen.findByRole("button", { name: /Other…/i }));
+    fireEvent.change(screen.getByRole("textbox", { name: /command/i }), { target: { value: "devbox run custom-agent --model small" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Start(?: agent)?$/i }));
+    await expectStart(current, "devbox run custom-agent --model small");
+  });
+
+  /// Scenario: The existing add-daemon speech command reaches the Dashboard shell. It starts the same local briefed agent as Add a deck and leaves the daemon-editing form closed.
+  it("starts the same briefed agent through the existing voice action", async () => {
+    const current = runtime({ defaultCommand: "devbox run voice-agent" });
+    await mount(current);
+    fireEvent.click(screen.getByRole("button", { name: "Speak add a deck" }));
+    await expectStart(current, "devbox run voice-agent");
+  });
+});

@@ -29,7 +29,7 @@ use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, PROTOCOL_VERSION};
 use serde_json::{Value, json};
 use spec::spec;
 
-const AUTHORING_KINDS: [&str; 2] = ["schedule", "dispatcher"];
+const AUTHORING_KINDS: [&str; 3] = ["schedule", "dispatcher", "add-deck"];
 
 fn wire_path(path: &Path) -> String {
     path.to_str()
@@ -151,7 +151,11 @@ fn daemon_composed_seed(kind: AuthoringKind, cwd: &Path) -> String {
     dot_agent_deck::platform::paths::set_test_current_exe_override(
         common::contained_deck_binary().to_path_buf(),
     );
-    kind.compose_seed(cwd)
+    if kind.as_str() == "add-deck" {
+        dot_agent_deck::authoring_seeds::compose_add_deck_seed(cwd)
+    } else {
+        kind.compose_seed(cwd)
+    }
 }
 
 fn stand_in_log(path: &Path) -> String {
@@ -259,13 +263,19 @@ fn assert_ready_then_received_once(
 }
 
 /// Scenario: Start one readiness-announcing stand-in for each advertised
-/// authoring kind and require the matching TUI seed text to be posted to the
-/// pane's inbox exactly once, with only the token-led doorbell line typed after
-/// readiness. The options query and handshake must expose all three kinds and
-/// the capability that makes sending `authoring_kind` safe.
+/// authoring kind (schedule, dispatcher, and add-deck) and require the matching
+/// TUI seed text to be posted to the pane's inbox exactly once, with only the
+/// token-led doorbell line typed after readiness. The options query and
+/// handshake must expose all three kinds and the capability that makes
+/// sending `authoring_kind` safe.
 #[spec("newagent/authoring/001")]
 #[test]
 fn newagent_authoring_001_each_kind_delivers_its_tui_seed_and_is_advertised() {
+    assert_eq!(
+        AuthoringKind::ALL.map(|kind| kind.as_str()).to_vec(),
+        AUTHORING_KINDS.to_vec(),
+        "the authoring registry must include add-deck after dispatcher"
+    );
     let daemon = common::spawn_daemon_serve_with_env(None, "0", &[]);
     let fixture = common::harness_tempdir().expect("mint authoring-agent fixture");
 

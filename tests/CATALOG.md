@@ -4578,6 +4578,13 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Does not assert:** desktop dialog wiring, daemon restart persistence, migration, older-daemon fallback, or isolation between different daemons.
 - **Platform coverage:** mac+linux.
 
+##### prompt/new-pane/021 — Add a deck starts a briefed dashboard agent through the real TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** synthetic inbox-reading agent; no credential.
+- **Asserts:** New Agent visibly offers `add a deck` beside the existing modes; cycling to it and submitting starts a pane whose inbox receives one remote-add briefing, which the synthetic agent fetches and renders in the attached dashboard pane.
+- **Does not assert:** real-agent interpretation or installation on a remote host.
+- **Platform coverage:** mac+linux.
+
 ### Focus / navigation
 
 #### focus/dashboard
@@ -8646,6 +8653,22 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 ### Starting a deck daemon (issue #1490)
 
+#### remote/setup
+
+##### remote/setup/001 — Remote setup starts a local add-deck agent in HOME.
+- **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** synthetic inbox-reading command; no credential.
+- **Asserts:** `remote setup --command` succeeds against a sandbox daemon, reports where the started agent can be found, creates one pane with `authoring_kind: add-deck` in HOME despite invocation elsewhere, and posts one remote-add briefing.
+- **Does not assert:** default-command fallback or real remote installation.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/002 — Remote setup explains a missing local daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with no daemon listening on the isolated socket, `remote setup` fails and names the daemon and the need to start or connect to it.
+- **Does not assert:** recovering a stopped daemon or parsing a particular error sentence.
+- **Platform coverage:** mac+linux.
+
 #### remote/start
 
 ##### remote/start/001 — A stopped remote daemon starts at its configured socket.
@@ -11628,12 +11651,21 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Does not assert:** an unreadable (`0o000`) directory, a file, or a control character in the path (unit-tested in `new_agent_options`); the desktop browser opening at the served path or falling back to home (`NewAgentDialog.test.tsx`); `config set default_dir` (unit-tested in `config`).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — `DaemonProc` binds Unix-domain sockets and the fixture uses a Unix symlink).
 
+#### newagent/installed
+
+##### newagent/installed/001 — New Agent options detect installed agents from the daemon's HOME and PATH.
+- **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** fake Codex and Pi executables; no credential.
+- **Asserts:** a Claude configuration directory and fake executable `codex` and `pi` yield exactly `claude`, `codex`, and `pi` in `installed_agents`; a clean HOME and agent-free PATH omit the optional field.
+- **Does not assert:** login state, OpenCode, Devin or Antigravity detection, or desktop selection.
+- **Platform coverage:** mac+linux.
+
 #### newagent/authoring
 
 ##### newagent/authoring/001 — Every authoring kind posts the TUI's seed text once and is capability-advertised.
 - **Layer:** L2 lane 1 (one headless `daemon serve` driven over its attach and hook sockets; raw JSON pins `authoring_kind`'s desktop-facing wire independently of the typed client helper).
 - **Agent:** synthetic `claude` stand-ins that emit genuine `SessionStart` hooks and then hand their pane to the shared profiled agent (`tests/common/lib.rs`, `PROFILED_AGENT`, in raw mode under the e2e stand-in profile), which logs every line submitted after readiness; no credential.
-- **Asserts:** `StartAgent` with each of `schedule` and `dispatcher` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. `NewAgentOptions.authoring_kinds` lists all three values in order, and `Hello.capabilities` contains `authoring-kind`.
+- **Asserts:** `StartAgent` with each of `schedule`, `dispatcher`, and `add-deck` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. The compiled authoring registry and `NewAgentOptions.authoring_kinds` list these three values in order, and `Hello.capabilities` contains `authoring-kind`.
 - **Does not assert:** desktop chip rendering or experimental filtering; real-agent interpretation of the seed (`newagent/live/001` owns that later lane-2 surface).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — the daemon, hook and PTY harness uses Unix-domain sockets and Unix PTYs).
 

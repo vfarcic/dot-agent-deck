@@ -3389,6 +3389,23 @@ pub static NONE: AgentSpec = AgentSpec {
 /// dispatch. Detection and startup auto-install iterate this slice.
 pub static ALL: &[&AgentSpec] = &[&CLAUDE_CODE, &OPEN_CODE, &PI, &CODEX, &DEVIN, &ANTIGRAVITY];
 
+/// Issue #2663: whether `agent_type` is installed on this machine, by the same
+/// test its startup hook install guards on — Claude Code and OpenCode by their
+/// configuration directory, Codex, Devin, Antigravity and Pi by an executable
+/// on `PATH`. It says installed, not logged in, and cannot see an agent run
+/// through a launcher (`devbox run …`) whose command is not on `PATH`.
+pub fn installed_here(agent_type: &AgentType) -> bool {
+    match agent_type {
+        AgentType::ClaudeCode => crate::hooks_manage::claude_present(),
+        AgentType::OpenCode => crate::opencode_manage::opencode_present(),
+        AgentType::Pi => crate::orchestrator_ext::pi_on_path(),
+        AgentType::Codex => crate::codex_hooks_manage::codex_present_on_path(),
+        AgentType::Devin => crate::devin_hooks_manage::devin_present_on_path(),
+        AgentType::Antigravity => crate::antigravity_hooks_manage::agy_present_on_path(),
+        AgentType::None => false,
+    }
+}
+
 /// The registry entry for a given agent type. Total: every [`AgentType`]
 /// variant — including the neutral [`AgentType::None`] — maps to an entry, so
 /// callers never have to special-case the placeholder.

@@ -2337,7 +2337,7 @@ describe("FixtureDeckBridge scenarios", () => {
     await bridge.connect();
     for (const deckId of [FIXTURE_REMOTE_DAEMON_ID, FIXTURE_DAEMON_ID]) {
       const options = await bridge.newAgentOptions(deckId);
-      expect(options).toMatchObject({ authoringKinds: ["schedule", "dispatcher"] });
+      expect(options).toMatchObject({ authoringKinds: ["schedule", "dispatcher", "add-deck"] });
       expect(options).not.toHaveProperty("experimental");
     }
     const started = await bridge.runAction({ type: "start_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, command: "claude", cwd: "/home/build/scratch", displayName: "scratch", authoringKind: "dispatcher" });

@@ -293,9 +293,24 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "add-daemon",
-        description: "The desktop Add a daemon dialog over the empty Dashboard, opened from its empty-agents note, with a host and user typed in.",
+        name: "add-deck",
+        description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-picker",
+        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and no default command: one button per agent and Other…, Codex pre-selected from the last time.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-none",
+        description: "The desktop Add a deck dialog when no supported agent is installed: the explanation, the installation link, `dot-agent-deck remote add` as the manual route, and Other… opened for a typed command.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "new-agent-add-deck",
+        description: "The TUI New Agent form with the add a deck mode selected, after dispatcher.",
+        clients: &[Client::Tui],
     },
     Scenario {
         name: "upgrade-all",

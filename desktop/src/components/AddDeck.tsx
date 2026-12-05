@@ -1,0 +1,288 @@
+/**
+ * Add a deck (issue #2663) — the Dashboard's way to add a deck on another
+ * machine: it starts an agent, briefed by the deck, that installs the deck
+ * there and registers it here, asking the user for what it needs as it goes.
+ *
+ * The agent runs on THIS machine's daemon, in its home directory, where the
+ * user's ssh keys, ssh config and network are. Which agent: the local daemon's
+ * `default_command` when it has one; otherwise the one supported agent
+ * installed here; with several, a short picker (one button per agent, plus
+ * **Other…** for a typed command such as a launcher), which remembers the
+ * choice and pre-selects it next time; with none, an explanation, the
+ * installation docs and `dot-agent-deck remote add` as the manual route.
+ *
+ * The Dashboard's **Add a deck** button, the Daemon selector's **Add a deck…**
+ * entry and voice's `add_daemon` all open this, through
+ * `VOICE_ACTIONS.addDaemon`. Editing a deck that is already added stays in
+ * Settings → Daemons.
+ */
+import { Play, Server, X } from "lucide-react";
+import { createContext, useEffect, useRef, useState } from "react";
+import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import type { DeckRuntimeState, NewAgentOption } from "../types";
+
+/**
+ * How a control opens Add a deck: the shell's opener, or `undefined` where no
+ * shell is mounted (a component rendered on its own), where the controls that
+ * open it are not offered. Controls call it through `VOICE_ACTIONS.addDaemon`.
+ */
+export const AddDeckOpener = createContext<(() => void) | undefined>(undefined);
+
+/** The authoring kind the deck briefs the agent with. */
+export const ADD_DECK_KIND = "add-deck";
+
+/** The name the started agent's card carries, as the TUI and `remote setup` name it. */
+export const ADD_DECK_AGENT_NAME = "add a deck";
+
+/** Where the installation docs are published. */
+export const INSTALL_DOCS_URL = "https://agent-deck.devopstoolkit.ai/docs/installation";
+
+/** The `localStorage` key for the agent last chosen in the picker. */
+const ADD_DECK_AGENT_STORAGE_KEY = "dot-agent-deck.add-deck.agent";
+
+function rememberedAgent(): string | undefined {
+  try {
+    return window.localStorage.getItem(ADD_DECK_AGENT_STORAGE_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberAgent(id: string) {
+  try {
+    window.localStorage.setItem(ADD_DECK_AGENT_STORAGE_KEY, id);
+  } catch {
+    /* A browser that keeps nothing just pre-selects nothing next time. */
+  }
+}
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** What the dialog shows. */
+type Phase =
+  | { kind: "loading" }
+  | { kind: "blocked"; message: string }
+  | { kind: "pick"; deckId: string; home: string; installed: NewAgentOption[] }
+  | { kind: "starting" };
+
+/** `other` is the typed command; anything else is an installed agent's id. */
+type Choice = string | undefined;
+
+/**
+ * The local daemon's id: the fleet's deck on this machine. Absent when the
+ * Daemon selector shows one remote daemon only, since the app then observes
+ * no local one.
+ */
+export function localDeckId(runtime: Pick<DeckRuntimeState, "fleet">): string | undefined {
+  return runtime.fleet.find((deck) => (deck.connection.deckKind ?? "local") === "local")?.connection.deckId;
+}
+
+export function AddDeckDialog({ runtime, onClose }: { runtime: DeckRuntimeState; onClose: () => void }) {
+  const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  const [choice, setChoice] = useState<Choice>(undefined);
+  const [otherCommand, setOtherCommand] = useState("");
+  const [error, setError] = useState<string | undefined>(undefined);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const deckId = localDeckId(runtime);
+
+  const start = async (target: { deckId: string; home: string }, command: string, remember?: string) => {
+    setError(undefined);
+    const previous = phase;
+    setPhase({ kind: "starting" });
+    try {
+      const result = await runtime.runAction({
+        type: "start_agent",
+        deckId: target.deckId,
+        command,
+        cwd: target.home,
+        displayName: ADD_DECK_AGENT_NAME,
+        authoringKind: ADD_DECK_KIND,
+      });
+      if (result.ok === false) throw new Error(result.message ?? "The daemon did not start the agent.");
+      if (remember) rememberAgent(remember);
+      if (mounted.current) onClose();
+    } catch (cause) {
+      if (!mounted.current) return;
+      setError(messageOf(cause));
+      setPhase(previous.kind === "pick" ? previous : { kind: "blocked", message: messageOf(cause) });
+    }
+  };
+
+  /* Ask the local daemon once, as the dialog opens, and start at once when
+     nothing needs choosing. */
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
+      if (!deckId) {
+        setPhase({ kind: "blocked", message: "Add a deck starts an agent on this machine's daemon, and the Dashboard is showing another daemon only. Choose This machine or All daemons in the Daemon selector, then press Add a deck again." });
+        return;
+      }
+      const { newAgentOptions, listDirectories } = runtime;
+      if (!newAgentOptions || !listDirectories) {
+        setPhase({ kind: "blocked", message: "This window cannot ask the daemon which agents are installed. Run `dot-agent-deck remote setup` in a terminal instead." });
+        return;
+      }
+      try {
+        const options = await newAgentOptions(deckId);
+        if (cancelled) return;
+        if (options.kind !== "deck" || !options.authoringKinds.includes(ADD_DECK_KIND)) {
+          setPhase({ kind: "blocked", message: "This machine's daemon is too old to start the agent that adds a deck. Upgrade the daemon (Upgrade on the Local daemon section of the Dashboard, or `dot-agent-deck daemon restart` in a terminal), then press Add a deck again." });
+          return;
+        }
+        const listing = await listDirectories(deckId);
+        if (cancelled) return;
+        if (listing.kind !== "listing") {
+          setPhase({ kind: "blocked", message: "This machine's daemon cannot say where its home directory is, so the agent cannot be started from here. Run `dot-agent-deck remote setup` in a terminal instead." });
+          return;
+        }
+        const target = { deckId, home: listing.path };
+        const configured = options.defaultCommand?.trim();
+        if (configured) {
+          void start(target, configured);
+          return;
+        }
+        const installed = (options.installedAgents ?? [])
+          .map((id) => options.agents.find((agent) => agent.id === id))
+          .filter((agent): agent is NewAgentOption => agent !== undefined && Boolean(agent.defaultCommand?.trim()));
+        if (installed.length === 1) {
+          void start(target, installed[0].defaultCommand!.trim());
+          return;
+        }
+        const remembered = rememberedAgent();
+        if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
+        setPhase({ kind: "pick", ...target, installed });
+      } catch (cause) {
+        if (!cancelled) setPhase({ kind: "blocked", message: messageOf(cause) });
+      }
+    };
+    void run();
+    return () => { cancelled = true; };
+    // Asked once, for the deck the dialog opened on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const busy = phase.kind === "starting";
+  const dismiss = (): string | undefined => {
+    if (busy) return "The agent is starting; the dialog closes once the daemon answers.";
+    onClose();
+    return undefined;
+  };
+  /* On the overlay stack, so the rest of the window is fenced and voice's
+     "close" is Cancel (issue #1709). */
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, dismiss);
+
+  /* The link opens the user's browser through the app, which a link in the
+     app's window cannot do itself. */
+  const openDocs = (event: { preventDefault: () => void }) => {
+    const open = runtime.openInstallDocs;
+    if (!open) return;
+    event.preventDefault();
+    void open().then((problem) => { if (problem && mounted.current) setError(problem); }, (cause: unknown) => { if (mounted.current) setError(messageOf(cause)); });
+  };
+
+  const picked = phase.kind === "pick" ? phase : undefined;
+  const chosenAgent = picked?.installed.find((agent) => agent.id === choice);
+  const command = choice === "other" ? otherCommand.trim() : chosenAgent?.defaultCommand?.trim() ?? "";
+  const canStart = picked !== undefined && command.length > 0 && !busy;
+  const startChosen = () => {
+    if (!picked || !canStart) return;
+    void start(picked, command, choice === "other" ? undefined : choice);
+  };
+
+  return (
+    <div className="dialog-backdrop" role="presentation" data-testid="add-deck-backdrop" onMouseDown={() => void dismiss()}>
+      <section
+        ref={ref}
+        tabIndex={-1}
+        className="add-daemon-dialog add-deck-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-deck-title"
+        data-testid="add-deck-dialog"
+        onMouseDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          dismiss();
+        }}
+      >
+        <header>
+          <Server size={16} aria-hidden="true" />
+          <h2 id="add-deck-title">Add a deck</h2>
+        </header>
+        <p className="add-daemon-lead">
+          An agent on this machine installs the deck on another machine and adds it to this Dashboard. It asks you for the machine's address, the user to log in as and a name, and stops for anything only you can do, such as a password.
+        </p>
+        {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
+        {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}
+        {phase.kind === "blocked" && <p className="settings-error" role="alert" data-testid="add-deck-blocked">{phase.message}</p>}
+        {picked && picked.installed.length === 0 && (
+          <div className="add-deck-none" data-testid="add-deck-none">
+            <p>No supported agent is installed on this machine.</p>
+            <p>
+              <a href={INSTALL_DOCS_URL} target="_blank" rel="noreferrer" onClick={openDocs}>Install an agent</a> (see the installation docs), choose <strong>Other…</strong> to type the command that starts yours, or add the deck by hand in a terminal with <code>dot-agent-deck remote add &lt;name&gt; &lt;user@host&gt;</code>.
+            </p>
+          </div>
+        )}
+        {picked && (
+          <div className="add-deck-picker" role="group" aria-label="Agent" data-testid="add-deck-picker">
+            {picked.installed.length > 0 && <p>Which agent should do it?</p>}
+            <div className="add-deck-choices">
+              {picked.installed.map((agent) => (
+                <button
+                  key={agent.id}
+                  type="button"
+                  className={`button secondary${choice === agent.id ? " selected" : ""}`}
+                  aria-pressed={choice === agent.id}
+                  data-testid={`add-deck-agent-${agent.id}`}
+                  onClick={() => setChoice(agent.id)}
+                >
+                  {agent.displayName}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`button secondary${choice === "other" ? " selected" : ""}`}
+                aria-pressed={choice === "other"}
+                data-testid="add-deck-other"
+                onClick={() => setChoice("other")}
+              >
+                Other…
+              </button>
+            </div>
+            {choice === "other" && (
+              <label className="add-deck-command">
+                <span>Command</span>
+                <input
+                  type="text"
+                  value={otherCommand}
+                  placeholder="devbox run claude"
+                  autoFocus
+                  data-testid="add-deck-command"
+                  onChange={(event) => setOtherCommand(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") startChosen();
+                  }}
+                />
+              </label>
+            )}
+          </div>
+        )}
+        {error && phase.kind === "pick" && <p className="settings-error" role="alert" data-testid="add-deck-error">{error}</p>}
+        <div className="add-daemon-actions">
+          <button className="button secondary" data-testid="add-deck-cancel" disabled={busy} onClick={() => void dismiss()}>
+            <X size={14} /> Cancel
+          </button>
+          {picked && (
+            <button className="button primary" data-testid="add-deck-start" disabled={!canStart} onClick={startChosen}>
+              <Play size={14} /> Start
+            </button>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

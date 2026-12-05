@@ -171,6 +171,7 @@ fn dispatch_single_004_a_real_unit_runs_the_chosen_command_and_does_its_task() {
     deck.send_keys(b" "); // Space -> current dir -> new-pane form
     deck.wait_for_string("No mode");
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    deck.send_keys(b"\x1b[D"); // Left ×1 → dispatcher (`add a deck` is last, issue #2663)
     deck.wait_for_string("dispatcher mode");
     let (col, row) = deck.wait_for_in_grid("[Submit]");
     deck.click(col, row);

@@ -630,6 +630,16 @@ fn hook_types(gates: ClaudeHookGates) -> Vec<&'static str> {
 /// because the raw read this replaced fell back to `/tmp` when `$HOME` was unset.
 /// Unix behavior is therefore byte-for-byte what it was — including the
 /// `/tmp/.claude/settings.json` an unset `$HOME` resolves to.
+/// Issue #2663: whether Claude Code is installed here, by the test
+/// [`auto_install`] guards its install with — its configuration directory
+/// exists. One that cannot be inspected reads as absent, which writes nothing
+/// there either.
+pub(crate) fn claude_present() -> bool {
+    settings_path()
+        .parent()
+        .is_some_and(|dir| dir.try_exists().unwrap_or(false))
+}
+
 fn settings_path() -> PathBuf {
     crate::platform::paths::home_dir_with_tmp_fallback()
         .join(".claude")

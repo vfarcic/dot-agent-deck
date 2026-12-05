@@ -228,6 +228,15 @@ fn xdg_default_root() -> PathBuf {
 /// it names another directory, since OpenCode 1.x loads plugins from it too.
 /// The first root stays `$XDG_CONFIG_HOME/opencode`, 1.x's global root, where
 /// the 1.x TUI half goes; OpenCode 2.x's global root is [`v2_global_root`].
+/// Issue #2663: whether OpenCode is installed here, by the test its install
+/// asks ([`refresh_install`]): one of its configuration roots exists. A root
+/// that cannot be inspected reads as absent.
+pub(crate) fn opencode_present() -> bool {
+    candidate_roots()
+        .iter()
+        .any(|root| root.try_exists().unwrap_or(false))
+}
+
 fn candidate_roots() -> Vec<PathBuf> {
     roots_from(
         &home_dir(),

@@ -53,7 +53,7 @@ On startup the deck installs its status hooks for the agents it detects (see [In
 
 **Check:** on a first run the TUI shows an empty dashboard reading `No active agents. Press Ctrl+n to create an agent.`, with a row of buttons along the bottom and a ` COMMAND ` chip at its left.
 
-**Desktop app instead:** install it ([Installation → Desktop app](installation.md#desktop-app)), keep a daemon running (the TUI above is enough; see [How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)) and open **Agent Deck**. **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, plus **Add a daemon** while this machine is the only daemon you have added. If it says **Daemon disconnected** with **Start daemon**, no daemon is running; press **Start daemon** and confirm.
+**Desktop app instead:** install it ([Installation → Desktop app](installation.md#desktop-app)), keep a daemon running (the TUI above is enough; see [How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)) and open **Agent Deck**. **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, with **Add a deck** below it for a deck on another machine. If it says **Daemon disconnected** with **Start daemon**, no daemon is running; press **Start daemon** and confirm.
 
 ## Step 3: Start an agent
 

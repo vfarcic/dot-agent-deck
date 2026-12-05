@@ -3511,6 +3511,25 @@ async fn list_directories_on(
     ))
 }
 
+/// Issue #2663: the installation docs, which Add a deck's "no supported agent"
+/// note links to. A fixed address, so nothing the webview sends becomes one.
+const INSTALL_DOCS_URL: &str = "https://agent-deck.devopstoolkit.ai/docs/installation";
+
+/// Open [`INSTALL_DOCS_URL`] in the user's browser. Answers the sentence to
+/// show when no browser could be started, and nothing when one was.
+#[tauri::command]
+async fn desktop_open_install_docs(webview: Webview) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(|| {
+        use dot_agent_deck::system_browser::{LAUNCH_GRACE, open_with_platform_opener};
+        open_with_platform_opener(INSTALL_DOCS_URL, LAUNCH_GRACE)
+            .err()
+            .map(|_| format!("No browser could be opened. The installation docs are at {INSTALL_DOCS_URL}, or run `dot-agent-deck docs installation` in a terminal."))
+    })
+    .await
+    .map_err(|error| format!("Could not open the installation docs: {error}"))
+}
+
 /// [`desktop_new_agent_options`] minus the webview. Resolves its deck exactly
 /// as [`list_directories_on`] does.
 async fn new_agent_options_on(
@@ -3550,6 +3569,7 @@ async fn new_agent_options_on(
                 .collect(),
             authoring_kinds: options.authoring_kinds,
             last_command,
+            installed_agents: options.installed_agents,
         },
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
@@ -8809,6 +8829,7 @@ pub fn run() {
             star_prompt::desktop_star_prompt_choose,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
+            desktop_open_install_docs,
             desktop_list_directories,
             desktop_inbox_action,
             desktop_generate_config,

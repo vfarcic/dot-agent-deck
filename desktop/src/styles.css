@@ -558,7 +558,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .deck-selector-option:hover { background: var(--paper-strong); }
 .deck-selector-option span { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
 .deck-selector-option svg { margin-left: auto; flex: none; color: var(--status-ok); }
-/* PRD #2274 — the menu's last entry, below a separator: Add a daemon…. */
+/* PRD #2274 — the menu's last entry, below a separator: Add a deck… (issue #2663). */
 .deck-selector-add { margin-top: 6px; padding-top: 7px; border-top: 1px solid var(--line); border-radius: 0 0 3px 3px; color: var(--teal); }
 .deck-selector-option.deck-selector-add svg { margin-left: 0; color: var(--teal); }
 .deck-selector-add span { font-family: inherit; }
@@ -1283,15 +1283,23 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .confirm-dialog.trust-dialog .trust-notice, .confirm-dialog.trust-dialog .trust-error { margin: 0 auto 10px; max-width: none; }
 .confirm-dialog.trust-dialog .trust-error { color: var(--red); }
 
-/* PRD #2274 — the Add a daemon dialog: the Settings → Daemons add form in one
-   card over the `.dialog-backdrop` scrim. The fields keep `.settings-row`'s
-   label column, so they read as they do in Settings. */
+/* Issue #2663 — the Add a deck dialog (PRD #2274's Add a daemon card, which it
+   replaced): one card over the `.dialog-backdrop` scrim. */
 .add-daemon-dialog { width: min(560px, 100%); max-height: calc(100vh - 11vh - 40px); padding: 15px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; border: 1px solid var(--dialog-edge); border-radius: 7px; background: var(--paper-strong); box-shadow: 0 18px 50px rgb(var(--scrim-rgb) / .24); }
 .add-daemon-dialog header { display: flex; align-items: center; gap: 7px; }
 .add-daemon-dialog h2 { margin: 0; font-size: var(--text-xl); }
 .add-daemon-lead { margin: 0; color: var(--muted); font-size: var(--text-base); line-height: 1.5; }
 .add-daemon-fields { padding: 0; }
 .add-daemon-actions { display: flex; justify-content: flex-end; gap: 7px; }
+.add-deck-status, .add-deck-none p, .add-deck-picker p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.add-deck-none a { color: var(--teal); }
+.add-deck-picker { display: flex; flex-direction: column; gap: 8px; }
+.add-deck-choices { display: flex; flex-wrap: wrap; gap: 7px; }
+.add-deck-choices .button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--ink); box-shadow: inset 0 0 0 1px var(--teal); }
+.add-deck-command { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--muted); }
+.add-deck-command input { padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); }
+/* Issue #2663 — Add a deck, at the foot of the Dashboard. */
+.overview-add-deck { display: flex; justify-content: center; padding: 14px 0 6px; }
 
 /* PRD #1223 M4 — the New agent dialog. One card over the `.dialog-backdrop`
    scrim, as the palette and the confirmation are: a deck step, a directory step

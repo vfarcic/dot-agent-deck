@@ -227,7 +227,7 @@ While filtering: `Enter` stops editing and keeps the filter, `Backspace` deletes
 | Key | Action |
 |---|---|
 | `Tab` / `Shift+Tab` | Next / previous field |
-| `Left` / `Right` or `h` / `l` | On **Mode**: cycle `No mode`, the orchestrations in the directory's `.dot-agent-deck.toml`, `schedule` and `dispatcher` |
+| `Left` / `Right` or `h` / `l` | On **Mode**: cycle `No mode`, the orchestrations in the directory's `.dot-agent-deck.toml`, `schedule`, `dispatcher` and `add a deck` |
 | `Enter` | Move to the next field; on the last field, submit |
 | `Esc` | Cancel |
 | `Ctrl+C` | Open the quit dialog |

@@ -107,7 +107,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   /**
    * A daemon being added, held until it is storable (PRD #741, Greptile P2 on
    * #1035) — by {@link useNewDaemon}, the same state and confirmation the
-   * dashboard's Add a daemon dialog uses (PRD #2274).
+   * dashboard's Add a daemon dialog used (PRD #2274, replaced by Add a deck in issue #2663).
    *
    * A draft is not in the document, so it cannot be named by
    * `section.selection` either — {@link shown} is what the panel focuses

@@ -93,7 +93,7 @@ fn hooks_path(config_dir: &Path) -> PathBuf {
 
 /// Whether an executable `agy` is on `PATH`, which guards the automatic install
 /// so the deck never creates `~/.gemini` on a machine without Antigravity.
-fn agy_present_on_path() -> bool {
+pub(crate) fn agy_present_on_path() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };

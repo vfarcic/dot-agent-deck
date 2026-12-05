@@ -7824,6 +7824,7 @@ mod tests {
                                         agents: Vec::new(),
                                         authoring_kinds: vec!["schedule".into()],
                                         last_command: None,
+                                        installed_agents: Vec::new(),
                                     });
                                     reply
                                 }

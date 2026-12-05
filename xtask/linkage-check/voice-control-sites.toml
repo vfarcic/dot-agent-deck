@@ -182,31 +182,49 @@ handler = "onClick"
 code = "onClose"
 reason = "Keyboard shortcut sheet close: a dismissal."
 
-# --- desktop/src/components/AddDaemonDialog.tsx ---
+# --- desktop/src/components/AddDeck.tsx ---
 
 [[site]]
-file = "desktop/src/components/AddDaemonDialog.tsx"
+file = "desktop/src/components/AddDeck.tsx"
 handler = "onMouseDown"
 code = "() => void dismiss()"
-reason = "A click outside the Add a daemon dialog dismisses it, storing nothing; voice's `close` dismisses it too, through the overlay stack."
+reason = "A click outside the Add a deck dialog dismisses it, starting nothing; voice's `close` dismisses it too, through the overlay stack."
 
 [[site]]
-file = "desktop/src/components/AddDaemonDialog.tsx"
+file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
 code = "() => void dismiss()"
-reason = "The Add a daemon dialog's Cancel: a dismissal that stores nothing; voice's `close` does the same."
+reason = "The Add a deck dialog's Cancel: a dismissal that starts nothing; voice's `close` does the same."
 
 [[site]]
-file = "desktop/src/components/AddDaemonDialog.tsx"
+file = "desktop/src/components/AddDeck.tsx"
 handler = "onClick"
-code = "() => void add()"
-reason = "The Add a daemon dialog's Add this daemon: saves the address typed into the form; part of a typed form, as in Settings → Daemons. Voice opens the form with `add_daemon`."
+code = "openDocs"
+reason = "The none-installed note's link to the installation docs: opens a web page in the browser, which changes nothing in the app. Voice's reply to `add_daemon` reads the same note, and `dot-agent-deck docs installation` prints the page."
 
 [[site]]
-file = "desktop/src/components/AddDaemonDialog.tsx"
+file = "desktop/src/components/AddDeck.tsx"
+handler = "onClick"
+code = "() => setChoice(agent.id)"
+reason = "Gap: choosing which installed agent Add a deck starts, in its picker (issue #2663). Voice's `add_daemon` opens the picker, and starts at once when the daemon has a default command or one agent is installed, but cannot yet name an agent in it."
+
+[[site]]
+file = "desktop/src/components/AddDeck.tsx"
+handler = "onClick"
+code = '() => setChoice("other")'
+reason = "Gap: Add a deck's Other…, which opens a field for a typed command (issue #2663); the command itself is typed, not spoken."
+
+[[site]]
+file = "desktop/src/components/AddDeck.tsx"
 handler = "onChange"
-code = "form.edit"
-reason = "Typing a new daemon's address fields in the Add a daemon dialog: field editing."
+code = "(event) => setOtherCommand(event.target.value)"
+reason = "Typing the command Add a deck's Other… starts: field editing."
+
+[[site]]
+file = "desktop/src/components/AddDeck.tsx"
+handler = "onClick"
+code = "startChosen"
+reason = "Gap: Add a deck's Start, which starts the agent chosen in its picker (issue #2663). Voice's `add_daemon` reaches the same start without the picker when the daemon has a default command or one agent is installed."
 
 # --- desktop/src/components/AddDaemonForm.tsx ---
 
@@ -214,7 +232,7 @@ reason = "Typing a new daemon's address fields in the Add a daemon dialog: field
 file = "desktop/src/components/AddDaemonForm.tsx"
 handler = "onChange"
 code = "form.setName"
-reason = "Typing a new daemon's name in the add form (Settings → Daemons, or the Add a daemon dialog): field editing."
+reason = "Typing a new daemon's name in Settings → Daemons' add form: field editing."
 
 [[site]]
 file = "desktop/src/components/AddDaemonForm.tsx"
@@ -259,12 +277,6 @@ code = "(event) => onChange(event.target.value)"
 reason = "`TextRow` forwards a text input's edits to its `onChange` prop: field editing."
 
 # --- desktop/src/components/AgentOverview.tsx ---
-
-[[site]]
-file = "desktop/src/components/AgentOverview.tsx"
-handler = "onClick"
-code = "onAddDaemon"
-reason = "The empty-agents note's Add a daemon button forwards a prop the overview builds as one `VOICE_ACTIONS.addDaemon.run(…)` call (PRD #2274); voice reaches the same dialog through `add_daemon`."
 
 [[site]]
 file = "desktop/src/components/AgentOverview.tsx"
@@ -782,7 +794,7 @@ reason = "The dashboard's counters button. Voice-reachable: `show_dashboard_coun
 file = "desktop/src/components/DeckSelector.tsx"
 handler = "onClick"
 code = "addDaemon"
-reason = "The Daemon selector's Add a daemon… entry: closes the menu, then dispatches `VOICE_ACTIONS.addDaemon` (PRD #2274); voice reaches the same dialog through `add_daemon`."
+reason = "The Daemon selector's Add a deck… entry: closes the menu, then dispatches `VOICE_ACTIONS.addDaemon` (PRD #2274, issue #2663); voice reaches the same Add a deck through `add_daemon`."
 
 [[site]]
 file = "desktop/src/components/DeckSelector.tsx"

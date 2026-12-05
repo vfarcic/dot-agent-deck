@@ -2259,6 +2259,10 @@ pub enum DesktopNewAgentOptions {
         /// TUI's form, and otherwise the one this app last started there.
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
+        /// Issue #2663: the `agents` ids installed on the deck's host, which
+        /// the Dashboard's **Add a deck** picks from. Empty from a deck that
+        /// detected none or predates the field.
+        installed_agents: Vec<String>,
     },
     /// The deck does not advertise `new-agent-options` — a deck older than PRD
     /// #1223 — so nothing here comes from it.

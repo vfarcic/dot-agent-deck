@@ -852,6 +852,21 @@ enum RemoteCmd {
         /// Friendly name of the registry entry to diagnose.
         name: String,
     },
+    /// Start an agent that installs the deck on another machine and registers
+    /// it here, asking you for the address, the user and a name as it goes
+    /// (issue #2663). It starts in a new pane on this machine's running
+    /// daemon, in your home directory; open it from the TUI's dashboard or the
+    /// desktop app's Dashboard. Never starts a daemon.
+    ///
+    /// Without `--command` it starts the configured `default_command`, or the
+    /// one supported agent installed here; with several installed it asks you
+    /// to choose with `--command`.
+    Setup {
+        /// The command that starts the agent, such as `claude` or
+        /// `devbox run claude`.
+        #[arg(long)]
+        command: Option<String>,
+    },
     /// Install a new build on a remote and restart its daemon onto it. On a
     /// host whose deck Homebrew installed, runs `brew upgrade dot-agent-deck`
     /// there instead of downloading a copy. An idle daemon restarts without a
@@ -3084,6 +3099,7 @@ fn main() -> ExitCode {
                 }
             }
             RemoteCmd::Doctor { name } => run_remote_doctor(&name),
+            RemoteCmd::Setup { command } => run_remote_setup(command),
             RemoteCmd::Upgrade {
                 name,
                 all,
@@ -3724,6 +3740,29 @@ fn e2e_subscriber_applied(event: &dot_agent_deck::event::AgentEvent) {
 /// healthy tunnel on a host where `sshd -T` needs root you do not have — a
 /// stable, scriptable `2` rather than something indistinguishable from a
 /// broken tunnel. See [`dot_agent_deck::remote_doctor::Verdict::exit_code`].
+/// `dot-agent-deck remote setup` — issue #2663. Connect-only, like `close`:
+/// the agent it starts has to be in a daemon the user is watching.
+#[tokio::main]
+async fn run_remote_setup(command: Option<String>) -> ExitCode {
+    let socket = client_attach_socket_path();
+    let client = DaemonClient::new(socket.clone());
+    let home = dot_agent_deck::platform::paths::home_dir();
+    let output = dot_agent_deck::remote_setup::run(
+        &client,
+        &socket,
+        command.as_deref(),
+        &home.to_string_lossy(),
+    )
+    .await;
+    print!("{}", output.stdout);
+    eprint!("{}", output.stderr);
+    if output.success {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn run_remote_doctor(name: &str) -> ExitCode {
     let registry_path = dot_agent_deck::remote::default_remotes_path();
     let stdout = std::io::stdout();

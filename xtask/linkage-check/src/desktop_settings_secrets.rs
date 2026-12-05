@@ -728,7 +728,7 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 37] = [
 /// (`LEGACY_PROFILES_KEY`, in `src/lib/roleCommands.ts`) is read only by the
 /// role-commands editor's migration banner and removed only by its Forget; the
 /// app no longer writes it. Delete it with the banner.
-const PINNED_STORAGE_KEYS: [(&str, &str, bool); 8] = [
+const PINNED_STORAGE_KEYS: [(&str, &str, bool); 9] = [
     (
         "FIXTURE_SETTINGS_KEY",
         "dot-agent-deck.desktop-settings",
@@ -781,6 +781,15 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 8] = [
     // key of pane and agent ids), no credential and no project content. Keys
     // of cards their daemon no longer lists are pruned.
     ("CARDS_OPEN_STORAGE_KEY", "dot-agent-deck.cards.open", false),
+    // Issue #2663 — the agent last chosen in Add a deck's picker, so it is
+    // pre-selected next time: one agent registry id (`claude`, `codex`, …),
+    // no credential and no project content. Unscoped: a fixture preview
+    // sharing it with a live window shares a pre-selection and nothing else.
+    (
+        "ADD_DECK_AGENT_STORAGE_KEY",
+        "dot-agent-deck.add-deck.agent",
+        false,
+    ),
 ];
 
 /// The namespace every stored key shares, used to find a literal that looks

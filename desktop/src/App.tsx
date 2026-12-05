@@ -45,7 +45,7 @@ import { createPaneCardsChannel, usePaneCards, type PaneCardsChannel } from "./l
 import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmState } from "./components/ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { DeckSelector, chooseDeckSelection } from "./components/DeckSelector";
-import { AddDaemonDialog, AddDaemonOpener } from "./components/AddDaemonDialog";
+import { AddDeckDialog, AddDeckOpener } from "./components/AddDeck";
 import { HandoffRail } from "./components/HandoffRail";
 import { DeckAttention } from "./components/DeckAttention";
 import { SelectDeckNote } from "./components/SelectDeckNote";
@@ -681,10 +681,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     closeOverlays: () => closeOverlays(screen),
   }), [closeOverlays, screen, setOverlay]);
   /**
-   * PRD #2274 — the Add a daemon dialog opens over whichever screen is up, as
-   * Settings does, so finishing or cancelling it returns to that screen. The
-   * Daemon selector's entry, the empty-agents note and voice's `add_daemon`
-   * all reach it through `VOICE_ACTIONS.addDaemon`.
+   * Issue #2663 — Add a deck opens over whichever screen is up, as Settings
+   * does, so finishing or cancelling it returns to that screen. The
+   * Dashboard's Add a deck button, the Daemon selector's entry and voice's
+   * `add_daemon` all reach it through `VOICE_ACTIONS.addDaemon`.
    */
   // voice-registry-exempt: this IS the dispatch context's `openAddDaemon`, which every control reaches through `VOICE_ACTIONS.addDaemon`
   const openAddDaemon = useCallback(() => setOverlay(screen, "addDaemon", true), [screen, setOverlay]);
@@ -1847,7 +1847,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       ...(prBrowser && !pullRequestBrowserCovered() ? { closePullRequest: pullRequestContext.closePullRequest } : {}),
       /* The Deck selector's own write, which its menu calls too (PRD #1195). */
       switchDeck: (selection, identity) => chooseDeckSelection(latestSettings.current, selection, identity),
-      /* The selector's Add a daemon… entry opens the same dialog (PRD #2274). */
+      /* Add a deck, which the Dashboard's button and the selector's entry open too (issue #2663). */
       openAddDaemon,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
@@ -2032,7 +2032,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     <OpenCardReference.Provider value={pullRequestContext.openCheckedReference}>
     <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
     <VoiceOn.Provider value={voiceOn}>
-      <AddDaemonOpener.Provider value={openAddDaemon}>
+      <AddDeckOpener.Provider value={openAddDaemon}>
       <VoiceNumberingContext.Provider value={numbering}>
       <VoicePagingContext.Provider value={paging}>
       <DialogNumbered.Provider value={dialogNumbered}>
@@ -2073,7 +2073,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       </DialogNumbered.Provider>
       </VoicePagingContext.Provider>
       </VoiceNumberingContext.Provider>
-      </AddDaemonOpener.Provider>
+      </AddDeckOpener.Provider>
     </VoiceOn.Provider>
     </OpenFleetReference.Provider>
     </OpenCardReference.Provider>
@@ -2342,16 +2342,16 @@ export function ControlDeck(props: { runtime: DeckRuntimeState; onNavigate?: (vi
     openOverlay: (overlay) => setOverlay("deck", overlay, true),
     closeOverlays: () => closeOverlays("deck"),
   };
-  // voice-registry-exempt: the standalone deck's opener for `AddDaemonOpener`, which its selector reaches through `VOICE_ACTIONS.addDaemon`
+  // voice-registry-exempt: the standalone deck's opener for `AddDeckOpener`, which its selector reaches through `VOICE_ACTIONS.addDaemon`
   const openAddDaemon = useCallback(() => setOverlay("deck", "addDaemon", true), [setOverlay]);
   const closeAddDaemon = useCallback(() => setOverlay("deck", "addDaemon", false), [setOverlay]);
   return (
-    <AddDaemonOpener.Provider value={openAddDaemon}>
+    <AddDeckOpener.Provider value={openAddDaemon}>
       {/* voice-registry-exempt: the rail's shortcut-sheet button — the sheet is a `ShellOverlay`, not a `DeckOverlay`, and no registry entry opens it */}
       <NavigationRail screen="deck" overlays={open} context={context} connection={props.runtime.snapshot.connection} features={desktopFeaturesOf(props.runtime)} onShowShortcuts={() => setOverlay("deck", "shortcuts", true)} />
       <DeckSurface {...props} settings={settings} overlays={deck} />
       <ShellSettings runtime={props.runtime} settings={settings} open={open.settings ?? false} onClose={() => setOverlay("deck", "settings", false)} addDaemonOpen={open.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} />
-    </AddDaemonOpener.Provider>
+    </AddDeckOpener.Provider>
   );
 }
 
@@ -3688,9 +3688,9 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
         loaded={settings.loaded}
         mode={runtime.mode}
       />
-      {/* PRD #2274 — under the same bridge, because it is the same form:
-          the name it suggests and checks comes from the same library calls. */}
-      {addDaemonOpen && onCloseAddDaemon && <AddDaemonDialog settings={settings} onClose={onCloseAddDaemon} />}
+      {/* Issue #2663 — Add a deck, which starts the agent that installs the
+          deck on another machine; Settings → Daemons keeps the form. */}
+      {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} onClose={onCloseAddDaemon} />}
     </SettingsBridgeProvider>
   );
 }

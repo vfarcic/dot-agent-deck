@@ -1052,17 +1052,38 @@ desktopScenario("settings-daemons", async (page) => {
   await expect(page.getByLabel("Daemon name")).toHaveValue("build");
 });
 
-// PRD #2274 — desktop-only: the TUI attaches to one daemon at a time. The
-// empty Dashboard of a fresh install, with only this machine configured, and
-// the Add a daemon dialog its empty-agents note opens, filled in.
-desktopScenario("add-daemon", async (page) => {
-  await overview(page, "empty");
-  await page.getByTestId("overview-first-run-add-daemon").click();
-  const dialog = page.getByRole("dialog", { name: "Add a daemon" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Host", { exact: true }).fill("build-box");
-  await dialog.getByLabel("User", { exact: true }).fill("dev");
-  await expect(dialog.getByTestId("add-daemon-save")).toBeEnabled();
+// Issue #2663 — desktop-only: the TUI attaches to one daemon at a time, so a
+// Dashboard of several daemons exists only here. Add a deck sits at the foot
+// of the Dashboard, below the last daemon.
+desktopScenario("add-deck", async (page) => {
+  await overview(page, "docs-fleet");
+  const button = page.getByTestId("overview-add-deck");
+  await button.scrollIntoViewIfNeeded();
+  await expect(button).toBeInViewport();
+});
+
+// Issue #2663 — Add a deck with three agents installed on this machine and no
+// default command, so it asks which; Codex was the last choice and is
+// pre-selected, and nothing starts until Start is pressed.
+desktopScenario("add-deck-picker", async (page) => {
+  await page.addInitScript(() => window.localStorage.setItem("dot-agent-deck.add-deck.agent", "codex"));
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+});
+
+// Issue #2663 — Add a deck when no supported agent is installed: the
+// explanation and both manual routes, with Other… open for a typed launcher.
+desktopScenario("add-deck-none", async (page) => {
+  await overview(page, "docs", "&installed=");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-none")).toBeVisible();
+  await dialog.getByTestId("add-deck-other").click();
+  await dialog.getByTestId("add-deck-command").fill("devbox run claude");
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
 });
 
 // PRD #1487 — Upgrade on a remote daemon older than the app, stopped at the
