@@ -205,6 +205,20 @@ fn systemd_quoted(value: &str) -> String {
 /// `Delegate=yes` hands the daemon its unit's cgroup subtree, where it starts
 /// each agent in a cgroup of its own (issue #1897, [`crate::run_cgroup`]);
 /// stopping the unit still kills everything in it, those cgroups included.
+///
+/// `OOMPolicy=continue` (issue #2665): every agent, and every build or test
+/// an agent runs, is a process of this unit, and systemd's default for a
+/// service, `OOMPolicy=stop`, stops the whole unit when the kernel OOM-kills
+/// any one of them, so one build out of memory took the daemon and every
+/// agent down with it. With `continue` only the process the kernel chose
+/// dies. systemd 259 already defaults a `Delegate=yes` unit to `continue`;
+/// the line is written anyway, so the unit does not depend on a default
+/// whose version the systemd changelog does not record, and so a reader of
+/// the file sees the policy. It also governs what the unit does after
+/// systemd-oomd kills a cgroup in it, and oomd picks only leaf cgroups (or
+/// ones with `memory.oom.group=1`, which `continue` does not set), so where
+/// the daemon has made the run cgroups below it picks one leaf — an agent's
+/// run, or the daemon's own leaf — rather than the unit as a whole.
 pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
     reject_control_chars("the binary path", &spec.binary)?;
     let mut unit = String::from(
@@ -230,6 +244,7 @@ pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
     }
     unit.push_str(
         "Delegate=yes\n\
+         OOMPolicy=continue\n\
          Restart=on-failure\n\
          RestartSec=2\n\
          \n\
@@ -674,9 +689,10 @@ async fn install_systemd(file: &Path, changed: bool) -> Result<(), String> {
             run_tool_ok("systemctl", &["--user", "enable", SYSTEMD_UNIT])?;
             if changed {
                 println!(
-                    "{SYSTEMD_UNIT} is already running and was left running; the new unit \
-                     applies from its next start (`systemctl --user restart {SYSTEMD_UNIT}` \
-                     applies it now and stops its agents)"
+                    "{SYSTEMD_UNIT} is already running and was left running; its OOMPolicy \
+                     applies now, and the rest of the new unit from its next start \
+                     (`systemctl --user restart {SYSTEMD_UNIT}` applies it now and stops its \
+                     agents)"
                 );
             } else {
                 println!("{SYSTEMD_UNIT} is already running");
@@ -871,6 +887,12 @@ mod tests {
         assert!(!unit.contains("Restart=always"));
         // Issue #1897: the subtree agent cgroups are made in.
         assert!(unit.contains("Delegate=yes\n"), "{unit}");
+        // Issue #2665: an OOM kill of one agent's build must not stop the
+        // unit, and with it the daemon and every other agent.
+        assert!(unit.contains("\nOOMPolicy=continue\n"), "{unit}");
+        assert_eq!(unit.matches("OOMPolicy=").count(), 1, "{unit}");
+        let service = &unit[unit.find("[Service]").unwrap()..unit.find("[Install]").unwrap()];
+        assert!(service.contains("\nOOMPolicy=continue\n"), "{unit}");
         assert!(unit.contains("WantedBy=default.target\n"));
         assert!(unit.contains("WorkingDirectory=~\n"));
     }

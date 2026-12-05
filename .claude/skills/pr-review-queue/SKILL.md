@@ -139,7 +139,7 @@ A unit starts either as **one agent** or as a **multi-role orchestration**. Choo
 
 ## Step 3 — Re-check state immediately before each dispatch
 
-**Check the disk first, as [`dispatch-base`](../dispatch-base/SKILL.md#before-each-dispatch-check-the-disk) says**: a unit that verifies or fixes a PR builds its own `target/` too.
+**Check the disk and the memory first, as [`dispatch-base`](../dispatch-base/SKILL.md#before-each-dispatch-check-the-disk) says**: a unit that verifies or fixes a PR builds its own `target/` too.
 
 Re-query each PR **right before dispatching that PR**, not once up front for the whole batch. PRs move while a queue is being worked: in the session this skill came from, one PR had been closed at listing time and was reopened later, and two others were merged between listing and review. #390's six unresolved threads cleared in the space of an afternoon.
 
