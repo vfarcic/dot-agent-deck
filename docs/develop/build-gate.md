@@ -231,7 +231,7 @@ The cap on building units a dispatcher may start (`MemTotal / 7 GiB`, issue #266
 
 Issue #863 listed four candidate mitigations and shipped two, the cross-worktree cap and the link-parallelism bound, which turned out to be the same mechanism at the right granularity. Issues #864 and #927 asked for the rest to be measured rather than assumed: `sccache`, a shared `CARGO_TARGET_DIR`, pre-warmed dispatch worktrees, and debug info, which #863 did not list. The gate is about not doing the work all *at once*; these are about not doing it *twice*, so none of them would remove the need for a bound.
 
-**The outcome: split debug info is on for Linux, and the other three are declined.** `.cargo/config.toml` passes `-C split-debuginfo=unpacked` for `x86_64-unknown-linux-gnu`, which roughly halves a target directory and the largest link's memory while gdb still shows local variables. `sccache`, a shared target directory and seeding a worktree from a warm one each turned out to reuse nothing across worktrees as the repository is configured today, and the first two would cost more than they saved even if they did.
+**The outcome: split debug info is on for Linux, and the other three are declined.** `.cargo/config.toml` passes `-C split-debuginfo=unpacked` for `x86_64-unknown-linux-gnu`, which roughly halves a target directory and the largest link's memory while gdb still shows local variables. Issue #2670 later reduced the debug info itself: dev and test builds now carry line tables for the workspace and none for dependencies ([below](#line-tables-only-since-issue-2670)), which gives up gdb's variables by default in exchange for a smaller compile and a smaller `target/`. `sccache`, a shared target directory and seeding a worktree from a warm one each turned out to reuse nothing across worktrees as the repository is configured today, and the first two would cost more than they saved even if they did.
 
 All of it was measured on 2026-10-23/24 on the 16-core / 62 GiB dev box, in a devbox shell (nixpkgs `rustc` 1.99.0, links by mold), sharing the box with other dispatched units throughout. Each number below carries the load average it was measured at; the wall-clock numbers move by about 20% with that load, and the sizes and memory peaks barely move at all. Peak link memory comes from running each link under `/usr/bin/time` with mold's `--no-fork`, through a `DAD_LINKER` wrapper, the same method as issue #906's mold measurement.
 
@@ -262,11 +262,62 @@ Each setting was measured as a cold test build into its own fresh target directo
 
 Line tables for the dependencies alone buy little because most of a test binary's DWARF is the workspace's: generic code from `tokio`, `serde` and the rest is instantiated inside the workspace crates and carries their debug level.
 
-**`split-debuginfo = "unpacked"` is the one adopted, because it keeps the debugger.** rustc writes each object's DWARF to a `.dwo` file next to it and the linker no longer copies it into each binary, so the disk and link-memory savings come close to `line-tables-only`'s while the full debug info stays on disk for a debugger to read. Checked on a probe binary with gdb 17.2: with split debug info `break` and `print v` show the local variable as before, and with `line-tables-only` gdb answers `No symbol 'v' in current context`. A panic's backtrace keeps `file:line` under all three. `cargo test-fast` passed in full under both `unpacked` and `line-tables-only` (7671 passed, 2 skipped), so nothing in the fast tier depends on the debug info being inside the binary.
+**`split-debuginfo = "unpacked"` was the one adopted then, because it keeps the debugger.** rustc writes each object's DWARF to a `.dwo` file next to it and the linker no longer copies it into each binary, so the disk and link-memory savings come close to `line-tables-only`'s while the full debug info stays on disk for a debugger to read. Checked on a probe binary with gdb 17.2: with split debug info `break` and `print v` show the local variable as before, and with `line-tables-only` gdb answers `No symbol 'v' in current context`. A panic's backtrace keeps `file:line` under all three. `cargo test-fast` passed in full under both `unpacked` and `line-tables-only` (7671 passed, 2 skipped), so nothing in the fast tier depends on the debug info being inside the binary.
 
 It is set as a Linux `rustflags` entry rather than in `[profile.dev]` because rustc accepts `unpacked` only on some targets: its target spec lists `packed` alone for Windows MSVC, and `rustc --target x86_64-pc-windows-msvc -C split-debuginfo=unpacked` fails with `` `-Csplit-debuginfo=unpacked` is unstable on this platform ``. On macOS `unpacked` is already the dev default. `cargo_config_splits_debuginfo_for_the_linux_triple_only` in `xtask/linkage-check/src/build_gate.rs` keeps it scoped. A `RUSTFLAGS` variable in the environment replaces the table's `rustflags`, so setting one turns this off for that build. Adding the flag changes every rustc command line, so each existing target directory pays one full rebuild, and CI's `Swatinem/rust-cache` keys include `.cargo/config.toml`, so the CI caches rotate once as well.
 
 The flag reaches CI's Linux jobs too, and changes nothing in the e2e archive: GitHub Actions builds it at `CARGO_PROFILE_DEV_DEBUG=0`, which leaves no debug info to split.
+
+### Line tables only, since issue #2670
+
+Issue #2670 came from an out-of-memory kill on 2026-12-05 with four compiles of the main crate running at once, and asked whether the debug info was what made each one so large. Since then `Cargo.toml` sets:
+
+```toml
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+```
+
+`[profile.dev]` covers test builds too, because cargo's `test` profile inherits from it. The workspace's own crates, the desktop's included, carry line tables; every dependency carries none.
+
+**What it measured.** Each setting was a cold `cargo nextest run --workspace --no-run` into its own fresh target directory, then `cargo nextest run --workspace --features e2e --no-run` into the same one, on 2026-12-06 on the 16-core / 27 GiB box, in a devbox shell (nixpkgs `rustc` 1.99.1, links by mold), with split debug info on, sharing the box with other dispatched units throughout. Each `rustc` ran under `/usr/bin/time` through `DAD_RUSTC_WRAPPER`, which the compile gate runs after it has taken its slot, so a compile's time is its own and not the queue's. Links were measured as above.
+
+| setting | `target/` after the test build | after the e2e build too | main crate's unit-test compile: peak / CPU | main library compile: peak | all `rustc` CPU, test build | link memory, mean / largest |
+| --- | --- | --- | --- | --- | --- | --- |
+| `debug = 2`, the default before | 31.1 GB | 74.9 GB | 10.7 GiB / 522 s | 5.0 GiB | 2,129 s | 372 / 2051 MiB |
+| `debug = "line-tables-only"` | 23.0 GB | 56.3 GB | 9.8 GiB / 293 s | 4.4 GiB | 1,519 s | 337 / 1712 MiB |
+| the same, with `debug = false` for dependencies (adopted) | 19.2 GB | 45.3 GB | 9.5 GiB / 421 s | 4.0 GiB | 1,891 s | 298 / 1558 MiB |
+
+The adopted row's test build ran at load averages of 8 to 32, against 5 to 22 for the other two, which is why its CPU column reads above the middle row's: CPU time grows under contention, and the controlled runs below put it below the default. The e2e build's link memory, mean / largest, was 878 / 1924, 777 / 1812 and 718 / 1772 MiB in the same order.
+
+**The compiler's peak memory moves less than the rest.** A cold build's peak for the main crate depends on how many other crates are compiling at that moment, as well as on its own settings: the e2e build's unit-test compile peaked at 8.9 GiB at the old default and at 9.8 and 9.5 GiB under the other two. So the two main-crate compiles were also measured on their own: dependencies built, the crate's incremental cache emptied, `src/lib.rs` touched, and `cargo test --lib --no-run` run, three times per setting (the cold build into a fresh directory, then two reruns):
+
+| setting | unit-test compile: peak / CPU | library compile: peak / CPU | main binary's link: peak |
+| --- | --- | --- | --- |
+| `debug = 2`, the default before | 9.5–11.0 GiB / 366–426 s | 4.8–5.1 GiB / 154–285 s | 1.81–1.92 GiB |
+| adopted | 9.4–9.7 GiB / 311–390 s | 4.2–4.4 GiB / 121–136 s | 1.46–1.60 GiB |
+
+That is about 12% off each compile's peak, and less CPU. **The debug info was not what made the compile large**: the unit-test compile of the main crate stays around 9.5 GiB without most of it, which is why the [compile gate](#the-compile-gate-concurrent-compiles-of-the-main-crate) still matters. Turning incremental compilation off does not help either: with `CARGO_INCREMENTAL=0` the same compile peaked at 10.4 GiB.
+
+**What a backtrace keeps.** A panic's own `file:line` is compiled in whatever the debug level. In a `RUST_BACKTRACE=1` backtrace, a frame compiled in the workspace keeps its `file:line`, and so does generic dependency code the workspace instantiates, such as `tokio`'s `block_on` called from a test. A frame compiled inside a dependency shows its function name and no `file:line`: a panic raised from `tokio`'s blocking pool showed `<tokio::runtime::blocking::pool::Inner>::run` with no location.
+
+**What a debugger loses, and how to get it back.** With line tables only, gdb can step and break by line but has no variables to show (`No symbol 'v' in current context`, measured in the section above). For a build you want to debug:
+
+```sh
+# full debug info for the workspace's crates
+CARGO_PROFILE_DEV_DEBUG=true cargo build
+
+# and for dependencies as well
+CARGO_PROFILE_DEV_DEBUG=true cargo build --config 'profile.dev.package."*".debug=true'
+```
+
+The variable alone leaves dependencies at `debug = false`, because a `[profile.dev.package."*"]` setting wins over the profile's own; `--config` sets that table for one build. Either override changes every affected unit's fingerprint, so the first such build recompiles them, and so does the next build without it. Split debug info applies to these builds as it did before.
+
+**CI.** The Linux `test` job and the macOS `build-macos-clippy` and `build-macos-tests` jobs already built with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and `e2e-build` with `0`, so for them the workspace's setting is unchanged; what changes is that their dependencies now carry no debug info. The dev builds in jobs that set nothing, such as `desktop-driver`'s `cargo build` and `pnpm tauri build --debug` and the branch build inside `cross-version`, now carry line tables instead of full debug info. Changing the profile rotates every `Swatinem/rust-cache` key that hashes `Cargo.toml`, so each cache rebuilds once.
+
+**Merging it rebuilds every worktree.** The debug level is part of a crate's fingerprint, so after it lands each worktree's next build recompiles every crate it builds for the target, the workspace's and every dependency's; only build scripts and proc macros, which cargo already builds without debug info, can be reused.
 
 ### `sccache`
 
