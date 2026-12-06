@@ -5283,9 +5283,6 @@ pub(crate) mod homebrew_remote_tests {
         assert_eq!(remote.entry().remote_binary(), brew_binary);
     }
 
-    /// `remote add` registers a Homebrew install as it is: no download, no
-    /// `brew upgrade`, nothing in `~/.local/bin`, and the version Homebrew has
-    /// is what is recorded, with the difference from the requested one said.
     /// Issue #2663: `remote add` with the options under test, through a
     /// sandbox shell the caller keeps, so the commands it ran can be read.
     fn add_mac(
@@ -5453,6 +5450,9 @@ pub(crate) mod homebrew_remote_tests {
         );
     }
 
+    /// `remote add` registers a Homebrew install as it is: no download, no
+    /// `brew upgrade`, nothing in `~/.local/bin`, and the version Homebrew has
+    /// is what is recorded, with the difference from the requested one said.
     #[test]
     fn add_on_a_homebrew_remote_registers_the_brew_install() {
         let remote = Remote::new(Fixture {

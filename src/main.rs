@@ -3745,23 +3745,6 @@ fn e2e_subscriber_applied(event: &dot_agent_deck::event::AgentEvent) {
     }
 }
 
-/// PRD #345: `remote doctor <name>`. Resolves the registry entry FIRST so an
-/// unknown name costs zero ssh invocations, then runs the read-only probes and
-/// prints one line per check.
-///
-/// **Three exit codes**, so the outcomes a script has to treat differently are
-/// distinguishable:
-///
-/// - **0** — clear. Every check PASSed, or at most raised an advisory WARN.
-/// - **1** — a check FAILed, or the command could not run at all (an unknown
-///   registry name, an unreadable registry).
-/// - **2** — incomplete: no FAIL, but at least one check is UNKNOWN.
-///
-/// Both non-zero codes keep the PRD's promise that an UNKNOWN never reads as
-/// PASS. Separating them makes the single most common real-world outcome — a
-/// healthy tunnel on a host where `sshd -T` needs root you do not have — a
-/// stable, scriptable `2` rather than something indistinguishable from a
-/// broken tunnel. See [`dot_agent_deck::remote_doctor::Verdict::exit_code`].
 /// `dot-agent-deck remote setup` — issue #2663. Connect-only, like `close`:
 /// the agent it starts has to be in a daemon the user is watching.
 #[tokio::main]
@@ -3785,6 +3768,23 @@ async fn run_remote_setup(command: Option<String>) -> ExitCode {
     }
 }
 
+/// PRD #345: `remote doctor <name>`. Resolves the registry entry FIRST so an
+/// unknown name costs zero ssh invocations, then runs the read-only probes and
+/// prints one line per check.
+///
+/// **Three exit codes**, so the outcomes a script has to treat differently are
+/// distinguishable:
+///
+/// - **0** — clear. Every check PASSed, or at most raised an advisory WARN.
+/// - **1** — a check FAILed, or the command could not run at all (an unknown
+///   registry name, an unreadable registry).
+/// - **2** — incomplete: no FAIL, but at least one check is UNKNOWN.
+///
+/// Both non-zero codes keep the PRD's promise that an UNKNOWN never reads as
+/// PASS. Separating them makes the single most common real-world outcome — a
+/// healthy tunnel on a host where `sshd -T` needs root you do not have — a
+/// stable, scriptable `2` rather than something indistinguishable from a
+/// broken tunnel. See [`dot_agent_deck::remote_doctor::Verdict::exit_code`].
 fn run_remote_doctor(name: &str) -> ExitCode {
     let registry_path = dot_agent_deck::remote::default_remotes_path();
     let stdout = std::io::stdout();
