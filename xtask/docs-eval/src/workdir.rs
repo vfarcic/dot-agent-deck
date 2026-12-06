@@ -3,29 +3,50 @@
 //! On Unix the base is resolved from `/` downward, one component at a time,
 //! each opened with `openat(parent, name, O_DIRECTORY | O_NOFOLLOW)` relative
 //! to the descriptor of its already-checked parent and checked with `fstat`
-//! on the descriptor just opened. A check therefore describes the directory
-//! that is then used: renaming or replacing a path component after it was
-//! opened does not change what the held descriptors refer to. The run
-//! directory and its `site/` and `home/` are created with `mkdirat` under
-//! those descriptors, and cleanup removes them through the descriptors too,
-//! with a remover that never follows a symlink (`fstatat(AT_SYMLINK_NOFOLLOW)`,
-//! `openat(O_NOFOLLOW)`, `unlinkat`). These are POSIX `*at` calls that Linux
-//! and macOS both provide, so macOS takes the same code (its tests have run on
-//! Linux only so far); `/proc/self/fd` is not used.
+//! on the descriptor just opened, so a check describes the directory that
+//! descriptor then holds. The run directory and its `site/` and `home/` are
+//! created mode 0700 with `mkdirat` within the held parent, and cleanup
+//! removes them relative to the held parent with a remover that never
+//! traverses a symlink (`fstatat(AT_SYMLINK_NOFOLLOW)`, `openat(O_NOFOLLOW)`,
+//! `unlinkat`). It refuses a tree nested more than [`MAX_REMOVE_DEPTH`]
+//! directories deep and lists a directory at most [`REMOVE_BATCH`] names at a
+//! time. Removing the whole run first compares the directory now at the run's
+//! name with the held run descriptor (device and inode) and removes nothing
+//! there when they differ. These are POSIX `*at` calls that Linux and macOS
+//! both provide, so macOS takes the same code. The resolver reads nothing
+//! under `/proc` (the eval's separate tmpfs check reads
+//! `/proc/self/mountinfo` on Linux).
+//!
+//! On macOS each directory the resolver checks (every ancestor, the base, the
+//! run directory, its `home/` and `site/`), and the credential copy, must also
+//! carry no extended ACL entry that allows anything: any `ACL_EXTENDED_ALLOW`
+//! entry is refused, whoever it names and whatever it grants, because such an
+//! entry can give another user rights the mode bits do not show, deletion
+//! past the sticky bit included. Deny-only ACLs are accepted (macOS home
+//! folders carry `everyone deny delete`), and an ACL that cannot be read is
+//! refused. Other platforms' ACL models are not checked; on Linux the rights a
+//! POSIX ACL grants named users and groups are limited by its mask, which
+//! `stat` reports as the group mode bits, so the mode checks see a grant of
+//! write as group write.
 //!
 //! The callbacks (seeding the credential, writing the site, the agent's HOME
 //! and working directory) are handed ordinary pathnames, because a spawned
 //! CLI needs one. Those pathnames are the resolved path of the checked chain,
 //! and [`RunDir::verify_path`] confirms before the credential is copied that
-//! the pathname leads to the run directory the descriptors hold. After that,
-//! every directory on the path is one only root or the effective user can
-//! rename entries in (or a sticky one whose relevant entry is theirs), so
-//! another local user cannot redirect the pathname. Root, the same user and a
-//! change of mount namespace can still change the tree while the eval runs;
-//! the cleanup, which goes through the descriptors, stays inside the run's own
-//! directory even then (a bind mount inside it, which needs root, aside).
+//! the pathname leads to the run directory the descriptors hold. After that
+//! check the pathnames rely on the protected chain: every directory on the
+//! path is one only root or the effective user can rename entries in (or a
+//! sticky one whose relevant entry is theirs), so another local user cannot
+//! redirect them. Root, the same user and a change of mount namespace can
+//! still rename or replace entries while the eval runs and so redirect those
+//! pathnames. Cleanup is not redirected through a symlink even then, and it
+//! leaves a directory swapped in at the run's name alone; the final `rmdir`
+//! of that name could still remove an empty directory swapped in after the
+//! comparison, and a bind mount inside the run (which needs root) is not
+//! detected.
 //!
-//! Other platforms keep a path-based fallback with none of these checks.
+//! Other platforms keep a path-based fallback with none of these checks: no
+//! held descriptors, no ownership, mode or ACL checks, and no requested mode.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -98,9 +119,182 @@ pub(crate) use unix::open_base;
 #[cfg(not(unix))]
 pub(crate) use fallback::open_base;
 
+/// Names tried when allocating a run directory before giving up: each one is
+/// fresh (a per-process counter), so meeting this many taken names means
+/// something else is creating them.
+const MAX_RUN_ATTEMPTS: u32 = 64;
+
+/// The deepest a directory may sit below the directory cleanup removes (the
+/// run directory, or its `home/`), counted in directories: deeper trees are
+/// left in place with an error instead of being recursed into.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) const MAX_REMOVE_DEPTH: usize = 256;
+
+/// The most names cleanup reads from one directory before removing them and
+/// reading again.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) const REMOVE_BATCH: usize = 256;
+
+/// The most entries cleanup removes from one directory: past it something is
+/// refilling the directory, and cleanup stops with an error.
+#[cfg_attr(not(unix), allow(dead_code))]
+const MAX_REMOVED_PER_DIR: usize = 1 << 20;
+
+/// The tag of one entry of an extended (macOS) access-control list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum AclEntry {
+    /// `ACL_EXTENDED_ALLOW`.
+    Allow,
+    /// `ACL_EXTENDED_DENY`.
+    Deny,
+    /// Any other tag, refused because its meaning is unknown here.
+    Other(i32),
+}
+
+/// What reading an object's extended access-control list found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum AclRead {
+    /// The object has no extended ACL.
+    Absent,
+    /// The object's ACL entries, by tag.
+    Entries(Vec<AclEntry>),
+    /// The ACL could not be read, for a reason other than there being none.
+    Unreadable(String),
+}
+
+/// Decide whether an object's ACL keeps it as private as its mode bits say.
+/// `subject` names the object in the error ("the work dir /x"), and `path`
+/// is what `chmod -N` should be given. Any allow entry is refused, whoever it
+/// names and whatever rights it grants (deliberately stricter than judging
+/// each grant), as is an entry of an unknown kind and an ACL that cannot be
+/// read; no ACL, and an ACL of deny entries only, are accepted.
+// Called only on macOS, where an ACL is read, and by the tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn judge_acl(subject: &str, path: &Path, read: &AclRead) -> Result<(), String> {
+    match read {
+        AclRead::Absent => Ok(()),
+        AclRead::Entries(entries) if entries.iter().all(|e| *e == AclEntry::Deny) => Ok(()),
+        AclRead::Entries(_) => Err(format!(
+            "{subject} has an access-control list that grants rights beyond its mode bits; \
+             remove it (`chmod -N {}`) or pass another --work-dir",
+            path.display()
+        )),
+        AclRead::Unreadable(e) => Err(format!(
+            "cannot read the access-control list of {} ({e}), so cannot tell whether it \
+             grants rights beyond its mode bits; pass another --work-dir",
+            path.display()
+        )),
+    }
+}
+
+/// Refuse the object `fd` refers to when its ACL grants rights beyond its
+/// mode bits ([`judge_acl`]). Only macOS's extended ACLs are read; on other
+/// Unix platforms this accepts every object.
+#[cfg(unix)]
+pub(crate) fn check_acl(
+    fd: std::os::fd::BorrowedFd<'_>,
+    subject: &str,
+    path: &Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        judge_acl(subject, path, &macos_acl::read(fd))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (fd, subject, path);
+        Ok(())
+    }
+}
+
+/// Reading an extended ACL through a held descriptor, declared from Apple's
+/// `<sys/acl.h>` because the `libc` crate does not carry these.
+#[cfg(target_os = "macos")]
+mod macos_acl {
+    use super::{AclEntry, AclRead};
+    use std::ffi::{c_int, c_void};
+    use std::io;
+    use std::os::fd::{AsRawFd, BorrowedFd};
+
+    // `acl_type_t`, `acl_entry_id_t` and `acl_tag_t` values from <sys/acl.h>.
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    const ACL_NEXT_ENTRY: c_int = -1;
+    const ACL_EXTENDED_ALLOW: c_int = 1;
+    const ACL_EXTENDED_DENY: c_int = 2;
+    /// `ACL_MAX_ENTRIES`: an ACL reporting more is treated as unreadable.
+    const ACL_MAX_ENTRIES: usize = 128;
+
+    // `acl_t` and `acl_entry_t` are opaque pointers; the enums are int-sized.
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: c_int, acl_type: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry_p: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag_type_p: *mut c_int) -> c_int;
+        fn acl_free(obj_p: *mut c_void) -> c_int;
+    }
+
+    /// The extended ACL of the object `fd` refers to. "No ACL" is
+    /// `acl_get_fd_np` failing with `ENOENT`; any other failure is
+    /// [`AclRead::Unreadable`]. `acl_get_entry` reports the end of the list
+    /// as `-1` with `EINVAL` (Apple's man page), which is read as the end.
+    pub(super) fn read(fd: BorrowedFd<'_>) -> AclRead {
+        // SAFETY: a valid descriptor; the result is null or an ACL freed below.
+        let acl = unsafe { acl_get_fd_np(fd.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        if acl.is_null() {
+            let e = io::Error::last_os_error();
+            return if e.raw_os_error() == Some(libc::ENOENT) {
+                AclRead::Absent
+            } else {
+                AclRead::Unreadable(e.to_string())
+            };
+        }
+        let mut entries = Vec::new();
+        let mut entry_id = ACL_FIRST_ENTRY;
+        let read = loop {
+            if entries.len() > ACL_MAX_ENTRIES {
+                break AclRead::Unreadable(format!("more than {ACL_MAX_ENTRIES} entries"));
+            }
+            let mut entry: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `acl` is the live ACL from above and `entry` an
+            // out-pointer of the right type.
+            if unsafe { acl_get_entry(acl, entry_id, &mut entry) } != 0 {
+                let e = io::Error::last_os_error();
+                break if e.raw_os_error() == Some(libc::EINVAL) {
+                    AclRead::Entries(entries)
+                } else {
+                    AclRead::Unreadable(e.to_string())
+                };
+            }
+            if entry.is_null() {
+                break AclRead::Unreadable("acl_get_entry returned no entry".into());
+            }
+            entry_id = ACL_NEXT_ENTRY;
+            let mut tag: c_int = 0;
+            // SAFETY: `entry` belongs to the live `acl`; `tag` is an
+            // int-sized out-parameter.
+            if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
+                break AclRead::Unreadable(io::Error::last_os_error().to_string());
+            }
+            entries.push(match tag {
+                ACL_EXTENDED_ALLOW => AclEntry::Allow,
+                ACL_EXTENDED_DENY => AclEntry::Deny,
+                other => AclEntry::Other(other),
+            });
+        };
+        // SAFETY: `acl` came from acl_get_fd_np and is freed once.
+        unsafe { acl_free(acl) };
+        read
+    }
+}
+
 #[cfg(unix)]
 mod unix {
-    use super::{Base, Hooks, Kind, Observed, RunDir};
+    use super::{
+        Base, Hooks, Kind, MAX_REMOVE_DEPTH, MAX_REMOVED_PER_DIR, MAX_RUN_ATTEMPTS, Observed,
+        REMOVE_BATCH, RunDir, check_acl,
+    };
     use std::collections::VecDeque;
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::io;
@@ -238,8 +432,9 @@ mod unix {
         unsafe { libc::geteuid() }
     }
 
-    /// The names in the directory `fd` refers to, `.` and `..` left out.
-    fn entries(fd: BorrowedFd<'_>) -> io::Result<Vec<OsString>> {
+    /// Up to `limit` names in the directory `fd` refers to, read from its
+    /// start, `.` and `..` left out.
+    fn entries(fd: BorrowedFd<'_>, limit: usize) -> io::Result<Vec<OsString>> {
         // fdopendir takes ownership of the descriptor it is given, so give it
         // a duplicate and keep `fd`.
         let dup: RawFd = cvt(unsafe {
@@ -254,8 +449,12 @@ mod unix {
             unsafe { libc::close(dup) };
             return Err(e);
         }
+        // The duplicate shares the file offset with `fd`, which an earlier
+        // listing left at its end: start over.
+        // SAFETY: `dir` is a valid DIR stream.
+        unsafe { libc::rewinddir(dir) };
         let mut names = Vec::new();
-        loop {
+        while names.len() < limit {
             // SAFETY: `dir` is a valid DIR stream until closedir below. An
             // error ends the listing like its end does; the unlinkat of the
             // directory then fails with ENOTEMPTY and reports it.
@@ -279,18 +478,50 @@ mod unix {
     /// Remove `name` under `dir` and, when it is a directory, everything in
     /// it, without following a symlink anywhere: a symlink is unlinked, never
     /// entered, and every directory is opened with `O_NOFOLLOW` relative to
-    /// its parent's descriptor.
+    /// its parent's descriptor. A directory more than [`MAX_REMOVE_DEPTH`]
+    /// levels below `name` is not entered: the removal stops with an error and
+    /// leaves the tree above it in place.
     pub(super) fn remove_at(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+        remove_at_depth(dir, name, 0)
+    }
+
+    /// [`remove_at`] for an entry `depth` directories below the top.
+    fn remove_at_depth(dir: BorrowedFd<'_>, name: &OsStr, depth: usize) -> io::Result<()> {
         let st = lstat_at(dir, name)?;
         if !is_type(&st, libc::S_IFDIR) {
             return unlink_at(dir, name, 0);
         }
-        let child = open_dir_at(dir, name)?;
-        for entry in entries(child.as_fd())? {
-            remove_at(child.as_fd(), &entry)?;
+        if depth > MAX_REMOVE_DEPTH {
+            return Err(io::Error::other(format!(
+                "it holds directories nested more than {MAX_REMOVE_DEPTH} levels deep, so the \
+                 deepest were not entered and the tree is left in place"
+            )));
         }
+        let child = open_dir_at(dir, name)?;
+        remove_contents(child.as_fd(), depth)?;
         drop(child);
         unlink_at(dir, name, libc::AT_REMOVEDIR)
+    }
+
+    /// Remove everything in the directory `dir` (itself `depth` levels below
+    /// the top), reading at most [`REMOVE_BATCH`] names at a time.
+    fn remove_contents(dir: BorrowedFd<'_>, depth: usize) -> io::Result<()> {
+        let mut removed = 0;
+        loop {
+            let batch = entries(dir, REMOVE_BATCH)?;
+            if batch.is_empty() {
+                return Ok(());
+            }
+            for entry in batch {
+                removed += 1;
+                if removed > MAX_REMOVED_PER_DIR {
+                    return Err(io::Error::other(format!(
+                        "a directory in it kept filling past {MAX_REMOVED_PER_DIR} entries"
+                    )));
+                }
+                remove_at_depth(dir, &entry, depth + 1)?;
+            }
+        }
     }
 
     /// Check a directory above the base: owned by root or `me` and, if group-
@@ -318,7 +549,11 @@ mod unix {
                 path.display(),
             ));
         }
-        Ok(())
+        check_acl(
+            fd.as_fd(),
+            &format!("{}, above the work dir {},", path.display(), base.display()),
+            path,
+        )
     }
 
     /// Check the base itself: a directory owned by `me`, not group- or
@@ -355,7 +590,11 @@ mod unix {
                 base.display()
             ));
         }
-        Ok(())
+        check_acl(
+            fd.as_fd(),
+            &format!("the work dir {}", path.display()),
+            path,
+        )
     }
 
     /// Resolve `base` from `/` downward through held descriptors, creating
@@ -407,6 +646,9 @@ mod unix {
                     (hooks.after_step)(&path);
                 }
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    // One budget for every missing component of this base
+                    // together, a creation lost to a race included; not a
+                    // per-component retry count.
                     created += 1;
                     if created > 64 {
                         return Err(format!(
@@ -487,11 +729,21 @@ mod unix {
 
     impl Base {
         /// Create a new, uniquely named run directory, mode 0700, with
-        /// `mkdirat` under the held base descriptor.
+        /// `mkdirat` under the held base descriptor, trying at most
+        /// [`MAX_RUN_ATTEMPTS`] names.
         pub(crate) fn allocate(&self, hooks: &mut Hooks<'_>) -> Result<RunDir, String> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+            let mut attempts = 0;
             let name = loop {
+                attempts += 1;
+                if attempts > MAX_RUN_ATTEMPTS {
+                    return Err(format!(
+                        "cannot create a run directory under {}: {MAX_RUN_ATTEMPTS} fresh names \
+                         were all taken",
+                        self.path.display()
+                    ));
+                }
                 let n = NEXT.fetch_add(1, Ordering::Relaxed);
                 let name = OsString::from(format!("run-{stamp}-{}-{n}", std::process::id()));
                 match mkdir_at(self.fd.as_fd(), &name) {
@@ -517,6 +769,15 @@ mod unix {
                     return Err(format!("cannot open {}: {e}", path.display()));
                 }
             };
+            if let Err(e) = check_acl(
+                fd.as_fd(),
+                &format!("the work dir {}", path.display()),
+                &path,
+            ) {
+                drop(fd);
+                let _ = remove_at(self.fd.as_fd(), &name);
+                return Err(e);
+            }
             (hooks.after_step)(&path);
             Ok(RunDir {
                 path,
@@ -546,11 +807,18 @@ mod unix {
         }
 
         /// Create `name` (mode 0700) inside the run directory, under its held
-        /// descriptor, and return its path.
+        /// descriptor, check its ACL, and return its path.
         pub(crate) fn make_private_child(&self, name: &str) -> Result<PathBuf, String> {
             let path = self.path.join(name);
             mkdir_at(self.fd.as_fd(), OsStr::new(name))
                 .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+            let child = open_dir_at(self.fd.as_fd(), OsStr::new(name))
+                .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+            check_acl(
+                child.as_fd(),
+                &format!("the work dir {}", path.display()),
+                &path,
+            )?;
             Ok(path)
         }
 
@@ -560,17 +828,34 @@ mod unix {
             remove_at(self.fd.as_fd(), OsStr::new(name))
         }
 
-        /// Remove the whole run directory, through the held base descriptor,
-        /// following no symlink.
+        /// Remove the whole run directory, relative to the held base
+        /// descriptor, following no symlink. The directory at the run's name
+        /// must be the one this run holds (same device and inode as the held
+        /// run descriptor); when it is not, nothing there is removed and the
+        /// error says so. The final `rmdir` of the name follows the
+        /// comparison, so an empty directory swapped in between the two can
+        /// still be removed.
         pub(crate) fn remove(&self) -> io::Result<()> {
-            remove_at(self.base_fd.as_fd(), &self.name)
+            let named = open_dir_at(self.base_fd.as_fd(), &self.name)?;
+            let found = observed(&fstat(named.as_fd())?);
+            let held = observed(&fstat(self.fd.as_fd())?);
+            if (found.dev, found.ino) != (held.dev, held.ino) {
+                return Err(io::Error::other(
+                    "the directory at that path is no longer this run's own (it was renamed or \
+                     replaced), so nothing in it was removed, and this run's directory is left \
+                     wherever it was moved",
+                ));
+            }
+            remove_contents(named.as_fd(), 0)?;
+            drop(named);
+            unlink_at(self.base_fd.as_fd(), &self.name, libc::AT_REMOVEDIR)
         }
     }
 }
 
 #[cfg(not(unix))]
 mod fallback {
-    use super::{Base, Hooks, RunDir};
+    use super::{Base, Hooks, MAX_RUN_ATTEMPTS, RunDir};
     use std::ffi::OsString;
     use std::io;
     use std::path::{Path, PathBuf};
@@ -609,7 +894,7 @@ mod fallback {
         pub(crate) fn allocate(&self, hooks: &mut Hooks<'_>) -> Result<RunDir, String> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
-            loop {
+            for _ in 0..MAX_RUN_ATTEMPTS {
                 let n = NEXT.fetch_add(1, Ordering::Relaxed);
                 let name = OsString::from(format!("run-{stamp}-{}-{n}", std::process::id()));
                 let path = self.path.join(&name);
@@ -622,6 +907,11 @@ mod fallback {
                     Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
                 }
             }
+            Err(format!(
+                "cannot create a run directory under {}: {MAX_RUN_ATTEMPTS} fresh names were all \
+                 taken",
+                self.path.display()
+            ))
         }
     }
 
@@ -645,5 +935,185 @@ mod fallback {
         pub(crate) fn remove(&self) -> io::Result<()> {
             std::fs::remove_dir_all(&self.path)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(read: &AclRead) -> String {
+        judge_acl("the work dir /w", Path::new("/w"), read).unwrap_err()
+    }
+
+    /// Scenario: An object with no extended ACL, or with deny entries only (as macOS home folders carry), passes the ACL judgement.
+    #[test]
+    fn acl_without_allow_entries_is_accepted() {
+        let path = Path::new("/w");
+        assert_eq!(judge_acl("the work dir /w", path, &AclRead::Absent), Ok(()));
+        assert_eq!(
+            judge_acl("the work dir /w", path, &AclRead::Entries(vec![])),
+            Ok(())
+        );
+        assert_eq!(
+            judge_acl(
+                "the work dir /w",
+                path,
+                &AclRead::Entries(vec![AclEntry::Deny, AclEntry::Deny])
+            ),
+            Ok(())
+        );
+    }
+
+    /// Scenario: Any allow entry, alone or among deny entries, and an entry of an unknown kind are refused with the `chmod -N` remedy; an ACL that cannot be read is refused too.
+    #[test]
+    fn acl_with_an_allow_or_unknown_entry_or_unreadable_is_refused() {
+        for entries in [
+            vec![AclEntry::Allow],
+            vec![AclEntry::Deny, AclEntry::Allow],
+            vec![AclEntry::Other(7)],
+        ] {
+            let e = refused(&AclRead::Entries(entries.clone()));
+            assert!(
+                e.contains("the work dir /w has an access-control list that grants rights beyond its mode bits")
+                    && e.contains("`chmod -N /w`")
+                    && e.contains("--work-dir"),
+                "{entries:?}: {e}"
+            );
+        }
+        let e = refused(&AclRead::Unreadable("Permission denied".into()));
+        assert!(
+            e.contains("cannot read the access-control list of /w")
+                && e.contains("Permission denied"),
+            "{e}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn nest(top: &Path, levels: usize) -> PathBuf {
+        let mut deepest = top.to_path_buf();
+        for _ in 0..levels {
+            deepest.push("d");
+        }
+        std::fs::create_dir_all(&deepest).unwrap();
+        deepest
+    }
+
+    #[cfg(unix)]
+    fn remove_under(parent: &Path, name: &str) -> std::io::Result<()> {
+        use std::os::fd::AsFd;
+        let dir = std::fs::File::open(parent).unwrap();
+        unix::remove_at(dir.as_fd(), std::ffi::OsStr::new(name))
+    }
+
+    /// Scenario: A tree whose deepest directory sits exactly `MAX_REMOVE_DEPTH` levels below the removed directory, with a file at the bottom, is removed completely.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_a_tree_at_the_depth_limit() {
+        let tmp = crate::private_tempdir();
+        let deepest = nest(&tmp.path().join("top"), MAX_REMOVE_DEPTH);
+        std::fs::write(deepest.join("leaf"), "x").unwrap();
+        remove_under(tmp.path(), "top").unwrap();
+        assert!(!tmp.path().join("top").exists());
+    }
+
+    /// Scenario: A tree one directory deeper than `MAX_REMOVE_DEPTH` makes cleanup return an error instead of recursing further; the deepest directory and a sibling outside the tree both survive.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_refuses_a_tree_past_the_depth_limit_and_touches_nothing_outside() {
+        let tmp = crate::private_tempdir();
+        let deepest = nest(&tmp.path().join("top"), MAX_REMOVE_DEPTH + 1);
+        std::fs::write(tmp.path().join("sibling"), "must survive").unwrap();
+        let e = remove_under(tmp.path(), "top").unwrap_err();
+        assert!(e.to_string().contains("nested more than 256 levels"), "{e}");
+        assert!(deepest.is_dir(), "the tree past the limit was entered");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("sibling")).unwrap(),
+            "must survive"
+        );
+    }
+
+    /// Scenario: A directory holding more entries than one cleanup batch (files and subdirectories) is emptied and removed, so batching re-reads until nothing is left.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_a_directory_wider_than_one_batch() {
+        let tmp = crate::private_tempdir();
+        let top = tmp.path().join("top");
+        std::fs::create_dir(&top).unwrap();
+        for i in 0..REMOVE_BATCH * 2 + 3 {
+            if i % 5 == 0 {
+                std::fs::create_dir(top.join(format!("d{i}"))).unwrap();
+                std::fs::write(top.join(format!("d{i}/f")), "x").unwrap();
+            } else {
+                std::fs::write(top.join(format!("f{i}")), "x").unwrap();
+            }
+        }
+        remove_under(tmp.path(), "top").unwrap();
+        assert!(!top.exists());
+    }
+
+    /// Create `path` and any missing parent, each mode 0700 whatever the
+    /// umask, so the resolver's ancestor checks pass.
+    #[cfg(unix)]
+    fn private_dirs(path: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .unwrap();
+    }
+
+    /// A chain of `links` symlinks, `l0` → `l1` → … → `real`, in `dir`.
+    #[cfg(unix)]
+    fn symlink_chain(dir: &Path, links: usize) {
+        private_dirs(&dir.join("real"));
+        for i in 0..links {
+            let target = if i + 1 == links {
+                "real".to_string()
+            } else {
+                format!("l{}", i + 1)
+            };
+            std::os::unix::fs::symlink(target, dir.join(format!("l{i}"))).unwrap();
+        }
+    }
+
+    /// Scenario: A work base reached through a chain of exactly 40 symlinks the user owns resolves to the real directory at the chain's end.
+    #[cfg(unix)]
+    #[test]
+    fn resolver_follows_a_chain_of_forty_symlinks() {
+        let tmp = crate::private_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        symlink_chain(&root, 40);
+        let base = Hooks::production(|hooks| open_base(&root.join("l0/base"), hooks)).unwrap();
+        assert_eq!(base.path, root.join("real/base"));
+    }
+
+    /// Scenario: A work base reached through a chain of 41 symlinks is refused for going through more than 40, and no base is created at the chain's end.
+    #[cfg(unix)]
+    #[test]
+    fn resolver_refuses_a_chain_of_forty_one_symlinks() {
+        let tmp = crate::private_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        symlink_chain(&root, 41);
+        let e = Hooks::production(|hooks| open_base(&root.join("l0/base"), hooks))
+            .err()
+            .unwrap();
+        assert!(e.contains("more than 40 symlinks"), "{e}");
+        assert!(!root.join("real/base").exists());
+    }
+
+    /// Scenario: A symlink whose relative target climbs with `..` (`a/link` → `../b/c`) is resolved against the directory that holds it, so the base lands in `b/c/base`.
+    #[cfg(unix)]
+    #[test]
+    fn resolver_resolves_a_relative_symlink_target_with_dot_dot() {
+        let tmp = crate::private_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        private_dirs(&root.join("a"));
+        private_dirs(&root.join("b/c"));
+        std::os::unix::fs::symlink("../b/c", root.join("a/link")).unwrap();
+        let base = Hooks::production(|hooks| open_base(&root.join("a/link/base"), hooks)).unwrap();
+        assert_eq!(base.path, root.join("b/c/base"));
+        assert!(root.join("b/c/base").is_dir());
     }
 }

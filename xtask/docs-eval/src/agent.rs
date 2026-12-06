@@ -155,7 +155,7 @@ pub fn seed_home(home: &Path, choice: AuthChoice) -> Result<Auth, String> {
 /// mode 0600 (and its directory 0700): a file already at that path, or a
 /// symlink there, is removed first rather than written through, so a stale
 /// world-readable copy cannot keep its mode.
-fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
+pub(crate) fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
     let dir = home.join(".claude");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     #[cfg(unix)]
@@ -181,6 +181,34 @@ fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
     let mut file = options
         .open(&path)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    // An ACL inherited from above could grant another user what mode 0600
+    // does not (macOS; see `workdir::check_acl`). Checked before the login is
+    // written, and the empty file removed when refused.
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let checked = std::fs::File::open(&dir)
+            .map_err(|e| format!("cannot open {}: {e}", dir.display()))
+            .and_then(|d| {
+                crate::workdir::check_acl(
+                    d.as_fd(),
+                    &format!("the credential directory {}", dir.display()),
+                    &dir,
+                )
+            })
+            .and_then(|()| {
+                crate::workdir::check_acl(
+                    file.as_fd(),
+                    &format!("the credential copy {}", path.display()),
+                    &path,
+                )
+            });
+        if let Err(e) = checked {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    }
     std::io::Write::write_all(&mut file, &bytes)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }

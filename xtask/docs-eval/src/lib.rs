@@ -566,24 +566,33 @@ fn record_run(
 ///   owns it; any other is refused. Otherwise another local user (a member of
 ///   a shared group included) could rename the base or the run directory and
 ///   swap in a tree or a symlink of their own, turning the cleanup below into
-///   a deletion elsewhere.
-/// - Each check is made on the descriptor that is then used, so renaming a
-///   component after it was checked cannot redirect what follows. The run
-///   directory `base/run-<time>-<pid>-<n>` is created under the held base
-///   descriptor (mode 0700, so two invocations never share one), and its path
-///   is confirmed to lead to it before anything is written there.
+///   a deletion elsewhere. On macOS each of those directories, the run
+///   directory, its `site` and `home`, and the credential copy are also
+///   refused when their ACL holds any allow entry or cannot be read
+///   ([`workdir::judge_acl`]); other platforms' ACLs are not read.
+/// - On Unix each check is made on the descriptor that is then used, and the
+///   run directory `base/run-<time>-<pid>-<n>` (mode 0700, so two invocations
+///   never share one), its `site` and its `home` are created relative to the
+///   held parent's descriptor without traversing a symlink. Their path is
+///   confirmed to lead to the held run directory before anything is written
+///   there; after that the pathname callbacks rely on no other user being
+///   able to rename entries on the checked chain. Other platforms use a
+///   path-based fallback with none of these checks.
 /// - `seed` writes the credential into `home`; `run` gets the resolved CLI,
 ///   `site` and `home`, as paths under the resolved base.
 /// - Afterwards `home` is removed, and unless `keep_work` the whole run
 ///   directory is too, on success, on a returned error and when `seed` or
 ///   `run` panics (a drop guard); a removal failure is returned (or, while
-///   unwinding, printed). The removal goes through the held descriptors and
-///   follows no symlink, so it stays inside the run's own directory: unrelated
-///   files under `base`, and an `out` directory there, survive. A process
-///   killed outright (SIGKILL, the OOM killer, power loss) runs no cleanup and
-///   can leave the run directory behind. Root, the same user, or a change of
-///   mount namespace can still change the tree during the run; see
-///   [`workdir`] for what that can and cannot redirect.
+///   unwinding, printed). On Unix the removal is relative to the held
+///   descriptors and traverses no symlink, so unrelated files under `base`,
+///   and an `out` directory there, survive; it leaves a tree nested more than
+///   [`workdir::MAX_REMOVE_DEPTH`] directories deep in place with an error,
+///   and it removes nothing at the run's name when the directory there is no
+///   longer the held run directory. A process killed outright (SIGKILL, the
+///   OOM killer, power loss) runs no cleanup and can leave the run directory
+///   behind. Root, the same user, or a change of mount namespace can still
+///   change the tree during the run; see [`workdir`] for what that can and
+///   cannot redirect.
 pub fn with_workspace<R, S, F>(
     base: &Path,
     checkout: &Path,

@@ -1055,3 +1055,187 @@ fn cancellation_during_report_writing_fails_the_run() {
         }
     }
 }
+
+/// Scenario: During the run the same user renames the run directory aside and puts a real directory holding a sentinel at its name; cleanup compares the directory at that name with the held run descriptor, removes nothing there, and reports the leftover, so the substitute and its sentinel survive.
+#[cfg(unix)]
+#[test]
+fn workspace_cleanup_leaves_a_directory_swapped_in_at_the_run_name() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let base = root.join("base");
+    let run_dir = RefCell::new(None);
+    let result = with_workspace(
+        &base,
+        &root.join("checkout"),
+        &root.join("out"),
+        false,
+        || Ok("stand-in".into()),
+        fake_seed,
+        |_, _, home| {
+            let run = home.parent().unwrap().to_path_buf();
+            fs::rename(&run, base.join("saved-run")).unwrap();
+            fs::create_dir(&run).unwrap();
+            fs::write(run.join("sentinel"), "must survive").unwrap();
+            *run_dir.borrow_mut() = Some(run);
+            Ok(())
+        },
+    );
+    let run = run_dir.into_inner().unwrap();
+    let e = result.unwrap_err();
+    assert!(
+        e.contains(&format!("cannot remove {}", run.display()))
+            && e.contains("no longer this run's own"),
+        "{e}"
+    );
+    assert_eq!(
+        fs::read_to_string(run.join("sentinel")).unwrap(),
+        "must survive"
+    );
+    assert!(
+        !base.join("saved-run/home").exists(),
+        "the credential HOME, removed through the held run descriptor, survived"
+    );
+}
+
+/// Scenario: The run leaves a tree nested one directory deeper than the cleanup limit inside its run directory; cleanup returns an error naming the run directory instead of recursing without bound, the credential HOME is still removed, and a file in the base outside the run survives.
+#[cfg(unix)]
+#[test]
+fn workspace_cleanup_refuses_a_tree_deeper_than_the_limit_and_touches_nothing_outside() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let base = root.join("base");
+    private_dir(&base);
+    fs::write(base.join("outside"), "must survive").unwrap();
+    let run_dir = RefCell::new(None);
+    let result = with_workspace(
+        &base,
+        &root.join("checkout"),
+        &root.join("out"),
+        false,
+        || Ok("stand-in".into()),
+        fake_seed,
+        |_, site, home| {
+            let mut deepest = site.to_path_buf();
+            // `site` is one level below the run directory being removed.
+            for _ in 0..workdir::MAX_REMOVE_DEPTH {
+                deepest.push("d");
+            }
+            fs::create_dir_all(&deepest).unwrap();
+            *run_dir.borrow_mut() = Some(home.parent().unwrap().to_path_buf());
+            Ok(())
+        },
+    );
+    let run = run_dir.into_inner().unwrap();
+    let e = result.unwrap_err();
+    assert!(
+        e.contains(&format!("cannot remove {}", run.display())) && e.contains("nested more than"),
+        "{e}"
+    );
+    assert!(!run.join("home").exists(), "the credential HOME survived");
+    assert!(run.join("site").is_dir(), "the over-deep tree was entered");
+    assert_eq!(
+        fs::read_to_string(base.join("outside")).unwrap(),
+        "must survive"
+    );
+}
+
+/// Add an ACL entry with macOS `chmod +a`.
+#[cfg(target_os = "macos")]
+fn add_ace(path: &Path, ace: &str) {
+    let status = std::process::Command::new("/bin/chmod")
+        .arg("+a")
+        .arg(ace)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "chmod +a {ace:?} {}", path.display());
+}
+
+/// Run a workspace on `base` with a stand-in CLI and return whether the seed ran.
+#[cfg(target_os = "macos")]
+fn workspace_seeds(base: &Path, root: &Path) -> (bool, Result<(), String>) {
+    let seeded = Cell::new(false);
+    let result = with_workspace(
+        base,
+        &root.join("checkout"),
+        &root.join("out"),
+        false,
+        || Ok("stand-in".into()),
+        |home| {
+            seeded.set(true);
+            fake_seed(home)
+        },
+        |_, _, _| Ok(()),
+    );
+    (seeded.get(), result)
+}
+
+/// Scenario: On macOS, a mode-0700 work base carrying an ACL entry that allows everyone to add and delete entries is refused with the `chmod -N` remedy before a credential is copied; the same holds for an allow entry on a directory above the base.
+#[cfg(target_os = "macos")]
+#[test]
+fn workspace_refuses_an_acl_allow_entry_before_seeding() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let base = root.join("base");
+    private_dir(&base);
+    add_ace(
+        &base,
+        "everyone allow add_file,add_subdirectory,delete_child,search",
+    );
+    let (seeded, result) = workspace_seeds(&base, &root);
+    assert!(!seeded, "credentials seeded into a base with an allow ACE");
+    let e = result.unwrap_err();
+    assert!(
+        e.contains("access-control list that grants rights beyond its mode bits")
+            && e.contains(&format!("chmod -N {}", base.display())),
+        "{e}"
+    );
+
+    let above = root.join("above");
+    private_dir(&above);
+    add_ace(&above, "everyone allow delete_child");
+    let (seeded, result) = workspace_seeds(&above.join("base"), &root);
+    assert!(
+        !seeded,
+        "credentials seeded under an ancestor with an allow ACE"
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .contains(&format!("chmod -N {}", above.display()))
+    );
+}
+
+/// Scenario: On macOS, a work base carrying only a deny entry (`everyone deny delete`, as macOS home folders do) is accepted, the credential is seeded and the run directory is cleaned up.
+#[cfg(target_os = "macos")]
+#[test]
+fn workspace_accepts_a_deny_only_acl() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let base = root.join("base");
+    private_dir(&base);
+    add_ace(&base, "everyone deny delete");
+    let (seeded, result) = workspace_seeds(&base, &root);
+    result.unwrap();
+    assert!(seeded);
+    assert!(run_dirs_in(&base).is_empty());
+}
+
+/// Scenario: On macOS, the login is written into a `home/` whose ACL carries an inheritable allow entry, so the `.claude/` directory and the credential file inherit it; the login writer refuses before writing the login and leaves no credential file behind.
+#[cfg(target_os = "macos")]
+#[test]
+fn credential_copy_with_an_inherited_allow_entry_is_refused_and_removed() {
+    let tmp = private_tempdir();
+    let home = tmp.path().canonicalize().unwrap().join("home");
+    private_dir(&home);
+    add_ace(
+        &home,
+        "everyone allow read,search,file_inherit,directory_inherit",
+    );
+    let e = agent::write_login(&home, &json!({"claudeAiOauth": {}})).unwrap_err();
+    assert!(
+        e.contains("access-control list that grants rights beyond its mode bits"),
+        "{e}"
+    );
+    assert!(!home.join(".claude/.credentials.json").exists());
+}
