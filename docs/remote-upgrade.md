@@ -83,7 +83,9 @@ Every remote gets one of four results: **Upgraded**, **Kept running** (the new r
 
 With `--json`, stdout holds one JSON object with a `decks` list, each entry carrying the remote's name, its `status` (`upgraded`, `kept`, `skipped` or `failed`), the summary line and the full result. `--all` always installs this binary's release, so `--version` and `--no-install` cannot be combined with it. The daemon on this machine is not part of it: the desktop app and the TUI upgrade that one when they start.
 
-### In the TUI and the desktop app
+### In the desktop app and the TUI
+
+**In the desktop app**, the Dashboard's **Upgrade all** button upgrades every remote at once; see [Daemons → Upgrade all remote daemons](desktop/daemons.md#upgrade-all-remote-daemons).
 
 **In the TUI**, press `U` (remappable as `upgrade_all_daemons`, see [Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)) to open the **Upgrade all daemons** dialog. It shows the same check, one line per remote, and asks `Upgrade 2 daemons? Each daemon with agents or orchestration roles running asks before it stops any.` with **Cancel** selected, so `Enter` alone upgrades nothing. Choose **Upgrade** to start.
 
@@ -92,8 +94,6 @@ While it runs, each remote's line shows its progress (`Upgrading: installing the
 A busy remote's question appears in the dialog, scrolled into view, with **Keep current daemon** selected and **Restart now** below it; `Esc` keeps. When it names more agents than the terminal shows, **Restart now** does nothing until every one of them has been on screen: page through the list with `PageDown`. When it is done, the dialog shows the same one-line-per-remote result, and **Close**.
 
 If you leave the dialog while it runs (`Ctrl+C`), press `U` again to return to it. A question that arrives meanwhile brings the dialog back when the TUI is in command mode, and otherwise the status bar says `Upgrade all daemons is waiting for your answer. Press U to see it.`
-
-**In the desktop app**, the Dashboard's **Upgrade all** button does the same; see [Daemons → Upgrade all remote daemons](desktop/daemons.md#upgrade-all-remote-daemons).
 
 ## When the upgrade cannot restart the daemon
 

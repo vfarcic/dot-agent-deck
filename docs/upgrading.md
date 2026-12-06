@@ -1,6 +1,6 @@
 # Upgrading
 
-Both clients of DOT Deck (`dot-agent-deck`) tell you when a newer release exists, and upgrade each copy on this machine the way it was installed, but only after you confirm. To start, press `u` in the TUI's command mode, press **Upgrade…** on the desktop app's Dashboard banner, or run `dot-agent-deck upgrade` in a terminal. Upgrading does not stop the running daemon or its agents; the next TUI start or the upgraded desktop app moves the daemon onto the new release.
+Both clients of DOT Deck (`dot-agent-deck`) tell you when a newer release exists, and upgrade each copy on this machine the way it was installed, but only after you confirm. To start, press **Upgrade…** on the desktop app's Dashboard banner, press `u` in the TUI's command mode, or run `dot-agent-deck upgrade` in a terminal. Upgrading does not stop the running daemon or its agents; the upgraded desktop app or the next TUI start moves the daemon onto the new release.
 
 ## Notice a new release
 
@@ -41,19 +41,19 @@ A copy built from source without a version (no `DAD_VERSION` set and no git tags
 
 ## What upgrading does for each install method
 
-Each copy is upgraded the way it was installed. `dot-agent-deck upgrade`, the desktop app's dialog and the TUI's dialog show the same plan.
+Each copy is upgraded the way it was installed. The desktop app's dialog, the TUI's dialog and `dot-agent-deck upgrade` show the same plan.
 
 | Copy | Installed with | What upgrading does |
 | --- | --- | --- |
+| Desktop app | The `.dmg`, in `/Applications` or another folder you can write | Downloads the new `.dmg`, checks it, including its signature and notarization, replaces the app, and offers **Relaunch**. |
+| Desktop app | The `.dmg`, in a folder you cannot write, or an unsigned app | Changes nothing. It gives the download link and says to drag `Agent Deck.app` into that folder, replacing the old one. |
+| Desktop app | The `.deb` | Downloads the new `.deb` and checks it. The desktop app asks for your password and installs it, then offers **Relaunch**, when the system has a graphical password prompt (`pkexec`); otherwise, or when you dismiss the prompt or it fails, it shows the `sudo apt install` command to run. `dot-agent-deck upgrade` and the TUI show that command. The `dot-agent-deck` in `/usr/bin` comes with the package and is upgraded with it. |
 | CLI | [Homebrew](installation.md#homebrew-macos--linux) | Runs `brew update`, so a release published in the last few hours is found, then `brew upgrade dot-agent-deck` (or `brew upgrade dot-agent-deck-beta` for the beta formula; see [Beta and stable](#beta-and-stable)), then checks that the CLI now reports the new version. If `brew update` fails, the upgrade still runs `brew upgrade`. If the `brew` the CLI came from cannot be found, it shows the command to run instead. |
 | CLI | [A downloaded binary](installation.md#download-binary) in a directory you can write, such as `~/.local/bin` | Downloads the new binary, checks it, and replaces the file in place. On Linux, a [resource collector](telemetry-resources.md#install-the-collector) downloaded from a release into the same directory is upgraded with it ([The resource collector after an upgrade](#the-resource-collector-after-an-upgrade)). |
 | CLI | A downloaded binary in a directory you cannot write, such as `/usr/local/bin` | Downloads the new binary and checks it, then shows the command that installs it, which starts with `sudo`. The desktop app on Linux asks for your password instead and installs it, when the system has a graphical password prompt (`pkexec`); if it has none, or you dismiss the prompt, or it fails, the app shows the same command. A resource collector beside it is downloaded and checked too, with the `sudo` command that installs it. |
 | CLI | [Nix](installation.md#nix) | Changes nothing. It says to update your flake input (for example `nix flake update`) and rebuild, or run `nix profile upgrade`. |
 | CLI | [A source build](installation.md#build-from-source), including `cargo install` and a binary run from `target/` | Changes nothing. It says to check out the new release's tag and rebuild. |
 | CLI | Another system package | Changes nothing. It says to upgrade that package with your package manager. |
-| Desktop app | The `.dmg`, in `/Applications` or another folder you can write | Downloads the new `.dmg`, checks it, including its signature and notarization, replaces the app, and offers **Relaunch**. |
-| Desktop app | The `.dmg`, in a folder you cannot write, or an unsigned app | Changes nothing. It gives the download link and says to drag `Agent Deck.app` into that folder, replacing the old one. |
-| Desktop app | The `.deb` | Downloads the new `.deb` and checks it. The desktop app asks for your password and installs it, then offers **Relaunch**, when the system has a graphical password prompt (`pkexec`); otherwise, or when you dismiss the prompt or it fails, it shows the `sudo apt install` command to run. `dot-agent-deck upgrade` and the TUI show that command. The `dot-agent-deck` in `/usr/bin` comes with the package and is upgraded with it. |
 
 Where no desktop app exists for the platform (Linux arm64, macOS Intel, WSL), only the CLI is upgraded, and nothing is reported as missing. Inside WSL, the CLI is upgraded the same way as on Linux.
 
@@ -61,10 +61,10 @@ Where no desktop app exists for the platform (Linux arm64, macOS Intel, WSL), on
 
 ## Keep the CLI and the desktop app on the same release
 
-The CLI and the desktop app come from the same release and should run the same version. Whichever one you upgrade from also finds the other on this machine and offers to upgrade it, each through its own install method (a Homebrew CLI next to a `.dmg` app is upgraded with `brew upgrade`, for example): `dot-agent-deck upgrade` and the TUI's dialog offer the app first, then the CLI, and so do the desktop app's banner, rail button and **Local daemon** section. Upgrading the app first keeps the app, the CLI and the daemon on one release.
+The CLI and the desktop app come from the same release and should run the same version. Whichever one you upgrade from also finds the other on this machine and offers to upgrade it, each through its own install method (a Homebrew CLI next to a `.dmg` app is upgraded with `brew upgrade`, for example): the desktop app's banner, rail button and **Local daemon** section offer the app first, then the CLI, and so do the TUI's dialog and `dot-agent-deck upgrade`. Upgrading the app first keeps the app, the CLI and the daemon on one release.
 
-- `dot-agent-deck upgrade` and the TUI look for the desktop app in `/Applications` and `~/Applications` on macOS, and for the `agent-deck` package on Linux.
 - The desktop app looks for `dot-agent-deck` on your login shell's `PATH`, then in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `/home/linuxbrew/.linuxbrew/bin`. The copy of the binary inside the app is upgraded with the app.
+- The TUI and `dot-agent-deck upgrade` look for the desktop app in `/Applications` and `~/Applications` on macOS, and for the `agent-deck` package on Linux.
 
 A copy counts as installed when it runs and reports its version. Where the other copy cannot be upgraded from the client you are in, the plan shows the command for it instead.
 
@@ -125,7 +125,7 @@ If you keep an older daemon, features added by the newer release may not work ag
 
 ### Your agents' hooks after an upgrade
 
-When the TUI, `dot-agent-deck upgrade` or the desktop app installs a new CLI, it runs `dot-agent-deck hooks refresh` from the new copy ([Agent Hooks](agent-hooks.md#install-refresh-or-remove-them-by-hand)), whether or not the daemon restarts, and the result says what happened:
+When the desktop app, the TUI or `dot-agent-deck upgrade` installs a new CLI, it runs `dot-agent-deck hooks refresh` from the new copy ([Agent Hooks](agent-hooks.md#install-refresh-or-remove-them-by-hand)), whether or not the daemon restarts, and the result says what happened:
 
 | What the result says | What it means | What to do |
 |---|---|---|
@@ -140,7 +140,7 @@ The result says nothing about hooks when Homebrew did not reach the new release,
 
 ### The resource collector after an upgrade
 
-The [resource collector](telemetry-resources.md) (`dot-agent-deck-collector`, Linux only) is a separate program. When the TUI, `dot-agent-deck upgrade` or the desktop app upgrades a CLI that was downloaded from a release, it also looks in the CLI's own directory for the collector, and the plan says so before you confirm. A Homebrew or Nix install upgrades the collector with its package, so for those the result says nothing about it.
+The [resource collector](telemetry-resources.md) (`dot-agent-deck-collector`, Linux only) is a separate program. When the desktop app, the TUI or `dot-agent-deck upgrade` upgrades a CLI that was downloaded from a release, it also looks in the CLI's own directory for the collector, and the plan says so before you confirm. A Homebrew or Nix install upgrades the collector with its package, so for those the result says nothing about it.
 
 The collector moves when the CLI beside it does. An upgrade made from a release older than this feature, or one whose collector step failed, leaves the collector as it was, and once the CLI is current, upgrading again does not come back for it: replace it by hand, the way [Install the collector](telemetry-resources.md#install-the-collector) shows, or let the next release move both.
 
@@ -164,10 +164,10 @@ Some releases change how the deck's parts talk to each other, and then an older 
 
 | What is older | What you see | What to do |
 |---|---|---|
+| The daemon or the desktop app, compared with the other | **Incompatible daemon** on the Dashboard, saying which of the two is older and that the two cannot work together | Update the older one ([Keep the app and the daemon on the same release](installation.md#keep-the-app-and-the-daemon-on-the-same-release)); for a remote daemon older than the app, press **Upgrade**. |
 | The daemon, compared with the TUI | When the TUI starts, the mismatch prompt says `This binary cannot attach to it`; if the daemon is replaced while the TUI is open, a footer row says `⚠ Not attaching: daemon speaks attach protocol vN, but this binary speaks vM` | Restart the daemon on the new release (`S` in the prompt, which stops its agents), or keep using the TUI release the daemon came from. See [Troubleshooting](troubleshooting.md#daemon-speaks-attach-protocol-vn-but-this-binary-speaks-vm). |
 | The TUI, compared with the daemon | When the TUI starts, the same refusal, naming the two protocols. An older TUI that was already open when the daemon was replaced may not show it | Quit the older TUI and run the TUI from the daemon's release. |
 | The daemon, compared with the desktop app or the TUI, for Generate config | `This daemon is too old to generate a config. Upgrade the daemon to use Generate config.` after you answer **Yes**, and nothing is sent to the agent | Restart the daemon on the newer release when you are ready to stop its agents ([After upgrading](#after-upgrading)); for a remote daemon in the desktop app, press **Upgrade**. See [Quick setup](orchestration.md#quick-setup). |
-| The daemon or the desktop app, compared with the other | **Incompatible daemon** on the Dashboard, saying which of the two is older and that the two cannot work together | Update the older one ([Keep the app and the daemon on the same release](installation.md#keep-the-app-and-the-daemon-on-the-same-release)); for a remote daemon older than the app, press **Upgrade**. |
 | Claude Code's or Codex's hooks, compared with the daemon | The agent's card or tile says `this agent's deck hooks run a dot-agent-deck too old for its messages`, with the command to run when the deck knows which agent it is. Hooks from a release before 0.47 still get their messages through the doorbell that asks the agent to run `dot-agent-deck inbox fetch`, as long as the `dot-agent-deck` on the agent's `PATH` is from the daemon's release | Run the command it names, usually `dot-agent-deck hooks install --agent claude-code` or `--agent codex`, then restart the agent. See [A card says the deck integration is out of date, too old, or not connected](troubleshooting-agents.md#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected). |
 | `dot-agent-deck inbox fetch`, compared with the daemon | The agent's messages wait. `inbox fetch` prints `The deck refused to fetch messages: this dot-agent-deck is older than the deck daemon and can no longer take messages` where it runs | Upgrade the `dot-agent-deck` on the agent's `PATH`, or run `inbox fetch` with the `dot-agent-deck` the daemon runs. See [Codex's deck hook or `inbox fetch` shows an error](troubleshooting-messages.md#codexs-deck-hook-or-inbox-fetch-shows-an-error). |
 | The daemon, compared with Claude Code's hooks | Claude Code shows an error from the deck's hook saying the deck daemon did not answer in time or did not confirm that it serves message receipts, and the agent's messages wait | Restart the daemon on the hooks' release, or run `dot-agent-deck hooks install --agent claude-code` with the release the daemon runs, then restart the agent. See [Claude Code shows an error from the deck's hook](troubleshooting-messages.md#claude-code-shows-an-error-from-the-decks-hook). |

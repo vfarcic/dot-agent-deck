@@ -60,7 +60,7 @@ The deck identifies the agent from the start of `command`: `claude --model opus`
 
 A role whose agent the deck cannot identify:
 
-- shows **No agent** and no status on its TUI card, and a blank **CLI** column in the desktop app. A Codex role behind a launcher stays blank until its first task starts, and an Antigravity role until its first prompt. A Claude Code role behind a launcher identifies itself when it starts, so it looks normal;
+- shows a blank **CLI** column in the desktop app, and **No agent** and no status on its TUI card. A Codex role behind a launcher stays blank until its first task starts, and an Antigravity role until its first prompt. A Claude Code role behind a launcher identifies itself when it starts, so it looks normal;
 - gets no doorbell typed into it, and can lack status detection, until its integration identifies itself. Native inbox wake depends on that integration, so a launcher does not by itself prevent native delivery.
 
 `dot-agent-deck validate` warns about each such role. Fix it by declaring the agent:

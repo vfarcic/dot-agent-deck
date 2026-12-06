@@ -21,7 +21,7 @@ The collector runs beside the deck, not inside it. You start it, one per machine
 - **Nix.** The package installs `dot-agent-deck-collector` next to `dot-agent-deck`.
 - **Build from source.** `cargo build --release --locked` builds `target/release/dot-agent-deck-collector` next to the deck; copy it onto your `PATH`.
 
-**Upgrading.** Upgrading the deck from the TUI, with `dot-agent-deck upgrade`, or from the desktop app upgrades a collector that sits in the same directory as the `dot-agent-deck` being upgraded (`~/.local/bin` above) to the same release, checked the same way as the deck:
+**Upgrading.** Upgrading the deck from the desktop app, from the TUI or with `dot-agent-deck upgrade` upgrades a collector that sits in the same directory as the `dot-agent-deck` being upgraded (`~/.local/bin` above) to the same release, checked the same way as the deck:
 
 - If the systemd user service in [Run the collector](#run-the-collector) runs that file, it is restarted; otherwise the result says that a collector you started yourself keeps running the old version until you restart it.
 - In a directory you cannot write, such as `/usr/local/bin`, the new collector is downloaded and checked, and the `sudo` command that installs it is shown.
