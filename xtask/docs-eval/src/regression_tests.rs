@@ -485,27 +485,39 @@ fn workspace_allocations_do_not_collide_in_the_same_second() {
     .unwrap();
 }
 
-/// Scenario: Existing home or site symlinks are refused rather than followed.
+/// Scenario: Symlinks at the base, home or site are refused before credential seeding.
 #[cfg(unix)]
 #[test]
 fn workspace_refuses_existing_home_and_site_symlinks() {
-    for name in ["home", "site"] {
+    for name in ["base", "home", "site"] {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("base");
         let target = tmp.path().join("target");
-        fs::create_dir(&base).unwrap();
+        if name != "base" {
+            fs::create_dir(&base).unwrap();
+        }
         fs::create_dir(&target).unwrap();
         fs::write(target.join("sentinel"), "keep").unwrap();
-        std::os::unix::fs::symlink(&target, base.join(name)).unwrap();
+        let link = if name == "base" {
+            base.clone()
+        } else {
+            base.join(name)
+        };
+        std::os::unix::fs::symlink(&target, link).unwrap();
+        let seeded = Cell::new(false);
         let result = with_workspace(
             &base,
             &tmp.path().join("checkout"),
             &tmp.path().join("out"),
             false,
             || Ok("stand-in".into()),
-            |_| panic!("credentials seeded despite {name} symlink"),
-            |_, _, _| panic!("run despite {name} symlink"),
+            |_| {
+                seeded.set(true);
+                Ok(())
+            },
+            |_, _, _| Ok(()),
         );
+        assert!(!seeded.get(), "credentials seeded despite {name} symlink");
         assert!(result.is_err(), "existing {name} symlink was accepted");
         assert_eq!(fs::read_to_string(target.join("sentinel")).unwrap(), "keep");
         assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
