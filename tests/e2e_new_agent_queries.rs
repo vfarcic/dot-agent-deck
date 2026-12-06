@@ -128,9 +128,11 @@ fn assert_options(response: &Value, expected_command: &str) {
                 .first()
                 .copied()
                 .unwrap_or_else(|| panic!("shipped agent {} has no registry id", spec.label));
+            // Issue #2663: the reply carries the registry's prose name
+            // (`Claude Code`), not the compact card label (`ClaudeCode`).
             json!({
                 "id": id,
-                "display_name": spec.label,
+                "display_name": spec.display_name,
                 "default_command": spec.default_command,
             })
         })
@@ -160,9 +162,41 @@ fn assert_options(response: &Value, expected_command: &str) {
         .expect("NewAgentOptions authoring_kinds must be present as an array");
     assert_eq!(
         authoring_kinds,
-        &vec![json!("schedule"), json!("dispatcher")],
-        "NewAgentOptions authoring_kinds must list every kind this build composes"
+        &vec![json!("schedule"), json!("dispatcher"), json!("add-deck")],
+        "NewAgentOptions authoring_kinds must list every kind this build composes, \
+         Add a deck's `add-deck` included (issue #2663)"
     );
+    // Issue #2663: `installed_agents` depends on what the daemon's host has on
+    // its PATH, so its contents are environmental. What holds on every host:
+    // when present it is an array of `agents` ids, in registry order, with no
+    // id twice — the list Add a deck picks its agent from.
+    if let Some(installed) = options.get("installed_agents") {
+        let installed = installed
+            .as_array()
+            .unwrap_or_else(|| panic!("installed_agents must be an array; got {installed}"));
+        let registry_ids: Vec<&str> = agents
+            .iter()
+            .filter_map(|agent| agent.get("id").and_then(Value::as_str))
+            .collect();
+        let positions: Vec<usize> = installed
+            .iter()
+            .map(|id| {
+                let id = id
+                    .as_str()
+                    .unwrap_or_else(|| panic!("installed_agents entries are strings; got {id}"));
+                registry_ids
+                    .iter()
+                    .position(|known| *known == id)
+                    .unwrap_or_else(|| {
+                        panic!("installed agent {id:?} is not a registry id {registry_ids:?}")
+                    })
+            })
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "installed_agents must be distinct and in registry order; got {installed:?}"
+        );
+    }
 }
 
 /// Scenario: Point a headless daemon's HOME at an isolated tree, list HOME and
