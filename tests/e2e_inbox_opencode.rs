@@ -510,7 +510,10 @@ impl OpenCode {
         if config["integration"] == 2 {
             let text = std::fs::read_to_string(&module).unwrap();
             let old = text.replace(
-                "const INBOX_ADAPTER_INTEGRATION = 3;",
+                &format!(
+                    "const INBOX_ADAPTER_INTEGRATION = {};",
+                    dot_agent_deck::inbox_hub::ADAPTER_INTEGRATION
+                ),
                 "const INBOX_ADAPTER_INTEGRATION = 2;",
             );
             assert_ne!(
