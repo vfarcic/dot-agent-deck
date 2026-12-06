@@ -25778,12 +25778,18 @@ mod status_signal_park_tests {
                 .await;
             assert_eq!(card.map(|c| c.0), Some(wanted), "{later_hook}");
             if later_hook {
-                assert!(
-                    !deck
-                        .registry
-                        .hook_in_flight_before(&deck.panes[0].1, Instant::now()),
-                    "the later hook is in"
-                );
+                // The card already read Thinking before the hold, so the wait
+                // above can return before the later hook's ingest finishes.
+                // Wait for that ingest itself: asserting at once failed on a
+                // CI runner that had not finished it yet.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while deck
+                    .registry
+                    .hook_in_flight_before(&deck.panes[0].1, Instant::now())
+                {
+                    assert!(Instant::now() < deadline, "the later hook is in");
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
                 assert!(
                     !deck
                         .signal_events(0)
