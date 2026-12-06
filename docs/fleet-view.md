@@ -95,7 +95,7 @@ A press, and a message from the **Message the dispatcher** box, reach a dispatch
 
 Under the button, a press then reads:
 
-- **Waiting** and why, with a **Cancel** button. A press made while the dispatcher is working is not lost: it waits its turn and goes in as soon as the reason is gone, one press per turn of the dispatcher, in the order you made them. When what went in starts no turn, such as Claude Code's `/cost`, the next press goes in about ten seconds later. The reasons:
+- **Waiting** and why, with a **Cancel** button. A press made while the dispatcher is working is not lost: it waits its turn and goes in as soon as the reason is gone, one press per turn of the dispatcher, in the order you made them. When what went in starts no turn, such as Claude Code's `/cost`, the next press goes in about ten seconds later. The deck knows the dispatcher is working from the dispatcher's own report, so if that report is late or lost, a later press can go into a turn that is already running. The reasons:
   - *the dispatcher is busy*: it is sent when the dispatcher is idle.
   - *the dispatcher is at a prompt or a dialog in its pane*: answer it there.
   - *you have text in its input box*: submit or clear what you typed in the dispatcher's pane, and the press goes in. The deck never types a press into something you are writing. A next prompt that Claude Code suggests in grey in an empty input box is not your text: the deck checks the box, and when the check finds it empty, the deck types the press in place of the suggestion. When the deck can't check that dispatcher's box, the press waits for as long as the suggestion shows.
@@ -203,7 +203,7 @@ Which dispatchers compose a view:
 
 ## By voice
 
-With [voice control](desktop/voice.md) on, on the Dashboard, you can say the commands below. Say a button's, option's or message's **whole** text: saying only part of it, such as "merge 2523" for "Merge #2523 and force-push main", sends nothing, and the app reads the whole text back so you can say it. When what you say matches nothing on the Fleet view, or more than one thing, nothing is sent or changed and the app says so. With more than one dispatcher on the Fleet view, name the one you mean as its view's header shows it, such as "tell the release dispatcher start the next issue"; when two dispatchers show the same name, on any daemon, use the box under the one you mean instead.
+With [voice control](desktop/voice.md) on, on the Dashboard, you can say the commands below. Say a button's, option's or message's **whole** text: saying only part of it, such as "merge 2523" for "Merge #2523 and force-push main", sends nothing, and the app reads the whole text back so you can say it. When what you say matches nothing on the Fleet view, or more than one thing, nothing is sent or changed and the app says so. With more than one dispatcher on the Fleet view, name the one you mean as its view's header shows it, such as "tell the release dispatcher start the next issue"; when two dispatchers show the same name, on any daemon, use the box under the one you mean instead. With no dispatcher named, "check my message again", "send my message again" and "I checked, clear the message warning" act on the one box that has such a message, and do nothing when several do; name the dispatcher then, such as "check my message to the release dispatcher again".
 
 | Say | What happens |
 | --- | --- |

@@ -5,7 +5,7 @@ A **remote environment** is a host that runs the daemon of DOT Deck (`dot-agent-
 Two words are used throughout this page: **your laptop** is the machine you connect *from*, and the **host** (or **remote**) is the machine the agents run on. That is a split of roles, not of hardware: the host can itself be a laptop.
 
 - **TUI:** `dot-agent-deck connect <name>` opens an ssh session and runs the TUI **on the host**, attached to the host's daemon. Your laptop supplies ssh and a terminal. When you disconnect, the agents on the host keep running.
-- **Desktop:** the desktop app opens an ssh tunnel to the daemon on the host and shows its agents beside your local ones. It installs nothing on the host; once DOT Deck is installed there, the app can start the host's daemon with **Start daemon**. See [Using a remote from the desktop app](#using-a-remote-from-the-desktop-app).
+- **Desktop:** the desktop app opens an ssh tunnel to the daemon on the host and shows its agents beside your local ones. Adding a remote does not install DOT Deck on a new host; once DOT Deck is installed there, the app can start the host's daemon with **Start daemon**. See [Using a remote from the desktop app](#using-a-remote-from-the-desktop-app).
 
 Before registering a host, check it against [Remote Environment Requirements](remote-requirements.md). [Remote Recipes](remote-recipes.md) has bootstrap commands for a fresh Linux or macOS host and the reverse-tunnel setup. On the host, `~/.local/bin/dot-agent-deck docs <topic>` prints these pages for the version installed there.
 
@@ -117,7 +117,7 @@ These stop agents:
 - **Stop** in the same `Ctrl+C` dialog: it stops every agent the daemon manages and shuts the daemon down, asking once more first while agents are running.
 - Closing one agent: press `Ctrl+D` to reach command mode, then `Ctrl+W`, and choose **Close**. That stops that agent and removes its card.
 - An upgrade, from `remote upgrade`, `connect`'s upgrade offer or the desktop app's **Upgrade**, when you choose **Restart now** at the question naming them (see [Upgrading a Remote](remote-upgrade.md#upgrade-one-remote)).
-- Anything that stops the host: a reboot, a shutdown, or system sleep. After a reboot the agents are gone, and the deck does not bring them back on its own: they are listed in [Interrupted Work](interrupted-work.md), where you restore each one with its conversation ([Restore an Agent](interrupted-work-restore.md)). The next `connect` does not start an agent listed there again. [Keep the daemon running](remote-requirements.md#keep-the-daemon-running) covers the daemon itself.
+- Anything that stops the host: a reboot, a shutdown, or system sleep. After a reboot the agents are gone, and the deck does not bring them back on its own: they are listed in [Interrupted Work](interrupted-work.md), where you restore the agents it supports with their conversation, or start them over ([Restore an Agent](interrupted-work-restore.md)). The next `connect` does not start an agent listed there again. [Keep the daemon running](remote-requirements.md#keep-the-daemon-running) covers the daemon itself.
 
 The `Ctrl+C` dialog looks like this:
 
@@ -292,14 +292,14 @@ If you registered the remote with `--port` or `--key`, pass the same values to `
 
 ## Using a remote from the desktop app
 
-The desktop app shows a remote daemon's agents alongside the local ones, reached through an ssh tunnel from your laptop. It needs DOT Deck installed on the host; the app installs nothing there, but it can start the host's daemon:
+The desktop app shows a remote daemon's agents alongside the local ones, reached through an ssh tunnel from your laptop. It needs DOT Deck installed on the host: adding a remote does not install DOT Deck on a new host, but the app can start the host's daemon:
 
 1. Install DOT Deck on the host, most simply with `dot-agent-deck remote add my-vm deck@198.51.100.10` from a machine with the CLI.
 2. In the app, choose **Add a daemon…** at the bottom of the Dashboard's **Daemon** selector (or open **Settings → Daemons** and press **Add a daemon**), fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Then, in **Settings → Daemons** with the new daemon chosen, press **Test connection**, which also finds the daemon's socket.
 3. Pick the daemon in the **Daemon** selector on the Dashboard, or **All daemons**. When no daemon is running on the host, its section says so and offers **Start daemon**; press it and confirm ([Daemons → Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)).
 4. To keep the daemon up while nothing uses it, keep agents running under it, or run it as a service with `~/.local/bin/dot-agent-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)). A daemon with no agents and no enabled schedules exits about 30 seconds after its last client disconnects.
 
-[Daemons](desktop/daemons.md) explains the fields and every **Test connection** result. The app runs ssh non-interactively, so your key must work without a passphrase prompt, and the host's key must already be trusted: the app refuses a host key it has not seen before even when your ssh config would accept it, so connect once with a plain `ssh` first.
+[Daemons](desktop/daemons.md) explains the fields and every **Test connection** result. The app runs ssh non-interactively, so your key must work without a passphrase prompt, and the host's key must verify against what your ssh already trusts (your `known_hosts` files, or a host certificate authority they trust): the app does not accept a new host key on first use, even when your ssh config would (`StrictHostKeyChecking accept-new`), so connect once with a plain `ssh` first.
 
 ### One list of remotes for both clients
 
@@ -346,7 +346,7 @@ install = "local-bin"
 - **ssh only.** There is no other transport.
 - **One user per host.** A remote is treated as one user's machine: agents on it share that account's files and credentials. Use one host (or one account) per project whose credentials should stay separate.
 - **No file sync.** Project files live on the host; move changes with git. Copy one-off files with `scp` ([Getting files to the remote](#getting-files-to-the-remote)).
-- **No file or image transfer** between your laptop and an agent pane. Pasting text and copying text with OSC 52 work; [Getting files to the remote](#getting-files-to-the-remote) covers files.
+- **No file or image transfer** between your laptop and an agent pane. Pasting text works, and so does copying text to your laptop's clipboard when your terminal accepts OSC 52; [Getting files to the remote](#getting-files-to-the-remote) covers files.
 
 ## Sections that moved to other pages
 

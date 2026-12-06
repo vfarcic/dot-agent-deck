@@ -125,7 +125,7 @@ description = "The configuration files and where they live: config.toml (default
 [[page]]
 slug = "configuration-environment"
 title = "Environment Variables"
-description = "Every environment variable dot-agent-deck reads, and where to set it so the daemon sees it: socket and file paths (DOT_AGENT_DECK_SOCKET, _ATTACH_SOCKET, _STATE_DIR, _BIN), logging (DOT_AGENT_DECK_LOG, RUST_LOG), the experimental flag, daemon behaviour (_AUTO_RESTORE, _IDLE_SHUTDOWN_SECS, retention and limits, OTEL_*), remote and desktop settings, and the variables the deck sets for agents."
+description = "The user-facing environment variables dot-agent-deck reads, and where to set it so the daemon sees it: socket and file paths (DOT_AGENT_DECK_SOCKET, _ATTACH_SOCKET, _STATE_DIR, _BIN), logging (DOT_AGENT_DECK_LOG, RUST_LOG), the experimental flag, daemon behaviour (_AUTO_RESTORE, _IDLE_SHUTDOWN_SECS, retention and limits, OTEL_*), remote and desktop settings, and the variables the deck sets for agents."
 
 [[page]]
 slug = "remote-environments"

@@ -51,6 +51,7 @@ The task is sent once, to the agent the deck started over. Send saved task is of
 - If the deck restarted since the agent was shown, nothing is sent: `Refused: the deck restarted since this agent was shown, so its saved task was not sent. Look at the agent again and send it from there.`
 - If the agent exits by itself, or the daemon stops or restarts, before its task was sent, the unit is listed in Interrupted work again, and starting it over there gives it its saved task. If you close that agent yourself, the unit stays closed.
 - If the deck says `The deck could not send the saved task. Give it to the agent yourself.` or that it could not record the send, the task is in the worktree's `.dot-agent-deck` folder, in the `dispatch-task-*.md` file, for you to give to the agent.
+- If the daemon stops while it is sending the task, and afterwards the unit is not listed in Interrupted work, look in the agent's pane for whether the task arrived; if it did not, give the agent the task from that same `dispatch-task-*.md` file.
 
 Like restoring, sending a saved task is for you to do: from an agent's pane it is refused ([Agents can list, not change](#agents-can-list-not-change)).
 
