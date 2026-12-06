@@ -724,6 +724,30 @@ where
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make [`general_removal`] fail before it touches any
+    /// entry, so the login scrub in [`RunDirGuard::clean`] is the only thing
+    /// that can remove the login copy, whatever order the listing returns.
+    static FAIL_GENERAL_REMOVAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The error [`general_removal`] returns while [`FAIL_GENERAL_REMOVAL`] is set.
+#[cfg(test)]
+const INJECTED_REMOVAL_FAILURE: &str =
+    "injected test fault: the general removal failed before it touched any entry";
+
+/// Run one of [`RunDirGuard::clean`]'s general removals (HOME, the run
+/// directory); in tests it fails up front while [`FAIL_GENERAL_REMOVAL`] is
+/// set.
+fn general_removal(remove: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_GENERAL_REMOVAL.with(Cell::get) {
+        return Err(std::io::Error::other(INJECTED_REMOVAL_FAILURE));
+    }
+    remove()
+}
+
 /// Removes a run's credential HOME, and unless `keep_work` its whole run
 /// directory, when [`RunDirGuard::clean`] is called or, failing that, when it
 /// is dropped (a panic unwinding through [`with_workspace`]). Both removals go
@@ -758,7 +782,7 @@ impl RunDirGuard {
                     .display()
             ));
         }
-        if let Err(e) = self.run_dir.remove_child("home")
+        if let Err(e) = general_removal(|| self.run_dir.remove_child("home"))
             && e.kind() != std::io::ErrorKind::NotFound
         {
             problems.push(format!(
@@ -773,7 +797,7 @@ impl RunDirGuard {
                     "kept {} because the results are inside it",
                     dir.display()
                 ));
-            } else if let Err(e) = self.run_dir.remove() {
+            } else if let Err(e) = general_removal(|| self.run_dir.remove()) {
                 problems.push(format!("cannot remove {}: {e}", dir.display()));
             }
         }

@@ -68,7 +68,7 @@ The pane is still running and its card keeps updating. The daemon holds orchestr
 
 In the TUI, an affected card shows `orphaned` in its title and an `Orphaned — delegation unavailable` row, once the new daemon hears from that agent. The desktop app does not show this marker; use `dot-agent-deck daemon status`, where the pane has no orchestration role.
 
-There is no in-place recovery: close the orphaned panes and start the orchestration again ([Orchestration](orchestration.md)). To avoid it, let an orchestration finish before restarting the daemon. `daemon stop` refuses while roles are live that would not come back with their conversation, and a daemon from a deck version that does not bring teams back refuses while any role is live, listing them:
+There is no in-place recovery: close the orphaned panes and start the orchestration again ([Orchestration](orchestration.md)). To avoid it, let an orchestration finish before restarting the daemon. `daemon stop` refuses while roles are live that would not come back with their conversation or whose agent has exited, and a daemon from a deck version that does not bring teams back refuses while any role is live, listing them:
 
 ```text
 daemon holds 2 live orchestration role(s):
@@ -120,7 +120,7 @@ When the deck cannot write a dispatch's start or failure message to a file, it h
 Restarting the deck daemon clears it. Before you do, know what a restart costs:
 
 - A message the deck holds only in memory, because its file could not be written, is lost. Reports and results already saved are kept in [the saved-results directory](#saved-results-and-reports), and the restarted daemon lists the reports nobody received in [Interrupted work](interrupted-work.md#reports-nobody-received), where you can read them; it does not hand them to an agent that took the recipient's place.
-- Orchestration roles are held in memory only. `daemon stop` refuses while any are live and lists them ([An orchestration stops being able to delegate](#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)); `--force` stops it anyway and leaves those orchestrations unable to delegate. Let them finish first when you can.
+- Orchestration roles are held in memory only. `daemon stop` refuses while any are live that would not come back with their conversation, and lists them ([An orchestration stops being able to delegate](#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)); `--force` stops it anyway and leaves those orchestrations unable to delegate. Let them finish first when you can.
 
 ## A schedule does not run, or opens the wrong thing
 

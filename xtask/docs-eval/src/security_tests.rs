@@ -1164,7 +1164,10 @@ fn over_deep_tree(home: &Path, name: &str) {
 /// [`FAKE_LOGIN`]); return the run directory and the result. The listing
 /// order is the filesystem's: in creation order or its reverse a refused tree
 /// comes before `.claude`, and in a hashed order one very likely does. The
-/// callers' assertions hold in either order.
+/// callers' assertions hold in either order, but a listing that returns
+/// `.claude` first lets the general removal delete the login, so they do not
+/// prove the scrub on their own: the `..._when_the_home_removal_fails` tests
+/// do, in any order.
 #[cfg(unix)]
 fn workspace_with_an_over_deep_home(root: &Path, keep_work: bool) -> (PathBuf, Result<(), String>) {
     let base = root.join("base");
@@ -1241,6 +1244,111 @@ fn workspace_removes_the_login_copy_past_an_over_deep_home_tree() {
     assert!(
         login.symlink_metadata().is_err(),
         "the login copy survived a HOME traversal stopped by the depth limit"
+    );
+}
+
+/// Sets [`FAIL_GENERAL_REMOVAL`] for this thread while it lives.
+#[cfg(unix)]
+struct GeneralRemovalFails;
+
+#[cfg(unix)]
+impl GeneralRemovalFails {
+    fn start() -> Self {
+        FAIL_GENERAL_REMOVAL.with(|f| f.set(true));
+        GeneralRemovalFails
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GeneralRemovalFails {
+    fn drop(&mut self) {
+        FAIL_GENERAL_REMOVAL.with(|f| f.set(false));
+    }
+}
+
+/// Run a workspace that seeds the fake login through the real
+/// [`agent::write_login`] while every general removal fails before touching
+/// any entry, so only the login scrub can remove the copy; return the run
+/// directory and the result.
+#[cfg(unix)]
+fn workspace_whose_general_removal_fails(
+    root: &Path,
+    keep_work: bool,
+) -> (PathBuf, Result<(), String>) {
+    let run_dir = RefCell::new(None);
+    let fault = GeneralRemovalFails::start();
+    let result = with_workspace(
+        &root.join("base"),
+        &root.join("checkout"),
+        &root.join("out"),
+        keep_work,
+        || Ok("stand-in".into()),
+        |home| agent::write_login(home, &json!({ "fake": FAKE_LOGIN })),
+        |_, _, home| {
+            let login = home.join(".claude/.credentials.json");
+            assert!(fs::read_to_string(&login).unwrap().contains(FAKE_LOGIN));
+            *run_dir.borrow_mut() = Some(home.parent().unwrap().to_path_buf());
+            Ok(())
+        },
+    );
+    drop(fault);
+    (
+        run_dir.into_inner().expect("run callback never started"),
+        result,
+    )
+}
+
+/// Scenario: With `--keep-work`, the general HOME removal is made to fail before it touches any entry; cleanup reports that HOME could not be removed, and the fake login copy is gone anyway because the login scrub removed it.
+#[cfg(unix)]
+#[test]
+fn kept_workspace_removes_the_login_copy_when_the_home_removal_fails() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let (run, result) = workspace_whose_general_removal_fails(&root, true);
+    let e = result.unwrap_err();
+    assert!(
+        e.contains("cannot remove the credential HOME") && e.contains(INJECTED_REMOVAL_FAILURE),
+        "{e}"
+    );
+    assert!(!e.contains("cannot remove the credential copy"), "{e}");
+    assert!(
+        run.join("home/.claude").is_dir(),
+        "the general removal ran after all"
+    );
+    assert!(
+        run.join("home/.claude/.credentials.json")
+            .symlink_metadata()
+            .is_err(),
+        "the login copy survived a HOME removal that failed before touching anything"
+    );
+}
+
+/// Scenario: Without `--keep-work`, the general HOME and run-directory removals are made to fail before they touch any entry; cleanup reports both, and the fake login copy is gone anyway because the login scrub removed it.
+#[cfg(unix)]
+#[test]
+fn workspace_removes_the_login_copy_when_the_home_removal_fails() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let (run, result) = workspace_whose_general_removal_fails(&root, false);
+    let e = result.unwrap_err();
+    assert!(
+        e.contains("cannot remove the credential HOME")
+            && e.contains(&format!(
+                "cannot remove {}: {INJECTED_REMOVAL_FAILURE}",
+                run.display()
+            )),
+        "{e}"
+    );
+    assert!(!e.contains("cannot remove the credential copy"), "{e}");
+    assert!(
+        run.join("home/.claude").is_dir(),
+        "the general removal ran after all"
+    );
+    assert!(
+        run.join("home/.claude/.credentials.json")
+            .symlink_metadata()
+            .is_err(),
+        "the login copy survived removals that failed before touching anything"
     );
 }
 
