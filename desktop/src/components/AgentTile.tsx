@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { VoiceNumber } from "./VoiceNumber";
 import {
   AlertTriangle,
@@ -529,8 +529,44 @@ export function AgentTile({
   const restoreWarningRow = restoreWarningText(agent.restoreWarning);
   const attention = agent.inbox?.attention ?? [];
 
+  /*
+   * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
+   * so the user types a prompt without clicking the terminal first. Every way
+   * into one agent's view (a row, a card, a tile's Open, the palette, voice,
+   * the New agent dialog) ends in this tile at overlay presentation, so this
+   * is the one place that has to ask, and it asks through the same
+   * `focusToken` the palette's "Focus" entry uses.
+   *
+   * Asked once per opening, when the presentation becomes `overlay`, and not
+   * when the pane moves to another agent (Previous / Next / Next needing you):
+   * `[`, `]` and `n` step through agents only while the keyboard is outside
+   * the terminal, so pulling it in after each step would make the second key
+   * a keystroke for the agent.
+   *
+   * The deliberate exceptions, each read at the moment the pane opens:
+   * - the pane opens on its Card tab, where the terminal is covered;
+   * - the agent has no terminal here (`noTerminal`), or its terminal is
+   *   read-only, whose helper textarea is disabled and cannot take focus — so
+   *   `Escape` still leaves such a pane;
+   * - another dialog has the keyboard (a confirmation, voice's "Which one?"),
+   *   which keeps it.
+   * Voice is not one: listening, voice typing and Reading do not go through
+   * the focused element, so the terminal takes focus with voice on as well.
+   */
+  const [openFocusToken, setOpenFocusToken] = useState(0);
+  const tileRef = useRef<HTMLElement>(null);
+  const focusOnOpen = useRef(false);
+  focusOnOpen.current = tab === "terminal" && !noTerminal && !input.readOnly;
+  useEffect(() => {
+    if (!overlay || !focusOnOpen.current) return;
+    const dialog = document.activeElement?.closest("[aria-modal='true']");
+    if (dialog && !(tileRef.current && dialog.contains(tileRef.current))) return;
+    setOpenFocusToken((token) => token + 1);
+  }, [overlay]);
+
   return (
     <article
+      ref={tileRef}
       className={`agent-tile ${selected ? "is-selected" : ""}`}
       data-testid={`agent-tile-${agent.role.toLowerCase().replaceAll(" ", "-")}`}
       data-status={agent.status}
@@ -889,7 +925,8 @@ export function AgentTile({
                   terminalFeed={terminalFeed}
                   readOnly={input.readOnly}
                   inputState={input.state}
-                  focusToken={terminalFocusToken}
+                  /* The sum moves whenever either asks, and never back. */
+                  focusToken={(terminalFocusToken ?? 0) + openFocusToken}
                   onInput={handleInput}
                   onResize={handleResize}
                   applied={appliedGeometry}

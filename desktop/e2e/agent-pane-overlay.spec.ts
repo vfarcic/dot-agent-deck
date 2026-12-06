@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { enterDeck, openOverview, ROW_EDGE } from "./support/overview";
+import { captureTerminals, pressedInPane, typedIntoPane } from "./support/terminal";
 
 interface TerminalLayout {
   paneContentWidth: number;
@@ -231,6 +232,66 @@ test.describe("agent pane overlay", () => {
     await expect(overlay.getByTestId("terminal-absent-planner")).toHaveCount(0);
     await expect(page.getByTestId("deck-selector-current")).toHaveText("All daemons");
     await overlay.getByRole("button", { name: "Back to dashboard" }).click();
+    await expect(overlay).toHaveCount(0);
+  });
+});
+
+test.describe("opening an agent puts the keyboard in its terminal (issue #2685)", () => {
+  /**
+   * Scenario: on the Dashboard, click the running Changelog sweep agent's row
+   * and, without clicking anything else, type a prompt: the keys reach that
+   * agent's terminal. Escape then goes to the agent too, as it does after a
+   * click into the terminal, and the pane stays open; after a click on the
+   * pane's header, Escape closes it.
+   */
+  test("from a Dashboard row, typing reaches the agent with no extra click", async ({ page }) => {
+    await captureTerminals(page);
+    await openOverview(page, "crowded");
+    await page.getByRole("row", { name: "Open Changelog sweep agent", exact: true }).click({ position: ROW_EDGE });
+
+    const overlay = page.getByTestId("agent-pane-overlay");
+    await expect(overlay).toBeVisible();
+    await expect(overlay.getByTestId("terminal-14")).toHaveAttribute("aria-disabled", "false");
+    expect(await typedIntoPane(page, overlay, "hello sweep")).toBe("hello sweep");
+
+    expect(await pressedInPane(page, overlay, "Escape")).toBe("\x1b");
+    await expect(overlay).toBeVisible();
+    await overlay.getByRole("heading", { name: "Changelog sweep" }).click();
+    expect(await pressedInPane(page, overlay, "Escape")).toBe("");
+    await expect(overlay).toHaveCount(0);
+  });
+
+  /**
+   * Scenario: on the daemon's screen, press the Changelog sweep tile's Open
+   * button and type without clicking the terminal: the keys reach that
+   * agent's terminal, the same xterm its tile was showing.
+   */
+  test("from a daemon's tile, typing reaches the agent with no extra click", async ({ page }) => {
+    await captureTerminals(page);
+    await page.goto("/?fixture=1&state=crowded");
+    await enterDeck(page);
+    await page.getByRole("button", { name: "Open Changelog sweep agent", exact: true }).click();
+
+    const overlay = page.getByTestId("agent-pane-overlay");
+    await expect(overlay).toBeVisible();
+    await expect(overlay.getByTestId("terminal-14")).toHaveAttribute("aria-disabled", "false");
+    expect(await typedIntoPane(page, overlay, "hello sweep")).toBe("hello sweep");
+  });
+
+  /**
+   * Scenario (the control): open Planner, whose terminal is read-only because
+   * its work is finished, from the Dashboard. Its terminal cannot take the
+   * keyboard, so typing reaches nothing and Escape still leaves the pane.
+   */
+  test("a read-only pane keeps Escape for leaving it", async ({ page }) => {
+    await captureTerminals(page);
+    await openOverview(page, "connected");
+    await page.getByRole("row", { name: "Open Plan / architecture agent" }).click({ position: ROW_EDGE });
+
+    const overlay = page.getByTestId("agent-pane-overlay");
+    await expect(overlay.getByTestId("terminal-planner")).toHaveAttribute("aria-disabled", "true");
+    expect(await typedIntoPane(page, overlay, "nothing")).toBe("");
+    await page.keyboard.press("Escape");
     await expect(overlay).toHaveCount(0);
   });
 });

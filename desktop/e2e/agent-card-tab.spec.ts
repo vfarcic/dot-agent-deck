@@ -294,7 +294,7 @@ test.describe("desktop/agent-cards/104 — a kept card's pane through its daemon
 test.describe("desktop/agent-cards/098 — the pane's header moves between agents", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  /// Scenario: Open bench's pane from its card and switch to its Card tab. Next agent shows another agent's pane, on Terminal; Previous agent comes back to bench, on Terminal; Next needing you lands on an agent whose card needs you, on Terminal, its Card tab carrying the bell. With the keyboard on the header, `]` and `[` do the same; with the keyboard in the terminal, typing `]`, `[` and `n` reaches the agent and moves nothing.
+  /// Scenario: Open bench's pane from its card and switch to its Card tab. Next agent shows another agent's pane, on Terminal; Previous agent comes back to bench, on Terminal; Next needing you lands on an agent whose card needs you, on Terminal, its Card tab carrying the bell. With the keyboard on the header, `]` and `[` do the same; opened again from its card, the keyboard is in the terminal with no click, and typing `]`, `[` and `n` reaches the agent and moves nothing.
   test("previous, next and Next needing you, by button and by key, each opening on Terminal, and the keys stay the agent's in its terminal", async ({ page }) => {
     await captureTerminals(page);
     await openTree(page);
@@ -333,8 +333,8 @@ test.describe("desktop/agent-cards/098 — the pane's header moves between agent
     // In the terminal, the same keys are the agent's.
     await (await cardNamed(page, "bench")).getByTestId("agent-card-details").click();
     const opened = page.getByTestId("agent-pane-overlay");
-    const textarea = opened.locator("textarea.xterm-helper-textarea");
-    await textarea.focus();
+    // Issue #2685 — no click and no focus call: opening the pane from its card
+    // is what puts the keyboard in the terminal.
     await opened.evaluate((root) => {
       const recording = window as Window & RecordingWindow;
       const terminal = recording.__dadE2eTerminals?.find((candidate) => candidate.element && root.contains(candidate.element));

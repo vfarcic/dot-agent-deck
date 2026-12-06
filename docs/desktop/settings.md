@@ -58,7 +58,7 @@ The desktop app has its own app-level shortcuts, and it does not read the TUI's 
 | Keys | Where | Does |
 | --- | --- | --- |
 | `Ctrl+N` / `⌘N` | Dashboard, with no agent pane open and no text field focused | Opens [New agent](new-agent.md) |
-| `Escape` | Agent pane, when you are not typing in its terminal | Closes the pane and returns to the Dashboard |
+| `Escape` | Agent pane, when you are not typing in its terminal (a pane opens with you typing in it; click its header to stop) | Closes the pane and returns to the Dashboard |
 | `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows | An agent's terminal, with text selected | Copies the selected text. On Windows `Ctrl+C` also clears the selection, and with nothing selected it goes to the agent as an interrupt. On macOS and Linux, plain `Ctrl+C` always goes to the agent as an interrupt |
 | `Escape` | Settings | Closes Settings |
 | `Escape` | New agent | Clears the directory filter; otherwise closes the dialog, keeping a draft |
@@ -68,7 +68,7 @@ The desktop app has its own app-level shortcuts, and it does not read the TUI's 
 
 ### Keys typed into an agent's terminal
 
-While you are typing in an agent's terminal, your keys go to the agent the way they do in the TUI, so the agent's own shortcuts work: `Escape`, `Tab`, `Shift+Tab`, the arrow keys and `Ctrl` with a letter all reach it. `Ctrl+C` interrupts the agent, and `Escape` goes to the agent rather than closing the pane, so use **Back to dashboard** to leave. The zoom keys stay with the app.
+Opening an agent's pane puts the keyboard in its terminal, unless the terminal is read-only or the pane opens on its **Card** tab. While you are typing in an agent's terminal, your keys go to the agent the way they do in the TUI, so the agent's own shortcuts work: `Escape`, `Tab`, `Shift+Tab`, the arrow keys and `Ctrl` with a letter all reach it. `Ctrl+C` interrupts the agent, and `Escape` goes to the agent rather than closing the pane, so use **Back to dashboard** to leave. The zoom keys stay with the app.
 
 To start a new line without sending the message, press `Shift+Enter` or `Ctrl+J`; both work in Claude Code, OpenCode, Codex, Pi and Devin (in Antigravity they have not been checked). `Ctrl+Enter` reaches the agent as `Ctrl+Enter`, and what it does is up to the agent, as it is in the TUI. See [Shift+Enter or Ctrl+Enter sends the message](../troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message) for what each agent does with it.
 
