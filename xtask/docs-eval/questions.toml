@@ -6,15 +6,17 @@
 # is fixed in the docs, not here. `page` is reporting metadata and follows the
 # answer when a page is split or renamed; `question` and the expectations stay.
 #
-# Grading: the answer has backticks removed, whitespace collapsed and is
-# lowercased; each expectation is normalized the same way.
-#   all   - every string must appear
-#   any   - when non-empty, at least one must appear
-#   none  - none may appear
-#   regex - every pattern must match the normalized answer
-# Review correction before re-baselining (#2664): IDs/questions/pages stay
-# frozen; expectations below require the requested operation/value. The coder
-# will implement case_sensitive and forbidden_regex before recording a baseline.
+# Grading: only the reply's final answer counts, the text after its last line
+# starting `ANSWER:`, at most 400 characters; no marker, or a longer block, is
+# wrong. That answer has backticks removed, whitespace collapsed and, unless
+# case_sensitive = true, is lowercased; each expectation is normalized the
+# same way.
+#   all             - every string must appear
+#   any             - when non-empty, at least one must appear
+#   none            - none may appear
+#   regex           - every pattern must match the normalized answer
+#   forbidden_regex - no pattern may match the normalized answer
+#   case_sensitive  - compare without lowercasing (default false)
 
 [[question]]
 id = "troubleshooting-01"

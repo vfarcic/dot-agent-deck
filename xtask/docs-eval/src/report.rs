@@ -21,6 +21,9 @@ pub struct QuestionResult {
     pub tool_calls: Vec<String>,
     pub bytes_read: u64,
     pub usage: Usage,
+    /// The run ended before its final usage total (a timeout), so `usage` is
+    /// what its transcript got through and it may have been billed for more.
+    pub usage_incomplete: bool,
     pub cost_usd: f64,
     pub num_turns: u64,
     pub duration_ms: u64,
@@ -75,6 +78,8 @@ pub struct Report {
     pub bytes_read: u64,
     pub cost_usd: f64,
     pub errors: usize,
+    /// Runs whose token usage is incomplete; the token totals undercount them.
+    pub usage_incomplete: usize,
     pub per_page: Vec<PageScore>,
     /// Every published page plus every `llms` file, largest
     /// first, then the total of the pages alone.
@@ -146,11 +151,17 @@ impl Report {
             bytes_read: results.iter().map(|r| r.bytes_read).sum(),
             cost_usd: results.iter().map(|r| r.cost_usd).sum(),
             errors: results.iter().filter(|r| r.error.is_some()).count(),
+            usage_incomplete: results.iter().filter(|r| r.usage_incomplete).count(),
             per_page,
             page_sizes,
             published_pages_bytes,
             results,
         }
+    }
+
+    /// The score as a percentage of the questions asked (0 when none were).
+    pub fn score_percent(&self) -> f64 {
+        percent(self.correct, self.total)
     }
 
     /// The one-line score, as printed at the end of a run.
@@ -189,6 +200,13 @@ impl Report {
             self.cost_usd,
             self.errors,
         ));
+        if self.usage_incomplete > 0 {
+            out.push_str(&format!(
+                "**Token usage is incomplete for {} run(s)**: they ended before the CLI's final \
+                 total, so the token figures count only what their transcripts got through.\n\n",
+                self.usage_incomplete
+            ));
+        }
         out.push_str("## Score per page\n\n| page | correct | tokens | bytes read |\n| --- | --- | --- | --- |\n");
         for p in &self.per_page {
             out.push_str(&format!(
@@ -205,6 +223,21 @@ impl Report {
             let mut why = Vec::new();
             if let Some(e) = &r.error {
                 why.push(format!("error: {e}"));
+            }
+            if r.usage_incomplete {
+                why.push("usage incomplete".to_string());
+            }
+            if r.grade.no_final_answer {
+                why.push("no final `ANSWER:` line".to_string());
+            }
+            if r.grade.too_long {
+                why.push(format!(
+                    "final answer over {} characters",
+                    crate::grade::MAX_ANSWER_CHARS
+                ));
+            }
+            if !r.grade.forbidden.is_empty() {
+                why.push(format!("forbidden pattern matched {:?}", r.grade.forbidden));
             }
             if !r.grade.missing.is_empty() {
                 why.push(format!("missing {:?}", r.grade.missing));
@@ -228,7 +261,7 @@ impl Report {
                 } else {
                     r.files_read.join(", ")
                 },
-                one_line(&r.answer, 300)
+                one_line(r.grade.final_answer.as_deref().unwrap_or(&r.answer), 300)
             ));
         }
         out.push_str("\n## Published page sizes\n\nTokens are approximated as bytes / 4.\n\n| file | bytes | ~tokens |\n| --- | --- | --- |\n");
@@ -289,6 +322,7 @@ mod tests {
                 input_tokens: tokens,
                 ..Usage::default()
             },
+            usage_incomplete: false,
             cost_usd: 0.01,
             num_turns: 2,
             duration_ms: 1000,

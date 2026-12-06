@@ -19,7 +19,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # Every crate below is already in Cargo.lock at the same major version (the
-# root package declares serde, serde_json, toml, regex and chrono), so this
+# root package declares serde, serde_json, toml, regex, chrono and libc), so this
 # member adds no crate to the lock file.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
@@ -29,6 +29,10 @@ toml = "1.0"
 # The site build: the eval grades the branch's docs as the site publishes them,
 # built in-process from `docs/published.toml`.
 xtask-site = { path = "../site" }
+
+# Killing a timed-out run's whole process group (kill(2) with a negative pid).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

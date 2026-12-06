@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How the agent authenticates.
@@ -147,13 +147,28 @@ pub fn seed_home(home: &Path, choice: AuthChoice) -> Result<Auth, String> {
     Ok(auth)
 }
 
+/// Write the access-only login into `home`. The file is created fresh with
+/// mode 0600 (and its directory 0700): a file already at that path, or a
+/// symlink there, is removed first rather than written through, so a stale
+/// world-readable copy cannot keep its mode.
 fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
     let dir = home.join(".claude");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("cannot restrict {}: {e}", dir.display()))?;
+    }
     let path = dir.join(".credentials.json");
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot replace {}: {e}", path.display())),
+    }
     let bytes = serde_json::to_vec(doc).map_err(|e| e.to_string())?;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -167,16 +182,23 @@ fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
 }
 
 /// The prompt one question is asked with. `base_url` is the site origin the
-/// built `llms.txt` links on.
+/// built `llms.txt` links on. The reply must end with a final answer opened by
+/// [`crate::grade::MARKER`] and at most [`crate::grade::MAX_ANSWER_CHARS`]
+/// characters long: that block alone is graded.
 pub fn prompt(question: &str, base_url: &str) -> String {
+    let marker = crate::grade::MARKER;
+    let max = crate::grade::MAX_ANSWER_CHARS;
     format!(
         "You are helping a user of dot-agent-deck. The current directory holds the \
          dot-agent-deck documentation website and nothing else; it is your only source. \
          Start from ./llms.txt. A link of the form {base_url}/<path> is the local file \
          ./<path>. Do not answer from memory.\n\n\
-         Answer the question with the exact command, flag, setting, key, value or name the \
-         user needs, then at most two sentences of explanation. If the documentation does not \
-         answer it, reply NOT FOUND.\n\nQuestion: {question}"
+         End your reply with your final answer: a line that starts with {marker} followed by \
+         the exact command, flag, setting, key, value or name the user needs, then at most one \
+         short sentence of explanation. Only the text after the last line starting with \
+         {marker} is graded, and it must be no longer than {max} characters, so put \
+         everything the user needs there and nothing else. If the documentation does not \
+         answer the question, end with {marker} NOT FOUND.\n\nQuestion: {question}"
     )
 }
 
@@ -216,7 +238,11 @@ pub struct Run {
 }
 
 /// Run `claude` once in `site` with `home` as its HOME and an otherwise
-/// cleared environment, killing it after `timeout`.
+/// cleared environment. `timeout` bounds the whole run: the child's exit and
+/// the collection of its output. Past it, the child's whole process group is
+/// killed (on Unix the child leads its own group, so a descendant still
+/// holding stdout or stderr goes too), and what was read so far is returned
+/// with a `timed out` error.
 pub fn run_claude(
     claude: &Path,
     site: &Path,
@@ -227,6 +253,7 @@ pub fn run_claude(
     timeout: Duration,
 ) -> Run {
     let started = Instant::now();
+    let deadline = started + timeout;
     let mut cmd = Command::new(claude);
     cmd.args(claude_args(model, prompt))
         .current_dir(site)
@@ -239,6 +266,11 @@ pub fn run_claude(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     for var in ["LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
         if let Some(v) = std::env::var_os(var) {
             cmd.env(var, v);
@@ -260,44 +292,122 @@ pub fn run_claude(
             };
         }
     };
-    let (tx, rx) = mpsc::channel();
-    let mut out = child.stdout.take().expect("stdout is piped");
-    std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
-    });
-    let mut err = child.stderr.take().expect("stderr is piped");
-    let err_reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err.read_to_string(&mut s);
-        s
-    });
-    let (stdout, mut error) = match rx.recv_timeout(timeout) {
-        Ok(s) => (s, None),
-        Err(_) => {
-            let _ = child.kill();
-            let partial = rx.recv().unwrap_or_default();
-            (
-                partial,
-                Some(format!("timed out after {}s", timeout.as_secs())),
-            )
-        }
-    };
-    let status = child.wait();
-    let stderr = err_reader.join().unwrap_or_default();
-    if error.is_none() {
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => error = Some(format!("claude exited with {s}")),
-            Err(e) => error = Some(format!("cannot wait for claude: {e}")),
+    let stdout = Collector::start(child.stdout.take().expect("stdout is piped"));
+    let stderr = Collector::start(child.stderr.take().expect("stderr is piped"));
+
+    let mut error = None;
+    let mut timed_out = false;
+    // The child's exit, within the deadline.
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    error = Some(format!("claude exited with {status}"));
+                }
+                break;
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                timed_out = true;
+                break;
+            }
+            Ok(None) => std::thread::sleep(POLL),
+            Err(e) => {
+                error = Some(format!("cannot wait for claude: {e}"));
+                break;
+            }
         }
     }
+    // Its output, within the same deadline: a descendant can hold the pipes
+    // open after the child itself has exited.
+    if !timed_out && !(stdout.wait_until(deadline) && stderr.wait_until(deadline)) {
+        timed_out = true;
+    }
+    if timed_out {
+        kill_group(&mut child);
+        let grace = Instant::now() + KILL_GRACE;
+        stdout.wait_until(grace);
+        stderr.wait_until(grace);
+        error = Some(format!("timed out after {timeout:?}"));
+    }
     Run {
-        stdout,
-        stderr,
+        stdout: stdout.take(),
+        stderr: stderr.take(),
         duration: started.elapsed(),
         error,
+    }
+}
+
+/// How often the child's exit is polled.
+const POLL: Duration = Duration::from_millis(10);
+
+/// How long a killed run's pipes get to drain before what was read so far is
+/// taken without them.
+const KILL_GRACE: Duration = Duration::from_millis(200);
+
+/// Kill the child and, on Unix, every process in its group.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: kill(2) takes plain integers; a negative pid names the
+        // process group the child leads (`process_group(0)` at spawn).
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// One pipe read on its own thread into a shared buffer, so what was read is
+/// available even when the pipe never closes.
+struct Collector {
+    buffer: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+    finished: std::cell::Cell<bool>,
+}
+
+impl Collector {
+    fn start(mut pipe: impl Read + Send + 'static) -> Self {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let (tx, done) = mpsc::channel();
+        let sink = Arc::clone(&buffer);
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => sink
+                        .lock()
+                        .expect("pipe buffer lock")
+                        .extend_from_slice(&chunk[..n]),
+                }
+            }
+            let _ = tx.send(());
+        });
+        Self {
+            buffer,
+            done,
+            finished: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Whether the pipe reached its end by `deadline`.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        if self.finished.get() {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ended = !matches!(
+            self.done.recv_timeout(left),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        self.finished.set(ended);
+        ended
+    }
+
+    /// What was read so far.
+    fn take(&self) -> String {
+        String::from_utf8_lossy(&self.buffer.lock().expect("pipe buffer lock")).into_owned()
     }
 }
 

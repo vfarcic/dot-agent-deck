@@ -15,7 +15,8 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Question {
-    /// Stable identifier, `<page slug with / replaced by ->-NN`.
+    /// Stable identifier, `<page slug with / replaced by ->-NN` for the page
+    /// the question was first asked about; it does not follow `page`.
     pub id: String,
     /// The slug of the published page the answer lives on.
     pub page: String,
@@ -33,9 +34,12 @@ pub struct Question {
     /// Every pattern must match the normalized answer.
     #[serde(default)]
     pub regex: Vec<String>,
-    /// Signature scaffold for the stricter grader; matching is not implemented yet.
+    /// Keep case when matching: the answer and every expectation are compared
+    /// without lowercasing (`git branch -D` is not `git branch -d`).
     #[serde(default)]
     pub case_sensitive: bool,
+    /// No pattern may match the normalized answer: a wrong or contradictory
+    /// value written next to the right one.
     #[serde(default)]
     pub forbidden_regex: Vec<String>,
 }
@@ -47,43 +51,46 @@ struct QuestionFile {
     question: Vec<Question>,
 }
 
-/// Whether question `id` may belong to the page whose id prefix is
-/// `page_prefix` (the slug with `/` as `-`, plus a trailing `-`). It may when
-/// it starts with that prefix, or when the page was split out of the page the
-/// id names: the set is frozen, so a split moves a question's `page` and keeps
-/// its id (`troubleshooting-02` on page `troubleshooting-agents`). The id's
-/// page part is the id without its trailing `-<number>`.
-fn id_fits_page(id: &str, page_prefix: &str) -> bool {
-    if id.starts_with(page_prefix) {
-        return true;
-    }
-    let stem = match id.rsplit_once('-') {
-        Some((stem, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => stem,
-        _ => return false,
-    };
-    !stem.is_empty() && page_prefix.starts_with(&format!("{stem}-"))
-}
+/// The shape of a question id: lowercase words of `a-z` and `0-9` joined by
+/// `-`, ending in a number (`desktop-voice-02`). It is used as a transcript
+/// file name, so nothing else is allowed.
+const ID_PATTERN: &str = r"^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+$";
+
+/// The shape of a page slug: `/`-separated segments of `a-z`, `0-9` and `-`.
+const PAGE_PATTERN: &str = r"^[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)*$";
 
 /// Parse and validate a question file.
 ///
-/// Refused: a duplicate id, an id that does not start with its page's
-/// prefix (or with the prefix of the page it was split from: see
-/// [`id_fits_page`]), an empty question, a question with nothing to grade
+/// Refused: a duplicate id, an id or page of the wrong shape ([`ID_PATTERN`],
+/// [`PAGE_PATTERN`]), an empty question, a question with nothing to grade
 /// (`all`, `any` and `regex` all empty), an empty expectation string, an
 /// expectation holding a backtick (answers are graded with backticks removed,
-/// so it could never match), and a regex that does not compile.
+/// so it could never match), and a `regex` or `forbidden_regex` pattern that
+/// does not compile.
+///
+/// The id is checked on its own, never against `page`: the id was written for
+/// the page the question was first asked about and stays when `page` moves,
+/// so runs before and after a split or rename compare by id.
 pub fn parse(text: &str) -> Result<Vec<Question>, String> {
     let file: QuestionFile =
         toml::from_str(text).map_err(|e| format!("question file does not parse: {e}"))?;
+    let id_shape = Regex::new(ID_PATTERN).expect("the id pattern compiles");
+    let page_shape = Regex::new(PAGE_PATTERN).expect("the page pattern compiles");
     let mut ids = BTreeSet::new();
     for q in &file.question {
+        if !id_shape.is_match(&q.id) {
+            return Err(format!(
+                "question id {:?} must be lowercase words of a-z and 0-9 joined by `-`, ending \
+                 in a number",
+                q.id
+            ));
+        }
         if !ids.insert(q.id.as_str()) {
             return Err(format!("duplicate question id `{}`", q.id));
         }
-        let prefix = format!("{}-", q.page.replace('/', "-"));
-        if !id_fits_page(&q.id, &prefix) {
+        if !page_shape.is_match(&q.page) {
             return Err(format!(
-                "question `{}`: its id must start with `{prefix}` (from page `{}`)",
+                "question `{}`: page {:?} is not a published-page slug",
                 q.id, q.page
             ));
         }
@@ -108,9 +115,14 @@ pub fn parse(text: &str) -> Result<Vec<Question>, String> {
                 ));
             }
         }
-        for pattern in &q.regex {
+        for (field, pattern) in q
+            .regex
+            .iter()
+            .map(|p| ("regex", p))
+            .chain(q.forbidden_regex.iter().map(|p| ("forbidden_regex", p)))
+        {
             Regex::new(pattern)
-                .map_err(|e| format!("question `{}`: regex {pattern:?}: {e}", q.id))?;
+                .map_err(|e| format!("question `{}`: {field} {pattern:?}: {e}", q.id))?;
         }
     }
     Ok(file.question)
@@ -209,12 +221,7 @@ all = ["dot-agent-deck close"]
     }
 
     #[test]
-    fn keeps_the_id_of_the_page_a_question_was_split_from() {
-        let split = ONE.replace(
-            "page = \"closing-agents\"",
-            "page = \"closing-agents-units\"",
-        );
-        assert!(parse(&split).is_ok());
+    fn the_id_is_checked_on_its_own_and_the_page_by_its_shape() {
         let nested = ONE
             .replace("closing-agents-01", "desktop-voice-02")
             .replace(
@@ -222,15 +229,18 @@ all = ["dot-agent-deck close"]
                 "page = \"desktop/voice-typing\"",
             );
         assert!(parse(&nested).is_ok());
-        // A sibling page that only shares a leading word with the id's page does not qualify.
-        let unrelated = ONE.replace("page = \"closing-agents\"", "page = \"closing-other\"");
-        assert!(parse(&unrelated).unwrap_err().contains("must start with"));
         let no_number = ONE.replace("closing-agents-01", "closing-agents-x");
-        let no_number = no_number.replace(
-            "page = \"closing-agents\"",
-            "page = \"closing-agents-units\"",
+        assert!(
+            parse(&no_number)
+                .unwrap_err()
+                .contains("ending in a number")
         );
-        assert!(parse(&no_number).unwrap_err().contains("must start with"));
+        let upper = ONE.replace("closing-agents-01", "Closing-agents-01");
+        assert!(parse(&upper).is_err());
+        for page in ["../escape", "/abs", "a b", "Desktop/voice", "a//b", ""] {
+            let text = ONE.replace("page = \"closing-agents\"", &format!("page = {page:?}"));
+            assert!(parse(&text).is_err(), "page {page:?} accepted");
+        }
     }
 
     #[test]

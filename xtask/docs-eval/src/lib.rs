@@ -25,42 +25,13 @@ pub mod transcript;
 #[cfg(test)]
 mod regression_tests;
 
-// Proposed seams for function-level regression tests. Production deliberately
-// remains unchanged for the RED handoff; the coder must implement and wire them.
-pub fn with_workspace<R, S, F>(
-    _base: &std::path::Path,
-    _checkout: &std::path::Path,
-    _out: &std::path::Path,
-    _keep_work: bool,
-    _resolve: R,
-    _seed: S,
-    _run: F,
-) -> Result<(), String>
-where
-    R: FnOnce() -> Result<std::path::PathBuf, String>,
-    S: FnOnce(&std::path::Path) -> Result<(), String>,
-    F: FnOnce(&std::path::Path, &std::path::Path, &std::path::Path) -> Result<(), String>,
-{
-    todo!("missing owned workspace and credential lifetime boundary")
-}
-
-pub fn write_and_check(
-    _report: &report::Report,
-    _out: &std::path::Path,
-    _require_score: Option<f64>,
-) -> Result<(), String> {
-    todo!("missing report persistence and failure status boundary")
-}
-
-pub fn check_work_mount(_path: &std::path::Path, _mountinfo: &str) -> Result<(), String> {
-    todo!("missing disk-backed work directory check")
-}
-
 use agent::AuthChoice;
 use report::{PageSize, QuestionResult, Report, RunInfo};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use xtask_site::published_docs;
@@ -70,7 +41,7 @@ pub const QUESTIONS: &str = "xtask/docs-eval/questions.toml";
 
 const USAGE: &str = "usage: cargo xtask docs-eval [--filter <page-or-id>]... [--concurrency <n>] \
 [--timeout <secs>] [--model <model>] [--out <dir>] [--work-dir <dir>] [--keep-work] \
-[--auth auto|oauth|api-key] [--questions <file>] [--list]
+[--auth auto|oauth|api-key] [--questions <file>] [--source <checkout>] [--require-score <pct>] [--list]
 
 Asks a model the committed docs questions with only the branch's built docs site
 in front of it, and grades the answers. Reaches a real model on your own
@@ -78,17 +49,26 @@ credential: local-only, never run in CI. See docs/develop/docs-eval.md.
 
   --filter <f>       only questions whose id or page starts with <f> (repeatable)
   --concurrency <n>  questions in flight at once (default 4)
-  --timeout <secs>   per-question limit; a run past it is killed and graded wrong (default 300)
+  --timeout <secs>   per-question limit on the whole run, exit and output included; a run
+                     past it is killed with its process group and graded wrong (default 300)
   --model <model>    the claude --model value (default haiku)
   --out <dir>        where results.json, summary.md and transcripts/ go
                      (default target/docs-eval/<timestamp>)
-  --work-dir <dir>   where the site and the isolated HOME are built; must be outside the
-                     checkout (default /var/tmp/dad-docs-eval-<user>/<timestamp>)
-  --keep-work        keep the work dir afterwards
+  --work-dir <dir>   the base under which each run makes a fresh private directory for the
+                     site and the isolated HOME; must be outside the checkout and not on a
+                     tmpfs (default /var/tmp/dad-docs-eval-<user>)
+  --keep-work        keep the run's built site afterwards (the credential HOME is always
+                     removed)
   --auth <a>         auto (default: your Claude Code login, else ANTHROPIC_API_KEY),
                      oauth, or api-key
   --questions <f>    another question file (default xtask/docs-eval/questions.toml)
-  --list             print the selected questions and exit, without a model";
+  --source <dir>     build the site from another checkout's docs/ (default: this checkout)
+  --require-score <pct>
+                     exit non-zero when fewer than <pct> percent of the questions pass
+  --list             print the selected questions and exit, without a model
+
+Exits non-zero when any question's run errored or timed out, or the score is below
+--require-score; results.json and summary.md are written first.";
 
 /// Parsed command line.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +82,10 @@ pub struct Options {
     pub keep_work: bool,
     pub auth: AuthChoice,
     pub questions: Option<PathBuf>,
+    /// A checkout whose `docs/` the site is built from instead of this one's.
+    pub source: Option<PathBuf>,
+    /// The lowest passing score, in percent, that still exits successfully.
+    pub require_score: Option<f64>,
     pub list: bool,
 }
 
@@ -117,6 +101,8 @@ impl Default for Options {
             keep_work: false,
             auth: AuthChoice::Auto,
             questions: None,
+            source: None,
+            require_score: None,
             list: false,
         }
     }
@@ -165,6 +151,15 @@ pub fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
                 }
             }
             "--questions" => o.questions = Some(PathBuf::from(value("--questions")?)),
+            "--source" => o.source = Some(PathBuf::from(value("--source")?)),
+            "--require-score" => {
+                let pct: f64 = value("--require-score")?
+                    .parse()
+                    .ok()
+                    .filter(|p: &f64| p.is_finite() && (0.0..=100.0).contains(p))
+                    .ok_or("--require-score needs a percentage from 0 to 100")?;
+                o.require_score = Some(pct);
+            }
             "--list" => o.list = true,
             other => return Err(format!("unexpected argument {other:?}")),
         }
@@ -199,7 +194,9 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
     let text = std::fs::read_to_string(&questions_path)
         .map_err(|e| format!("cannot read {}: {e}", questions_path.display()))?;
     let all = questions::parse(&text)?;
-    let docs_dir = root.join("docs");
+    // The docs graded: this checkout's, or `--source`'s.
+    let source = o.source.clone().unwrap_or_else(|| root.to_path_buf());
+    let docs_dir = source.join("docs");
     let pages = published_docs::read(&docs_dir).map_err(|e| e.to_string())?;
     let slugs: Vec<String> = pages.iter().map(|p| p.slug.clone()).collect();
     if let Err(e) = questions::check_coverage(&all, &slugs) {
@@ -225,49 +222,96 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         .out
         .clone()
         .unwrap_or_else(|| root.join("target/docs-eval").join(&stamp));
-    let work = o
-        .work_dir
-        .clone()
-        .unwrap_or_else(|| default_work_dir(&stamp));
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    if absolute(&work).starts_with(&canonical_root) {
-        // Claude Code discovers CLAUDE.md files in the directories above its
-        // working directory, so a site inside the checkout would put the
-        // project's own instructions in front of the model.
+    let base = o.work_dir.clone().unwrap_or_else(default_work_base);
+    if source != root && absolute(&base).starts_with(absolute(&source)) {
         return Err(format!(
-            "--work-dir {} is inside the checkout; the model would see its CLAUDE.md",
-            work.display()
+            "--work-dir {} is inside the --source checkout; the model would see its CLAUDE.md",
+            base.display()
         ));
     }
-    let site_dir = work.join("site");
-    let home = work.join("home");
-    let transcripts = out.join("transcripts");
-    for dir in [&home, &transcripts] {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
+    check_platform_mount(&base)?;
 
-    // The site the model reads: built from this checkout's docs/, and only
-    // its agent-facing half (see `agent_view`).
-    let config = xtask_site::SiteConfig::from_workspace(root);
+    // The site the model reads, built in memory from the docs graded; only
+    // its agent-facing half is written out (see `agent_view`).
+    let config = xtask_site::SiteConfig::from_workspace(&source);
     let site = xtask_site::build(&config)?;
-    write_agent_view(&site, &site_dir)?;
     let base_url = config.base_url.as_str();
-    let site_dir = site_dir.canonicalize().map_err(|e| e.to_string())?;
     let (page_sizes, published_bytes) = page_sizes(&site, &pages);
+    let transcripts = out.join("transcripts");
 
-    let auth = agent::seed_home(&home, o.auth)?;
-    let claude = which("claude").ok_or("the `claude` CLI is not on PATH")?;
-    println!(
-        "docs-eval: {} question(s), model {}, {} at a time, {:?} auth, site {}, results {}",
-        selected.len(),
-        o.model,
-        o.concurrency,
-        auth,
-        site_dir.display(),
-        out.display()
+    let auth = Cell::new(None);
+    let mut results = Vec::new();
+    with_workspace(
+        &base,
+        root,
+        &out,
+        o.keep_work,
+        || which("claude").ok_or_else(|| "the `claude` CLI is not on PATH".to_string()),
+        |home| {
+            auth.set(Some(agent::seed_home(home, o.auth)?));
+            Ok(())
+        },
+        |claude, site_dir, home| {
+            let auth = auth.get().ok_or("no credential was seeded")?;
+            std::fs::create_dir_all(&transcripts)
+                .map_err(|e| format!("cannot create {}: {e}", transcripts.display()))?;
+            write_agent_view(&site, site_dir)?;
+            let site_dir = site_dir.canonicalize().map_err(|e| e.to_string())?;
+            println!(
+                "docs-eval: {} question(s), model {}, {} at a time, {:?} auth, site {}, results {}",
+                selected.len(),
+                o.model,
+                o.concurrency,
+                auth,
+                site_dir.display(),
+                out.display()
+            );
+            results = ask_all(
+                selected,
+                o,
+                claude,
+                &site_dir,
+                home,
+                auth,
+                base_url,
+                &transcripts,
+            );
+            Ok(())
+        },
+    )?;
+
+    let (commit, dirty) = git_state(&source);
+    let report = Report::new(
+        RunInfo {
+            started: started.to_rfc3339(),
+            model: o.model.clone(),
+            commit,
+            docs_dirty: dirty,
+        },
+        results,
+        &slugs,
+        page_sizes,
+        published_bytes,
     );
+    let status = write_and_check(&report, &out, o.require_score);
+    println!("{}", report.score_line());
+    println!("docs-eval: wrote {}", out.display());
+    status
+}
 
+/// Ask every question in `selected`, `o.concurrency` at a time, writing each
+/// transcript into `transcripts` as it finishes.
+#[allow(clippy::too_many_arguments)]
+fn ask_all(
+    selected: Vec<questions::Question>,
+    o: &Options,
+    claude: &Path,
+    site_dir: &Path,
+    home: &Path,
+    auth: agent::Auth,
+    base_url: &str,
+    transcripts: &Path,
+) -> Vec<QuestionResult> {
     let total = selected.len();
     let queue = Arc::new(Mutex::new(selected.into_iter().collect::<VecDeque<_>>()));
     let results = Arc::new(Mutex::new(Vec::<QuestionResult>::new()));
@@ -275,7 +319,6 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         for _ in 0..o.concurrency.min(total) {
             let queue = Arc::clone(&queue);
             let results = Arc::clone(&results);
-            let (claude, site_dir, home, transcripts) = (&claude, &site_dir, &home, &transcripts);
             s.spawn(move || {
                 loop {
                     let Some(q) = queue.lock().expect("queue lock").pop_front() else {
@@ -303,12 +346,17 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
                     done.push(result);
                     let r = done.last().expect("just pushed");
                     println!(
-                        "[{}/{total}] {} {} ({} file(s), {} tokens, {} bytes, {:.0}s){}",
+                        "[{}/{total}] {} {} ({} file(s), {} tokens{}, {} bytes, {:.0}s){}",
                         done.len(),
                         if r.correct { "PASS" } else { "FAIL" },
                         r.id,
                         r.files_read.len(),
                         r.usage.total(),
+                        if r.usage_incomplete {
+                            " (incomplete)"
+                        } else {
+                            ""
+                        },
                         r.bytes_read,
                         run.duration.as_secs_f64(),
                         r.error
@@ -320,29 +368,233 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
             });
         }
     });
+    std::mem::take(&mut *results.lock().expect("results lock"))
+}
 
-    let results = std::mem::take(&mut *results.lock().expect("results lock"));
-    let (commit, dirty) = git_state(root);
-    let report = Report::new(
-        RunInfo {
-            started: started.to_rfc3339(),
-            model: o.model.clone(),
-            commit,
-            docs_dirty: dirty,
-        },
-        results,
-        &slugs,
-        page_sizes,
-        published_bytes,
-    );
-    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+/// Run `run` in a fresh private directory of its own under `base`, holding
+/// `site/` and a credential `home/`, and clean up after it.
+///
+/// - Refused before anything is created: a `base` inside `checkout` (Claude
+///   Code would read the checkout's `CLAUDE.md` from above the site), and a
+///   symlink at `base/home` or `base/site` (the layout before runs got their
+///   own directory; it is not followed).
+/// - `resolve` finds the prerequisites (the `claude` CLI) before any
+///   credential is copied; its error is returned as is.
+/// - The run directory is `base/run-<time>-<pid>-<n>`, created with
+///   `create_dir` so two invocations never share one, mode 0700.
+/// - `seed` writes the credential into `home`; `run` gets the resolved CLI,
+///   `site` and `home`.
+/// - Afterwards, whatever happened, `home` is removed, and unless `keep_work`
+///   the whole run directory is too. Nothing else under `base` is touched, so
+///   unrelated files there, and an `out` directory there, survive.
+pub fn with_workspace<R, S, F>(
+    base: &Path,
+    checkout: &Path,
+    out: &Path,
+    keep_work: bool,
+    resolve: R,
+    seed: S,
+    run: F,
+) -> Result<(), String>
+where
+    R: FnOnce() -> Result<PathBuf, String>,
+    S: FnOnce(&Path) -> Result<(), String>,
+    F: FnOnce(&Path, &Path, &Path) -> Result<(), String>,
+{
+    if absolute(base).starts_with(absolute(checkout)) {
+        // Claude Code discovers CLAUDE.md files in the directories above its
+        // working directory, so a site inside the checkout would put the
+        // project's own instructions in front of the model.
+        return Err(format!(
+            "--work-dir {} is inside the checkout; the model would see its CLAUDE.md",
+            base.display()
+        ));
+    }
+    for name in ["home", "site"] {
+        let path = base.join(name);
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "{} is a symlink; refusing to use a work dir that holds one",
+                path.display()
+            ));
+        }
+    }
+    let cli = resolve()?;
+    std::fs::create_dir_all(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
+    let dir = allocate_run_dir(base)?;
+    let site = dir.join("site");
+    let home = dir.join("home");
+    let result = make_private_dir(&site)
+        .and_then(|()| make_private_dir(&home))
+        .and_then(|()| seed(&home))
+        .and_then(|()| run(&cli, &site, &home));
+    let mut cleanup = Vec::new();
+    if let Err(e) = std::fs::remove_dir_all(&home)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        cleanup.push(format!(
+            "cannot remove the credential HOME {}: {e}",
+            home.display()
+        ));
+    }
+    if !keep_work {
+        if absolute(out).starts_with(absolute(&dir)) {
+            cleanup.push(format!(
+                "kept {} because the results are inside it",
+                dir.display()
+            ));
+        } else if let Err(e) = std::fs::remove_dir_all(&dir) {
+            cleanup.push(format!("cannot remove {}: {e}", dir.display()));
+        }
+    }
+    match (result, cleanup.is_empty()) {
+        (Err(e), true) => Err(e),
+        (Err(e), false) => Err(format!("{e}; {}", cleanup.join("; "))),
+        (Ok(()), true) => Ok(()),
+        (Ok(()), false) => Err(cleanup.join("; ")),
+    }
+}
+
+/// Create a new, uniquely named run directory under `base`.
+fn allocate_run_dir(base: &Path) -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("run-{stamp}-{}-{n}", std::process::id()));
+        match make_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(_) if dir.symlink_metadata().is_ok() => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Create `dir`, which must not exist yet, readable by its owner only.
+fn make_private_dir(dir: &Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))
+}
+
+/// Write `results.json` and `summary.md` into `out`, then fail when any
+/// question's run errored or timed out (even one graded correct), or when the
+/// score is below `require_score` percent. Wrong answers alone, with no
+/// threshold, are not a failure: the score is the result.
+pub fn write_and_check(
+    report: &Report,
+    out: &Path,
+    require_score: Option<f64>,
+) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
     std::fs::write(out.join("results.json"), json).map_err(|e| e.to_string())?;
     std::fs::write(out.join("summary.md"), report.markdown()).map_err(|e| e.to_string())?;
-    if !o.keep_work {
-        let _ = std::fs::remove_dir_all(&work);
+    let mut problems = Vec::new();
+    if report.errors > 0 {
+        problems.push(format!(
+            "{} question run(s) errored or timed out",
+            report.errors
+        ));
     }
-    println!("{}", report.score_line());
-    println!("docs-eval: wrote {}", out.display());
+    if let Some(required) = require_score {
+        let score = report.score_percent();
+        if score < required {
+            problems.push(format!(
+                "the score {score:.1}% is below the required {required}%"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} (reports in {})",
+            problems.join("; "),
+            out.display()
+        ))
+    }
+}
+
+/// Refuse a work dir on a RAM-backed filesystem (`tmpfs` or `ramfs`), given
+/// the Linux mount table `mountinfo` (`/proc/self/mountinfo`'s format):
+/// whatever occupies it occupies memory (CLAUDE.md rule 14). The deepest mount
+/// point containing `path`, compared by whole path components, decides; at
+/// equal depth the later line, which is mounted on top, wins. `path` should be
+/// absolute and canonical.
+pub fn check_work_mount(path: &Path, mountinfo: &str) -> Result<(), String> {
+    let mut deepest: Option<(PathBuf, &str)> = None;
+    for line in mountinfo.lines() {
+        let Some((fields, rest)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some(mount_point) = fields.split(' ').nth(4) else {
+            continue;
+        };
+        let fs_type = rest.split(' ').next().unwrap_or("");
+        let mount_point = PathBuf::from(unescape_mount_field(mount_point));
+        let depth = mount_point.components().count();
+        if path.starts_with(&mount_point)
+            && deepest
+                .as_ref()
+                .is_none_or(|(d, _)| depth >= d.components().count())
+        {
+            deepest = Some((mount_point, fs_type));
+        }
+    }
+    match deepest {
+        Some((mount_point, fs_type)) if fs_type == "tmpfs" || fs_type == "ramfs" => Err(format!(
+            "the work dir {} is on a {fs_type} (mounted at {}), which holds it in memory; pass a \
+             disk-backed --work-dir such as /var/tmp/dad-docs-eval-$USER",
+            path.display(),
+            mount_point.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A mountinfo field with its octal escapes (`\040` for a space, `\011`,
+/// `\012`, `\134`) decoded.
+fn unescape_mount_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4]
+                .iter()
+                .all(|b| (b'0'..=b'7').contains(b))
+        {
+            let code =
+                (bytes[i + 1] - b'0') * 64 + (bytes[i + 2] - b'0') * 8 + (bytes[i + 3] - b'0');
+            out.push(code);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// [`check_work_mount`] against this machine's mount table, on Linux; other
+/// platforms have no `/proc/self/mountinfo` and are not checked.
+fn check_platform_mount(path: &Path) -> Result<(), String> {
+    if cfg!(target_os = "linux")
+        && let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo")
+    {
+        return check_work_mount(&absolute(path), &mountinfo);
+    }
     Ok(())
 }
 
@@ -365,6 +617,7 @@ pub fn grade_run(q: &questions::Question, run: &agent::Run, site_dir: &Path) -> 
         tool_calls: t.tool_calls,
         bytes_read: t.bytes_read,
         usage: t.usage,
+        usage_incomplete: t.usage_incomplete,
         cost_usd: t.cost_usd,
         num_turns: t.num_turns,
         duration_ms: run.duration.as_millis() as u64,
@@ -418,7 +671,8 @@ pub fn page_sizes(site: &xtask_site::Site, pages: &[published_docs::Page]) -> (V
     (sizes, total)
 }
 
-fn default_work_dir(stamp: &str) -> PathBuf {
+/// The default `--work-dir` base, `/var/tmp/dad-docs-eval-<user>` on Unix.
+fn default_work_base() -> PathBuf {
     let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
     let base = if cfg!(unix) {
         // Disk-backed: `/tmp` is a tmpfs on many machines (CLAUDE.md rule 14).
@@ -426,7 +680,7 @@ fn default_work_dir(stamp: &str) -> PathBuf {
     } else {
         std::env::temp_dir()
     };
-    base.join(format!("dad-docs-eval-{user}")).join(stamp)
+    base.join(format!("dad-docs-eval-{user}"))
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -516,6 +770,10 @@ mod tests {
             "api-key",
             "--questions",
             "q.toml",
+            "--source",
+            "/srv/old",
+            "--require-score",
+            "95",
             "--list",
         ]))
         .unwrap()
@@ -529,6 +787,8 @@ mod tests {
         assert!(o.keep_work && o.list);
         assert_eq!(o.auth, AuthChoice::ApiKey);
         assert_eq!(o.questions, Some(PathBuf::from("q.toml")));
+        assert_eq!(o.source, Some(PathBuf::from("/srv/old")));
+        assert_eq!(o.require_score, Some(95.0));
     }
 
     #[test]
@@ -622,7 +882,8 @@ mod tests {
         )
         .unwrap()
         .remove(0);
-        let stdout = r#"{"type":"result","is_error":false,"result":"yes","usage":{}}"#.to_string();
+        let stdout =
+            r#"{"type":"result","is_error":false,"result":"ANSWER: yes","usage":{}}"#.to_string();
         let ok = agent::Run {
             stdout: stdout.clone(),
             stderr: String::new(),
