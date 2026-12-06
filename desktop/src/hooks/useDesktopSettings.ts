@@ -9,7 +9,7 @@
  * changing at all.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type DesktopSettingsDto, type EndpointSettingsDto } from "../lib/bridge";
 import { PartialSettingsSaveError } from "../lib/settingsError";
 import type { SaveOutcome } from "../lib/settingsContract";
 import type { DeckRuntimeState } from "../types";
@@ -104,6 +104,85 @@ export interface DesktopSettingsState {
   apply?: (write: () => Promise<DesktopSettingsDto>) => Promise<DesktopSettingsDto>;
 }
 
+/**
+ * A deck-list document the hook has not shown yet (issue #2663): the newest
+ * deck-list event, held until it is shown, reconciled with an unsaved edit, or
+ * superseded by a document read or written after it.
+ */
+interface DeferredDeckList {
+  disk: DesktopSettingsDto;
+  /** `newest` when it arrived: a save or write made after it has a higher ticket. */
+  ticket: number;
+  /** How many settings reads had been sent when it arrived: a later one has a higher order. */
+  reads: number;
+}
+
+/**
+ * Whether `doc` is newer than the held deck list: by revision when both carry
+ * one, else by `position` against `heldPosition`, the two counted the same way
+ * (a save's ticket against `held.ticket`, a read's order against `held.reads`).
+ */
+function supersedes(doc: DesktopSettingsDto, held: DeferredDeckList, position: number, heldPosition: number): boolean {
+  if (doc.revision !== undefined && held.disk.revision !== undefined) return doc.revision >= held.disk.revision;
+  return position > heldPosition;
+}
+
+/** Structural equality of two settings values; a key whose value is `undefined` counts as absent. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const aKeys = Object.keys(a).filter((key) => (a as Record<string, unknown>)[key] !== undefined);
+  const bKeys = Object.keys(b).filter((key) => (b as Record<string, unknown>)[key] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/**
+ * The deck section of `disk` with the edit `base` → `screen` applied on top:
+ * rows the edit added, removed or changed (by `id`) and a changed selection
+ * come from `screen`, everything else from `disk` — so a deck registered
+ * outside the app shows beside a deck edit that has not reached the file.
+ */
+function endpointsWithEdit(disk: EndpointSettingsDto | undefined, base: EndpointSettingsDto | undefined, screen: EndpointSettingsDto | undefined): EndpointSettingsDto | undefined {
+  if (sameValue(screen, base) || screen === undefined) return disk;
+  if (disk === undefined) return screen;
+  const before = new Map((base?.remote ?? []).map((row) => [row.id, row]));
+  const after = new Map(screen.remote.map((row) => [row.id, row]));
+  const remote = disk.remote
+    .filter((row) => !(before.has(row.id) && !after.has(row.id)))
+    .map((row) => {
+      const edited = after.get(row.id);
+      return edited !== undefined && before.has(row.id) && !sameValue(edited, before.get(row.id)) ? edited : row;
+    });
+  const onDisk = new Set(disk.remote.map((row) => row.id));
+  for (const row of screen.remote) if (!before.has(row.id) && !onDisk.has(row.id)) remote.push(row);
+  return { remote, selection: sameValue(screen.selection, base?.selection) ? disk.selection : screen.selection };
+}
+
+/**
+ * `disk` with the unsaved edit `base` → `screen` kept (issue #2663, Qodo on PR
+ * #2676): each section the edit changed comes from `screen`, the deck section
+ * row by row ({@link endpointsWithEdit}), and the rest — the revision included
+ * — from `disk`. What a deck-list document is shown as while a save that
+ * failed left the user's edit on screen and out of the file.
+ */
+function withUnsavedEdit(disk: DesktopSettingsDto, base: DesktopSettingsDto, screen: DesktopSettingsDto): DesktopSettingsDto {
+  const merged: Record<string, unknown> = { ...disk };
+  const keys = new Set([...Object.keys(base), ...Object.keys(screen)]);
+  for (const key of keys) {
+    if (key === "revision" || key === "endpoints") continue;
+    const edited = (screen as unknown as Record<string, unknown>)[key];
+    if (sameValue(edited, (base as unknown as Record<string, unknown>)[key])) continue;
+    if (edited === undefined) delete merged[key];
+    else merged[key] = edited;
+  }
+  const endpoints = endpointsWithEdit(disk.endpoints, base.endpoints, screen.endpoints);
+  if (endpoints === undefined) delete merged.endpoints;
+  else merged.endpoints = endpoints;
+  return merged as unknown as DesktopSettingsDto;
+}
+
 export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsState {
   const { getSettings, saveSettings, subscribeDeckList } = runtime;
   const [settings, setSettings] = useState<DesktopSettingsDto>(DEFAULT_DESKTOP_SETTINGS);
@@ -194,17 +273,53 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     revision.current = newestSettingsRevision(revision.current, next);
     setSettings(next);
   }, []);
+  // Issue #2663 (Qodo, PR #2676): the newest deck-list event not shown yet.
+  // Held, rather than dropped, when a save or write made after it is still to
+  // settle: that write's reply is the newer file only if the write succeeds.
+  // So it goes when a document read or written after it is shown (a
+  // successful save's or write's reply, a partial failure's disk document, a
+  // fresh read), and is shown itself — with any unsaved edit kept — when the
+  // newest save fails without a disk document. The event is announced once,
+  // so dropping it on a failed save hid the new deck for the session.
+  const deferred = useRef<DeferredDeckList | undefined>(undefined);
+  // How many settings reads have been sent, for `DeferredDeckList.reads`.
+  const readsSent = useRef(0);
+  /** Forget the held deck list when `doc`, shown at `ticket`, is newer. */
+  const supersede = useCallback((doc: DesktopSettingsDto, ticket: number) => {
+    const held = deferred.current;
+    if (held !== undefined && supersedes(doc, held, ticket, held.ticket)) deferred.current = undefined;
+  }, []);
+  /**
+   * Show a deck-list document, keeping an edit a failed save left out of the
+   * file: `carried` is that save's base, and `screen` the document showing it.
+   * The carried base moves onto `disk` too, keeping only the edited parts
+   * as they were, so the next save's delta is that edit and not the deck list
+   * that changed outside the app.
+   */
+  const adoptDeckList = useCallback((disk: DesktopSettingsDto, screen: DesktopSettingsDto) => {
+    if (isOlderSettings(disk, revision.current)) return;
+    const unsaved = carried.current;
+    if (unsaved === undefined) {
+      takeNewer(disk, true);
+    } else {
+      carried.current = withUnsavedEdit(disk, screen, unsaved);
+      takeNewer(withUnsavedEdit(disk, unsaved, screen), true);
+    }
+    setRead(true);
+  }, [takeNewer]);
 
   // Issue #2663: a deck list changed outside this app — a deck registered from
   // a terminal or by the Add a deck agent, a socket `remote test` recorded —
   // arrives as the whole document the backend just put into force. Queued
   // behind any save in flight, so it lands after that save rather than being
-  // overwritten by its reply, and dropped when a save or write was made after
-  // it arrived: that write's reply is the newer file. Not an edit, so it does
-  // not set `edited`; a save's base (issue #828) keeps a row this window had
-  // not seen from being deleted by a later save either way. Dropped too when
-  // its revision is no newer than a document already taken: it was read
-  // before that one, however late it was delivered.
+  // overwritten by its reply. When a save or write was made after it arrived,
+  // it is held (`deferred`) for that write's outcome instead of shown: a
+  // successful reply is the newer file and replaces it, and a failure without
+  // a disk document shows it with the user's unsaved edit kept. Not an edit,
+  // so it does not set `edited`; a save's base (issue #828) keeps a row this
+  // window had not seen from being deleted by a later save either way.
+  // Dropped when its revision is no newer than a document already taken: it
+  // was read before that one, however late it was delivered.
   //
   // The backend sends each change once, so a change announced while the
   // listener was not registered yet reached no one (Greptile and Qodo, PR
@@ -235,14 +350,13 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   useEffect(() => {
     let cancelled = false;
     let stop: (() => void) | undefined;
-    let sent = 0;
     // The highest send order answered; only ever raised.
     let answered = 0;
     // The newest read whose path and problem were taken.
     let fileRevision: number | undefined;
     let fileOrder = 0;
     const load = () => {
-      const order = ++sent;
+      const order = ++readsSent.current;
       // Taken when the read is sent, as it always was: a save accepted before
       // this point is already in the file the read sees.
       const generation = accepted.current;
@@ -268,7 +382,13 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
             // `accepted` is for.
             if (accepted.current === generation) setDocumentProblem(snapshot.problem);
           }
-          takeNewer(snapshot.settings, newerSettings && !edited.current);
+          const show = newerSettings && !edited.current;
+          // A read shown over the held deck list, and newer than it, has it.
+          if (show && !isOlderSettings(snapshot.settings, revision.current)) {
+            const held = deferred.current;
+            if (held !== undefined && supersedes(snapshot.settings, held, order, held.reads)) deferred.current = undefined;
+          }
+          takeNewer(snapshot.settings, show);
           setRead(true);
         })
         // Swallowed, and `settings` keeps the defaults it was seeded with — a
@@ -292,12 +412,19 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     load();
     if (subscribeDeckList) {
       subscribeDeckList((disk) => {
-        if (cancelled) return;
-        const ticket = newest.current;
+        if (cancelled || isOlderSettings(disk, revision.current)) return;
+        // Only the newest event is held: one the core stamped no newer than
+        // the one already held was read before it.
+        const prior = deferred.current;
+        if (prior !== undefined && isOlderSettings(disk, prior.disk.revision)) return;
+        const held: DeferredDeckList = { disk, ticket: newest.current, reads: readsSent.current };
+        deferred.current = held;
         queue.current = queue.current.then(() => {
-          if (cancelled || newest.current !== ticket || isOlderSettings(disk, revision.current)) return;
-          takeNewer(disk, true);
-          setRead(true);
+          // Replaced by a newer event, superseded, or held for a save or
+          // write made after it, whose outcome decides.
+          if (cancelled || deferred.current !== held || newest.current !== held.ticket) return;
+          deferred.current = undefined;
+          adoptDeckList(disk, rendered.current);
         });
       })
         .then((unsubscribe) => {
@@ -314,7 +441,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       cancelled = true;
       stop?.();
     };
-  }, [getSettings, subscribeDeckList, takeNewer]);
+  }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change
@@ -353,7 +480,9 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // A superseded response is dropped rather than applied — it is an
           // older document, and the user has already moved past it. The newest
           // one is the file as written, so applying it also shows what another
-          // window saved meanwhile (issue #828).
+          // window saved meanwhile (issue #828), and replaces a held deck list
+          // read before it.
+          if (newest.current === ticket) supersede(written, ticket);
           takeNewer(written, newest.current === ticket);
           return { saved: true };
         })
@@ -373,6 +502,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
             // there does not count it stored. The newer save was diffed against
             // a base that already held that row, so it would not write it
             // either (Qodo, PR #2319).
+            if (newest.current === ticket) supersede(cause.written, ticket);
             takeNewer(cause.written, newest.current === ticket);
             if (newest.current !== ticket) return { saved: false, disk: cause.written };
             setSaveFailure(cause.message);
@@ -395,12 +525,20 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // that prop is a document problem, which is already a whole sentence and
           // must not acquire a "saving it failed" preamble it has not earned.
           setSaveFailure(`This change is applied, but saving it failed, so it will not survive a restart. ${message}`);
+          // Issue #2663 (Qodo, PR #2676): a deck-list event held for this save
+          // is shown now — no reply is coming to replace it — with the edit
+          // this save failed to write kept on screen.
+          const held = deferred.current;
+          if (held !== undefined) {
+            deferred.current = undefined;
+            adoptDeckList(held.disk, next);
+          }
           return { saved: false };
         });
     });
     queue.current = outcome.then(() => undefined);
     return outcome;
-  }, [saveSettings, takeNewer]);
+  }, [saveSettings, takeNewer, supersede, adoptDeckList]);
 
   const apply = useCallback((write: () => Promise<DesktopSettingsDto>) => {
     const ticket = newest.current + 1;
@@ -410,18 +548,28 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       accepted.current += 1;
       setDocumentProblem(undefined);
       setSaveFailure(undefined);
+      if (newest.current === ticket) supersede(written, ticket);
       takeNewer(written, newest.current === ticket);
       return written;
     }, (cause: unknown) => {
       // Issue #1426: the rename's deck changed elsewhere, so nothing was
       // written and the window's list is stale — show the list as it is.
-      if (cause instanceof PartialSettingsSaveError) takeNewer(cause.written, newest.current === ticket);
+      if (cause instanceof PartialSettingsSaveError) {
+        if (newest.current === ticket) supersede(cause.written, ticket);
+        takeNewer(cause.written, newest.current === ticket);
+      } else if (newest.current === ticket && deferred.current !== undefined) {
+        // Issue #2663: a deck-list event held for this write is shown now,
+        // since no reply is coming to replace it.
+        const held = deferred.current;
+        deferred.current = undefined;
+        adoptDeckList(held.disk, rendered.current);
+      }
       throw cause;
     });
     // The queue carries on whatever this write did; the caller hears about it.
     queue.current = done.then(() => undefined, () => undefined);
     return done;
-  }, [takeNewer]);
+  }, [takeNewer, supersede, adoptDeckList]);
 
   // `edited` is a ref, and this reads it during render — safe here, and only
   // here, because it is monotonic (false to true, never back) and every write
