@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
 use std::time::Instant;
 
 fn fake_seed(home: &Path) -> Result<(), String> {

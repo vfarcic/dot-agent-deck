@@ -64,7 +64,8 @@ const USAGE: &str = "usage: cargo xtask docs-eval [--filter <page-or-id>]... [--
 
 Asks a model the committed docs questions with only the branch's built docs site
 in front of it, and grades the answers. Reaches a real model on your own
-credential: local-only, never run in CI. See docs/develop/docs-eval.md.
+credential: local-only, never run in CI. Runs on Unix (Linux, macOS) only. See
+docs/develop/docs-eval.md.
 
   --filter <f>       only questions whose id or page starts with <f> (repeatable)
   --concurrency <n>  questions in flight at once (default 4)
@@ -72,8 +73,8 @@ credential: local-only, never run in CI. See docs/develop/docs-eval.md.
                      past it is killed with its process group and graded wrong (default 300,
                      at most 86400)
   --model <model>    the claude --model value (default haiku)
-  --out <dir>        where results.json, summary.md and transcripts/ go
-                     (default target/docs-eval/<timestamp>)
+  --out <dir>        where results.json, summary.md and transcripts/ go (default
+                     target/docs-eval/<timestamp>-<pid>-<n>, always a new directory)
   --work-dir <dir>   the base under which each run makes a fresh private directory for the
                      site and the isolated HOME; must be outside the checkout, not on a tmpfs,
                      owned by you, not group- or other-writable, and not a symlink (created
@@ -195,6 +196,15 @@ pub fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
     Ok(Some(o))
 }
 
+/// Why `cargo xtask docs-eval` refuses to run off Unix. The work directory
+/// that holds the login copy is protected only by the descriptor-held,
+/// ownership-checked walk in [`workdir`], and a timed-out agent is stopped
+/// only by killing its process group; both are Unix-only, so other platforms
+/// are refused rather than run with weaker guarantees.
+pub const UNSUPPORTED_PLATFORM: &str = "runs only on Unix (Linux and macOS): on this platform \
+it cannot hold the work directory that receives your Claude login by descriptor with ownership \
+checks, nor kill a timed-out agent's whole process tree, so it refuses to run";
+
 /// `cargo xtask docs-eval` entry point. `root` is the workspace root.
 pub fn run(root: &Path, args: &[String]) -> ExitCode {
     let options = match parse_args(args) {
@@ -208,6 +218,12 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // `cfg!` rather than `#[cfg]`, so the code below still compiles (and is
+    // linted) on every platform.
+    if !cfg!(unix) {
+        eprintln!("xtask docs-eval: {UNSUPPORTED_PLATFORM}");
+        return ExitCode::FAILURE;
+    }
     match run_with(root, &options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -246,11 +262,6 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
     }
 
     let started = chrono::Utc::now();
-    let stamp = started.format("%Y%m%dT%H%M%SZ").to_string();
-    let out = o
-        .out
-        .clone()
-        .unwrap_or_else(|| root.join("target/docs-eval").join(&stamp));
     let base = o.work_dir.clone().unwrap_or_else(default_work_base);
     if source != root && absolute(&base).starts_with(absolute(&source)) {
         return Err(format!(
@@ -258,7 +269,10 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
             base.display()
         ));
     }
-    check_platform_mount(&base)?;
+    let out = match &o.out {
+        Some(out) => out.clone(),
+        None => create_fresh_out(&root.join("target/docs-eval"), &started)?,
+    };
     install_cancellation();
     let cancelled = &CANCELLED;
 
@@ -617,7 +631,7 @@ where
 /// foreign owner without `chown`. `owner` is called once, with `base`, after
 /// `base` was opened and before any credential is copied; its answer replaces
 /// the owner `fstat` reported for the held base descriptor.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 fn with_workspace_owner<R, S, F>(
     base: &Path,
@@ -698,6 +712,9 @@ where
     // (creation and cleanup) or through the resolved path of that checked
     // chain, confirmed to lead to the held run directory (the callbacks).
     let base = workdir::open_base(base, hooks)?;
+    // On the path the descriptor walk resolved, so a symlink it followed is
+    // judged by where it leads; before anything is created under it.
+    check_platform_mount(&base.path)?;
     let run_dir = base.allocate(hooks)?;
     let mut guard = RunDirGuard {
         home: run_dir.path.join("home"),
@@ -931,14 +948,36 @@ fn unescape_mount_field(field: &str) -> String {
 }
 
 /// [`check_work_mount`] against this machine's mount table, on Linux; other
-/// platforms have no `/proc/self/mountinfo` and are not checked.
+/// platforms have no `/proc/self/mountinfo` and are not checked. `path` is the
+/// work base as [`workdir::open_base`] resolved it.
 fn check_platform_mount(path: &Path) -> Result<(), String> {
-    if cfg!(target_os = "linux")
-        && let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo")
-    {
-        return check_work_mount(&absolute(path), &mountinfo);
+    match platform_mountinfo() {
+        Some(mountinfo) => check_work_mount(path, &mountinfo),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// This machine's mount table, on Linux.
+#[cfg(not(test))]
+fn platform_mountinfo() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/self/mountinfo").ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The mount table [`check_platform_mount`] reads in tests: none unless a
+    /// test sets one, so a test's work base is not judged by whether the
+    /// host's temp directory is a tmpfs.
+    static MOUNTINFO: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn platform_mountinfo() -> Option<String> {
+    MOUNTINFO.with(|m| m.borrow().clone())
 }
 
 /// Grade one run into its result record.
@@ -1014,16 +1053,43 @@ pub fn page_sizes(site: &xtask_site::Site, pages: &[published_docs::Page]) -> (V
     (sizes, total)
 }
 
-/// The default `--work-dir` base, `/var/tmp/dad-docs-eval-<user>` on Unix.
+/// The default `--work-dir` base, `/var/tmp/dad-docs-eval-<user>`:
+/// disk-backed, because `/tmp` is a tmpfs on many machines (CLAUDE.md rule 14).
 fn default_work_base() -> PathBuf {
     let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    let base = if cfg!(unix) {
-        // Disk-backed: `/tmp` is a tmpfs on many machines (CLAUDE.md rule 14).
-        PathBuf::from("/var/tmp")
-    } else {
-        std::env::temp_dir()
-    };
-    base.join(format!("dad-docs-eval-{user}"))
+    PathBuf::from("/var/tmp").join(format!("dad-docs-eval-{user}"))
+}
+
+/// The most names [`create_fresh_out`] tries before giving up.
+const MAX_OUT_ATTEMPTS: u32 = 64;
+
+/// Create this run's default `--out` directory under `parent`, named
+/// `<UTC timestamp>-<pid>-<n>` and created with create-new semantics: a name
+/// that already exists is skipped, never reused, so two runs started in the
+/// same second (or a run meeting an older run's directory) never write into
+/// one directory.
+fn create_fresh_out(
+    parent: &Path,
+    started: &chrono::DateTime<chrono::Utc>,
+) -> Result<PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let stamp = started.format("%Y%m%dT%H%M%SZ");
+    let pid = std::process::id();
+    for _ in 0..MAX_OUT_ATTEMPTS {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let out = parent.join(format!("{stamp}-{pid}-{n}"));
+        match std::fs::create_dir(&out) {
+            Ok(()) => return Ok(out),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", out.display())),
+        }
+    }
+    Err(format!(
+        "cannot create a results directory under {}: {MAX_OUT_ATTEMPTS} fresh names were all taken",
+        parent.display()
+    ))
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -1051,8 +1117,19 @@ fn absolute(path: &Path) -> PathBuf {
     out
 }
 
+/// `program` on `PATH`, as an absolute path. Relative `PATH` entries (an
+/// empty one included, which means the current directory) are skipped: the
+/// agent runs with the built site as its working directory, where a relative
+/// path would name another file or none, and a relative entry lets whatever
+/// directory the eval starts in supply the CLI.
 fn which(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    which_in(program, &std::env::var_os("PATH")?)
+}
+
+/// [`which`] over the `PATH` value `path`.
+fn which_in(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
         .find(|p| p.is_file())
 }
@@ -1335,5 +1412,119 @@ mod tests {
             "expected answers missing from the published docs:\n{}",
             missing.join("\n")
         );
+    }
+
+    /// Scenario: Two runs that start in the same second each get their own
+    /// default results directory, and a name that already exists is skipped
+    /// rather than reused.
+    #[test]
+    fn default_out_dirs_are_fresh_and_never_reused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("docs-eval");
+        let started = chrono::Utc::now();
+        let first = create_fresh_out(&parent, &started).unwrap();
+        let second = create_fresh_out(&parent, &started).unwrap();
+        assert_ne!(first, second);
+        assert!(first.is_dir() && second.is_dir());
+        let pid = std::process::id().to_string();
+        assert!(first.file_name().unwrap().to_str().unwrap().contains(&pid));
+        // Occupy the next names; the allocator must step past them, not into them.
+        std::fs::write(first.join("results.json"), "first run").unwrap();
+        let stamp = started.format("%Y%m%dT%H%M%SZ").to_string();
+        let next = second.file_name().unwrap().to_str().unwrap();
+        let n: u32 = next.rsplit('-').next().unwrap().parse().unwrap();
+        for k in 1..=3 {
+            std::fs::create_dir(parent.join(format!("{stamp}-{pid}-{}", n + k))).unwrap();
+        }
+        let third = create_fresh_out(&parent, &started).unwrap();
+        assert!(
+            std::fs::read_dir(&third).unwrap().next().is_none(),
+            "reused {third:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(first.join("results.json")).unwrap(),
+            "first run"
+        );
+    }
+
+    /// Scenario: A relative or empty `PATH` entry never supplies the CLI, so the
+    /// path handed to the agent is absolute and does not depend on the current
+    /// directory.
+    #[test]
+    fn the_cli_is_found_only_through_absolute_path_entries() {
+        // The test runs from the package directory, where `src/lib.rs` exists.
+        assert!(Path::new("src/lib.rs").is_file());
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for path in ["src", "./src", ""] {
+            assert_eq!(
+                which_in("lib.rs", std::ffi::OsStr::new(path)),
+                None,
+                "{path:?}"
+            );
+        }
+        let joined = std::env::join_paths(["src", manifest.join("src").to_str().unwrap()]).unwrap();
+        let found = which_in("lib.rs", &joined).unwrap();
+        assert!(found.is_absolute(), "{found:?}");
+        assert_eq!(found, manifest.join("src/lib.rs"));
+    }
+
+    /// Scenario: A `--work-dir` reached through a symlink into a RAM-backed
+    /// filesystem is refused, because the tmpfs check runs on the path the
+    /// descriptor walk resolved, before the credential is seeded or a run
+    /// directory is made.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_work_dir_is_judged_by_where_it_leads() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = private_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        let real = root.join("ram");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The walk follows a symlink above the base (one the user owns), not
+        // the base itself.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let base = link.join("base");
+        let tmpfs_at = |dir: &Path| {
+            format!(
+                "1 0 0:1 / / rw - ext4 /dev/root rw\n2 1 0:2 / {} rw - tmpfs tmpfs rw\n",
+                dir.display()
+            )
+        };
+        let attempt = |mountinfo: String| {
+            MOUNTINFO.with(|m| *m.borrow_mut() = Some(mountinfo));
+            let seeded = Cell::new(false);
+            let result = with_workspace(
+                &base,
+                &root.join("checkout"),
+                &root.join("out"),
+                false,
+                || Ok("stand-in".into()),
+                |_| {
+                    seeded.set(true);
+                    Ok(())
+                },
+                |_, _, _| Ok(()),
+            );
+            MOUNTINFO.with(|m| *m.borrow_mut() = None);
+            (result, seeded.get())
+        };
+        let (result, seeded) = attempt(tmpfs_at(&real));
+        let e = result.unwrap_err();
+        assert!(e.contains("tmpfs"), "{e}");
+        assert!(!seeded, "the credential was seeded under a tmpfs");
+        assert!(
+            std::fs::read_dir(real.join("base"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "a run directory was created under a tmpfs"
+        );
+        // Control: the same table naming only the symlink's own path, which the
+        // walk does not end at, refuses nothing.
+        let (result, seeded) = attempt(tmpfs_at(&link));
+        assert_eq!(result, Ok(()));
+        assert!(seeded);
     }
 }

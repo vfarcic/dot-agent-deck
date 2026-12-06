@@ -63,10 +63,11 @@ const PAGE_PATTERN: &str = r"^[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)*$";
 ///
 /// Refused: a duplicate id, an id or page of the wrong shape ([`ID_PATTERN`],
 /// [`PAGE_PATTERN`]), an empty question, a question with nothing to grade
-/// (`all`, `any` and `regex` all empty), an empty expectation string, an
-/// expectation holding a backtick (answers are graded with backticks removed,
-/// so it could never match), and a `regex` or `forbidden_regex` pattern that
-/// does not compile.
+/// (`all`, `any` and `regex` all empty), an expectation that is empty once
+/// backticks and whitespace are removed, an expectation or pattern holding a
+/// backtick (answers are graded with backticks removed, so it could never
+/// match), and a `regex` or `forbidden_regex` pattern that is empty, does not
+/// compile, or matches the empty string (it would match every answer).
 ///
 /// The id is checked on its own, never against `page`: the id was written for
 /// the page the question was first asked about and stays when `page` moves,
@@ -104,8 +105,12 @@ pub fn parse(text: &str) -> Result<Vec<Question>, String> {
             ));
         }
         for s in q.all.iter().chain(&q.any).chain(&q.none) {
-            if s.trim().is_empty() {
-                return Err(format!("question `{}` has an empty expectation", q.id));
+            if crate::grade::normalize(s).is_empty() {
+                return Err(format!(
+                    "question `{}` has an expectation {s:?} that is empty once backticks and \
+                     whitespace are removed",
+                    q.id
+                ));
             }
             if s.contains('`') {
                 return Err(format!(
@@ -121,8 +126,25 @@ pub fn parse(text: &str) -> Result<Vec<Question>, String> {
             .map(|p| ("regex", p))
             .chain(q.forbidden_regex.iter().map(|p| ("forbidden_regex", p)))
         {
-            Regex::new(pattern)
+            if pattern.trim().is_empty() {
+                return Err(format!("question `{}`: {field} pattern is empty", q.id));
+            }
+            if pattern.contains('`') {
+                return Err(format!(
+                    "question `{}`: {field} {pattern:?} holds a backtick, which answers are \
+                     graded without",
+                    q.id
+                ));
+            }
+            let re = Regex::new(pattern)
                 .map_err(|e| format!("question `{}`: {field} {pattern:?}: {e}", q.id))?;
+            if re.is_match("") {
+                return Err(format!(
+                    "question `{}`: {field} {pattern:?} matches the empty string, so it \
+                     matches every answer",
+                    q.id
+                ));
+            }
         }
     }
     Ok(file.question)
@@ -267,6 +289,42 @@ all = ["dot-agent-deck close"]
     fn refuses_a_regex_that_does_not_compile() {
         let text = format!("{ONE}regex = ['(unclosed']\n");
         assert!(parse(&text).unwrap_err().contains("regex"));
+    }
+
+    /// Scenario: A `regex` that is empty or matches the empty string would pass
+    /// every answer, so the parser refuses it; the same holds for `forbidden_regex`.
+    #[test]
+    fn refuses_a_pattern_that_matches_every_answer() {
+        for field in ["regex", "forbidden_regex"] {
+            for pattern in ["", "   ", ".*", "a*", "(?:x)?", "^", "\\s*"] {
+                let text = format!("{ONE}{field} = [{pattern:?}]\n");
+                let err = parse(&text).expect_err(&format!("{field} {pattern:?} accepted"));
+                assert!(
+                    err.contains("empty") || err.contains("matches the empty string"),
+                    "{field} {pattern:?}: {err}"
+                );
+            }
+        }
+        assert!(parse(&format!("{ONE}regex = ['ctrl\\s*[+-]\\s*c\\b']\n")).is_ok());
+    }
+
+    /// Scenario: An expectation of only backticks and whitespace is empty once
+    /// normalized, and a backtick in a pattern could never match a graded answer.
+    #[test]
+    fn refuses_a_backtick_only_expectation_and_a_backtick_in_a_pattern() {
+        for value in ["``", " ` ` ", "\t"] {
+            let quoted = format!("{value:?}");
+            let in_all = ONE.replace("\"dot-agent-deck close\"", &quoted);
+            assert!(parse(&in_all).is_err(), "all {value:?} accepted");
+            for field in ["any", "none"] {
+                let text = format!("{ONE}{field} = [{quoted}]\n");
+                assert!(parse(&text).is_err(), "{field} {value:?} accepted");
+            }
+        }
+        for field in ["regex", "forbidden_regex"] {
+            let text = format!("{ONE}{field} = ['`close`']\n");
+            assert!(parse(&text).unwrap_err().contains("backtick"), "{field}");
+        }
     }
 
     #[test]

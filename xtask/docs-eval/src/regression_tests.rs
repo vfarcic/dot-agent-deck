@@ -4,6 +4,7 @@ use super::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::fs;
+#[cfg(unix)]
 use std::time::Instant;
 
 fn question(id: &str) -> questions::Question {

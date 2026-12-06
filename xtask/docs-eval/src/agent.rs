@@ -556,6 +556,8 @@ impl Drop for ChildGuard {
 
 /// Send SIGKILL to the child and, on Unix, to its process group, reap the
 /// child, then wait up to [`KILL_GRACE`] for the group to have no members.
+/// Off Unix only the child itself would be killed, which is one reason the
+/// eval refuses those platforms at its entry ([`crate::UNSUPPORTED_PLATFORM`]).
 /// The kill and wait results are ignored: this is a kill/reap attempt and a
 /// bounded wait for the group to exit, not a guarantee that every descendant
 /// is gone when it returns.

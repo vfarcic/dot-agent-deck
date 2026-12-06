@@ -134,8 +134,9 @@ pub fn deck_unavailable(dir: &str) -> String {
          log has the details). This attempt saved nothing new. The daemon does not recover from \
          this by itself: restart it to take reports again (dot-agent-deck daemon stop, then start \
          the deck; stopping the daemon also stops the agents it runs). dot-agent-deck daemon \
-         stop refuses while orchestration roles are live, and forcing it leaves those \
-         orchestrations unable to delegate: read 'The deck stopped taking reports or \
+         stop refuses while orchestration roles that would not come back with their \
+         conversation are live, and forcing it leaves those orchestrations unable to delegate: \
+         read 'The deck stopped taking reports or \
          dispatches' in dot-agent-deck docs troubleshooting-orchestration first. Reports it \
          already saved stay in {dir}, also after the restart, and are not delivered; Interrupted \
          work then lists the ones nobody received. A restart also loses any dispatch result the \
@@ -402,6 +403,18 @@ mod tests {
         assert!(!text.contains("listed in Interrupted work"), "{text}");
         assert!(
             text.contains("'The deck stopped taking reports or dispatches' in dot-agent-deck docs troubleshooting-orchestration"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "dot-agent-deck daemon stop refuses while orchestration roles that would not \
+                 come back with their conversation are live, and forcing it leaves those \
+                 orchestrations unable to delegate"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("refuses while orchestration roles are live"),
             "{text}"
         );
     }

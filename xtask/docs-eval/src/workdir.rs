@@ -45,14 +45,17 @@
 //! comparison, and a bind mount inside the run (which needs root) is not
 //! detected.
 //!
-//! Other platforms keep a path-based fallback with none of these checks: no
-//! held descriptors, no ownership, mode or ACL checks, and no requested mode.
+//! Other platforms are refused: [`open_base`] returns an error there and
+//! nothing is created, so no work directory without these checks is used.
 
+#[cfg(unix)]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// What the inspected object is, for [`Hooks::uid`].
+/// What the inspected object is, for [`Hooks::uid`]. Off Unix nothing is
+/// inspected (see the `fallback` module), so neither this nor [`Hooks`] is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Kind {
     /// A directory above the base (`/` included).
     Ancestor,
@@ -71,6 +74,7 @@ pub(crate) struct Observed {
 }
 
 /// Injection points for tests. Production uses [`Hooks::production`].
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct Hooks<'a> {
     /// The owner uid to judge `path` by, given what the held descriptor (or,
     /// for a symlink, `fstatat` under the held parent) reported. Production
@@ -101,16 +105,21 @@ pub(crate) struct Base {
     pub path: PathBuf,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
+    never: std::convert::Infallible,
 }
 
 /// One run's private directory under a [`Base`].
 pub(crate) struct RunDir {
     pub path: PathBuf,
+    #[cfg(unix)]
     name: OsString,
     #[cfg(unix)]
     base_fd: std::os::fd::OwnedFd,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
+    never: std::convert::Infallible,
 }
 
 #[cfg(unix)]
@@ -122,6 +131,7 @@ pub(crate) use fallback::open_base;
 /// Names tried when allocating a run directory before giving up: each one is
 /// fresh (a per-process counter), so meeting this many taken names means
 /// something else is creating them.
+#[cfg(unix)]
 const MAX_RUN_ATTEMPTS: u32 = 64;
 
 /// The deepest a directory may sit below the directory cleanup removes (the
@@ -878,94 +888,45 @@ mod unix {
     }
 }
 
+/// Off Unix there is no work base: [`open_base`] always refuses, and the
+/// types it would return are uninhabited, so nothing past it can run. The
+/// eval refuses these platforms at its entry ([`crate::UNSUPPORTED_PLATFORM`]);
+/// this module only lets the crate compile there.
 #[cfg(not(unix))]
 mod fallback {
-    use super::{Base, Hooks, MAX_RUN_ATTEMPTS, RunDir};
-    use std::ffi::OsString;
+    use super::{Base, Hooks, RunDir};
     use std::io;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// Path-based: create `base` when missing, refuse a symlink or a
-    /// non-directory, and use its canonical path. No ownership or ancestor
-    /// checks, and nothing is pinned.
-    pub(crate) fn open_base(base: &Path, _hooks: &mut Hooks<'_>) -> Result<Base, String> {
-        if base.symlink_metadata().is_err() {
-            std::fs::create_dir_all(base)
-                .map_err(|e| format!("cannot create {}: {e}", base.display()))?;
-        }
-        let meta = base
-            .symlink_metadata()
-            .map_err(|e| format!("cannot inspect {}: {e}", base.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "the work dir {} is a symlink; pass a real directory",
-                base.display()
-            ));
-        }
-        if !meta.is_dir() {
-            return Err(format!(
-                "the work dir {} is not a directory",
-                base.display()
-            ));
-        }
-        let path = base
-            .canonicalize()
-            .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
-        Ok(Base { path })
+    pub(crate) fn open_base(_base: &Path, _hooks: &mut Hooks<'_>) -> Result<Base, String> {
+        Err(crate::UNSUPPORTED_PLATFORM.to_string())
     }
 
     impl Base {
-        pub(crate) fn allocate(&self, hooks: &mut Hooks<'_>) -> Result<RunDir, String> {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
-            for _ in 0..MAX_RUN_ATTEMPTS {
-                let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                let name = OsString::from(format!("run-{stamp}-{}-{n}", std::process::id()));
-                let path = self.path.join(&name);
-                match std::fs::create_dir(&path) {
-                    Ok(()) => {
-                        (hooks.after_step)(&path);
-                        return Ok(RunDir { path, name });
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
-                }
-            }
-            Err(format!(
-                "cannot create a run directory under {}: {MAX_RUN_ATTEMPTS} fresh names were all \
-                 taken",
-                self.path.display()
-            ))
+        pub(crate) fn allocate(&self, _hooks: &mut Hooks<'_>) -> Result<RunDir, String> {
+            match self.never {}
         }
     }
 
     impl RunDir {
         pub(crate) fn verify_path(&self) -> Result<(), String> {
-            let _ = &self.name;
-            Ok(())
+            match self.never {}
         }
 
-        pub(crate) fn make_private_child(&self, name: &str) -> Result<PathBuf, String> {
-            let path = self.path.join(name);
-            std::fs::create_dir(&path)
-                .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-            Ok(path)
+        pub(crate) fn make_private_child(&self, _name: &str) -> Result<PathBuf, String> {
+            match self.never {}
         }
 
-        pub(crate) fn remove_child(&self, name: &str) -> io::Result<()> {
-            std::fs::remove_dir_all(self.path.join(name))
+        pub(crate) fn remove_child(&self, _name: &str) -> io::Result<()> {
+            match self.never {}
         }
 
-        pub(crate) fn remove_file_in(&self, dirs: &[&str], file: &str) -> io::Result<()> {
-            let mut path = self.path.clone();
-            path.extend(dirs);
-            path.push(file);
-            std::fs::remove_file(path)
+        pub(crate) fn remove_file_in(&self, _dirs: &[&str], _file: &str) -> io::Result<()> {
+            match self.never {}
         }
 
         pub(crate) fn remove(&self) -> io::Result<()> {
-            std::fs::remove_dir_all(&self.path)
+            match self.never {}
         }
     }
 }
