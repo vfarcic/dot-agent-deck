@@ -72,3 +72,11 @@ Deliberately not gated, and stated on the user page:
 - `devbox.json` and the rest of a project's build inputs.
 
 **Honest limit:** the store and the CLI are reachable by any process running as the user, agents included; refusing the CLI inside a deck pane stops an agent that keeps the deck's environment, not one that drops it or writes the file. Closing that is #1886's.
+
+## Agent Profiles save refusals: details taken off the user page (issue #2664)
+
+The user page ([`docs/project-trust.md`](../project-trust.md#changing-a-roles-command-from-the-desktop-app)) lists the cases in which the experimental **Agent Profiles** panel refuses to save. The detail behind two of them:
+
+- **Access control lists.** The lists the panel looks for are POSIX access control lists on Linux (the kind `setfacl` sets) and extended ones on macOS (the kind `chmod +a` sets), on `.dot-agent-deck.toml` itself or as a default ACL on its folder. The saved file would not keep the list.
+- **Folders another user can change.** The panel refuses when the project's folder or a folder above it is writable by every user, or by a group other users are in. A folder writable only by the user's own private group (the group named after the user with no other member, as Ubuntu and Debian set up the folders a user creates) is not refused.
+- **Saved but not read back.** When the daemon wrote the file but could not read it back, the panel says it was saved and reads it again.

@@ -1,5 +1,7 @@
 # Keyboard Shortcuts
 
+The TUI of DOT Deck (`dot-agent-deck`) is driven from the keyboard: press `Ctrl+D` to switch between typing into an agent's pane and command mode, then `?` in command mode to see every shortcut. Remap them in `~/.config/dot-agent-deck/keybindings.toml` ([Customizing Keybindings](#customizing-keybindings)).
+
 Everything on this page is the TUI's, except [Editing an agent's prompt](#editing-an-agents-prompt), which works the same in both clients, and [Scrolling back through a pane](#scrolling-back-through-a-pane), which also says how the desktop app scrolls a pane. The desktop app has its own shortcuts, listed on [Desktop app → Settings](desktop/settings.md#keyboard-shortcuts); `keybindings.toml` does not affect it.
 
 Press `?` in command mode to see the shortcuts in the TUI. The overlay and the bottom button bar are generated from your active [keybindings](#customizing-keybindings), so they show your real keys.
@@ -36,7 +38,7 @@ Whether there is anything to scroll depends on the agent; see [Scrolling back th
 | `Ctrl+W` | Close the selected pane on the dashboard, or a whole orchestration tab, after a confirmation. The dashboard tab cannot be closed. | Command mode |
 | `1`–`9` | Jump to card N and focus its pane | Command mode |
 | `Ctrl+L` | Toggle the orchestration sidebar / pane split between 34/66 and 25/75, for every orchestration tab | Command mode, on an orchestration tab |
-| `Ctrl+Z` | Zoom the focused pane to the whole frame; again to restore. See [below](#ctrlz-zooms-the-focused-agent-pane). | Command mode, on the dashboard or an orchestration tab |
+| `Ctrl+Z` | Zoom the focused pane to the whole frame; again to restore. See [`Ctrl+Z` zooms the focused agent pane](#ctrlz-zooms-the-focused-agent-pane). | Command mode, on the dashboard or an orchestration tab |
 | `Ctrl+C` | In a pane: sent to the program (interrupt). In command mode, the directory picker or the New Agent form: opens the [quit dialog](#dialogs). | Both modes |
 
 While typing in a pane, a key that is not claimed (for example `Ctrl+T`, `Ctrl+W`, `Ctrl+L` or `Ctrl+Z`) is passed to the program in the pane. While the close confirmation is open, only its keys and `Ctrl+C` work.
@@ -54,7 +56,7 @@ In command mode you can drop the `Ctrl`: the letter alone does the same thing as
 
 `l` stays **next tab**, so the orchestration split keeps only `Ctrl+L`, and there is no plain `c`: quitting is always `Ctrl+C`. While you are typing in a pane, every letter goes to the program as before.
 
-A letter works only while its action is on its default `Ctrl+` key and no other action uses that letter. If you [remap](#customizing-keybindings) `new_pane`, `n` no longer starts an agent, and if you bind `d` to another action, `d` does that action instead. The help overlay (`?`) lists `d`, `n`, `w`, `t` and `z` beside their chords, for example `n / Ctrl+n`, and the bottom bar shows `d`, `n`, `w` and `t`; each drops a letter that a remap has taken away. The bar's `n/Ctrl+N` stays on **New Agent** even while the selected card shows **Needs Input**, where `n` denies instead.
+A letter works only while its action is on its default `Ctrl+` key and no other action uses that letter. If you [remap](#customizing-keybindings) `new_pane`, `n` no longer starts an agent, and if you bind `d` to another action, `d` does that action instead. The help overlay (`?`) lists `d`, `n`, `w` and `z` beside their chords, for example `n / Ctrl+n`, and the bottom bar's buttons show `d`, `n` and `w`, for example `n/Ctrl+N`; each drops a letter that a remap has taken away. The bar's `n/Ctrl+N` stays on **New Agent** even while the selected card shows **Needs Input**, where `n` denies instead.
 
 It works the other way round too: in command mode, these commands, whose key is a plain letter, also answer to `Ctrl` with that letter.
 
@@ -115,7 +117,7 @@ Command mode. If you are typing in a pane, press `Ctrl+D` first.
 | `a` / `c` | While the footer says the deck restarted: `a` lists every agent the restart stopped, `c` dismisses the notice (see [The deck restarted and its agents disappeared](troubleshooting.md#the-deck-restarted-and-its-agents-disappeared)) |
 | `T` | Send the selected agent its saved task, when the deck started that dispatched unit over after a restart without sending it (see [Interrupted Work → Send saved task](interrupted-work.md#send-saved-task)). In the desktop app, `T` on the dashboard sends the one saved task that is waiting; with several, press **Send saved task** on the row you mean, or name the agent by voice |
 | `y` / `n` | Approve / deny a pending permission request; only when the selected card shows **Needs Input**. Otherwise `n` starts a new agent (see [Plain letters in command mode](#plain-letters-in-command-mode)). |
-| `d`, `n`, `w`, `t`, `z`, `e` | The same as `Ctrl+` with that letter (see [Plain letters in command mode](#plain-letters-in-command-mode)) |
+| `d`, `n`, `w`, `z` | The same as `Ctrl+` with that letter (see [Plain letters in command mode](#plain-letters-in-command-mode)) |
 | `Ctrl+M`, `Ctrl+S`, `Ctrl+G`, `Ctrl+U`, `Ctrl+R` | The same as the letter alone (see [Plain letters in command mode](#plain-letters-in-command-mode)) |
 | `v` | Open [copy mode](#copy-mode) on the focused pane |
 | `I` / `X` | Open the **Interrupted work** list, or hide the row above the footer that counts its items, such as `3 interrupted items from before the restart` (see [Interrupted Work](interrupted-work.md)) |
@@ -171,7 +173,7 @@ The desktop app has no copy mode: there the mouse reaches the pane directly, wit
 
 ## Editing an agent's prompt
 
-While you type in an agent's prompt, in the TUI or in the [desktop app](desktop/settings.md#editing-and-pasting-in-an-agents-prompt), these text-editing shortcuts work in every supported agent, and each does the same in both clients on every platform:
+While you type in an agent's prompt, in the TUI or in the [desktop app](desktop/settings.md#editing-and-pasting-in-an-agents-prompt), these text-editing shortcuts work in Claude Code, Codex, OpenCode, Pi and Devin, and each does the same in both clients on macOS, Linux and Windows (in Antigravity they have not been checked):
 
 | To | Press |
 | --- | --- |
@@ -185,16 +187,16 @@ While you type in an agent's prompt, in the TUI or in the [desktop app](desktop/
 
 "Line" means the line the cursor is on, so in a message of several lines these keys stay on that line. Agents differ in small ways: moving a word right in OpenCode lands on the start of the next word, where the other agents stop at the end of the current one, and deleting the next word in OpenCode and Devin also removes the space after it.
 
-`Home` and `End` with `Ctrl`, `Shift` or `Alt` held, `Shift+Delete`, `Ctrl+Shift+Backspace` and `Ctrl+Alt+Backspace` are not in the table: both clients pass them to the agent as you pressed them, and they do whatever that agent does with them. For example, `Shift+Home` selects to the start of the line in OpenCode and moves there in Claude Code, `Ctrl+Home` moves there in Pi, and Codex and Devin ignore them. To move along the line in every agent, use the keys in the table. A program that asks the terminal for the alternate form of the arrow keys, `Home` and `End`, as some editors and pagers do, gets that form from both clients.
+`Home` and `End` with `Ctrl`, `Shift` or `Alt` held, `Shift+Delete`, `Ctrl+Shift+Backspace` and `Ctrl+Alt+Backspace` are not in the table: both clients pass them to the agent as you pressed them, and they do whatever that agent does with them. For example, `Shift+Home` selects to the start of the line in OpenCode and moves there in Claude Code, `Ctrl+Home` moves there in Pi, and Codex and Devin ignore them. To move along the line in each of those agents, use the keys in the table. A program that asks the terminal for the alternate form of the arrow keys, `Home` and `End`, as some editors and pagers do, gets that form from both clients.
 
 Paste is not in the table, because each client pastes the way its platform does: in the TUI with your terminal's paste key, and in the desktop app with `⌘V` on macOS, `Ctrl+V` or `Ctrl+Shift+V` on Windows and `Ctrl+Shift+V` on Linux. `Ctrl+V` goes to the agent wherever it is not the paste key, and Claude Code, for one, pastes an image with it.
 
 ### In the TUI: what your terminal passes on
 
-None of these is a deck shortcut, so the deck never takes them while you type. The TUI acts on a key only if your terminal passes it on, and some terminals keep these keys for themselves or send them as a plainer key. Where one does nothing, or deletes or moves by a single character, set your terminal up as below.
+None of these is a deck shortcut, so the deck never takes them while you type. The TUI acts on a key only if your terminal passes it on, and some terminals keep these keys for themselves or send them as a plainer key. Where one does nothing, or deletes or moves by a single character, set your terminal up as this list says.
 
 - **`⌘←`, `⌘→` and `⌘⌫` on macOS.** Ghostty sends them as start of line, end of line and delete to the start of the line with no setup. iTerm2 uses `⌘←` and `⌘→` to switch tabs: choose **Settings → Profiles → Keys → Key Mappings → Presets → Natural Text Editing**, which also sets up `⌥←`, `⌥→`, `⌥⌫` and `⌥⌦`. In any other terminal, bind `⌘←` to send `Ctrl+A` (hex `0x01`), `⌘→` to send `Ctrl+E` (`0x05`) and `⌘⌫` to send `Ctrl+U` (`0x15`).
-- **`⌥←`, `⌥→` and `⌥⌫` on macOS.** These need the terminal to treat Option as Alt (Meta). If `⌥←` types a character instead, turn that on: in iTerm2, set **Left Option key** to **Esc+** or use the Natural Text Editing preset above; in Terminal.app, **Use Option as Meta key** in the profile's Keyboard settings.
+- **`⌥←`, `⌥→` and `⌥⌫` on macOS.** These need the terminal to treat Option as Alt (Meta). If `⌥←` types a character instead, turn that on: in iTerm2, set **Left Option key** to **Esc+** or use iTerm2's Natural Text Editing preset; in Terminal.app, **Use Option as Meta key** in the profile's Keyboard settings.
 - **`Ctrl+Backspace`.** Terminals send it as a one-character backspace unless the enhanced ("kitty") keyboard protocol is on. The TUI turns that protocol on in a terminal that supports it, such as kitty, Ghostty, foot, Alacritty 0.13 or later, iTerm2, Windows Terminal 1.25 or later, and WezTerm with `enable_kitty_keyboard = true`. GNOME Terminal and Konsole do not support it, and inside tmux the TUI does not turn it on. There, bind `Ctrl+Backspace` to send `Ctrl+W` (`0x17`), or press `Ctrl+W` or `Alt+Backspace` instead:
   - Windows Terminal (`settings.json`, `actions`): `{ "command": { "action": "sendInput", "input": "\u0017" }, "keys": "ctrl+backspace" }`
   - Alacritty: `[keyboard]` `bindings = [{ key = "Backspace", mods = "Control", chars = "\u0017" }]`
@@ -243,7 +245,7 @@ While filtering: `Enter` stops editing and keeps the filter, `Backspace` deletes
 | **Close confirmation** | `Ctrl+W`, the `[Close]` button, or a tab's `[×]` | `Up` / `Down` (or `k` / `j`) to choose **Cancel** (default) or **Close**, and for a dispatched unit **Close, keep worktree** · `Enter` confirms · `Esc` dismisses. It names what it will close and closes exactly that. A key typed ahead that is still waiting to be read when it opens is discarded. If a pane refuses to stop, the tab is kept so you can try again. |
 | **Upgrade** | `u`, or a click on the footer's update notice | `Up` / `Down` (or `k` / `j`) to choose **Cancel** (default) or **Upgrade** · `Enter` confirms · `Esc` closes · `PageUp` / `PageDown` (or the mouse wheel) scroll a plan too long for the terminal; **Upgrade** waits until the whole plan has been on screen. It asks about one copy at a time; after one copy is upgraded, **Cancel** skips the next. A copy the TUI cannot upgrade offers only **Close**. See [Upgrade from the TUI](upgrading.md#upgrade-from-the-tui). |
 | **Review project commands** | Starting an orchestration from the New Agent form, or restoring one, that you have not approved as its file now reads | `a` approves the text shown and starts (or restores) it · `Esc` cancels, starting and remembering nothing · `Up` / `Down` and `PageUp` / `PageDown` (or the mouse wheel) scroll. Clicking the footer's `a approve and start` (`a approve and restore` in a restore) or `Esc cancel` does the same as its key. `Enter` does not approve, and a key typed before the prompt was drawn does not answer it. See [Approving Project Commands](project-trust.md). |
-| **Review project commands** (opened by the deck) | The deck refused to start an orchestration that is not approved, for a `dispatch`, a schedule, `delegate`, `pane restart` or `pane spawn` | `a` approves the text shown and starts nothing itself; the refused attempt starts when retried · `Esc` denies, and the deck does not ask about that text again until it restarts · scroll as above. Clicking `a approve` or `Esc deny` does the same as its key. Keys are ignored for a moment after it appears, and for as long as you keep typing. See [Answering the deck's request](project-trust.md#answering-the-decks-request). |
+| **Review project commands** (opened by the deck) | The deck refused to start an orchestration that is not approved, for a `dispatch`, a schedule, `delegate`, `pane restart` or `pane spawn` | `a` approves the text shown and starts nothing itself; the refused attempt starts when retried · `Esc` denies, and the deck does not ask about that text again until it restarts · `Up` / `Down` and `PageUp` / `PageDown` (or the mouse wheel) scroll. Clicking `a approve` or `Esc deny` does the same as its key. Keys are ignored for a moment after it appears, and for as long as you keep typing. See [Answering the deck's request](project-trust.md#answering-the-decks-request). |
 | **Star prompt** | Shown at startup about once every 10 launches of the TUI or the desktop app, until dismissed | `s` opens the repository to star it · `l` or `Esc` asks again later · `d` never asks again. The desktop app shows the same reminder with the same keys, and the two share it: a choice in either holds in both ([Desktop app → The star reminder](desktop/index.md#the-star-reminder)) |
 | **Help overlay** | `?` | `?`, `Esc` or `q` closes it |
 | **Host of this deck** | `m` (or `Ctrl+M`) | `Esc`, `q`, `m` or `Ctrl+M` closes it |
@@ -337,7 +339,7 @@ Modifier and named-key names are case-insensitive (`ctrl+enter` equals `Ctrl+Ent
 
 Not remappable, and they work alongside your bindings: `Down` / `Up` for card selection, `Tab` / `Shift+Tab` / `Left` / `Right` for tabs, `Ctrl+PageUp` / `Ctrl+PageDown`, `S` for the Schedules manager, and `Ctrl+C`, which always opens the quit dialog from command mode. There is no `quit` action.
 
-Rebinding an action also retires its default key: after `scroll_pane_up = "Ctrl+u"`, `PageUp` does nothing in command mode. Rebinding one of the `Ctrl+` actions above also retires its [plain letter](#plain-letters-in-command-mode), and rebinding `host_metrics`, `open_scheduled_tasks`, `generate_config`, `open_upgrade` or `rename` retires its `Ctrl` form; binding another action to one of those letters or chords takes it over. With both scroll actions set to `""`, the wheel is the only way to scroll.
+Rebinding an action also retires its default key: after `scroll_pane_up = "Ctrl+u"`, `PageUp` does nothing in command mode. Rebinding `dashboard`, `new_pane`, `close_pane` or `toggle_zoom` also retires its [plain letter](#plain-letters-in-command-mode), and rebinding `host_metrics`, `open_scheduled_tasks`, `generate_config`, `open_upgrade` or `rename` retires its `Ctrl` form; binding another action to one of those letters or chords takes it over. With both scroll actions set to `""`, the wheel is the only way to scroll.
 
 ### Problems in the file
 
@@ -349,5 +351,5 @@ Rebinding an action also retires its default key: after `scroll_pane_up = "Ctrl+
 | Unknown action name | Warning; that line is ignored. |
 | A key the notation does not recognise | Warning; that action keeps its default. |
 | An action bound to `Ctrl+C` | Warning; that action is left unbound. |
-| Two actions on one key (including a new binding that lands on another action's default) | Warning; the action listed earlier in the tables above keeps the key, and the later one is unbound. |
+| Two actions on one key (including a new binding that lands on another action's default) | Warning; the action listed first in [Actions and defaults](#actions-and-defaults) keeps the key, and the later one is unbound. |
 | `action = ""` | That action is unbound. |

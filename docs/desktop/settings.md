@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left, opens the app's settings over the current screen. It has five sections: **Appearance**, **Daemons**, **Voice**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them. Press `Escape` to close it.
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen. It has five sections: **Appearance**, **Daemons**, **Voice**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them. Press `Escape` to close it.
 
 **Daemons** is described on its own page, [Daemons](daemons.md), and **Voice** on [Voice Control](voice.md).
 
@@ -53,7 +53,7 @@ The desktop app and the TUI share no settings file: the TUI's `config.toml` and 
 
 ## Keyboard shortcuts
 
-The desktop app has a few keyboard shortcuts of its own. None of the TUI's [keyboard shortcuts](../keyboard-shortcuts.md) apply to it, and it has no keybinding customisation.
+The desktop app has its own app-level shortcuts, and it does not read the TUI's `keybindings.toml` or offer a customisation of its own. Some shortcuts are the same in both clients: `Ctrl+N` (`⌘N`) for a new agent, and the keys for editing an agent's prompt ([Keyboard Shortcuts → Editing an agent's prompt](../keyboard-shortcuts.md#editing-an-agents-prompt)). The TUI's command-mode keys ([Keyboard Shortcuts](../keyboard-shortcuts.md)) do not apply to it.
 
 | Keys | Where | Does |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ The desktop app has a few keyboard shortcuts of its own. None of the TUI's [keyb
 | `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows | An agent's terminal, with text selected | Copies the selected text. On Windows `Ctrl+C` also clears the selection, and with nothing selected it goes to the agent as an interrupt. On macOS and Linux, plain `Ctrl+C` always goes to the agent as an interrupt |
 | `Escape` | Settings | Closes Settings |
 | `Escape` | New agent | Clears the directory filter; otherwise closes the dialog, keeping a draft |
-| `Ctrl` / `⌘` with `=`, `+`, `-`, `0` | Everywhere | Zoom (above) |
+| `Ctrl` / `⌘` with `=`, `+`, `-`, `0` | Everywhere | Zoom ([Zoom](#zoom)) |
 | `j` `k` `l` `h` `Space` `/` `.` `q` | New agent's directory list | Move, open, go up, use, filter, show hidden, close (see [New agent → Directory](new-agent.md#directory)) |
 | `←` `→` | New agent's Mode chips | Previous or next chip |
 

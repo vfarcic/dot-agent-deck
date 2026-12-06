@@ -1,6 +1,6 @@
 # Remote Recipes
 
-Commands for getting a host ready for `dot-agent-deck remote add`, registering it, and lending it your laptop's network through an ssh tunnel. [Remote Environment Requirements](remote-requirements.md) is the full list of what a host must provide; [Remote Environments](remote-environments.md) covers connecting, detaching and upgrading.
+Commands for getting a host ready for DOT Deck (`dot-agent-deck`), registering it with `dot-agent-deck remote add <name> <user@host>`, and lending it your laptop's network through an ssh tunnel. [Remote Environment Requirements](remote-requirements.md) is the full list of what a host must provide; [Remote Environments](remote-environments.md) covers connecting, detaching and upgrading.
 
 Adapt these to your environment: the deck has no provisioner, and nothing in `remote add` depends on the cloud, hypervisor or distribution the host runs on.
 
@@ -88,7 +88,7 @@ On a home network, the host's mDNS name (`hostname.local`) works as the address.
 
 Sometimes the host reaches less than your laptop does: your laptop is on a corporate VPN that reaches an internal git server or package registry, and the host is not. Agents start fine, then the first `git clone` fails.
 
-`connect` runs your system `ssh` and applies your `~/.ssh/config`, so a `Host` block there can lend the host your laptop's network through a reverse tunnel, with nothing to configure in the deck. This works while you are connected; see [Limits](#limits).
+`connect` runs your system `ssh` and applies your `~/.ssh/config`, so a `Host` block there can lend the host your laptop's network through a reverse tunnel, with nothing to configure in the deck. The desktop app's ssh connection to that host's daemon uses the same `Host` block, so it can set up the same tunnel. The tunnel works while one of those connections is open; see [Limits](#limits).
 
 This has been tested with a service reachable only from the laptop, fetched from the host through the tunnel. It has not been tested against a real corporate VPN; whether your internal hosts are reachable this way depends on your network and its policy.
 
@@ -148,8 +148,8 @@ The tunnel carries traffic, not credentials; the internal server still needs to 
 
 ### Limits
 
-- **The tunnel exists only while a `connect` session is open; your agents keep running without it.** While you are disconnected, a push through the tunnel fails and a clone, fetch or package download through it hangs. Stay connected while a task needs the tunnel. Each new session brings the tunnel back.
-- **The `Host` block applies to every ssh the deck makes to that host**: `remote add`, `remote upgrade`, the checks before each `connect`, and each reconnect. With `ExitOnForwardFailure yes`, if a previous session's listener is still held on the host, the next session cannot bind it and `connect` fails with `SSH forwarding failed for remote …`. Set `ClientAliveInterval 15` and `ClientAliveCountMax 3` in the host's `sshd_config`, so sshd drops a dead session in about 45 seconds (sshd's default never checks), and do not run two `connect` sessions to one host with the same forward port.
+- **The tunnel exists only while a `connect` session, or the desktop app's connection to that host, is open; your agents keep running without it.** While neither is connected, a push through the tunnel fails and a clone, fetch or package download through it hangs. Stay connected while a task needs the tunnel. Each new session brings the tunnel back. The desktop app's **Test connection** lists the forwards your ssh config adds to its connection ([Daemons → Test connection](desktop/daemons.md#test-connection)).
+- **The `Host` block applies to every ssh the deck makes to that host**: `remote add`, `remote upgrade`, the checks before each `connect`, and each reconnect. With `ExitOnForwardFailure yes`, if a previous session's listener is still held on the host, the next session cannot bind it and `connect` fails with `SSH forwarding failed for remote …`. Set `ClientAliveInterval 15` and `ClientAliveCountMax 3` in the host's `sshd_config`, so sshd drops a dead session in about 45 seconds (sshd's default never checks), and do not run two `connect` sessions, or a `connect` session and the desktop app, to one host with the same forward port.
 - **Forward ports are per host.** Two laptops using `RemoteForward 1080` on the same host collide: the second one's forward fails. Give each laptop its own port.
 - **`connect` sets `ConnectTimeout`, `ServerAliveInterval` and `ServerAliveCountMax` on the ssh command line**, which overrides those settings in your `Host` block. Forwarding options are not touched.
 
@@ -199,7 +199,7 @@ On a host **without** a reverse tunnel, `RemoteForward` is `FAIL`, `ExitOnForwar
 | `DynamicForward` | `ssh -G` | `FAIL` (or `WARN` next to a `RemoteForward`): a `DynamicForward` points the wrong way. Replace it with `RemoteForward <port>`. |
 | `ExitOnForwardFailure` | `ssh -G` | `FAIL` with a tunnel, `WARN` without: add `ExitOnForwardFailure yes`. |
 | `AllowTcpForwarding` | `sshd -T` on the host | `FAIL`: the host's sshd refuses reverse tunnels; set `AllowTcpForwarding yes` (edit the existing line) and reload sshd. `UNKNOWN`: `sshd -T` needs root; run `sudo sshd -T \| grep allowtcpforwarding` on the host. |
-| `ClientAliveInterval` | `sshd -T` on the host | `WARN`: `ClientAliveInterval 0`; set `ClientAliveInterval 15` and `ClientAliveCountMax 3`. `UNKNOWN`: as above. |
+| `ClientAliveInterval` | `sshd -T` on the host | `WARN`: `ClientAliveInterval 0`; set `ClientAliveInterval 15` and `ClientAliveCountMax 3`. `UNKNOWN`: `sshd -T` needs root; run `sudo sshd -T \| grep clientalive` on the host. |
 | `ForwardBound` | a loopback connection to the forward's port on the host | See [Reading `ForwardBound`](#reading-forwardbound). |
 | `ForwardAgent` | `ssh -G` | `WARN`: `ForwardAgent yes`. Prefer a deploy key; see [Authentication through the tunnel](#authentication-through-the-tunnel). |
 
@@ -222,7 +222,7 @@ PASS    AllowTcpForwarding   the remote's sshd permits reverse (`-R`) tunnels (`
 FAIL    ForwardBound         port 1080 is not bound on the remote, though its sshd permits the tunnel
 ```
 
-If you are connected, your tunnel did not bind, usually because something else holds the port: pick another port for this laptop or stop whatever holds it. If you are not connected, this line is expected, because the tunnel exists only during a session; run the doctor again while connected.
+If you are connected, your tunnel did not bind, usually because something else holds the port: pick another port for this laptop or stop whatever holds it. If you are not connected, this line is expected, because the tunnel exists only while you are connected; run the doctor again while connected.
 
 #### Reading `ForwardBound`
 
@@ -231,9 +231,9 @@ If you are connected, your tunnel did not bind, usually because something else h
 | Result | Meaning | What to do |
 |---|---|---|
 | `PASS` … answered the SOCKS5 no-auth handshake | A SOCKS proxy is listening, as the recipe expects. It could be another SOCKS proxy on the same port. | Nothing. |
-| `FAIL` … is not bound on the remote | Nothing listens there. | See the section above. |
+| `FAIL` … is not bound on the remote | Nothing listens there. | See [`AllowTcpForwarding no` versus a port already in use](#allowtcpforwarding-no-versus-a-port-already-in-use). |
 | `FAIL` … is held by something else | Another service answered with bytes a SOCKS proxy does not send. | Use another port for this laptop, or stop that service. |
-| `FAIL` … accepted the connection and then never answered | Another service holds the port and stayed silent. | Same as above. |
+| `FAIL` … accepted the connection and then never answered | Another service holds the port and stayed silent. | Use another port for this laptop, or stop that service. |
 | `UNKNOWN` … a tunnel to a concrete destination carries no greeting | Your `RemoteForward` names a destination (`RemoteForward 1080 db.internal:5432`), so the doctor will not send anything to it and cannot tell whose listener it is. | Check on the host with `ss -ltnp`, or use the destination-less form. |
 | `UNKNOWN` … the live bind state on the remote was not observed | No tunnel is configured, or the host lacks `bash`, `timeout`, `head` or `od`. | Install them, or ignore this line if you use no tunnel. |
 | `UNKNOWN` … not a shape this probe will target | The listen address is not an IPv4 literal, a non-link-local IPv6 literal, or a host name of letters, digits, `.` and `-`. | Rewrite the `RemoteForward` listen address in `~/.ssh/config`. |

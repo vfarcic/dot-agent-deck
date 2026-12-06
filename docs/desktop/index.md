@@ -1,6 +1,8 @@
 # Desktop App
 
-The desktop app is a graphical client of the same daemon the TUI talks to. The daemon owns every agent, whichever client started it: an agent started in the TUI appears on the desktop Dashboard, and one started from the desktop app appears as a card in the TUI. Quitting the desktop app leaves your agents running, as detaching the TUI does.
+The desktop app of DOT Deck (`dot-agent-deck`) is a graphical client of the same daemon the TUI talks to. Open it and its **Dashboard** lists your agents; press **New agent** to start one, or click an agent's row to open its terminal.
+
+The daemon owns every agent, whichever client started it: an agent started in the TUI appears on the desktop Dashboard, and one started from the desktop app appears as a card in the TUI. Quitting the desktop app leaves your agents running, as detaching the TUI does.
 
 The desktop app is an **alpha**. Its downloads are named `dot-agent-deck-desktop-alpha-*` and are not covered by the support expectations of the CLI. Builds exist for macOS on Apple Silicon (`.dmg`) and Linux amd64 (`.deb`) only. [Installation → Desktop app](../installation.md#desktop-app) says what to download and how to install it.
 
@@ -47,16 +49,16 @@ These are TUI-only:
 - Saving and restoring the workspace, and the quit dialog's **Detach** / **Stop**.
 - Installing the deck on a remote machine (`dot-agent-deck remote add`). Once it is installed, the desktop app can [start a daemon there](daemons.md#start-a-daemon-from-the-app) and [upgrade it](daemons.md#upgrade-a-remote-daemon) to the app's version.
 
-The desktop app has two things the TUI does not: one Dashboard over several daemons at once, and voice control.
+Desktop-only features include one Dashboard over several daemons at once ([Daemons](daemons.md)), [voice control](voice.md), and [agent cards](agent-cards.md) with sending one action to many agents and the **Card actions** editor; with the `experimental` flag on, [Fleet View](../fleet-view.md) too. The TUI keeps showing each agent's status, and `dot-agent-deck card list` reads the cards from any shell.
 
 ## Upgrade the app
 
 The app checks for a newer release when it starts, every 6 hours while it runs, and when you come back to its window after an hour or more without a check, such as after the laptop slept. When the app itself is behind, two things appear:
 
-- an upgrade button, an arrow in a circle, at the bottom of the rail, on every screen. Hovering it shows, for example, `Agent Deck (desktop app): update available: v0.47.0 (current: v0.46.0)`.
+- an upgrade button, an arrow in a circle, at the bottom of the rail, on every screen. Hovering it shows, for example, `DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)`.
 - a banner with the same text at the top of the Dashboard, with an **Upgrade…** button and a dismiss button. Dismissing it hides it until a newer release appears or the app restarts; the rail button stays.
 
-Once the app has upgraded itself, it still runs the old version until it restarts, so it does not offer that upgrade again. Instead, the banner and the rail button say `Agent Deck v<new> is installed. Relaunch to run it.`, the banner's button reads **Relaunch…**, and the dialog they open shows the upgrade's result with a **Relaunch** button.
+Once the app has upgraded itself, it still runs the old version until it restarts, so it does not offer that upgrade again. Instead, the banner and the rail button say `DOT Deck v<new> is installed. Relaunch to run it.`, the banner's button reads **Relaunch…**, and the dialog they open shows the upgrade's result with a **Relaunch** button.
 
 Nothing appears while the app is current, or while the app cannot reach GitHub. When the app is current but the `dot-agent-deck` CLI on this machine is behind, which is the copy the TUI, your terminal commands and your agents' hooks run, the **Local daemon** section of the Dashboard offers **Upgrade** instead ([Daemons → Upgrade the CLI and the daemon on this machine](daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)).
 
@@ -64,9 +66,9 @@ The TUI checks on the same schedule and shows a notice at the right end of its f
 
 ### The upgrade dialog
 
-The rail button and **Upgrade…** open a dialog titled **Upgrade to v<new>**, with the app's plan: which version you have, how the app was installed, and what upgrading it does, including whether the download's build provenance will be checked (it is when the [GitHub CLI](https://cli.github.com/) is installed and logged in; the checksum is always checked). When the `dot-agent-deck` CLI on this machine is behind too, the CLI's plan follows the app's, and the dialog says `The dot-agent-deck CLI here is behind too, so it follows Agent Deck, …`, so that one upgrade keeps the app, the CLI and the daemon on one release. When the only `dot-agent-deck` on this machine is the one inside the app, there is no CLI step: it is upgraded with the app. [Upgrading → What upgrading does for each install method](../upgrading.md#what-upgrading-does-for-each-install-method) lists every case. The **Local daemon** section's **Upgrade** opens the same dialog.
+The rail button and **Upgrade…** open a dialog titled **Upgrade to v<new>**, with the app's plan: which version you have, how the app was installed, and what upgrading it does, including whether the download's build provenance will be checked (it is when the [GitHub CLI](https://cli.github.com/) is installed and logged in; the checksum is always checked). When the `dot-agent-deck` CLI on this machine is behind too, the CLI's plan follows the app's, and the dialog says `The dot-agent-deck CLI here is behind too, so it follows DOT Deck, …`, so that one upgrade keeps the app, the CLI and the daemon on one release. When the only `dot-agent-deck` on this machine is the one inside the app, there is no CLI step: it is upgraded with the app. [Upgrading → What upgrading does for each install method](../upgrading.md#what-upgrading-does-for-each-install-method) lists every case. The **Local daemon** section's **Upgrade** opens the same dialog.
 
-1. The dialog asks, for example, `Upgrade Agent Deck (desktop app) to v0.47.0?`. Press **Upgrade**, or **Cancel**. **Cancel** has the focus, as in the TUI, so `Enter` alone never upgrades anything. Nothing changes until you press **Upgrade**: **Cancel**, `Escape` or a click outside the dialog before then close it having done nothing.
+1. The dialog asks, for example, `Upgrade DOT Deck (desktop app) to v0.47.0?`. Press **Upgrade**, or **Cancel**. **Cancel** has the focus, as in the TUI, so `Enter` alone never upgrades anything. Nothing changes until you press **Upgrade**: **Cancel**, `Escape` or a click outside the dialog before then close it having done nothing.
 2. While it upgrades, the plan says **Upgrading…** and the dialog cannot be closed. The dialog keeps the plan it opened with: a check that finishes while it is open does not change it, and **Upgrade** carries out exactly the plan shown.
 3. The result appears under the plan. When the CLI is behind too, the dialog then asks about it, for example `Upgrade dot-agent-deck CLI to v0.47.0?`, with its own **Cancel**, and upgrades it with its own install method: `brew upgrade` for Homebrew, on a Mac or on Linux, or a checked download for a downloaded binary.
 4. **Close** closes the dialog; the app then checks again. When the app was replaced, the dialog also offers **Relaunch**, and the relaunched app restarts the daemon on this machine onto the new release, asking first when agents are running. When the app was not replaced but the CLI was upgraded, **Close** goes on to the daemon on this machine if it runs an older release than the app, and asks `Upgrade the daemon on this machine?` before restarting it, as the **Local daemon** section's **Upgrade** does ([Daemons → Upgrade the CLI and the daemon on this machine](daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)).
@@ -77,7 +79,7 @@ A copy that cannot be upgraded from the app, such as an app in a folder you cann
 
 | Copy | What you see | What to do |
 | --- | --- | --- |
-| The app, from a `.dmg` in a folder you can write | `Replaced <path> with v<new>. Quit and reopen Agent Deck to run it.`, and a **Relaunch** button | Press **Relaunch** to restart the app on the new version, or quit and reopen it later. Your agents keep running, as when you quit the app. |
+| The app, from a `.dmg` in a folder you can write | `Replaced <path> with v<new>. Quit and reopen DOT Deck to run it.`, and a **Relaunch** button | Press **Relaunch** to restart the app on the new version, or quit and reopen it later. Your agents keep running, as when you quit the app. |
 | The app, from a `.dmg` in a folder you cannot write, or an unsigned app | Why it cannot be replaced, and `Download <link>, open it, and drag Agent Deck.app into <folder>, replacing the old one.` | Do that, then reopen the app. |
 | The app, from the `.deb` | Your system's password prompt, then `Installed v<new>.`, and a **Relaunch** button | Press **Relaunch** to restart the app on the new version, or quit and reopen it later. |
 | The app, from the `.deb`, when you dismiss the password prompt or it fails | `` `pkexec …` failed: … ``, then `It was downloaded and checked, but not installed. Install it with:` and a `sudo apt install …` command | Run the command in a terminal, then quit and reopen the app. If the system has no graphical password prompt, the dialog shows the command straight away. |
@@ -98,9 +100,9 @@ Upgrading does not stop the daemon or its agents. When the restarted app finds t
 
 ## The star reminder
 
-About once every 10 launches, the app asks when it starts whether you would like to star the dot-agent-deck repository on GitHub. The dialog, **Enjoying dot-agent-deck?**, offers three choices, with the same keys as the TUI's star prompt.
+About once every 10 launches, the app asks when it starts whether you would like to star the `dot-agent-deck` repository on GitHub. The dialog, **Enjoying DOT Deck?**, offers three choices, with the same keys as the TUI's star prompt.
 
-Both clients show the same title and the lines `If you find dot-agent-deck useful,` / `please consider starring the repo!`, with the address `github.com/vfarcic/dot-agent-deck`. The TUI's prompt also lists the keys, `s Star  l Later  d Don't ask again`, and labels its clickable buttons **Star**, **Snooze** (Later) and **Dismiss** (Don't ask again); the desktop dialog's buttons are named as in this table:
+Both clients show the same title and the lines `If you find DOT Deck useful,` / `please consider starring the repo!`, with the address `github.com/vfarcic/dot-agent-deck`. The TUI's prompt also lists the keys, `s Star  l Later  d Don't ask again`, and labels its clickable buttons **Star**, **Snooze** (Later) and **Dismiss** (Don't ask again); the desktop dialog's buttons are named as in this table:
 
 | Button | Key | What it does |
 |---|---|---|
@@ -119,7 +121,7 @@ When the app starts with something else to ask you first, such as an upgrade it 
 Some desktop surfaces are hidden unless the `experimental` flag is on, and these pages do not describe them. If you see one of these on someone else's screen and not on yours, that is why:
 
 - The **Daemons** entry in the rail and the Dashboard's **Open daemons** button, which lead to a multi-pane screen. That screen's own **Stop** and **Replace daemon** controls (the Dashboard has both too), renaming an agent, the command palette (`Ctrl+K` / `⌘K`), the shortcut sheet (`?`) and the output **Reader** are on that screen, so they are hidden with it.
-- The **Projects**, **Orchestrations** and **Agent Profiles** entries in the rail. **Orchestrations** starts one of a project's orchestrations with the roles and commands its `.dot-agent-deck.toml` gives them, after the [review of the project's commands](../project-trust.md). **Agent Profiles** edits the command each role of an orchestration runs, and the agent it declares, and saves them into that project's `.dot-agent-deck.toml`, keeping the file's comments. It saves only an orchestration you have approved, and the saved commands need approving again before they run ([Changing a role's command from the desktop app](../project-trust.md#changing-a-roles-command-from-the-desktop-app)). The TUI has no such editor: there, edit the file. Commands an earlier version kept in the app itself are shown once in that panel, to write into an orchestration or forget; when such a command clearly belongs to one agent, writing it also sets the role's agent.
+- The **Projects**, **Orchestrations** and **Agent Profiles** entries in the rail. **Orchestrations** starts one of a project's orchestrations with the roles and commands its `.dot-agent-deck.toml` gives them, after the [review of the project's commands](../project-trust.md). **Agent Profiles** edits the command each role of an orchestration runs, and the agent it declares, and saves them into that project's `.dot-agent-deck.toml`, keeping the file's comments. It saves only an orchestration you have approved, and the saved commands need approving again before they run ([Changing a role's command from the desktop app](../project-trust.md#changing-a-roles-command-from-the-desktop-app)). The TUI has no such editor: there, edit the file.
 
 **How the desktop app reads the flag.** From its own environment, once, when it starts: set `DOT_AGENT_DECK_EXPERIMENTAL=1` in the environment the app is launched from, or set `DOT_AGENT_DECK_FEATURES_CONFIG` to the path of a `.dot-agent-deck.toml` whose `[features]` table sets `experimental = true`. When both are set, `DOT_AGENT_DECK_EXPERIMENTAL` wins. Unlike the TUI and the daemon, the desktop app does not look for a `.dot-agent-deck.toml` in any directory, and it does not notice a change until it is restarted. An app launched from the macOS Dock or Finder, or from a Linux desktop menu, does not inherit variables exported in your shell profile; on Linux, start it from a terminal instead: `DOT_AGENT_DECK_EXPERIMENTAL=1 dot-agent-deck-desktop`.
 

@@ -39,7 +39,7 @@ Typing mode ends, and **nothing is sent** when it does, if you:
 
 It also ends if the agent stops accepting input, for example because it exited, or is replaced by a new agent in the same pane. Something you said just before typing mode ended is not typed or sent, but words already handed to the agent can still appear in the prompt afterwards, unsent. Whatever you dictated stays in the agent's prompt, where you can edit or send it yourself; a replacement agent starts with an empty prompt. The app says why typing mode ended. Typing mode does not move to another agent on its own: open that agent's pane and say "type on" again. If the agent on screen cannot take input, "type on" is refused with the reason.
 
-If the app mishears "type off", the words are typed into the prompt instead. They are not sent: say "scratch that" to remove them, then say "type off" again or press **Stop typing**. A bare "type on" or "type off" switches typing mode, unless it exactly names an option of a question the agent is asking ([Answering an agent's question](#answering-an-agents-question)); to type the single word "on" or "off", say "type the word on".
+If the app mishears "type off", the words are typed into the prompt instead. They are not sent: say "scratch that" to remove them, then say "type off" again or press **Stop typing**. A bare "type on" or "type off" switches typing mode, unless it exactly names an option you can answer by voice, of a question the agent is asking ([Answering an agent's question](#answering-an-agents-question)); to type the single word "on" or "off", say "type the word on".
 
 ## Interrupt, clear and scratch that
 

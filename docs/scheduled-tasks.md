@@ -1,6 +1,6 @@
 # Schedules
 
-A schedule runs a prompt on a cron timetable: when it comes due, the deck opens a tab in the schedule's working directory, starts an agent there (or an orchestration, if that directory defines one) and sends it the prompt. To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues). This page shows how to create, check, change and troubleshoot schedules, and ends with a complete [reference](#reference) for the schedules file, the cron syntax and the `dot-agent-deck schedule` command.
+A schedule in DOT Deck (`dot-agent-deck`) runs a prompt on a cron timetable: when it comes due, the deck opens a tab in the schedule's working directory, starts an agent there (or an orchestration, if that directory defines one) and sends it the prompt. To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues). Create one with `dot-agent-deck schedule add --name <name> --cron "<cron>" --working-dir <dir> --command <agent> --prompt "<prompt>"`, or with the **schedule** mode of **New agent** in either client. This page shows how to create, check, change and troubleshoot schedules, and ends with a complete [reference](#reference) for the schedules file, the cron syntax and the `dot-agent-deck schedule` command.
 
 Schedules run inside the deck's daemon, not inside the TUI or the desktop app. Each daemon runs the schedules in the schedules file on its own machine (`~/.config/dot-agent-deck/schedules.toml` by default; see [The schedules file](#the-schedules-file)), and only while it is running; see [Keep schedules running](#keep-schedules-running).
 
@@ -94,7 +94,7 @@ Each row shows the schedule's name, a status and its next run time. The statuses
 
 | Key / button | Action |
 |---|---|
-| `a` / **[Add a]** | Add a schedule through the authoring agent (see above). |
+| `a` / **[Add a]** | Add a schedule through the authoring agent ([Schedule a prompt with an authoring agent](#schedule-a-prompt-with-an-authoring-agent)). |
 | `Enter` / `e` / **[Edit e]** | Edit the selected schedule: the directory picker opens at its working directory, and the authoring agent starts with its current values and saves with `schedule update`. |
 | `d`, then `y` / **[Delete d]** | Delete the selected schedule after confirmation (`n` or `Esc` cancels). |
 | `r` / **[Run now r]** | Run the selected schedule now. The status line says `Ran schedule '<name>'`, `'<name>' already running — skipped`, or `Run-now failed: …`. |
@@ -115,7 +115,7 @@ Set `shape` to decide it yourself:
 
 | `shape` | What a run opens |
 |---|---|
-| *(unset)* | Decided from the directory, as above. `schedule list` shows `shape=config-derived`. |
+| *(unset)* | Decided from the directory's `.dot-agent-deck.toml`, as this section's list says. `schedule list` shows `shape=config-derived`. |
 | `single` | One agent running `command`, even where the directory defines orchestrations. Use it when the job needs the repository (its skills, its git remote) but not the team. |
 | `orchestration` | The directory's default orchestration. |
 | `orchestration:<name>` | The orchestration with that name. |
@@ -161,7 +161,7 @@ dot-agent-deck schedule add \
 - The agent runs unattended, so allow it to run `gh` and `dot-agent-deck dispatch` without asking, or it waits for an answer nobody gives. A unit started as an orchestration also needs that orchestration [approved](project-trust.md) first.
 - Leave `new_tab_per_fire` at its default, so a run goes to the agent the previous run started while that agent is still running. The units report back to that agent.
 
-Each unit works in `../<repo>-dispatch-<name>` on the branch `agent/dispatch-<name>`, which is why the prompt above can skip an issue whose branch exists. See [Dispatcher Mode](dispatcher-mode.md) for checking that a unit started, hearing back from it, and [closing and cleaning up](dispatcher-mode.md#finish-up).
+Each unit works in `../<repo>-dispatch-<name>` on the branch `agent/dispatch-<name>`, which is why the sweep's prompt can skip an issue whose branch exists. See [Dispatcher Mode](dispatcher-mode.md) for checking that a unit started, hearing back from it, and [closing and cleaning up](dispatcher-mode.md#finish-up).
 
 ## Keep schedules running
 

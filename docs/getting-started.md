@@ -1,6 +1,6 @@
 # Getting Started
 
-This page takes you from nothing to one agent running in the deck, then points to the features you set up next. The steps say how to check that they worked.
+This page takes you from nothing to one agent running in DOT Deck (`dot-agent-deck`): install it, run `dot-agent-deck`, and press `Ctrl+n` (or **New agent** in the desktop app) to start an agent. It then points to the features you set up next, and each step says how to check that it worked.
 
 ## How the pieces fit
 
@@ -41,7 +41,7 @@ dot-agent-deck --version    # prints: dot-agent-deck <version>
 
 If this says `command not found` after the Linux download, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
 
-`dot-agent-deck docs` lists the documentation built into this binary, and `dot-agent-deck docs <topic>` prints a page, for example `dot-agent-deck docs orchestration`. That copy matches the installed version. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [agent-deck.devopstoolkit.ai/llms.txt](https://agent-deck.devopstoolkit.ai/llms.txt) instead, which follows the latest release rather than your installed version.
+`dot-agent-deck docs` lists the documentation built into this binary, and `dot-agent-deck docs <topic>` prints a page, for example `dot-agent-deck docs orchestration`. That copy matches the installed version. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [deck.devopstoolkit.ai/llms.txt](https://deck.devopstoolkit.ai/llms.txt) instead, which follows the latest release rather than your installed version.
 
 ## Step 2: Launch the deck
 
@@ -53,7 +53,7 @@ On startup the deck installs its status hooks for the agents it detects (see [Ag
 
 **Check:** on a first run the TUI shows an empty dashboard reading `No active agents. Press Ctrl+n to create an agent.`, with a row of buttons along the bottom and a ` COMMAND ` chip at its left.
 
-**Desktop app instead:** install it ([Installation → Desktop app](installation.md#desktop-app)), keep a daemon running (the TUI above is enough; see [How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)) and open **Agent Deck**. **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, plus **Add a daemon** while this machine is the only daemon you have added. If it says **Daemon disconnected** with **Start daemon**, no daemon is running; press **Start daemon** and confirm.
+**Desktop app instead:** install it ([Installation → Desktop app](installation.md#desktop-app)), keep a daemon running (the TUI from this step is enough; see [How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)) and open the app: `Agent Deck.app` in Applications on macOS, or its entry in your desktop's app menu (`dot-agent-deck-desktop` from a terminal) on Linux. **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, plus **Add a daemon** while this machine is the only daemon you have added. If it says **Daemon disconnected** with **Start daemon**, no daemon is running; press **Start daemon** and confirm.
 
 ## Step 3: Start an agent
 
@@ -99,7 +99,7 @@ The daemon outlives the TUI: detach, close the terminal or lose an ssh connectio
 
 About 30 seconds after the last client disconnects, if no agent is running and no enabled schedule is registered, the daemon exits by itself. `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` sets that window in seconds (`0` keeps the daemon up until it is stopped). See [Configuration](configuration.md) for the other settings.
 
-Nothing starts the daemon after a reboot or a crash until you open the deck again. To keep it running on its own, for schedules or for a remote host, run it as a service with `dot-agent-deck daemon install`; see [Run the Daemon as a Service](daemon-service.md).
+After a reboot or a crash, the daemon stays down until a client starts it: running `dot-agent-deck`, or **Start daemon** in the desktop app. To keep it running on its own, for schedules or for a remote host, run it as a service with `dot-agent-deck daemon install`; see [Run the Daemon as a Service](daemon-service.md).
 
 ## Next steps
 

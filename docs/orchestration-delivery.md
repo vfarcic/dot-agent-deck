@@ -150,8 +150,8 @@ On macOS the deck doesn't check any agent's input box yet and leaves Claude Code
 The deck checks the input box of Claude Code on Linux, any version including pre-release builds, when the deck started it in the pane:
 
 - directly: the command starts with `claude` or a path to it, with no shell syntax such as `;`, `&&`, `|` or a redirection;
-- through a launcher or shell the deck knows runs Claude Code, such as `npx claude`, `env FOO=1 claude` or `sh -c 'exec claude --model haiku'`;
-- through a launcher whose command doesn't say so, such as your own `devbox run` script or `sh my-claude.sh`, when its role declares `agent = "claude"` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)).
+- through `env` or `sudo`, or a shell's `-c` script that starts with `claude`, such as `env FOO=1 claude` or `sh -c 'claude --model haiku'`;
+- through any other launcher, when its role declares `agent = "claude"`: your own `devbox run` script, `sh my-claude.sh`, `npx claude` or `sh -c 'exec claude --model haiku'`. Naming `claude` later in such a command is not enough ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)).
 
 Below a launcher, the Claude Code running must be the one the command names by path, or the `claude` on `PATH` as the pane starts; a launcher that runs another copy, as a `devbox run` environment with its own Claude Code can, still gets the helper, but its box is not checked. A launcher the deck doesn't know runs Claude Code gets no helper and keeps your environment as you set it. Claude Code typed into a shell pane isn't checked. The deck also needs a directory only you can change for its helper; where it finds none, it checks no Claude Code's box ([Claude Code's input box is never checked](troubleshooting-messages.md#claude-codes-input-box-is-never-checked)). Both clients show the same thing in the same words.
 
@@ -182,8 +182,8 @@ To have the box checked, set `VISUAL` and `EDITOR` only where an interactive she
 The deck checks the input box of Codex on Linux, any version including pre-release builds such as `0.172.0-alpha.2`, when the deck started it in the pane:
 
 - directly: the command starts with `codex` or a path to it, with no shell syntax;
-- through a launcher or shell the deck knows runs Codex, such as `npx codex`, `env FOO=1 codex`, `devbox run -- codex` or `sh -c 'exec codex'`;
-- through a launcher whose command doesn't say so, such as your own `devbox run` script or `sh my-codex.sh`, when its role declares `agent = "codex"` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)), including an npm-installed Codex whose launcher puts its own `node` first on `PATH`.
+- through `env` or `sudo`, or a shell's `-c` script that starts with `codex`, such as `env FOO=1 codex` or `sh -c 'codex --model o3'`;
+- through any other launcher, when its role declares `agent = "codex"`: your own `devbox run` script, `sh my-codex.sh`, `npx codex`, `devbox run -- codex` or `sh -c 'exec codex'`. That includes an npm-installed Codex whose launcher puts its own `node` first on `PATH`. Naming `codex` later in such a command is not enough ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)).
 
 With Node.js 23.11 or later, a Codex installed with `npm install -g @openai/codex` is checked; one installed with pnpm or bun, or into a project's `node_modules`, usually isn't, so reinstall it with npm. Not checked: a launcher that runs Codex where the deck can't follow, such as `ssh host codex` or `docker run … codex`, and Codex typed into a shell pane. Both clients show the same thing in the same words.
 

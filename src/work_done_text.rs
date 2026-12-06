@@ -137,9 +137,9 @@ pub fn deck_unavailable(dir: &str) -> String {
          stop refuses while orchestration roles are live, and forcing it leaves those \
          orchestrations unable to delegate: read 'The deck stopped taking reports or \
          dispatches' in dot-agent-deck docs troubleshooting-orchestration first. Reports it \
-         already saved stay in {dir}; after the restart they are kept there and listed in \
-         Interrupted work, but not delivered. A restart also loses any dispatch result the deck \
-         holds only in memory."
+         already saved stay in {dir}, also after the restart, and are not delivered; Interrupted \
+         work then lists the ones nobody received. A restart also loses any dispatch result the \
+         deck holds only in memory."
     )
 }
 
@@ -384,6 +384,26 @@ mod tests {
             code: None,
             message: None,
         }
+    }
+
+    /// Issue #2664 (F2): the saved files stay in the directory, and Interrupted
+    /// work lists only the reports nobody received, not every saved file.
+    #[test]
+    fn deck_unavailable_says_interrupted_work_lists_the_reports_nobody_received() {
+        let text = deck_unavailable("/state/retained-reports");
+        assert!(
+            text.contains(
+                "Reports it already saved stay in /state/retained-reports, also after the \
+                 restart, and are not delivered; Interrupted work then lists the ones nobody \
+                 received."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("listed in Interrupted work"), "{text}");
+        assert!(
+            text.contains("'The deck stopped taking reports or dispatches' in dot-agent-deck docs troubleshooting-orchestration"),
+            "{text}"
+        );
     }
 
     #[test]
