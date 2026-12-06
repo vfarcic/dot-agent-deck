@@ -368,9 +368,11 @@ impl AuthoringKind {
 
     /// The seed the daemon delivers for this kind to an agent started in
     /// `working_dir`. The schedule and dispatcher arms call the same composers
-    /// as the TUI's own spawn path, so the two cannot type different text for
-    /// those kinds; `AddDeck` has no TUI start, and its seed is composed here
-    /// for the desktop app's and `remote setup`'s starts.
+    /// as the TUI's own spawn path, so a fresh schedule or dispatcher start in
+    /// the same directory gets the same text from either; the TUI's schedule
+    /// Edit start passes the existing task and so adds an editing brief this
+    /// arm never does. `AddDeck` has no TUI start, and its seed is composed
+    /// here for the desktop app's and `remote setup`'s starts.
     pub fn compose_seed(self, working_dir: &Path) -> String {
         match self {
             AuthoringKind::Schedule => compose_schedule_seed(None, working_dir),

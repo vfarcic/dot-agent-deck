@@ -214,8 +214,9 @@ export function seedCommand(defaultCommand?: string, lastCommand?: string): stri
 }
 
 /**
- * The authoring Mode chips (PRD #1223 M7), in the TUI cycler's order and with
- * its labels — `schedule`, `dispatcher` and, since issue #2663, `add a deck`.
+ * The authoring Mode chips (PRD #1223 M7). `schedule` and `dispatcher` follow
+ * the TUI cycler's order and labels; `add a deck` (issue #2663) is a
+ * desktop-only chip that the TUI's New Agent form does not offer.
  */
 export const AUTHORING_MODES: readonly { kind: AuthoringKind; label: string }[] = [
   { kind: "schedule", label: "schedule" },
