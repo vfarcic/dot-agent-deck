@@ -420,13 +420,13 @@ Both clients tell you when a newer release exists:
 
 Neither client upgrades anything until you confirm. If the check cannot reach GitHub, nothing new is shown, and both clients try again later.
 
-**TUI:**
-
-![The Upgrade to v0.47.0 dialog over the TUI's dashboard, with the footer's notice dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0) · u to upgrade at the right end of the command bar: one section for the CLI, a downloaded binary at /home/dev/.local/bin/dot-agent-deck, saying what upgrading downloads and checks, that build provenance will not be checked because the GitHub CLI is not logged in, that a resource collector from a release in the same folder is upgraded too and its systemd user service restarted when it runs that file, and that upgrading does not restart the daemon on this machine, then the question Upgrade dot-agent-deck CLI to v0.47.0? with Cancel selected above Upgrade](/img/self-upgrade-tui.png)
-
 **Desktop:**
 
 ![The Upgrade to v0.47.0 dialog over the Dashboard, whose banner reads DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0) beside an Upgrade… button, with the upgrade button lit at the bottom of the rail: the plan for the app installed from a .dmg in /Applications, saying what upgrading downloads and checks, below it the plan for the dot-agent-deck CLI installed with Homebrew, saying upgrading runs brew update, then brew upgrade dot-agent-deck, the line The dot-agent-deck CLI here is behind too, so it follows DOT Deck, and the question Upgrade DOT Deck (desktop app) to v0.47.0? with Cancel and Upgrade buttons](/img/self-upgrade-desktop.png)
+
+**TUI:**
+
+![The Upgrade to v0.47.0 dialog over the TUI's dashboard, with the footer's notice dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0) · u to upgrade at the right end of the command bar: one section for the CLI, a downloaded binary at /home/dev/.local/bin/dot-agent-deck, saying what upgrading downloads and checks, that build provenance will not be checked because the GitHub CLI is not logged in, that a resource collector from a release in the same folder is upgraded too and its systemd user service restarted when it runs that file, and that upgrading does not restart the daemon on this machine, then the question Upgrade dot-agent-deck CLI to v0.47.0? with Cancel selected above Upgrade](/img/self-upgrade-tui.png)
 
 ### Upgrade from the TUI
 
