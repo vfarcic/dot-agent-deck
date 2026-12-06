@@ -200,6 +200,25 @@ describe("Add a deck from the Dashboard", () => {
     expect(current.runAction).toHaveBeenCalledTimes(2);
   });
 
+  /// Scenario: Add a deck starts at once, with the local daemon's configured launcher or with the one installed agent, and the daemon refuses that start. The dialog shows the refusal over the agent picker, so the user can choose another agent or type a command through Other…, and the agent chosen there starts (Greptile, PR #2676).
+  it.each([
+    ["the configured launcher", { defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] }],
+    ["the single installed agent", { installedAgents: ["codex"] }],
+  ] as const)("desktop/add-deck/002: a refused start of %s falls back to the picker", async (_, options) => {
+    const current = runtime({ ...options, installedAgents: [...options.installedAgents] });
+    vi.mocked(current.runAction).mockResolvedValueOnce({ ok: false, message: "The daemon refused the command." });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The daemon refused the command.");
+    expect(within(dialog).getByRole("button", { name: /Other…/i })).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Codex/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument());
+    expect(current.runAction).toHaveBeenCalledTimes(2);
+    expect(current.runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "start_agent", command: "codex", authoringKind: "add-deck" }));
+  });
+
   /// Scenario: Several supported agents are installed and no default is configured. Say add a deck using Codex either directly or after add a deck has opened the picker; exactly one briefed Codex starts in HOME on the local daemon without another picker interaction.
   it.each([false, true])("desktop/add-deck/003: starts the named installed agent through voice (picker already open: %s)", async (pickerOpen) => {
     const command = "devbox run codex --model mini";

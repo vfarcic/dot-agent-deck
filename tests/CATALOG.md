@@ -19564,7 +19564,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/002 — A failed start under StrictMode remains recoverable.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; synthetic runtime.
-- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog.
+- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog; a refused start of the configured launcher or of the single installed agent, made without asking, shows the refusal over the agent picker with Other…, and the agent chosen there starts.
 - **Does not assert:** a native webview or a live daemon.
 - **Platform coverage:** jsdom on Node.
 

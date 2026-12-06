@@ -224,6 +224,11 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
         const installed = (options.installedAgents ?? [])
           .map((id) => options.agents.find((agent) => agent.id === id))
           .filter((agent): agent is NewAgentOption => agent !== undefined && Boolean(agent.defaultCommand?.trim()));
+        /* Where every start made without asking lands when the daemon
+           refuses it: the picker, with the refusal, so the user can choose
+           another agent or Other… rather than retry the same command
+           (Greptile, PR #2676). */
+        const pick: Phase = { kind: "pick", ...target, agents: options.agents, installed };
         const spokenAgent = requested.current;
         if (spokenAgent !== undefined) {
           /* Voice named the agent: start THAT installed agent's registered
@@ -231,7 +236,6 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
              only ever a name to look up. */
           const named = namedAgent(spokenAgent, options.agents, installed);
           const remembered = rememberedAgent();
-          const pick: Phase = { kind: "pick", ...target, agents: options.agents, installed };
           if (named?.installed) {
             void start(target, named.agent.defaultCommand!.trim(), named.agent.id, pick);
             return;
@@ -243,16 +247,16 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
         }
         const configured = options.defaultCommand?.trim();
         if (configured) {
-          void start(target, configured);
+          void start(target, configured, undefined, pick);
           return;
         }
         if (installed.length === 1) {
-          void start(target, installed[0].defaultCommand!.trim());
+          void start(target, installed[0].defaultCommand!.trim(), undefined, pick);
           return;
         }
         const remembered = rememberedAgent();
         if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
-        setPhase({ kind: "pick", ...target, agents: options.agents, installed });
+        setPhase(pick);
       } catch (cause) {
         if (!cancelled) setPhase({ kind: "blocked", message: messageOf(cause) });
       }
