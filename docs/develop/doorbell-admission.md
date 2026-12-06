@@ -1,6 +1,6 @@
 # Doorbell admission
 
-Maintainer reference for how the deck decides whether it may type the doorbell line into an agent's pane, and what it reads to decide. User behaviour belongs in [Orchestration](../orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) and [Troubleshooting](../troubleshooting.md); the messaging model around it is in [Agent messaging](agent-messaging.md).
+Maintainer reference for how the deck decides whether it may type the doorbell line into an agent's pane, and what it reads to decide. User behaviour belongs in [Orchestration](../orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) and [Troubleshooting](../troubleshooting.md); the messaging model around it is in [Agent messaging](agent-messaging.md).
 
 ## What the doorbell does, in order
 

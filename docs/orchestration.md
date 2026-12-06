@@ -1,8 +1,8 @@
 # Orchestration
 
-An orchestration is a team of agents that DOT Deck (`dot-agent-deck`) starts together from a `.dot-agent-deck.toml` file in your project: one role, the **orchestrator**, takes your request and hands tasks to the other roles, the **workers**, with `dot-agent-deck delegate`; each worker reports back with `dot-agent-deck work-done`. You talk to the orchestrator, and it runs the team. To start one, press `Ctrl+n` in the TUI or open **New agent** in the desktop app, pick the project directory, and choose the `Orch: <name>` mode.
+An orchestration is a team of agents that DOT Deck (`dot-agent-deck`) starts together from a `.dot-agent-deck.toml` file in your project: one role, the **orchestrator**, takes your request and hands tasks to the other roles, the **workers**, with `dot-agent-deck delegate`; each worker reports back with `dot-agent-deck work-done`. You talk to the orchestrator, and it runs the team. To start one, open **New agent** in the desktop app or press `Ctrl+n` in the TUI, pick the project directory, and choose the `Orch: <name>` mode.
 
-Both clients start and show orchestrations: the TUI opens one as an orchestration tab, and the desktop app shows it as an **ORCHESTRATION** group on its Dashboard. The orchestration keeps running in the daemon when you detach the TUI or close the desktop app, and the workers' reports are in the orchestrator's pane when you come back. A video walkthrough of a coder → reviewer + auditor → release pipeline is at <https://youtu.be/ZIWWDDu02Ik>.
+Both clients start and show orchestrations: the desktop app shows one as an **ORCHESTRATION** group on its Dashboard, and the TUI opens it as an orchestration tab. The orchestration keeps running in the daemon when you close the desktop app or detach the TUI, and the workers' reports are in the orchestrator's pane when you come back. A video walkthrough of a coder → reviewer + auditor → release pipeline is at <https://youtu.be/ZIWWDDu02Ik>.
 
 Related pages:
 
@@ -70,6 +70,15 @@ The orchestrator and the workers hand tasks and reports to each other through fi
 
 ### 3. Start the orchestration
 
+**Desktop:**
+
+1. Open **New agent** from the Dashboard (or press `Ctrl+N` / `⌘N`) and choose the daemon.
+2. Browse to the project directory (it is tagged **project**) and press **Use this directory**.
+3. Under **Mode**, pick the `Orch: team` chip. There is no **Command** field: each role runs its own `command`.
+4. Optionally type a **Name** for the run, then press **Activate orchestration**.
+
+The Dashboard shows an **ORCHESTRATION** group with a numbered row per role and an **ORCHESTRATOR** badge on the orchestrator. Click a row to open that role's terminal. The group carries the orchestration's name and a **Close** button. See [Desktop app → Dashboard](desktop/dashboard.md) and [New agent](desktop/new-agent.md).
+
 **TUI:**
 
 1. Run `dot-agent-deck`.
@@ -80,16 +89,7 @@ The orchestrator and the workers hand tasks and reports to each other through fi
 
 A new tab named after the orchestration opens beside **Dashboard**, with one pane per role. The role cards are stacked in the left sidebar, the orchestrator's card carries an **ORCHESTRATOR** badge, and the orchestrator's pane is focused.
 
-**Desktop:**
-
-1. Open **New agent** from the Dashboard (or press `Ctrl+N` / `⌘N`) and choose the daemon.
-2. Browse to the project directory (it is tagged **project**) and press **Use this directory**.
-3. Under **Mode**, pick the `Orch: team` chip. There is no **Command** field: each role runs its own `command`.
-4. Optionally type a **Name** for the run, then press **Activate orchestration**.
-
-The first time you start an orchestration, and again after its roles' commands, descriptions or prompts change, both clients show **Review project commands** before anything starts: read what each role will run and be told, then press `a` in the TUI or **Approve and start** in the desktop app. Schedules and dispatched units can start it only after you have approved it. See [Approving Project Commands](project-trust.md).
-
-The Dashboard shows an **ORCHESTRATION** group with a numbered row per role and an **ORCHESTRATOR** badge on the orchestrator. Click a row to open that role's terminal. The group carries the orchestration's name and a **Close** button. See [Desktop app → Dashboard](desktop/dashboard.md) and [New agent](desktop/new-agent.md).
+The first time you start an orchestration, and again after its roles' commands, descriptions or prompts change, both clients show **Review project commands** before anything starts: read what each role will run and be told, then press **Approve and start** in the desktop app or `a` in the TUI. Schedules and dispatched units can start it only after you have approved it. See [Approving Project Commands](project-trust.md).
 
 **Check:** run `dot-agent-deck daemon status`. It prints one row per agent with the columns `PANE AGENT ROLE STATUS TOOL INBOX WAKE LABEL CWD`. The three roles appear with ROLE `orchestrator (orchestrator)`, `coder` and `reviewer`, and CWD is the project directory. `(orchestrator)` marks the role that may delegate.
 
@@ -99,7 +99,7 @@ Type your request into the orchestrator's pane, for example *"Add input validati
 
 **Check each hand-off:**
 
-- When the orchestrator delegates, the `coder` tile (desktop) or card (TUI) shows `✉1 queued` until the coder takes the task, then `✉ delivered`, and its status changes to a working one. The task reaches the coder's pane as a deck message whose `Sent by:` line names the orchestrator; see [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) for how each agent shows it. In the desktop app, the handoff rail shows `delegated · queued`, then `delivered · working`. A copy of the task is also saved to `.dot-agent-deck/worker-task-coder.md` in the project directory.
+- When the orchestrator delegates, the `coder` tile (desktop) or card (TUI) shows `✉1 queued` until the coder takes the task, then `✉ delivered`, and its status changes to a working one. The task reaches the coder's pane as a deck message whose `Sent by:` line names the orchestrator; see [Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) for how each agent shows it. In the desktop app, the handoff rail shows `delegated · queued`, then `delivered · working`. A copy of the task is also saved to `.dot-agent-deck/worker-task-coder.md` in the project directory.
 - When the coder finishes, it runs `dot-agent-deck work-done` with the task's id. Its report appears in the orchestrator's pane and is saved to `.dot-agent-deck/work-done-coder.md`.
 - The orchestrator then delegates to `reviewer`, and the same two signs appear for it.
 
@@ -109,24 +109,24 @@ If a step does not happen, see [When something goes wrong](#when-something-goes-
 
 Instead of writing the file yourself, you can ask an agent that is already running in the project to propose one. The desktop app and the TUI do this the same way, and the file the agent writes is used by both.
 
-1. Start an agent on the project directory with **Mode** left on **No mode**: `Ctrl+n` in the TUI, **New agent** in the desktop app ([Desktop app → New agent](desktop/new-agent.md)).
+1. Start an agent on the project directory with **Mode** left on **No mode**: **New agent** in the desktop app ([Desktop app → New agent](desktop/new-agent.md)), `Ctrl+n` in the TUI.
 2. Ask that agent to generate the config:
    - **Desktop:** open the agent's pane from the Dashboard and press **Generate config** in its header. With voice on, say **"generate config with"** and the agent's name on the Dashboard, or **"generate config"** in its pane ([Voice Control → Generating a config](desktop/voice-commands.md#generating-a-config)).
    - **TUI:** press `Ctrl+d` to enter command mode, select the agent's card and press `g`, or click **Generate** in the footer.
 
    A dialog titled **Generate .dot-agent-deck.toml** asks whether to instruct your agent to analyse the project and create one.
 
-   When the project already has a `.dot-agent-deck.toml`, the same control reads **Update**: `[Update g]` in the TUI's footer, **Update config** on the agent's row (`Update config with <name>`) and in its pane's header in the desktop app. Both clients notice within a few seconds when the file appears or goes away. The dialog is then titled **Update .dot-agent-deck.toml** and asks whether to instruct your agent to analyse the project and update the existing config. The key, the voice phrases and the steps are the same; you can also say **"update config"**.
+   When the project already has a `.dot-agent-deck.toml`, the same control reads **Update**: **Update config** on the agent's row (`Update config with <name>`) and in its pane's header in the desktop app, `[Update g]` in the TUI's footer. Both clients notice within a few seconds when the file appears or goes away. The dialog is then titled **Update .dot-agent-deck.toml** and asks whether to instruct your agent to analyse the project and update the existing config. The key, the voice phrases and the steps are the same; you can also say **"update config"**.
 
    When the deck can't tell whether the file exists, for example because the project is on a network drive that stopped answering, the control reads **Generate** and the dialog, still titled **Generate .dot-agent-deck.toml**, asks whether to instruct your agent to check the project for `.dot-agent-deck.toml` and create it, or propose updates to it if it already exists.
 3. Choose **Yes**. **No** (or `Esc`) closes the dialog and sends nothing.
-4. The deck sends the agent a [deck message](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) asking it to analyse the project, pick roles from the [role library](orchestration-config.md#role-library), find the commands that launch agents in this project (devbox scripts, Makefile targets, bare `claude`, `opencode`, `pi`, `codex`, `devin` or `agy`), and propose a config. Both clients say `Config request sent to the agent's inbox.` and bring the agent in front of you: the TUI focuses its pane, and the desktop app opens it. In the desktop app, pressing **No** while the dialog says `Sending…` closes it but does not take the request back, and the app leaves you where you are.
+4. The deck sends the agent a [deck message](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) asking it to analyse the project, pick roles from the [role library](orchestration-config.md#role-library), find the commands that launch agents in this project (devbox scripts, Makefile targets, bare `claude`, `opencode`, `pi`, `codex`, `devin` or `agy`), and propose a config. Both clients say `Config request sent to the agent's inbox.` and bring the agent in front of you: the desktop app opens its pane, and the TUI focuses it. In the desktop app, pressing **No** while the dialog says `Sending…` closes it but does not take the request back, and the app leaves you where you are.
 5. Read the proposal in the agent's pane and tell the agent what to change. It writes `.dot-agent-deck.toml` only after you approve. If the file exists when you press **Yes**, whichever word the control showed, the agent reads it first and proposes changes rather than a new file, keeping what you wrote unless you agree to drop it. If `.dot-agent-deck.toml` is a symbolic link, the agent edits the file it points to and keeps the link; if the link points to a missing file, the agent tells you so and writes nothing.
 6. Run `dot-agent-deck validate`.
 
 The request reaches the agent the way any deck message does, so every supported agent can take it; [Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages) says when one needs a prompt from you first. Devin, for example, takes it only when you ask it in its pane to run `dot-agent-deck inbox fetch`. If the agent's card or tile says its message is waiting, do what it says.
 
-If it does not work, the TUI's status line or the desktop app's notice says why; the first two messages read the same in both clients:
+If it does not work, the desktop app's notice or the TUI's status line says why; the first two messages read the same in both clients:
 
 | Message | What it means | What to do |
 |---|---|---|
@@ -296,7 +296,7 @@ Moved: an agent outside the team runs `dot-agent-deck inbox send --folder <proje
 
 ### Delivery in the TUI and desktop app
 
-Moved: see [Message delivery → Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app).
+Moved: see [Message delivery → Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui).
 
 ### Which agents wake for messages
 
@@ -482,7 +482,7 @@ Moved to [Delegation and messages](orchestration-delegation.md#adding-to-a-task-
 
 ### A lost task is re-sent into the same worker
 
-Moved to [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) in Message delivery.
+Moved to [Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) in Message delivery.
 
 ### Find the orchestrator
 

@@ -6,14 +6,14 @@ After installing, `dot-agent-deck docs` lists the documentation built into the b
 
 ## Platform Support
 
-| Platform | Binary (TUI, daemon, CLI) | Desktop app (alpha) |
+| Platform | Desktop app (alpha) | Binary (TUI, daemon, CLI) |
 |---|---|---|
-| Linux amd64 | Yes | Yes (`.deb`, for Debian, Ubuntu and other `apt`-based distributions) |
-| Linux arm64 | Yes | No |
-| macOS Apple silicon | Yes | Yes (`.dmg`) |
-| macOS Intel | Yes | No |
-| Windows via WSL | Yes, install the Linux binary inside WSL | No |
-| Windows native | No ([#164](https://github.com/vfarcic/dot-agent-deck/issues/164)) | No |
+| Linux amd64 | Yes (`.deb`, for Debian, Ubuntu and other `apt`-based distributions) | Yes |
+| Linux arm64 | No | Yes |
+| macOS Apple silicon | Yes (`.dmg`) | Yes |
+| macOS Intel | No | Yes |
+| Windows via WSL | No | Yes, install the Linux binary inside WSL |
+| Windows native | No | No ([#164](https://github.com/vfarcic/dot-agent-deck/issues/164)) |
 
 ## Choose a client
 
@@ -33,6 +33,88 @@ What each choice gives you:
   - On macOS, the app's copy is not on your `PATH`, so you get no terminal UI and no `dot-agent-deck` command in a terminal. Install the CLI too when you want either, for example to run `dot-agent-deck remote add`, which installs the deck on a remote host.
 - **The terminal UI alone** is the `dot-agent-deck` binary from any [install method](#choose-an-install-method): the TUI, the daemon and the CLI, without the desktop app.
 - **Both**: on Linux, the `.deb` gives you both. On macOS, install the CLI and the desktop app at the same release; whichever of them you upgrade from offers to upgrade the other ([Keep the CLI and the desktop app on the same release](#keep-the-cli-and-the-desktop-app-on-the-same-release)).
+
+## Desktop app
+
+The desktop app is published alongside the CLI in releases, as an **alpha**: its assets are named `dot-agent-deck-desktop-alpha-*` and are not covered by the CLI's support expectations. What it does and lacks compared with the TUI is on [Desktop app](desktop/index.md).
+
+| Platform | Asset | Signed |
+|---|---|---|
+| macOS Apple silicon | `dot-agent-deck-desktop-alpha-macos-arm64.dmg` | Signed and notarized from v0.42.0, unless that release's notes say otherwise |
+| Linux amd64 | `dot-agent-deck-desktop-alpha-linux-amd64.deb` | Unsigned |
+
+Download from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest) and read that release's notes: when the release has a `.dmg`, they say whether it is signed. A release the project built without signing ships an unsigned `.dmg`, and its notes say so. If the macOS package fails to build or to sign, the release ships no `.dmg` at all rather than an unsigned one. A release can also ship without one or both desktop packages while its CLI binaries are published as usual, so check the assets on the release you open.
+
+### Verify the download
+
+Check the file's build provenance before installing it. For the unsigned `.deb` it is the only check. It needs the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify dot-agent-deck-desktop-alpha-macos-arm64.dmg \
+  --repo vfarcic/dot-agent-deck \
+  --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
+```
+
+Use the name of the file you downloaded. A pass reports a verified attestation from this repository's release workflow. If it does not, do not install the file and do not override any warning your OS raises about it.
+
+The same check works on every file a release uploads: the CLI binaries, the desktop packages, and both checksum manifests, `checksums.txt` and `checksums-desktop-alpha.txt`. It does not cover GitHub's own **Source code** archives, which GitHub generates from the tag rather than the release workflow uploading them.
+
+### macOS
+
+1. Open the `.dmg` and drag DOT Deck (`Agent Deck.app`) to **Applications**.
+2. Launch it from Applications, where it is listed under its bundle name, **Agent Deck**. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
+
+If macOS reports the app as damaged or from an unidentified developer:
+
+- The release notes say the `.dmg` is signed and notarized: do not override the warning; [report it](https://github.com/vfarcic/dot-agent-deck/issues).
+- The release notes say the `.dmg` is unsigned: the warning is expected. Once the file has passed [the provenance check](#verify-the-download), follow the workaround in those notes.
+
+The app carries its own copy of the binary at `/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck` and does not put it on your `PATH`. To use `dot-agent-deck` in a terminal, install the CLI too, at the same version as the app; the app's upgrade dialog then upgrades both ([Keep the CLI and the desktop app on the same release](upgrading.md#keep-the-cli-and-the-desktop-app-on-the-same-release)).
+
+### Linux
+
+```bash
+curl -fsSL -O \
+  https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-desktop-alpha-linux-amd64.deb
+# check it as in "Verify the download", then:
+sudo apt install ./dot-agent-deck-desktop-alpha-linux-amd64.deb
+```
+
+`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package is named `agent-deck`. It adds DOT Deck to the application menu under the name the package still carries, **Agent Deck**, and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the same binary as the CLI downloads). If another `dot-agent-deck` comes earlier on your `PATH`, `command -v dot-agent-deck` shows which one runs.
+
+Launch it from the application menu or with `dot-agent-deck-desktop`. Remove it with `sudo apt remove agent-deck`.
+
+### How the desktop app gets a daemon
+
+With no daemon running, the desktop app's Dashboard shows **Daemon disconnected** with a **Start daemon** button: press it and confirm, and the app starts the daemon and connects ([Desktop app → Daemons → Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)). You can also start a daemon yourself:
+
+- **Run the TUI**: `dot-agent-deck` starts a daemon if none is running. Both clients can be open at once.
+- **Run the daemon alone**: `dot-agent-deck daemon serve` runs it in the foreground of that terminal until `Ctrl+C`. On macOS without a CLI install: `"/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck" daemon serve`.
+
+A daemon with no clients, no agents and no enabled [schedules](scheduled-tasks.md) exits after about 30 seconds, and a daemon that has just started counts as having no clients. So:
+
+- A `daemon serve` that nothing connects to within 30 seconds exits. Connect promptly, or run `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 dot-agent-deck daemon serve` to keep it up until it is stopped.
+- While the desktop app is connected, or any agent is running, the daemon stays up.
+- Quitting the TUI with **Detach** leaves the daemon running under the same rule. Quitting it with **Stop** shuts the daemon down, and the desktop app then shows **Daemon disconnected**.
+- Quitting the desktop app leaves agents running.
+
+The app looks for the daemon at the same default socket as the TUI. If you set `DOT_AGENT_DECK_ATTACH_SOCKET` for the TUI, set it in the app's environment too. A **remote** daemon needs the deck installed on its host; the app can then start the daemon there. See [Desktop app → Daemons](desktop/daemons.md#what-a-remote-daemon-must-already-have).
+
+### Keep the app and the daemon on the same release
+
+When it connects, the app checks whether it and the daemon can work together:
+
+| Situation | What the Dashboard shows | What to do |
+|---|---|---|
+| The two are compatible | Connects normally | Nothing |
+| One of them is older, and the app could misread some of what the daemon reports | **Incompatible daemon**, saying which of the two is older and that the app has not connected, with **Connect anyway** | Update the older one; for a remote daemon older than the app, press **Upgrade** ([Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)). **Connect anyway** connects until you quit the app, but some of what the daemon shows may be wrong. |
+| The two cannot work together | **Incompatible daemon**, saying which of the two is older, without Connect anyway | For a remote daemon older than the app, press **Upgrade**. Otherwise update the older one, then restart the daemon with the matching binary: `dot-agent-deck daemon restart`, then start it again with the TUI or `daemon serve` |
+
+**Technical details** under the message shows the exact versions on each side, which is what to include in a bug report.
+
+When the daemon on this machine is an older release that the app can still work with, the app restarts it onto the app's version without being asked when nothing is running on it, and asks first, listing what would stop, when agents are running. See [Desktop app → Daemons → Upgrade the CLI and the daemon on this machine](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine).
+
+`daemon restart` refuses while agents that would not come back with their conversation, orchestration roles among them, are live; see [Recycling the local daemon](#recycling-the-local-daemon). Upgrade the CLI and the desktop app together to avoid all of this: the desktop app offers the CLI on its Dashboard's **Local daemon** section, and the TUI and `dot-agent-deck upgrade` offer to upgrade the desktop app too ([Keep the CLI and the desktop app on the same release](upgrading.md#keep-the-cli-and-the-desktop-app-on-the-same-release)).
 
 ## Choose an install method
 
@@ -211,88 +293,6 @@ dot-agent-deck hooks refresh                    # check and update every install
 ```
 
 The hooks call the installed binary by its absolute path, so moving or deleting it breaks them until you install them again. What each agent gets, which copy of the deck the hooks run, the notice both clients show when the hooks run an older copy, and the setup notes for OpenCode 2 and the Antigravity CLI are on [Agent Hooks](agent-hooks.md).
-
-## Desktop app
-
-The desktop app is published alongside the CLI in releases, as an **alpha**: its assets are named `dot-agent-deck-desktop-alpha-*` and are not covered by the CLI's support expectations. What it does and lacks compared with the TUI is on [Desktop app](desktop/index.md).
-
-| Platform | Asset | Signed |
-|---|---|---|
-| macOS Apple silicon | `dot-agent-deck-desktop-alpha-macos-arm64.dmg` | Signed and notarized from v0.42.0, unless that release's notes say otherwise |
-| Linux amd64 | `dot-agent-deck-desktop-alpha-linux-amd64.deb` | Unsigned |
-
-Download from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest) and read that release's notes: when the release has a `.dmg`, they say whether it is signed. A release the project built without signing ships an unsigned `.dmg`, and its notes say so. If the macOS package fails to build or to sign, the release ships no `.dmg` at all rather than an unsigned one. A release can also ship without one or both desktop packages while its CLI binaries are published as usual, so check the assets on the release you open.
-
-### Verify the download
-
-Check the file's build provenance before installing it. For the unsigned `.deb` it is the only check. It needs the [GitHub CLI](https://cli.github.com/):
-
-```bash
-gh attestation verify dot-agent-deck-desktop-alpha-macos-arm64.dmg \
-  --repo vfarcic/dot-agent-deck \
-  --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
-```
-
-Use the name of the file you downloaded. A pass reports a verified attestation from this repository's release workflow. If it does not, do not install the file and do not override any warning your OS raises about it.
-
-The same check works on every file a release uploads: the CLI binaries, the desktop packages, and both checksum manifests, `checksums.txt` and `checksums-desktop-alpha.txt`. It does not cover GitHub's own **Source code** archives, which GitHub generates from the tag rather than the release workflow uploading them.
-
-### macOS
-
-1. Open the `.dmg` and drag DOT Deck (`Agent Deck.app`) to **Applications**.
-2. Launch it from Applications, where it is listed under its bundle name, **Agent Deck**. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
-
-If macOS reports the app as damaged or from an unidentified developer:
-
-- The release notes say the `.dmg` is signed and notarized: do not override the warning; [report it](https://github.com/vfarcic/dot-agent-deck/issues).
-- The release notes say the `.dmg` is unsigned: the warning is expected. Once the file has passed [the provenance check](#verify-the-download), follow the workaround in those notes.
-
-The app carries its own copy of the binary at `/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck` and does not put it on your `PATH`. To use `dot-agent-deck` in a terminal, install the CLI too, at the same version as the app; the app's upgrade dialog then upgrades both ([Keep the CLI and the desktop app on the same release](upgrading.md#keep-the-cli-and-the-desktop-app-on-the-same-release)).
-
-### Linux
-
-```bash
-curl -fsSL -O \
-  https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-desktop-alpha-linux-amd64.deb
-# check it as in "Verify the download", then:
-sudo apt install ./dot-agent-deck-desktop-alpha-linux-amd64.deb
-```
-
-`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package is named `agent-deck`. It adds DOT Deck to the application menu under the name the package still carries, **Agent Deck**, and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the same binary as the CLI downloads). If another `dot-agent-deck` comes earlier on your `PATH`, `command -v dot-agent-deck` shows which one runs.
-
-Launch it from the application menu or with `dot-agent-deck-desktop`. Remove it with `sudo apt remove agent-deck`.
-
-### How the desktop app gets a daemon
-
-With no daemon running, the desktop app's Dashboard shows **Daemon disconnected** with a **Start daemon** button: press it and confirm, and the app starts the daemon and connects ([Desktop app → Daemons → Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)). You can also start a daemon yourself:
-
-- **Run the TUI**: `dot-agent-deck` starts a daemon if none is running. Both clients can be open at once.
-- **Run the daemon alone**: `dot-agent-deck daemon serve` runs it in the foreground of that terminal until `Ctrl+C`. On macOS without a CLI install: `"/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck" daemon serve`.
-
-A daemon with no clients, no agents and no enabled [schedules](scheduled-tasks.md) exits after about 30 seconds, and a daemon that has just started counts as having no clients. So:
-
-- A `daemon serve` that nothing connects to within 30 seconds exits. Connect promptly, or run `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 dot-agent-deck daemon serve` to keep it up until it is stopped.
-- While the desktop app is connected, or any agent is running, the daemon stays up.
-- Quitting the TUI with **Detach** leaves the daemon running under the same rule. Quitting it with **Stop** shuts the daemon down, and the desktop app then shows **Daemon disconnected**.
-- Quitting the desktop app leaves agents running.
-
-The app looks for the daemon at the same default socket as the TUI. If you set `DOT_AGENT_DECK_ATTACH_SOCKET` for the TUI, set it in the app's environment too. A **remote** daemon needs the deck installed on its host; the app can then start the daemon there. See [Desktop app → Daemons](desktop/daemons.md#what-a-remote-daemon-must-already-have).
-
-### Keep the app and the daemon on the same release
-
-When it connects, the app checks whether it and the daemon can work together:
-
-| Situation | What the Dashboard shows | What to do |
-|---|---|---|
-| The two are compatible | Connects normally | Nothing |
-| One of them is older, and the app could misread some of what the daemon reports | **Incompatible daemon**, saying which of the two is older and that the app has not connected, with **Connect anyway** | Update the older one; for a remote daemon older than the app, press **Upgrade** ([Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)). **Connect anyway** connects until you quit the app, but some of what the daemon shows may be wrong. |
-| The two cannot work together | **Incompatible daemon**, saying which of the two is older, without Connect anyway | For a remote daemon older than the app, press **Upgrade**. Otherwise update the older one, then restart the daemon with the matching binary: `dot-agent-deck daemon restart`, then start it again with the TUI or `daemon serve` |
-
-**Technical details** under the message shows the exact versions on each side, which is what to include in a bug report.
-
-When the daemon on this machine is an older release that the app can still work with, the app restarts it onto the app's version without being asked when nothing is running on it, and asks first, listing what would stop, when agents are running. See [Desktop app → Daemons → Upgrade the CLI and the daemon on this machine](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine).
-
-`daemon restart` refuses while agents that would not come back with their conversation, orchestration roles among them, are live; see [Recycling the local daemon](#recycling-the-local-daemon). Upgrade the CLI and the desktop app together to avoid all of this: `dot-agent-deck upgrade` and the TUI offer to upgrade the desktop app too, and the desktop app offers the CLI on its Dashboard's **Local daemon** section ([Keep the CLI and the desktop app on the same release](upgrading.md#keep-the-cli-and-the-desktop-app-on-the-same-release)).
 
 ## How it runs
 

@@ -32,6 +32,8 @@ Read the commands and prompts as what they are: commands that will run as you, a
 
 ## Answer it
 
+**Desktop app:** the **Review project commands** dialog shows the same text. Press **Approve and start** to approve it and start the orchestration, or **Cancel** (or `Esc`) to start and remember nothing. `Enter` does not approve, in either client. With [voice control](desktop/voice-commands.md#approving-project-commands) on, say "approve and start" (any request that says *approve*, such as "approve the commands"); "cancel" or "close" cancels.
+
 **TUI:**
 
 | Key | What it does |
@@ -43,8 +45,6 @@ Read the commands and prompts as what they are: commands that will run as you, a
 With the mouse, click `a approve and start` (or `a approve and restore`) in the footer to approve, or `Esc cancel` to cancel, and use the wheel over the review to scroll it. A click anywhere else does nothing.
 
 `Enter` does not approve, and a key you pressed before the prompt appeared does not answer it.
-
-**Desktop app:** the **Review project commands** dialog shows the same text. Press **Approve and start** to approve it and start the orchestration, or **Cancel** (or `Esc`) to start and remember nothing. `Enter` does not approve here either. With [voice control](desktop/voice-commands.md#approving-project-commands) on, say "approve and start" (any request that says *approve*, such as "approve the commands"); "cancel" or "close" cancels.
 
 If the file changes while the review is open, approving does not approve the new text: the review shows the new text instead, and you answer again.
 

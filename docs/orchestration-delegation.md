@@ -52,7 +52,7 @@ A role "reaches no worker" when it is not in the file, when it is the orchestrat
 
 | Outcome | Exit status | Printed |
 |---|---|---|
-| The task's report was taken | 0 | `Reported task <id> to the orchestrator.`, or, when the orchestrator is no longer running, that the deck saved the report to a file, with the report's id. The report is listed with the worker's work in [Interrupted Work](interrupted-work.md), in the TUI, the desktop app and `dot-agent-deck interrupted list`; [Saved results and reports](troubleshooting-orchestration.md#saved-results-and-reports) says where the file is |
+| The task's report was taken | 0 | `Reported task <id> to the orchestrator.`, or, when the orchestrator is no longer running, that the deck saved the report to a file, with the report's id. The report is listed with the worker's work in [Interrupted Work](interrupted-work.md), in the desktop app, the TUI and `dot-agent-deck interrupted list`; [Saved results and reports](troubleshooting-orchestration.md#saved-results-and-reports) says where the file is |
 | The same report was already taken | 0 | `Task <id> was already reported; nothing new was sent.` |
 | A different report for a task already reported | non-zero | `Task <id> was already reported; this different report was NOT delivered. …` |
 | No `--task-id` | 0 | `Sent to the orchestrator as a note that completes no task. …` |
@@ -90,9 +90,9 @@ The deck marks the `clear = true` workers in the orchestrator's instructions as 
 
 ### What `clear` does to delivery
 
-With `clear = true` (the default), the deck replaces the worker's agent in the same pane and queues the task for the replacement. Its card in the TUI or row in the desktop app keeps the same name, and its previous conversation is gone. With `clear = false`, the task goes to the running agent's inbox and the worker keeps its conversation. A `clear = true` worker whose agent has exited is started again on its next task; restart a `clear = false` worker before delegating to it again.
+With `clear = true` (the default), the deck replaces the worker's agent in the same pane and queues the task for the replacement. Its row in the desktop app or card in the TUI keeps the same name, and its previous conversation is gone. With `clear = false`, the task goes to the running agent's inbox and the worker keeps its conversation. A `clear = true` worker whose agent has exited is started again on its next task; restart a `clear = false` worker before delegating to it again.
 
-When several `clear = true` workers get tasks at once, the deck starts their fresh agents one at a time, at least 3 seconds apart, so their first requests do not trip the provider's rate limit. The spacing counts across every orchestration on the daemon. Until its turn comes, a waiting worker's card in the TUI and its row in the desktop app still show its previous agent. Set `DOT_AGENT_DECK_ROLE_START_SPACING_MS` in the daemon's environment to change the spacing, or to `0` to turn it off ([Configuration](configuration-environment.md#daemon-behaviour)).
+When several `clear = true` workers get tasks at once, the deck starts their fresh agents one at a time, at least 3 seconds apart, so their first requests do not trip the provider's rate limit. The spacing counts across every orchestration on the daemon. Until its turn comes, a waiting worker's row in the desktop app and its card in the TUI still show its previous agent. Set `DOT_AGENT_DECK_ROLE_START_SPACING_MS` in the daemon's environment to change the spacing, or to `0` to turn it off ([Configuration](configuration-environment.md#daemon-behaviour)).
 
 If the replacement cannot start, or exits before taking the task, the orchestrator is told. See [A delegated worker never came up](orchestration.md#a-delegated-worker-never-came-up).
 
@@ -157,7 +157,7 @@ A standalone agent shows `-` for its orchestration and role. The ORCHESTRATION c
 
 `roles` exits 0 with the listing, 3 when no daemon is running, and 1 when the daemon answers with an error.
 
-You can see the orchestrator in the clients too: in the TUI its card in the orchestration tab's sidebar carries an `ORCHESTRATOR` badge, and in the desktop app its row carries the same badge. When a TUI sidebar card is too narrow for the badge beside the agent's type and name, the badge moves to a line of its own on the card.
+You can see the orchestrator in the clients too: in the desktop app its row carries an `ORCHESTRATOR` badge, and in the TUI its card in the orchestration tab's sidebar carries the same badge. When a TUI sidebar card is too narrow for the badge beside the agent's type and name, the badge moves to a line of its own on the card.
 
 ### Send a message
 

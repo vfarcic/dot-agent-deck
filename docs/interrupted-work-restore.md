@@ -12,7 +12,7 @@ The desktop app and the TUI ask before restoring, and from a shell you choose wi
 - **Restore only**: the agent comes back and waits until you tell it to continue.
 - **Start over in this worktree**: offered instead when the agent cannot be restored with its conversation ([Which agents can be restored](#which-agents-can-be-restored)). The deck starts the agent's command again in the same folder as a new agent with no memory of the earlier conversation. A dispatched unit is given its saved task again as its first message; an agent you started yourself is started with no task. The work already committed in the worktree is still there, so read the branch before you let it repeat anything.
 
-The restored agent appears as a new agent under the same name, a card in the TUI and a row on the desktop app's dashboard, and the item leaves the list. A started-over agent appears the same way. When a pane ran more than one agent before the restart, the item lists each of them and stays listed until all are back; the agents already back say `The deck already brought this agent back.`
+The restored agent appears as a new agent under the same name, a row on the desktop app's dashboard and a card in the TUI, and the item leaves the list. A started-over agent appears the same way. When a pane ran more than one agent before the restart, the item lists each of them and stays listed until all are back; the agents already back say `The deck already brought this agent back.`
 
 ### What the restored agent is told
 
@@ -25,7 +25,7 @@ A started-over agent gets no such message: it has no earlier conversation to be 
 
 A restored member of an orchestration or a dispatched unit is also told its new pane, its role, who it reports to and what it still owes ([Teams after a restart](interrupted-work.md#teams-after-a-restart)).
 
-### TUI and desktop app
+### Desktop app and TUI
 
 The desktop app and the TUI use the same words and the same keys. Open the **Interrupted work** list (`I`), select the item, and:
 
@@ -87,7 +87,7 @@ Some ways of starting an agent cannot be restored, whichever agent it is. The de
 
 ### Warned while it runs
 
-For some of those launches you do not have to wait for a restart to find out. When an agent starts and the deck can tell it was not started the way a restore needs, its card in the TUI says so while it runs, and so do its row on the desktop app's dashboard and the header of its pane when you open it, with the same words:
+For some of those launches you do not have to wait for a restart to find out. When an agent starts and the deck can tell it was not started the way a restore needs, its row on the desktop app's dashboard and the header of its pane when you open it say so while it runs, and so does its card in the TUI, with the same words:
 
 > Won't come back after a restart: it was started outside the deck's launcher.
 
