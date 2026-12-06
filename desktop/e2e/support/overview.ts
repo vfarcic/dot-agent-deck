@@ -119,27 +119,18 @@ export async function selectOverview(page: Page): Promise<void> {
  *
  * **What opening the deck waits on (issue #2604).** CPU, and nothing else: the
  * fixture bridge answers from memory, with no request and no timer, so the
- * click's handler switches the screen and React renders the grid and mounts
- * every tile's terminal (xterm, its WebGL addon, a fit) in one task, and
- * `click()` returned only after the page had run it in every measured run.
- * What is left is the work that task queued for later (the terminals' writes
- * and first frames) and the page's turn to answer the visibility check.
- * Measured on the 15-tile `crowded` deck: unloaded, Chromium answered 16 ms
- * after `click()` returned and WebKit about 70 ms after. With WebKit's CPU
- * capped by a cgroup quota (30% of one core, four workers), its click took
- * 21–27 s and the page's first answer after it 0.6–6.8 s, past the old 5 s in
- * one of 24 runs; a check made after the page had already caught up on its
- * queued work still took up to 4.9 s. Under that starvation one answer from
- * the page costs seconds, whatever it is asked.
- * The issue's failure ran out the old 5 s at a load of 34 on 16 cores; none of
- * the five `desktop-browser` failures in `ci.yml`'s 1000 runs from 2026-11-16
- * to 2026-12-06 was this one.
+ * click's handler switches the screen, and React renders the grid and mounts
+ * every tile's terminal (xterm, its WebGL addon, a fit) in one task that
+ * `click()` waits for. What is left after the click is the work that task
+ * queued (the terminals' writes and first frames) and the page's turn to
+ * answer. On a CPU-starved box that answer alone can take longer than an
+ * assertion's 5 s, even once the grid is on screen; the measurements are in
+ * PR #2687.
  *
  * So the grid is waited for with `waitFor`, which takes the same bound as the
  * `click()` before it, the action timeout (none is configured, so the test's
  * budget, which `load-budget.ts` widens with the load average for the specs
- * that import its `test`), rather than an assertion's fixed 5 s. Both calls wait
- * on the same synchronous open, and only CPU decides how long either takes. A
+ * that import its `test`). Both calls wait on the same synchronous open. A
  * deck that never opens still fails, at the test's timeout, naming this wait.
  */
 export async function enterDeck(page: Page): Promise<void> {
