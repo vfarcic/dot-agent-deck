@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use serde_json::json;
 use spec::spec;
@@ -193,45 +192,47 @@ impl Drop for SetupPeer {
     }
 }
 
-/// Scenario: Open New Agent through the real TUI attached to a daemon that advertises only schedule and dispatcher authoring. Add a deck is unavailable or explains that the daemon needs upgrading, and no unsupported start request reaches that daemon.
-#[spec("prompt/new-pane/022")]
+/// Scenario: Run remote setup against a daemon that advertises only the schedule and dispatcher authoring kinds, as a release from before add a deck does. The CLI fails, says the daemon must be upgraded, and sends that daemon no start request carrying add-deck.
+#[spec("remote/setup/006")]
 #[test]
-fn new_pane_022_older_daemon_cannot_start_add_deck() {
+fn remote_setup_006_an_older_daemon_is_sent_no_add_deck_start() {
     let daemon = common::spawn_daemon_serve(None, "0");
     let peer = SetupPeer::new(SetupPeerMode::OlderDaemon(daemon.attach_socket.clone()));
-    let deck = common::TuiDeck::builder()
-        .with_pty_size(160, 45)
-        .with_env(
-            "DOT_AGENT_DECK_ATTACH_SOCKET",
-            peer.socket.to_str().unwrap(),
-        )
-        .with_env("PATH", "/usr/bin:/bin")
-        .launch_with_fixture("minimal");
-    deck.wait_for_string("No active agents");
-    deck.send_keys(b"\x0e ");
-    deck.wait_for_string("No mode");
-    let offered = deck.snapshot_grid().contains("[add a deck]");
-    if offered {
-        deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\r\r");
-        deck.send_keys(&[0x7f; 128]);
-        deck.send_keys(b"/bin/cat\r");
-    }
-    let explains_upgrade = !offered
-        || common::wait_until(Duration::from_secs(5), || {
-            let grid = deck.snapshot_grid().to_lowercase();
-            grid.contains("daemon") && (grid.contains("upgrade") || grid.contains("too old"))
-        });
+    let output = peer.run_setup();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(
+        !output.status.success(),
+        "remote setup must refuse a daemon that cannot start the agent; stdout={stdout} stderr={message}"
+    );
+    assert!(
+        message.contains("too old")
+            && message.contains("upgrade")
+            && message.contains("nothing was started"),
+        "remote setup must say the daemon needs upgrading and that nothing started: {message}"
+    );
     let requests = peer.requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request["op"] == "new-agent-options"),
+        "remote setup must ask the daemon which kinds it can start: {requests:?}"
+    );
     let unsupported: Vec<_> = requests
         .iter()
         .filter(|request| {
-            request["client_seeded_kind"] == "add-deck" || request["authoring_kind"] == "add-deck"
+            request["op"] == "start-agent"
+                || request["client_seeded_kind"] == "add-deck"
+                || request["authoring_kind"] == "add-deck"
         })
         .collect();
     assert!(
-        explains_upgrade && unsupported.is_empty(),
-        "An older daemon must not offer a working add-deck mode: hide/disable it or explain the upgrade, and send no unsupported StartAgent. Unsupported requests: {unsupported:?}; grid:\n{}",
-        deck.snapshot_grid()
+        unsupported.is_empty(),
+        "an older daemon must be sent no start request: {unsupported:?}"
+    );
+    assert!(
+        daemon.agent_records().is_empty(),
+        "nothing may start on the older daemon"
     );
 }
 
@@ -286,100 +287,6 @@ fn remote_setup_005_dropped_reply_reports_an_unconfirmed_start() {
             && !message.contains("did not start"),
         "A lost start reply cannot prove that nothing started; explain how to check before retrying: {message}"
     );
-}
-
-/// Scenario: Open New Agent in the real TUI, cycle Mode to add a deck, and submit a synthetic agent command. The form's Name reads `add a deck` rather than the folder's name, the dashboard card carries that name, and its attached pane fetches and renders the briefing for installing a remote deck.
-#[spec("prompt/new-pane/021")]
-#[test]
-fn new_pane_021_add_deck_starts_a_briefed_dashboard_agent() {
-    let deck = common::TuiDeck::builder()
-        .with_pty_size(160, 45)
-        .with_env("DOT_AGENT_DECK_DOORBELL_TICK_MS", "25")
-        .with_env("PATH", "/usr/bin:/bin")
-        .launch_with_fixture("minimal");
-    deck.wait_for_string("No active agents");
-    let command = route::command(deck.workdir());
-    deck.send_keys(b"\x0e ");
-    deck.wait_for_string("No mode");
-    assert!(
-        deck.wait_for_grid_string_within("[add a deck]", Duration::from_secs(5)),
-        "New Agent must offer add a deck beside schedule and dispatcher; grid:\n{}",
-        deck.snapshot_grid()
-    );
-    // The Mode field is focused when this dialog opens; right saturates at
-    // the final built-in mode, following dispatcher.
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-    // Issue #2663 (CLAUDE.md rule 22): the untouched Name follows the mode
-    // to the name the desktop's Add a deck button and `remote setup` use.
-    let folder = deck
-        .workdir()
-        .file_name()
-        .expect("the fixture folder has a name")
-        .to_string_lossy()
-        .into_owned();
-    assert!(
-        deck.wait_for_grid_string_within(
-            &format!("Name:    {}", dot_agent_deck::remote_setup::DISPLAY_NAME),
-            Duration::from_secs(5)
-        ),
-        "choosing add a deck must name the agent {:?}, not after its folder {folder:?}; grid:\n{}",
-        dot_agent_deck::remote_setup::DISPLAY_NAME,
-        deck.snapshot_grid()
-    );
-    deck.send_keys(b"\r\r");
-    deck.send_keys(&[0x7f; 128]);
-    deck.send_keys(command.as_bytes());
-    deck.send_keys(b"\r");
-
-    assert!(
-        deck.wait_for_grid_string_within("dot-agent-deck —", common::load_scaled(inbox::WAIT)),
-        "add a deck must open as a dashboard card; grid:\n{}",
-        deck.snapshot_grid()
-    );
-    let pane = route::first_pane(&deck);
-    let records = common::agent_records_on(deck.attach_socket_path());
-    assert_eq!(
-        records[0].display_name.as_deref(),
-        Some(dot_agent_deck::remote_setup::DISPLAY_NAME),
-        "the add-deck agent's card name must match the desktop's and remote setup's"
-    );
-    // Before `fetch_enable` below the stand-in has printed no briefing (whose
-    // text says "add a deck" too) and the form is closed, so the card is the
-    // one place this name can be on screen.
-    assert!(
-        deck.wait_for_grid_string_within(
-            dot_agent_deck::remote_setup::DISPLAY_NAME,
-            common::load_scaled(inbox::WAIT)
-        ),
-        "the dashboard card must show {:?}; grid:\n{}",
-        dot_agent_deck::remote_setup::DISPLAY_NAME,
-        deck.snapshot_grid()
-    );
-    let messages = route::count(&deck, &pane, 1);
-    let id = messages[0]["id"].as_str().expect("seed message id");
-    assert!(
-        inbox_view::text(deck.attach_socket_path(), &pane.id).contains(" remote add "),
-        "the add-deck pane must receive the remote add briefing"
-    );
-    route::fetch_enable(&pane);
-    route::client_event(&deck, &pane, "idle", "live");
-    let fetches = pane.capture.with_extension("fetches");
-    assert!(
-        common::wait_until(common::load_scaled(inbox::WAIT), || {
-            std::fs::read_to_string(&fetches).is_ok_and(|text| text.contains(" remote add "))
-        }),
-        "the stand-in must fetch the add-deck briefing in its pane; grid:\n{}",
-        deck.snapshot_grid()
-    );
-    assert!(
-        deck.wait_for_grid_string_within(
-            &format!("[end of dot-agent-deck message {id}]"),
-            common::load_scaled(inbox::WAIT)
-        ),
-        "the fetched briefing must render in the attached dashboard pane; grid:\n{}",
-        deck.snapshot_grid()
-    );
-    route::count(&deck, &pane, 1);
 }
 
 /// Scenario: With a sandbox daemon running, run remote setup with an explicit stand-in command from a directory outside HOME. A single add-deck pane starts in HOME, receives its briefing, and the CLI tells the user where the agent is.

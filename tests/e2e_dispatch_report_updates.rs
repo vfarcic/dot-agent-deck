@@ -131,7 +131,6 @@ os.execvp("cat", ["cat"])
         self.deck.wait_for_string("No mode");
         self.deck
             .send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-        self.deck.send_keys(b"\x1b[D"); // Left ×1 → dispatcher (`add a deck` is last, issue #2663)
         self.deck.wait_for_string("dispatcher mode");
         let (col, row) = self.deck.wait_for_in_grid("[Submit]");
         self.deck.click(col, row);

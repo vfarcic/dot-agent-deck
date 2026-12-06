@@ -265,7 +265,6 @@ fn layout_007_new_pane_mode_chips_wrap_instead_of_clipping() {
     chips.extend(ORCHESTRATIONS.iter().map(|n| format!("[Orch: {n}]")));
     chips.push("[schedule]".to_string());
     chips.push("[dispatcher]".to_string());
-    chips.push("[add a deck]".to_string());
     for chip in &chips {
         let count: usize = inner_rows
             .iter()

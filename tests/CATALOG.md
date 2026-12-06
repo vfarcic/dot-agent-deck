@@ -5341,20 +5341,6 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Does not assert:** desktop dialog wiring, daemon restart persistence, migration, older-daemon fallback, or isolation between different daemons.
 - **Platform coverage:** mac+linux.
 
-##### prompt/new-pane/021 — Add a deck starts a briefed dashboard agent through the real TUI.
-- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_add_deck.rs`).
-- **Agent:** synthetic inbox-reading agent; no credential.
-- **Asserts:** New Agent visibly offers `add a deck` beside the existing modes; cycling to it sets the form's Name to `add a deck` (`remote_setup::DISPLAY_NAME`, the name the desktop's Add a deck button and `remote setup` use) rather than the folder's name; submitting starts a pane whose daemon record carries that display name and which the dashboard shows by it, whose inbox receives one remote-add briefing, which the synthetic agent fetches and renders in the attached dashboard pane.
-- **Does not assert:** real-agent interpretation or installation on a remote host.
-- **Platform coverage:** mac+linux.
-
-##### prompt/new-pane/022 — An older daemon cannot start an unsupported add-deck agent.
-- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_add_deck.rs`).
-- **Agent:** none; a socket proxy removes add-deck from a sandbox daemon's advertised kinds and rejects that unknown enum.
-- **Asserts:** New Agent hides or disables add a deck, or explains that the daemon needs upgrading; no StartAgent containing add-deck reaches the peer.
-- **Does not assert:** an actual released older binary or a protocol version mismatch.
-- **Platform coverage:** mac+linux.
-
 ### Focus / navigation
 
 #### focus/dashboard
@@ -9449,7 +9435,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/setup/003 — A real Haiku briefed to add a deck registers and tests a real ssh host.
 - **Layer:** L2 PTY-attached TUI, lane 2 (`tests/e2e_add_deck_live.rs`); the test host is a real OpenSSH `sshd` the test starts as the current user on a loopback port, with a throwaway host key and authorized key, and a sandbox `daemon serve` the host's sessions advertise through `DOT_AGENT_DECK_ATTACH_SOCKET`; its forwarding is limited to local forwards to that daemon's socket (`PermitOpen`), and the install probe's Homebrew prefixes are pointed at paths that do not exist; the sshd runs under a supervisor that kills it by its pid when the test drops it, when the test process dies, or after the deck's lifetime, and the daemon is stopped by its process group. The host intercepts the deck's own CLI calls (by PATH stubs and environment); it is not a sandbox against an arbitrary command the agent runs over `ssh`, which runs as the developer's uid and could name a real tool by absolute path.
 - **Agent:** Claude Code (Haiku, interactive; imported credentials, onboarding and cwd trust seeded; `--allowedTools` limited to `dot-agent-deck`, `ssh` and Read).
-- **Asserts:** New Agent's `add a deck` mode starts an `authoring_kind: add-deck` pane running interactive Claude; Haiku takes the briefing from its inbox and asks for the machine; after the user types the address, port, login and a unique name into the pane and asks for no service, `remote list` shows a row for that name with the given `user@127.0.0.1:port` and a version (not `unmanaged`), the host's session log shows the download step and `hooks install` with the deck installed in the host's `~/.local/bin`, the install probe was rewritten with every Homebrew prefix it names, and the row records `install = "local-bin"` and no other binary (so a Homebrew dot-agent-deck on the test machine was not adopted); the deck's event stream shows the agent running `remote test <name>`, which records the sandbox daemon's socket in the row, and `remote test` run by the test then reports `Reachable`; no `daemon install` ran on the host and no session called the PATH's `systemctl`, `loginctl`, `launchctl` or `sudo` stubs.
+- **Asserts:** `remote setup --command` run against the daemon the TUI is attached to starts an `authoring_kind: add-deck` pane running interactive Claude, whose `add a deck` card the TUI shows and `1` opens; Haiku takes the briefing from its inbox and asks for the machine; after the user types the address, port, login and a unique name into the pane and asks for no service, `remote list` shows a row for that name with the given `user@127.0.0.1:port` and a version (not `unmanaged`), the host's session log shows the download step and `hooks install` with the deck installed in the host's `~/.local/bin`, the install probe was rewritten with every Homebrew prefix it names, and the row records `install = "local-bin"` and no other binary (so a Homebrew dot-agent-deck on the test machine was not adopted); the deck's event stream shows the agent running `remote test <name>`, which records the sandbox daemon's socket in the row, and `remote test` run by the test then reports `Reachable`; no `daemon install` ran on the host and no session called the PATH's `systemctl`, `loginctl`, `launchctl` or `sudo` stubs.
 - **Does not assert:** a real release download (the host's `curl` copies the build under test), `remote add --service` (the host's `env -i` session has a redirected `XDG_RUNTIME_DIR` and refusing service-manager stubs on PATH, so the deck's own service-install calls would not reach the developer's real user manager), `remote test`'s verdict line or Haiku's wording in the pane (Claude Code folds command output, and the report's wording varies), `remote doctor`, the desktop's button or picker, other agents, or containment of commands the agent runs by absolute path or with its own runtime/D-Bus environment.
 - **Platform coverage:** mac+linux (Unix, needs `sshd`, `ssh` and `ssh-keygen`; skips without them); credentials required locally, never run in CI.
 
@@ -9465,6 +9451,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none; a socket peer answers options and drops the connection after receiving StartAgent.
 - **Asserts:** setup reports that the start cannot be confirmed, directs the user to the Dashboard or list before retrying and does not claim that nothing started.
 - **Does not assert:** whether the peer actually created an agent or exact sentence wording.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/006 — An older daemon is sent no add-deck start.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket proxy in front of a sandbox daemon removes `add-deck` from its advertised authoring kinds, as a release from before Add a deck advertises.
+- **Asserts:** setup exits unsuccessfully, says the daemon is too old and must be upgraded and that nothing was started, after asking for the daemon's options; the proxy sees no `start-agent` request and no request carrying `add-deck`, and the daemon runs no agent.
+- **Does not assert:** an actual released older binary, a protocol version mismatch, or exact sentence wording.
 - **Platform coverage:** mac+linux.
 
 #### remote/test
@@ -19606,8 +19599,8 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/008 — An add-a-deck agent carries the same name from every door.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/NewAgentDialog.test.tsx`).
 - **Agent:** none; synthetic runtime, and a read of `src/remote_setup.rs`.
-- **Asserts:** `ADD_DECK_AGENT_NAME` equals `remote_setup::DISPLAY_NAME` (`add a deck`), the name the TUI's form suggests; the Add a deck button starts its agent with that display name; in New agent, choosing the `add a deck` chip with the Name untouched sets the Name to `add a deck`, No mode restores the folder's name, and the start sends `add a deck` with the directory chosen as its cwd.
-- **Does not assert:** the TUI's form (its unit test `add_deck_selection_suggests_the_shared_display_name` and `prompt/new-pane/021` cover it), or a native webview.
+- **Asserts:** `ADD_DECK_AGENT_NAME` equals `remote_setup::DISPLAY_NAME` (`add a deck`), the name `remote setup` gives its agent; the Add a deck button starts its agent with that display name; in New agent, choosing the `add a deck` chip with the Name untouched sets the Name to `add a deck`, No mode restores the folder's name, and the start sends `add a deck` with the directory chosen as its cwd.
+- **Does not assert:** `remote setup` itself (`remote/setup/001` covers it), or a native webview. The TUI offers no add a deck start.
 - **Platform coverage:** jsdom on Node.
 
 ##### desktop/add-deck/009 — A refused rename stays visible when its deck's field leaves the screen.

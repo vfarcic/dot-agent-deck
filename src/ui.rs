@@ -656,12 +656,6 @@ fn resolve_authoring_command(default_command: &str) -> String {
 /// `dot-agent-deck dispatch <name>` verb.
 const DISPATCHER_MODE_NAME: &str = "dispatcher";
 
-/// Issue #2663: display name of the built-in "add a deck" option — appended
-/// after `dispatcher`. Selecting it opens a card for an agent briefed to
-/// install the deck on another machine and register it here
-/// ([`compose_add_deck_seed`](crate::authoring_seeds::compose_add_deck_seed)).
-const ADD_DECK_MODE_NAME: &str = "add a deck";
-
 /// Issue #1199: the built-in options at the end of the New Agent form's Mode
 /// row. Each spawns a single seeded agent as a dashboard card; this carries the
 /// chip name and the modal title and nothing else.
@@ -671,8 +665,6 @@ enum BuiltinOption {
     Schedule,
     /// PRD #220: an agent that knows the `dispatch` verb.
     Dispatcher,
-    /// Issue #2663: an agent that installs the deck on another machine.
-    AddDeck,
 }
 
 impl BuiltinOption {
@@ -682,7 +674,6 @@ impl BuiltinOption {
         match self {
             Self::Schedule => SCHEDULE_MODE_NAME,
             Self::Dispatcher => DISPATCHER_MODE_NAME,
-            Self::AddDeck => ADD_DECK_MODE_NAME,
         }
     }
 
@@ -692,7 +683,6 @@ impl BuiltinOption {
         match self {
             Self::Schedule => crate::authoring_seeds::AuthoringKind::Schedule,
             Self::Dispatcher => crate::authoring_seeds::AuthoringKind::Dispatcher,
-            Self::AddDeck => crate::authoring_seeds::AuthoringKind::AddDeck,
         }
     }
 }
@@ -1162,7 +1152,7 @@ struct NewPaneFormState {
     /// graduated out of the experimental flag); false only for the mode-locked
     /// form, which renders no cycler at all.
     show_dispatcher: bool,
-    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "dispatcher", "add a deck"]
+    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "dispatcher"]
     has_mode_field: bool,
     focused: FormField,
     /// PRD #170 (unify): when `true` the form is MODE-LOCKED to schedule
@@ -1330,11 +1320,8 @@ impl NewPaneFormState {
     /// path that can change `selection_index` (arrow keys, click).
     ///
     /// Landing on an orchestration suggests the next free
-    /// `<folder>-orchestrator-N`; landing on `add a deck` suggests
-    /// [`crate::remote_setup::DISPLAY_NAME`], the name the desktop's **Add a
-    /// deck** button and `remote setup` give that agent (issue #2663, CLAUDE.md
-    /// rule 22); landing on anything else (No mode, the built-in `schedule` /
-    /// `dispatcher` options) restores [`Self::name_prefill`], the directory
+    /// `<folder>-orchestrator-N`; landing on anything else (No mode, the
+    /// built-in `schedule` / `dispatcher` options) restores [`Self::name_prefill`], the directory
     /// basename the form opened with.
     ///
     /// **Both directions matter.** This used to apply the suggestion and
@@ -1357,8 +1344,6 @@ impl NewPaneFormState {
         }
         self.name = if self.selected_orchestration().is_some() {
             self.suggest_orchestration_name()
-        } else if self.selected_builtin() == Some(BuiltinOption::AddDeck) {
-            crate::remote_setup::DISPLAY_NAME.to_string()
         } else {
             self.name_prefill.clone()
         };
@@ -1473,17 +1458,6 @@ impl NewPaneFormState {
         self.schedule_index() + 1
     }
 
-    /// Issue #2663: cycler index of the `add a deck` option — appended after
-    /// `dispatcher`, and offered exactly when it is (`show_dispatcher`).
-    fn add_deck_index(&self) -> usize {
-        self.dispatcher_index() + 1
-    }
-
-    /// Issue #2663: whether the `add a deck` option is selected.
-    fn is_add_deck_selected(&self) -> bool {
-        self.show_dispatcher && self.selection_index == self.add_deck_index()
-    }
-
     /// Whether the built-in "schedule" authoring option is currently selected.
     fn is_schedule_selected(&self) -> bool {
         self.selection_index == self.schedule_index()
@@ -1511,9 +1485,8 @@ impl NewPaneFormState {
 
     fn mode_option_count(&self) -> usize {
         // +1 for the built-in "schedule" authoring option appended at the end,
-        // +2 more for the dispatcher (PRD #220) and add-a-deck (issue #2663)
-        // options, which are offered together.
-        1 + self.orchestrations.len() + 1 + if self.show_dispatcher { 2 } else { 0 }
+        // +1 more for the dispatcher option (PRD #220).
+        1 + self.orchestrations.len() + 1 + if self.show_dispatcher { 1 } else { 0 }
     }
 
     fn select_next_mode(&mut self) {
@@ -1536,10 +1509,8 @@ impl NewPaneFormState {
     /// modal title (`New Agent — <name> mode`) and the spawn read.
     fn selected_builtin(&self) -> Option<BuiltinOption> {
         // PRD #220: the dispatcher — checked first since it is appended after
-        // the schedule option in the cycler; add-a-deck (issue #2663) follows it.
-        if self.is_add_deck_selected() {
-            Some(BuiltinOption::AddDeck)
-        } else if self.is_dispatcher_selected() {
+        // the schedule option in the cycler.
+        if self.is_dispatcher_selected() {
             Some(BuiltinOption::Dispatcher)
         } else if self.is_schedule_selected() {
             Some(BuiltinOption::Schedule)
@@ -1570,9 +1541,6 @@ impl NewPaneFormState {
             } else {
                 format!("Orch: {name}")
             }
-        } else if self.show_dispatcher && idx == self.add_deck_index() {
-            // Issue #2663: the add-a-deck option.
-            ADD_DECK_MODE_NAME.to_string()
         } else if self.show_dispatcher && idx == self.dispatcher_index() {
             // PRD #220: the dispatcher mode.
             DISPATCHER_MODE_NAME.to_string()
@@ -12105,8 +12073,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             // PRD #220: a seeded single agent that knows the
             // `dot-agent-deck dispatch <name>` verb.
             BuiltinOption::Dispatcher => build_dispatcher_seed(&form.dir),
-            // Issue #2663: install the deck on another machine.
-            BuiltinOption::AddDeck => crate::authoring_seeds::compose_add_deck_seed(&form.dir),
             // PRD #170 (unify): threaded with the picked dir (and, on a manager
             // Edit, the existing row) so the seed carries the working_dir
             // DEFAULT and — for Edit — the row's current values pre-fill. For an
@@ -49249,11 +49215,10 @@ mod tests {
         // PRD #127 M3.2: + the built-in "schedule" authoring option.
         // PRD #220: + the built-in "dispatcher" option, which graduated out of the
         // experimental flag and is now offered on every `Ctrl+n` form.
-        // Issue #2663: + the built-in "add a deck" option, after dispatcher.
-        assert_eq!(f.mode_option_count(), 5); // "No mode" + 1 orch + "schedule" + "dispatcher" + "add a deck"
+        assert_eq!(f.mode_option_count(), 4); // "No mode" + 1 orch + "schedule" + "dispatcher"
 
         let f = NewPaneFormState::new(PathBuf::from("/tmp"), String::new(), String::new(), vec![]);
-        assert_eq!(f.mode_option_count(), 4); // "No mode" + "schedule" + "dispatcher" + "add a deck"
+        assert_eq!(f.mode_option_count(), 3); // "No mode" + "schedule" + "dispatcher"
     }
 
     /// Issue #1199: the Mode row's built-in options carry their own chip names
@@ -49320,8 +49285,8 @@ mod tests {
             vec![make_orchestration("tdd")],
         );
         // 0=No mode, 1=tdd, 2=schedule (PRD #127 M3.2 built-in),
-        // 3=dispatcher (PRD #220), 4=add a deck (issue #2663).
-        assert_eq!(f.mode_option_count(), 5);
+        // 3=dispatcher (PRD #220).
+        assert_eq!(f.mode_option_count(), 4);
 
         // Can't go below 0
         f.select_previous_mode();
@@ -49337,19 +49302,14 @@ mod tests {
         assert!(f.is_schedule_selected());
         assert!(f.selected_orchestration().is_none());
 
-        // PRD #220: index 3 is the built-in "dispatcher" option.
+        // PRD #220: index 3 is the built-in "dispatcher" option, the LAST slot.
         f.select_next_mode();
         assert_eq!(f.selection_index, 3);
         assert!(f.is_dispatcher_selected());
 
-        // Issue #2663: index 4 is the built-in "add a deck" option, the LAST slot.
+        // Can't go past last (dispatcher)
         f.select_next_mode();
-        assert_eq!(f.selection_index, 4);
-        assert!(f.is_add_deck_selected());
-
-        // Can't go past last (add a deck)
-        f.select_next_mode();
-        assert_eq!(f.selection_index, 4);
+        assert_eq!(f.selection_index, 3);
     }
 
     // PRD #127 M3.2: with the built-in "schedule" authoring option, the Mode
@@ -49663,39 +49623,6 @@ mod tests {
         }
     }
 
-    /// Issue #2663 (CLAUDE.md rule 22): landing on `add a deck` names the
-    /// agent as the desktop's Add a deck button and `remote setup` do; leaving
-    /// it restores the folder name, and a Name the user typed is kept.
-    #[test]
-    fn add_deck_selection_suggests_the_shared_display_name() {
-        let mut f = NewPaneFormState::new(
-            PathBuf::from("/tmp/demo-project"),
-            "demo-project".into(),
-            String::new(),
-            Vec::new(),
-        );
-        f.show_dispatcher = true;
-        while f.selection_index + 1 < f.mode_option_count() {
-            f.select_next_mode();
-        }
-        assert_eq!(f.selected_builtin(), Some(BuiltinOption::AddDeck));
-        assert_eq!(f.name, crate::remote_setup::DISPLAY_NAME);
-        assert_eq!(
-            build_new_pane_request(&f, "claude").name,
-            crate::remote_setup::DISPLAY_NAME
-        );
-
-        f.select_previous_mode();
-        assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
-        assert_eq!(f.name, "demo-project");
-
-        f.name = "staging setup".into();
-        f.name_touched = true;
-        f.select_next_mode();
-        assert_eq!(f.selected_builtin(), Some(BuiltinOption::AddDeck));
-        assert_eq!(f.name, "staging setup");
-    }
-
     /// PRD #220: the flag-ON cycler wiring. `dispatcher_index()` is index
     /// arithmetic over two independently-gated options, which is exactly what
     /// breaks silently — and the only other coverage is the credential-gated e2e
@@ -49711,26 +49638,17 @@ mod tests {
         );
         f.show_dispatcher = true;
 
-        // "No mode" + 1 orchestration + schedule + dispatcher + add a deck.
-        assert_eq!(f.mode_option_count(), 5);
+        // "No mode" + 1 orchestration + schedule + dispatcher.
+        assert_eq!(f.mode_option_count(), 4);
         let last = f.mode_option_count() - 1;
         assert_eq!(
             f.dispatcher_index(),
-            f.schedule_index() + 1,
-            "dispatcher must follow schedule"
+            last,
+            "dispatcher must be the LAST cycler slot, after schedule"
         );
-        assert_eq!(
-            f.mode_option_name(f.dispatcher_index()),
-            DISPATCHER_MODE_NAME
-        );
-        // Issue #2663: add a deck is the LAST slot, after dispatcher.
-        assert_eq!(f.add_deck_index(), last);
-        assert_eq!(f.mode_option_name(last), ADD_DECK_MODE_NAME);
-        f.selection_index = last;
-        assert_eq!(f.selected_builtin(), Some(BuiltinOption::AddDeck));
-        assert!(!f.is_dispatcher_selected());
+        assert_eq!(f.mode_option_name(last), DISPATCHER_MODE_NAME);
 
-        f.selection_index = f.dispatcher_index();
+        f.selection_index = last;
         assert!(f.is_dispatcher_selected());
         assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
         // PRD #220: a dispatcher pane has continued purpose, so it must NOT be
@@ -49746,7 +49664,6 @@ mod tests {
         f.selection_index = 0;
         assert_eq!(f.mode_option_count(), 3);
         assert!(!f.is_dispatcher_selected());
-        assert!(!f.is_add_deck_selected());
     }
 
     /// PRD #220: submitting the dispatcher option must spawn a dashboard CARD
@@ -49955,7 +49872,6 @@ mod tests {
         let cases = [
             (form.schedule_index(), AuthoringKind::Schedule),
             (form.dispatcher_index(), AuthoringKind::Dispatcher),
-            (form.add_deck_index(), AuthoringKind::AddDeck),
         ];
         for (selection_index, kind) in cases {
             form.selection_index = selection_index;
@@ -49968,10 +49884,15 @@ mod tests {
                 "{kind:?}: the TUI and the daemon must compose byte-identical seeds"
             );
         }
+        // Issue #2663 (the maintainer's decision of 2026-12-06): `add-deck` is
+        // the one kind the TUI does not offer.
         assert_eq!(
-            cases.map(|(_, kind)| kind),
-            AuthoringKind::ALL,
-            "every kind the daemon can compose has a TUI option checked here"
+            cases.map(|(_, kind)| kind).to_vec(),
+            AuthoringKind::ALL
+                .into_iter()
+                .filter(|kind| *kind != AuthoringKind::AddDeck)
+                .collect::<Vec<_>>(),
+            "every kind the daemon can compose, but add-deck, has a TUI option checked here"
         );
     }
 
@@ -49986,7 +49907,6 @@ mod tests {
         for (selection_index, kind) in [
             (form.schedule_index(), AuthoringKind::Schedule),
             (form.dispatcher_index(), AuthoringKind::Dispatcher),
-            (form.add_deck_index(), AuthoringKind::AddDeck),
         ] {
             form.selection_index = selection_index;
             assert_eq!(
@@ -50276,9 +50196,9 @@ mod tests {
             String::new(),
             vec![make_orchestration("review")],
         );
-        // 0=No mode, 1=review, 2=schedule, 3=dispatcher, 4=add a deck.
+        // 0=No mode, 1=review, 2=schedule, 3=dispatcher.
         assert_eq!(f.schedule_index(), 2);
-        assert_eq!(f.mode_option_count(), 5);
+        assert_eq!(f.mode_option_count(), 4);
 
         // PRD #220: `schedule` is no longer the LAST slot — the graduated
         // `dispatcher` option now sits after it, so cycling to the cap lands
@@ -50288,8 +50208,8 @@ mod tests {
             f.select_next_mode();
         }
         assert!(
-            f.is_add_deck_selected(),
-            "the cycler cap must now land on `add a deck`, the last slot (issue #2663)"
+            f.is_dispatcher_selected(),
+            "the cycler cap must now land on `dispatcher`, the last slot"
         );
         f.selection_index = f.schedule_index();
         assert!(f.is_schedule_selected());

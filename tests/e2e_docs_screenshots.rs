@@ -317,7 +317,7 @@ fn capture_unless(
     let Some(mut page) = page else {
         return false;
     };
-    if scenario == "new-agent" || scenario == "new-agent-add-deck" {
+    if scenario == "new-agent" {
         // The form shows the harness's random temp path. Replace only its
         // visible Dir field, before the HTML becomes a published PNG, while
         // keeping the same cell width and the rest of the real frame intact.
@@ -1162,29 +1162,6 @@ fn docs_screenshot_new_agent() {
     });
 }
 
-/// Scenario: Open the New Agent form through Ctrl+N and move its Mode to the
-/// last option, add a deck (issue #2663), before starting any command.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_new_agent_add_deck() {
-    html_dir();
-    let deck = launch_fixture_with("docs-screenshots", |builder| {
-        builder.with_launch_subdir(DOCS_PROJECT_DIR)
-    });
-    deck.wait_for_string("No active agents");
-    deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("No mode");
-    // The Mode field has focus; Right stops at the last option.
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-    capture(&deck, "new-agent-add-deck", |grid| {
-        grid.contains("┌ New Agent")
-            && grid.contains("[add a deck]")
-            && grid.contains("add a deck mode")
-    });
-}
-
 /// What the `add-deck-agent` scene's pane runs: a stand-in that fetches the
 /// briefing the deck delivered, once, and prints the start of the message
 /// (from its header, without the session preamble before it), as many whole
@@ -1226,11 +1203,12 @@ while True:
         draw()
 "#;
 
-/// Scenario: Open the New Agent form through Ctrl+N, move its Mode to add a
-/// deck and start a stand-in agent. The deck names its card `add a deck` and
-/// delivers the briefing; the stand-in fetches it and prints its start, and a
-/// Claude Code session event gives the card Claude Code's badge. Capture the
-/// pane with the briefing's opening and its "First, ask" section in view.
+/// Scenario: With the TUI open, run `dot-agent-deck remote setup --command`
+/// with a stand-in agent, then press `1` to open its card's pane. The deck
+/// names its card `add a deck` and delivers the briefing; the stand-in fetches
+/// it and prints its start, and a Claude Code session event gives the card
+/// Claude Code's badge. Capture the pane with the briefing's opening and its
+/// "First, ask" section in view.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_add_deck_agent() {
@@ -1250,20 +1228,19 @@ fn docs_screenshot_add_deck_agent() {
         quote(&script.to_string_lossy()),
         quote(&common::contained_deck_binary().to_string_lossy()),
     ));
-    deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("No mode");
-    // The Mode field has focus; Right stops at the last option, add a deck.
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-    deck.wait_for_string("add a deck mode");
-    deck.send_keys(b"\r\r");
-    deck.send_keys(&[0x7f; 128]);
-    deck.send_keys(command.as_bytes());
-    deck.send_keys(b"\r");
+    let setup = deck.run_deck_cli(deck.home_dir(), &["remote", "setup", "--command", &command]);
+    assert!(
+        setup.status.success(),
+        "remote setup must start the stand-in: {}{}",
+        String::from_utf8_lossy(&setup.stdout),
+        String::from_utf8_lossy(&setup.stderr)
+    );
 
     let name = dot_agent_deck::remote_setup::DISPLAY_NAME;
     let record = wait_for_record(&deck, name, |r| r.pane_id_env.is_some());
+    deck.wait_for_string(name);
+    // Card 1's pane, opened as a user would from command mode.
+    deck.send_keys(b"1");
     let pane_id = record.pane_id_env.clone().unwrap();
     // What the card shows of the agent comes from its hooks: this is the line
     // a current Claude Code's hooks send, attested by the pane's capability
@@ -1313,11 +1290,20 @@ fn docs_screenshot_add_deck_agent() {
             common::contained_deck_binary().display().to_string(),
             "/home/dev/.local/bin/dot-agent-deck".to_string(),
         ),
+        // `remote setup` starts the agent in HOME, which is inside the root.
+        (
+            deck.home_dir().display().to_string(),
+            "/home/dev".to_string(),
+        ),
         (root.display().to_string(), "/home/dev".to_string()),
     ];
     let page = deck.capture_screen_when("add-deck-agent", |screen| {
         let grid = screen.contents();
+        // `remote setup` starts the pane at 80 columns; the stand-in redraws
+        // at the pane's width once the TUI resizes it, and only that frame
+        // keeps this phrase on one row.
         if !(grid.contains("You are helping the user add a deck")
+            && grid.contains("dot-agent-deck: install the deck there")
             && grid.contains("## First, ask")
             && grid.contains("Claude")
             && !grid.contains("Created agent")
@@ -1326,7 +1312,12 @@ fn docs_screenshot_add_deck_agent() {
         {
             return None;
         }
-        let redacted = redact_screen(screen, &swaps, &[(root_name.as_str(), "dev")]);
+        // The card names the agent's folder, HOME, by its last component.
+        let redacted = redact_screen(
+            screen,
+            &swaps,
+            &[(root_name.as_str(), "dev"), ("Dir:  home", "Dir:  dev")],
+        );
         let text = redacted.screen().contents();
         for leak in [
             "/var/tmp",

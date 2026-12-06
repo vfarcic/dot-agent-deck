@@ -147,9 +147,13 @@ When the user asks you to close units you dispatched, use `{bin} close <name>...
 
 The deck may ask you for a fleet view, your picture of the work you are running and of what needs the user; when it does, its request says how to compose and send it.";
 
-/// Issue #2663: the seed for the agent the desktop's **Add a deck** button, the
-/// TUI's `add a deck` mode and `remote setup` start, to install the deck on
-/// another machine and register it.
+/// Issue #2663: the seed for the agent the desktop app (its **Add a deck**
+/// button and its New agent form's `add a deck` chip) and `remote setup`
+/// start, to install the deck on another machine and register it. The TUI
+/// offers no door to it (the maintainer's decision of 2026-12-06): the TUI
+/// attaches to one daemon at a time, so the deck it adds would not appear in
+/// it, and its New Agent form starts on whichever daemon it is attached to,
+/// which from a remote is the wrong machine to register a deck on.
 ///
 /// Like the schedule seed, it confines the agent to the deck's own verbs for the
 /// part the deck owns (`remote add --service`, `remote test`, `remote doctor`)
@@ -201,11 +205,11 @@ If ssh cannot reach the machine at all (it is not on the same network or tailnet
 ## Finish
 1. Run `{bin} remote test <name>`. It succeeds only when it exits with status 0 AND reports `Reachable`. It prints `Reachable` before it records where the daemon listens, so `Reachable` with any other exit status means that record failed, and the deck list may not hold the socket the desktop app connects through: read the lines after it, fix what they say and run it again. Anything else says what is wrong: fix it with the user and run it again, using `{bin} remote doctor <name>` for more detail (its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS; its other lines check an optional reverse ssh tunnel, and a FAIL on RemoteForward is expected for a host used without one). Do not tell the user the deck is added until `remote test` exits with status 0 and reports `Reachable`. If the user did not want a service, no daemon is running there yet and `remote test` says nothing answers: tell the user to run `dot-agent-deck connect <name>` once from their own terminal, which starts it, then run `remote test` again.
 2. If `remote add` said lingering is off (a Linux host), the service starts when the user logs in there, not at boot. Unless the user does not need the deck back after a reboot, give them `ssh -t <user@host> sudo loginctl enable-linger <user>` to run in their own terminal.
-3. Tell the user the deck is added: in the desktop app it is on the Dashboard under the name they chose (pick it in the Daemon selector, or All daemons), Settings → Daemons is where its details can be edited later, and from a terminal they reach it with `dot-agent-deck connect <name>`. Then tell them this pane existed only to add the deck and can be closed.";
+3. Tell the user the deck is added and how to reach it: in the desktop app it appears on the Dashboard within a few seconds, under the name they chose (pick it in the Daemon selector, or All daemons), and Settings → Daemons is where its details can be edited later; from a terminal, `dot-agent-deck connect <name>` attaches the TUI to it. Then tell them this pane existed only to add the deck and can be closed.";
 
 /// The `add a deck` seed (issue #2663): [`add_deck_seed_prompt`] plus the
-/// directory the agent was started in, the same line the other seeds append, so
-/// the TUI and the daemon compose identical text.
+/// directory the agent was started in, the same line the other seeds append.
+/// Only the daemon composes it: no client seeds an `add-deck` agent itself.
 ///
 /// Like the other `compose_*` functions, this does not check `working_dir`
 /// itself; [`seed_for_start`] does ([`is_safe_authoring_path`]) for a start
@@ -320,14 +324,15 @@ pub enum AuthoringKind {
     /// The TUI's `dispatcher` option: an ordinary agent that also knows the
     /// `dot-agent-deck dispatch` verb.
     Dispatcher,
-    /// Issue #2663: the desktop's **Add a deck** button, the TUI's `add a deck`
-    /// option and `remote setup`: an agent that installs the deck on another
-    /// machine and registers it here.
+    /// Issue #2663: the desktop's **Add a deck** button and `add a deck` chip,
+    /// and `remote setup`: an agent that installs the deck on another machine
+    /// and registers it here. Not offered by the TUI.
     AddDeck,
 }
 
 impl AuthoringKind {
-    /// Every kind this build can compose, in the TUI Mode cycler's order.
+    /// Every kind this build can compose: the TUI Mode cycler's built-in
+    /// options in its order, then `add-deck`, which the cycler does not offer.
     pub const ALL: [AuthoringKind; 3] = [
         AuthoringKind::Schedule,
         AuthoringKind::Dispatcher,
@@ -339,9 +344,12 @@ impl AuthoringKind {
     /// `schedule` and `dispatcher` predate both fields; a later kind does not,
     /// and the set is closed, so an older daemon refuses the whole frame. A
     /// client sends a later kind only to a daemon whose
-    /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] lists it —
-    /// [`crate::daemon_client::DaemonClient`]'s start helpers check, so every
-    /// sender is gated.
+    /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] lists it:
+    /// [`crate::daemon_client::DaemonClient::start_form_authoring_agent`] and
+    /// [`crate::daemon_client::DaemonClient::start_authoring_agent`] check.
+    /// [`crate::daemon_client::DaemonClient::start_client_seeded_form_agent`]
+    /// does not, so its one caller, the TUI's form, sends it only the kinds
+    /// that return `true` here (`schedule` and `dispatcher`).
     pub fn known_to_every_daemon(self) -> bool {
         match self {
             AuthoringKind::Schedule | AuthoringKind::Dispatcher => true,
@@ -715,10 +723,18 @@ mod tests {
                 "the seed must not send the agent to {absent:?} on the host:\n{seed}"
             );
         }
-        assert!(
-            seed.contains("`dot-agent-deck connect <name>`"),
-            "the seed tells the user how to reach the deck from a terminal:\n{seed}"
-        );
+        // The maintainer's decision of 2026-12-06: the closing hint says how
+        // to reach the new deck from each client, since the TUI that may be
+        // open will not show it on its own.
+        for hint in [
+            "appears on the Dashboard within a few seconds",
+            "`dot-agent-deck connect <name>` attaches the TUI to it",
+        ] {
+            assert!(
+                seed.contains(hint),
+                "the seed's closing hint must say {hint:?}:\n{seed}"
+            );
+        }
         // Review: `remote test` prints `Reachable` before a socket record that
         // can still fail, so success is the exit status AND the word.
         assert!(

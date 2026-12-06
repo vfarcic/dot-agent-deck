@@ -1450,8 +1450,8 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
 
   /**
    * Scenario: choose `add a deck` on Mode with the Name untouched. The Name
-   * reads `add a deck`, as the Add a deck button, the TUI's form and
-   * `remote setup` name that agent; going back to No mode restores the
+   * reads `add a deck`, as the Add a deck button and `remote setup` name
+   * that agent; going back to No mode restores the
    * folder's name, and starting from `add a deck` sends that name in the
    * directory chosen.
    */

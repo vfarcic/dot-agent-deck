@@ -1,9 +1,10 @@
 #![cfg(all(feature = "e2e", feature = "e2e-live", unix))]
 
-//! Lane-2 proof of "Add a deck" (issue #2663): the real TUI starts the
-//! `add a deck` briefed agent as a genuine interactive Claude Haiku, the user
-//! answers its questions in the pane, and the agent registers a test host with
-//! the deck's own `remote add` and checks it with `remote test`.
+//! Lane-2 proof of "Add a deck" (issue #2663): `dot-agent-deck remote setup`
+//! starts the `add a deck` briefed agent as a genuine interactive Claude Haiku
+//! on the daemon the real TUI is attached to, the user opens its card in the
+//! TUI and answers its questions in the pane, and the agent registers a test
+//! host with the deck's own `remote add` and checks it with `remote test`.
 //!
 //! The test host is a real OpenSSH `sshd` this test starts as the current user
 //! on a free loopback port, with a throwaway host key and an authorized key in
@@ -783,7 +784,7 @@ fn remote_row(deck: &TuiDeck, name: &str) -> Option<toml::Value> {
         .cloned()
 }
 
-/// The add-deck pane the dialog started: its agent id and pane identity.
+/// The add-deck pane `remote setup` started: its agent id and pane identity.
 fn add_deck_agent(deck: &TuiDeck) -> Option<(String, String)> {
     common::agent_records_on(deck.attach_socket_path())
         .into_iter()
@@ -847,7 +848,7 @@ fn wait_nudging(
     }
 }
 
-/// Scenario: Start a real sshd as a throwaway test host with a sandbox deck daemon behind it, open New Agent in the real TUI, pick the `add a deck` mode and start interactive Claude Haiku. Once Haiku has read the briefing and asked for the machine, type the address, port, login and a unique deck name into its pane, asking for no service.
+/// Scenario: Start a real sshd as a throwaway test host with a sandbox deck daemon behind it, start the real TUI, and from a terminal run `dot-agent-deck remote setup --command` with interactive Claude Haiku; press `1` in the TUI to open the new `add a deck` card's pane. Once Haiku has read the briefing and asked for the machine, type the address, port, login and a unique deck name into its pane, asking for no service.
 /// The agent runs `remote add` without `--service`, which installs the deck on the host through its download step, then `remote test`, which records the daemon's socket in the deck list and reports Reachable; no service manager is ever called on the host.
 #[spec("remote/setup/003")]
 #[test]
@@ -882,7 +883,9 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
         remote_list(&deck)
     );
 
-    let cwd = deck.workdir().to_path_buf();
+    // `remote setup` starts the agent in HOME, so that is the folder Claude
+    // must already trust.
+    let cwd = deck.home_dir().to_path_buf();
     let mut trust_paths = vec![cwd.to_string_lossy().into_owned()];
     if let Ok(canonical) = cwd.canonicalize() {
         let canonical = canonical.to_string_lossy().into_owned();
@@ -894,17 +897,6 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
         .expect("seed Claude onboarding and per-folder trust");
     let events = deck.subscribe_events();
 
-    // New Agent → the add a deck mode, as `prompt/new-pane/021` reaches it:
-    // the Mode field is focused when the dialog opens and right saturates at
-    // the last built-in mode.
-    deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-    deck.wait_for_string("[add a deck]");
-    deck.send_keys(b"\r\r");
-    deck.send_keys(&[0x7f; 128]);
     // The briefing spells the deck by the running deck's own path (the
     // contained link under test), so the allow rule names that path as well as
     // the bare word; anything else still stops at Claude's permission prompt.
@@ -912,20 +904,34 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
     // briefing says, and the user's typed answer lands in its prompt: with the
     // tool, Haiku asked through a multi-step choice form instead (seen on this
     // test's second lane-2 run), which typed text cannot answer reliably.
-    deck.send_keys(
-        format!(
-            "claude --model {HAIKU_MODEL} --disallowedTools AskUserQuestion --allowedTools 'Bash({deck_bin}:*)' 'Bash(dot-agent-deck:*)' 'Bash(ssh:*)' Read",
-            deck_bin = common::contained_deck_binary().display(),
-        )
-        .as_bytes(),
+    let command = format!(
+        "claude --model {HAIKU_MODEL} --disallowedTools AskUserQuestion --allowedTools 'Bash({deck_bin}:*)' 'Bash(dot-agent-deck:*)' 'Bash(ssh:*)' Read",
+        deck_bin = common::contained_deck_binary().display(),
     );
-    deck.send_keys(b"\r");
+    let setup = deck.run_deck_cli(deck.home_dir(), &["remote", "setup", "--command", &command]);
+    let setup_out = String::from_utf8_lossy(&setup.stdout).into_owned();
+    assert!(
+        setup.status.success() && setup_out.contains(dot_agent_deck::remote_setup::DISPLAY_NAME),
+        "remote setup must start the agent and name its card; stdout={setup_out} stderr={}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
 
     assert!(
         common::wait_until(AGENT_WAIT, || add_deck_agent(&deck).is_some()),
-        "the dialog must start an add-deck agent; grid:\n{}",
+        "remote setup must start an add-deck agent; grid:\n{}",
         deck.snapshot_grid()
     );
+    // The TUI attached to this daemon shows the new card; `1` in command mode
+    // opens card 1's pane for typing, as a user would.
+    assert!(
+        deck.wait_for_grid_string_within(
+            dot_agent_deck::remote_setup::DISPLAY_NAME,
+            common::load_scaled(AGENT_WAIT)
+        ),
+        "the TUI must show the add a deck card; grid:\n{}",
+        deck.snapshot_grid()
+    );
+    deck.send_keys(b"1");
     let (agent, pane) = add_deck_agent(&deck).unwrap();
     assert!(
         deck.wait_for_grid_string_within("Claude Code v", common::load_scaled(AGENT_WAIT)),

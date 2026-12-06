@@ -1,6 +1,6 @@
 # New Agent
 
-**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, an agent that helps you write a schedule, or one that adds a deck on another machine. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start.
+**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, an agent that helps you write a schedule, or one that adds a deck on another machine. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start, plus **add a deck**, which the TUI's form does not offer.
 
 ## Start an agent
 
@@ -56,7 +56,7 @@ The form stays disabled until a directory is chosen; **Dir** then shows it.
 | `Orch: <name>` | The orchestration of that name from the chosen project's `.dot-agent-deck.toml`: every role in it. The **Command** field is hidden (each role has its own command), and the button reads **Activate orchestration**. See [Orchestration](../orchestration.md). |
 | **schedule** | An agent that helps you write a schedule. See [Schedules](../scheduled-tasks.md). |
 | **dispatcher** | A dispatcher agent. See [Dispatcher Mode](../dispatcher-mode.md). |
-| **add a deck** | An agent that installs the deck on another machine and adds it to your Dashboard, asking you for what it needs. The Dashboard's **Add a deck** button starts the same agent with fewer steps. See [Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine). |
+| **add a deck** | An agent that installs the deck on another machine and adds it to your Dashboard, asking you for what it needs. The Dashboard's **Add a deck** button starts the same agent with fewer steps, and from a terminal `dot-agent-deck remote setup` does. See [Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine). |
 
 If a project defines two orchestrations with the same name, both chips are shown disabled with a sentence asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing, and a daemon from a release before **add a deck** does not offer that chip.
 

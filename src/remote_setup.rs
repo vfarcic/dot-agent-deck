@@ -2,7 +2,7 @@
 //! the deck on another machine and registers it here, from a terminal.
 //!
 //! It is the CLI's door to the same briefed agent the desktop's **Add a deck**
-//! button and the TUI's `add a deck` mode start
+//! button and New agent chip start
 //! ([`crate::authoring_seeds::AuthoringKind::AddDeck`]): a pane on THIS
 //! machine's daemon, in `$HOME`, where the user's ssh keys and ssh config are.
 //! It never starts a daemon of its own: an agent in a daemon nobody is

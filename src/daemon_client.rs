@@ -105,15 +105,6 @@ pub enum ClientError {
     /// [`DaemonClient::stop_agent_keeping_worktree`].
     #[error("{KEEP_WORKTREE_UNSUPPORTED}")]
     KeepWorktreeUnsupported,
-    /// Issue #2663: a start carrying an authoring kind reached a daemon whose
-    /// `authoring_kinds` does not list it
-    /// ([`crate::authoring_seeds::AuthoringKind::known_to_every_daemon`]), so
-    /// nothing was sent — that daemon would refuse the whole frame.
-    #[error(
-        "the running deck daemon is too old to start a `{}` agent; nothing was started — upgrade it with `dot-agent-deck daemon restart`",
-        .0.as_str()
-    )]
-    AuthoringKindUnsupported(crate::authoring_seeds::AuthoringKind),
     /// PRD #1790 audit 8: the daemon answered a start with an error that does
     /// not say nothing was started: it had started the agent's process when
     /// the start failed (`AttachResponse::spawned` `Some(true)`), or it
@@ -2467,17 +2458,16 @@ impl DaemonClient {
     /// say what kind of agent it is. `None` is [`Self::start_form_agent`].
     ///
     /// Not gated: an older daemon drops the field and starts the agent as an
-    /// ordinary one, recording no kind, which is what it did before.
+    /// ordinary one, recording no kind, which is what it did before. That holds
+    /// only for a kind every daemon knows
+    /// ([`crate::authoring_seeds::AuthoringKind::known_to_every_daemon`]); a
+    /// later kind fails an older daemon's decode of the whole frame, so callers
+    /// pass only those (the TUI's form offers no other).
     pub async fn start_client_seeded_form_agent(
         &self,
         opts: StartAgentOptions,
         kind: Option<crate::authoring_seeds::AuthoringKind>,
     ) -> Result<FormStart, ClientError> {
-        if let Some(kind) = kind
-            && !self.advertises_authoring_kind(kind).await?
-        {
-            return Err(ClientError::AuthoringKindUnsupported(kind));
-        }
         let keeper = LastCommandKeeper::from_capabilities(&self.capabilities().await?);
         let (agent_id, incarnation) = self
             .send_start_agent_learning(

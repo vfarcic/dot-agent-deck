@@ -319,7 +319,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "add-deck-agent",
-        description: "The TUI right after an add a deck agent started from the New Agent form: its `add a deck` card, and its pane showing the briefing the deck delivered, printed by a stand-in agent.",
+        description: "The TUI right after `dot-agent-deck remote setup` started an add a deck agent on its daemon: its `add a deck` card, and its pane, opened with `1`, showing the briefing the deck delivered, printed by a stand-in agent.",
         clients: &[Client::Tui],
     },
     Scenario {
@@ -335,11 +335,6 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "remote-add-cli",
         description: "A terminal running the real `dot-agent-deck remote add staging dev@staging.example --service --no-install` and `remote test staging` against a sandbox host played by a stand-in ssh: the service unit, the `deck at` line, and Reachable.",
-        clients: &[Client::Tui],
-    },
-    Scenario {
-        name: "new-agent-add-deck",
-        description: "The TUI New Agent form with the add a deck mode selected, after dispatcher.",
         clients: &[Client::Tui],
     },
     Scenario {

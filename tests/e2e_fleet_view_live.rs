@@ -326,7 +326,6 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
             deck.send_keys(b" "); // Space -> current dir -> new-pane form
             deck.wait_for_string("No mode");
             deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-            deck.send_keys(b"\x1b[D"); // Left ×1 → dispatcher (`add a deck` is last, issue #2663)
             deck.wait_for_string("dispatcher mode");
             let (col, row) = deck.wait_for_in_grid("[Submit]");
             deck.click(col, row);

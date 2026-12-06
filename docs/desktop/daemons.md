@@ -2,7 +2,7 @@
 
 The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To put the deck on another machine and add it, press **Add a deck** at the bottom of the Dashboard; this page also covers starting, stopping and upgrading a daemon from the app.
 
-The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` (see [Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature. Setting up a deck on another machine is not: the agent that does it for you starts from the desktop app, the TUI and the CLI alike ([Add a deck on another machine](#add-a-deck-on-another-machine)). From a terminal, `dot-agent-deck remote add <name> <user@host>` registers a host by hand, and the app lists it too. The app picks up a host registered from a terminal within a few seconds.
+The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` (see [Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature, and so is [Add a deck](#add-a-deck-on-another-machine). From a terminal, `dot-agent-deck remote setup` starts the same agent, and once the deck is added `dot-agent-deck connect <name>` attaches the TUI to it. `dot-agent-deck remote add <name> <user@host>` registers a host by hand instead, and the app lists it too. The app picks up a host registered from a terminal within a few seconds.
 
 The **Add a deck** button, the Daemon selector's **Add a deck…** entry and the voice command "add a deck" use the word *deck* for a whole installation on a machine; everywhere else the app calls the process that runs your agents there a *daemon*, as this page does.
 
@@ -42,11 +42,12 @@ The agent then works with you in its pane:
 
 **Check it worked:** the new deck is listed in the Dashboard's **Daemon** selector under the name you gave it, and its section on the Dashboard lists its agents or **No agents are running yet**. Close the agent's pane when you are done.
 
-The same agent starts from the TUI and the CLI, for setting up a machine you will reach with `dot-agent-deck connect`:
+The same agent starts two other ways:
 
-- **TUI:** press `Ctrl+n` and choose **add a deck** on **Mode**. It starts what **Command** holds; left empty, the daemon's `default_command`, or `claude` when none is set, as for **schedule** and **dispatcher**. It runs in the directory you chose, and **Name** changes to `add a deck`, the name the **Add a deck** button gives its agent, unless you typed one.
-- **CLI:** run `dot-agent-deck remote setup`. It starts the agent on the daemon already running on this machine, in your home directory, and prints where to find its pane; with no daemon running it says so and starts nothing. `--command <cmd>` names the command that starts the agent. Without it, the CLI starts the daemon's `default_command` when one is set, else the one supported agent installed here; with several installed it lists them and asks for `--command`, and with none it says so and points to the installation docs and to `dot-agent-deck remote add`.
 - **desktop New agent:** the **add a deck** chip on **Mode** ([New Agent](new-agent.md)) starts it in the directory you chose, with **Command** as you set it, and changes **Name** to `add a deck` unless you typed one.
+- **From a terminal:** run `dot-agent-deck remote setup`. It starts the agent on the daemon already running on this machine, in your home directory, and prints where to find its pane: a TUI attached to this machine's daemon shows it as the `add a deck` card, where you answer its questions. With no daemon running it says so and starts nothing. `--command <cmd>` names the command that starts the agent. Without it, the CLI starts the daemon's `default_command` when one is set, else the one supported agent installed here; with several installed it lists them and asks for `--command`, and with none it says so and points to the installation docs and to `dot-agent-deck remote add`. When the deck is added, `dot-agent-deck connect <name>` attaches the TUI to it.
+
+The TUI's New Agent form (`Ctrl+n`) does not offer **add a deck**: the TUI shows one daemon at a time, so a deck added from it would not appear there. Use the desktop app or `dot-agent-deck remote setup`.
 
 A deck added this way is installed by the deck, so `dot-agent-deck remote list` shows its version and `remote upgrade` and the app's **Upgrade** keep it current. To change its details later (name, key file, jump host, socket), use **Settings → Daemons**, as for any other daemon.
 

@@ -3304,9 +3304,6 @@ fn start_may_have_run(error: &ClientError) -> bool {
         | ClientError::DaemonRestarted
         | ClientError::DaemonUnnamed
         | ClientError::KeepWorktreeUnsupported => false,
-        // Issue #2663: `start_client_seeded_form_agent` refuses a kind the
-        // daemon does not advertise before the start request is written.
-        ClientError::AuthoringKindUnsupported(_) => false,
         // Raised by connecting, which happens before anything is written.
         ClientError::Io(e)
             if matches!(
@@ -6300,12 +6297,6 @@ mod tests {
             (ClientError::DaemonRestarted, false),
             (ClientError::DaemonUnnamed, false),
             (ClientError::NotAdmitted("no".into()), false),
-            (
-                ClientError::AuthoringKindUnsupported(
-                    crate::authoring_seeds::AuthoringKind::AddDeck,
-                ),
-                false,
-            ),
             (
                 ClientError::Io(Error::from(ErrorKind::ConnectionRefused)),
                 false,

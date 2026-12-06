@@ -1468,8 +1468,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setModeChoice(id);
     if (nameTouched.current || !target) return;
     const basename = directoryLabel(target.path);
-    // Issue #2663 (CLAUDE.md rule 22): `add a deck` names the agent as the
-    // Add a deck button, the TUI's form and `remote setup` do.
+    // Issue #2663: `add a deck` names the agent as the Add a deck button and
+    // `remote setup` do.
     if (id === ADD_DECK_KIND) setName(ADD_DECK_AGENT_NAME);
     else setName(orchestrationChips.some((chip) => chip.id === id) ? suggestOrchestrationName(basename, liveTitles) : basename);
   };
