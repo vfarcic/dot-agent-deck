@@ -13,13 +13,52 @@ use std::time::Duration;
 
 use spec::spec;
 
+/// How long [`Fixture::assert_ssh_reaped`] waits for every stand-in to be gone.
+const REAP_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a stand-in outlives the `remote test` process that started it
+/// before it ends itself. Longer than [`REAP_WAIT`], so a stand-in the command
+/// leaks is still running when the test looks, and the test still fails.
+const ORPHAN_GRACE: Duration = Duration::from_secs(30);
+
+/// The longest a stand-in runs at all, for the case where the `remote test`
+/// process itself never exits.
+const STANDIN_LIFETIME: Duration = Duration::from_secs(300);
+
+const _: () = assert!(ORPHAN_GRACE.as_secs() > REAP_WAIT.as_secs());
+const _: () = assert!(STANDIN_LIFETIME.as_secs() > ORPHAN_GRACE.as_secs());
+
 // Discovery prints the sandbox path; forwarding relays to that same daemon.
 // In the incompatible case, alter only the server's advertised protocol.
+//
+// The stand-in is the `remote test` process's child, so that process reaps it
+// and the test never holds it unreaped: its pid in PID_LOG may be reissued to
+// an unrelated process once it is gone, so the test never signals it (review:
+// PR #2676). A stand-in the command leaks ends itself instead, ORPHAN_GRACE
+// after its parent exits, and in any case after STANDIN_LIFETIME.
 const SSH_STANDIN: &str = r#"#!/usr/bin/python3
 import json, os, socket, struct, sys, threading
 
 with open(PID_LOG, 'a') as log:
     log.write(str(os.getpid()) + '\n')
+
+import time
+PARENT = os.getppid()
+
+def watchdog():
+    started = time.monotonic()
+    orphaned_at = None
+    while True:
+        time.sleep(0.2)
+        now = time.monotonic()
+        if orphaned_at is None and os.getppid() != PARENT:
+            orphaned_at = now
+        if now - started > STANDIN_LIFETIME or (
+            orphaned_at is not None and now - orphaned_at > ORPHAN_GRACE
+        ):
+            os._exit(0)
+
+threading.Thread(target=watchdog, daemon=True).start()
 args = sys.argv[1:]
 if '-L' not in args:
     print(REMOTE_SOCKET)
@@ -91,6 +130,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(remote_socket: &Path, incompatible: bool) -> Self {
+        Self::with_grace(remote_socket, incompatible, ORPHAN_GRACE)
+    }
+
+    /// [`Fixture::new`] with the stand-in's [`ORPHAN_GRACE`] replaced by
+    /// `orphan_grace`.
+    fn with_grace(remote_socket: &Path, incompatible: bool, orphan_grace: Duration) -> Self {
         let root = common::harness_tempdir().expect("remote test fixture");
         let remotes = root.path().join(".config/dot-agent-deck/remotes.toml");
         fs::create_dir_all(remotes.parent().unwrap()).unwrap();
@@ -102,10 +147,12 @@ impl Fixture {
         let ssh = root.path().join("ssh");
         let pid_log = root.path().join("ssh-pids");
         let definitions = format!(
-            "PID_LOG = {}\nREMOTE_SOCKET = {}\nINCOMPATIBLE = {}\n",
+            "PID_LOG = {}\nREMOTE_SOCKET = {}\nINCOMPATIBLE = {}\nORPHAN_GRACE = {}\nSTANDIN_LIFETIME = {}\n",
             serde_json::to_string(&pid_log).unwrap(),
             serde_json::to_string(remote_socket).unwrap(),
             if incompatible { "True" } else { "False" },
+            orphan_grace.as_secs(),
+            STANDIN_LIFETIME.as_secs(),
         );
         let script = SSH_STANDIN.replacen(
             "import json, os, socket, struct, sys, threading\n",
@@ -156,24 +203,13 @@ impl Fixture {
 
     fn assert_ssh_reaped(&self) {
         assert!(
-            common::wait_until(Duration::from_secs(5), || {
+            common::wait_until(REAP_WAIT, || {
                 self.ssh_pids()
                     .iter()
                     .all(|pid| !common::process_running(*pid))
             }),
             "remote test left its ssh stand-in running"
         );
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        for pid in self.ssh_pids() {
-            if common::process_running(pid) {
-                // SAFETY: this is a pid written by this fixture's own stand-in.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
     }
 }
 
@@ -263,4 +299,46 @@ fn remote_test_004_unknown_name_does_not_invoke_ssh() {
         "SSH ran for an unknown name: {text}"
     );
     assert_eq!(fixture.registry(), before);
+}
+
+/// Scenario: Start the SSH stand-in in forwarding mode from a shell, and let the shell exit once the stand-in is listening, so the stand-in is left running with no `remote test` process above it, as a leaked tunnel would be. It ends itself shortly after its parent is gone, without the test signalling any process.
+#[spec("remote/test/005")]
+#[test]
+fn remote_test_005_a_leaked_ssh_standin_ends_itself() {
+    let remote = common::harness_tempdir().unwrap();
+    let fixture = Fixture::with_grace(
+        &remote.path().join("unused.sock"),
+        false,
+        Duration::from_secs(1),
+    );
+    let local = fixture.root.path().join("leaked.sock");
+    // The shell stays until its stdin closes, so the stand-in starts under a
+    // live parent and sees that parent go, as a tunnel `remote test` leaked
+    // would see that process exit.
+    let mut shell = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#""$0" -L "$1:$2" </dev/null >/dev/null 2>&1 & read -r _ || true"#)
+        .arg(&fixture.ssh)
+        .arg(&local)
+        .arg(remote.path().join("unused.sock"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start the stand-in from a shell");
+    assert!(
+        common::wait_until(Duration::from_secs(10), || local.exists()),
+        "the stand-in never started listening"
+    );
+    drop(shell.stdin.take());
+    let status = shell.wait().expect("reap the shell");
+    assert!(status.success(), "{status}");
+    let pids = fixture.ssh_pids();
+    assert_eq!(pids.len(), 1, "{pids:?}");
+    assert!(
+        common::wait_until(Duration::from_secs(15), || !common::process_running(
+            pids[0]
+        )),
+        "a stand-in with no remote test process above it kept running"
+    );
 }

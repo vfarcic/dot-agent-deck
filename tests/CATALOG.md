@@ -9497,6 +9497,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** unreadable registries or unusable saved rows.
 - **Platform coverage:** mac+linux.
 
+##### remote/test/005 — A leaked SSH stand-in ends itself once nothing is above it.
+- **Layer:** L2 CLI fixture, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the synthetic SSH is started in forwarding mode from a shell that exits once the stand-in is listening.
+- **Asserts:** the stand-in starts listening, then ends by itself shortly after its parent is gone, so the other `remote/test` cases need no cleanup that signals a pid from the stand-in's log.
+- **Does not assert:** the stand-in's absolute lifetime cap, or that `remote test` itself reaps its tunnel (`001`–`003` do).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/start
 
 ##### remote/start/001 — A stopped remote daemon starts at its configured socket.
