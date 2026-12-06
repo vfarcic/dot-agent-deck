@@ -476,6 +476,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   // PRD #2174: the star reminder. A bridge without the calls (some test
   // doubles) leaves both absent, and the app never shows the reminder.
   const starPromptLaunch = useMemo(() => (typeof bridge.starPromptLaunch === "function" ? () => bridge.starPromptLaunch!() : undefined), [bridge]);
+  const openInstallDocs = useMemo(() => (typeof bridge.openInstallDocs === "function" ? () => bridge.openInstallDocs!() : undefined), [bridge]);
+  // Issue #2663: a bridge without the deck-list event leaves it absent, and the
+  // settings show the deck list they loaded and saved.
+  const subscribeDeckList = useMemo(() => (typeof bridge.subscribeDeckList === "function" ? (listener: (settings: DesktopSettingsDto) => void) => bridge.subscribeDeckList!(listener) : undefined), [bridge]);
   const starPromptChoose = useMemo(() => (typeof bridge.starPromptChoose === "function" ? (choice: StarChoice) => bridge.starPromptChoose!(choice) : undefined), [bridge]);
   // PRD #211: the Antigravity notice, on the same terms.
   const antigravityNoticeStart = useMemo(() => (typeof bridge.antigravityNoticeStart === "function" ? (command: string | undefined) => bridge.antigravityNoticeStart!(command) : undefined), [bridge]);
@@ -908,10 +912,12 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(denyTrustRequest ? { denyTrustRequest } : {}),
     ...(starPromptLaunch ? { starPromptLaunch } : {}),
     ...(starPromptChoose ? { starPromptChoose } : {}),
+    ...(openInstallDocs ? { openInstallDocs } : {}),
     ...(antigravityNoticeStart ? { antigravityNoticeStart } : {}),
     ...(antigravityNoticeChoose ? { antigravityNoticeChoose } : {}),
     getSettings,
     saveSettings,
+    ...(subscribeDeckList ? { subscribeDeckList } : {}),
     testEndpoint,
     secretStatus,
     storeSecret,

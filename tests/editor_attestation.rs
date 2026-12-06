@@ -728,7 +728,7 @@ fn probe_068_an_ipc_peer_is_named_by_its_pidfd_only() {
     assert!(decode_peer_pidfd(Err::<i32, _>(io::Error::other("no errno"))).is_err());
 }
 
-/// Scenario: Scripted helpers are attributed for IPC requests and scans: one whose parent is `A` with Claude's or Codex's export shape is `Owned`; a tool shell's is `NotOwned(Tool)`, a nested agent's or one with no identity file is `NotOwned(Unknown)`; an export outside the shape, an argv the request doesn't name, a learned generation or an unreadable cmdline is `NotOwned(Shape)`. A parent that can't be pinned or a helper reparented is `NotOwned(Unknown)`, including one that exits during the last read of the helper's stat; a helper that exits, also during that last read, a helper or `A` in another time namespace than the daemon's, and a tool's helper whose `A` can't be pinned or exits before its poll, are `Unattributable`.
+/// Scenario: Scripted helpers are attributed for IPC requests and scans: one whose parent is `A` with Claude's legacy or 2.1.337 host export shape, or Codex's export shape, is `Owned`; a tool shell's is `NotOwned(Tool)`, a nested agent's or one with no identity file is `NotOwned(Unknown)`; an export outside the shape, an argv the request doesn't name, a learned generation or an unreadable cmdline is `NotOwned(Shape)`. A parent that can't be pinned or a helper reparented is `NotOwned(Unknown)`, including one that exits during the last read of the helper's stat; a helper that exits, also during that last read, a helper or `A` in another time namespace than the daemon's, and a tool's helper whose `A` can't be pinned or exits before its poll, are `Unattributable`.
 #[spec("inbox/probe/068")]
 #[test]
 fn probe_068_the_attribution_steps() {
@@ -746,6 +746,27 @@ fn probe_068_the_attribution_steps() {
     assert_eq!(
         attribute(&mut sys, &claude, &helper, None).attribution(),
         Attribution::Owned
+    );
+    // Facts captured from fleet_view_live_001 on Claude Code 2.1.337:
+    // the helper's direct parent is A, and its sole argument is this export.
+    let host_export = "/tmp/claude-host-1000/claude-prompt-8909c970-87f3-4ed5-9a75-5fe32f081894.md";
+    let mut sys = world(A, host_export);
+    assert_eq!(
+        attribution_of(&mut sys, &claude, host_export),
+        Attribution::Owned,
+        "Claude Code 2.1.337's own prompt helper must be attributed by IPC"
+    );
+    let helper = pinned(&mut sys);
+    assert_eq!(
+        attribute(&mut sys, &claude, &helper, None).attribution(),
+        Attribution::Owned,
+        "the same prompt helper must also be attributed by a scan"
+    );
+    let mut sys = world(SHELL, host_export);
+    assert_eq!(
+        attribution_of(&mut sys, &claude, host_export),
+        Attribution::NotOwned(NotOwned::Tool),
+        "the host export shape does not grant ownership to a tool"
     );
     let mut sys = world(A, CODEX_EXPORT);
     assert_eq!(

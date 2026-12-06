@@ -815,6 +815,17 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'test(remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts)'
 slow-timeout = { period = "60s", terminate-after = 14 }
 
+# Issue #2663: a real interactive Haiku starts, reads the add-deck briefing,
+# asks, then runs `remote add` and `remote test` against a real sshd: several
+# sequential agent waits of up to 240s each plus the 300s registration and 180s
+# test waits, so the default 180s kill window would end it mid-phase. 720s lets
+# the test report its own failed phase; the deck's and the sandbox host
+# daemon's lifetime in the test (780s) outlives it. The filter tracks the TEST
+# FUNCTION name and must follow any rename.
+[[profile.default.overrides]]
+filter = 'test(=remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 # Decision 28 + M4.3: recording dumps land under
 # `<workspace>/.dot-agent-deck/recordings/<test-name>/` (see
 # `tests/common/lib.rs`). That tree is gitignored dev-time state, so

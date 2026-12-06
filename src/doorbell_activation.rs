@@ -143,8 +143,9 @@ impl FirstModal {
 /// invocation must have to be the composer's own (Q35 core §2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportShape {
-    /// Claude Code: a file under the validated `<TMPDIR>/claude-<uid>/`,
-    /// passed as the editor's last argument.
+    /// Claude Code: a file under the validated `<TMPDIR>/claude-<uid>/`, or
+    /// `<TMPDIR>/claude-host-<uid>/` as Claude Code 2.1.337 writes it, passed
+    /// as the editor's last argument.
     ClaudeTmpdir,
     /// Codex: `<CODEX_HOME>/editor/.tmpXXXXXX.md`, passed as the editor's last
     /// argument.

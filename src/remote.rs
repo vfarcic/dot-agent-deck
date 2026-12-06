@@ -2094,6 +2094,10 @@ pub struct AddOptions {
     pub version: String,
     pub no_install: bool,
     pub release_base: String,
+    /// Issue #2663: also run `daemon install` on the host, through the binary
+    /// the install just verified, before the deck is registered here. A
+    /// failure registers nothing.
+    pub service: bool,
 }
 
 /// Failure modes of `remote add` (and, via `Inner`, of `remote upgrade`).
@@ -2167,6 +2171,12 @@ pub enum RemoteAddError {
     },
     #[error("`dot-agent-deck hooks install` on remote failed (exit {status}): {stderr}")]
     HooksInstallFailed { status: i32, stderr: String },
+    /// Issue #2663: `remote add --service`'s `daemon install` on the host
+    /// failed. It runs before the registry write, so nothing was registered.
+    #[error(
+        "`dot-agent-deck daemon install` on remote failed (exit {status}): {stderr}\nNothing was registered. Run `remote add` again without `--service` to register it without a service."
+    )]
+    ServiceInstallFailed { status: i32, stderr: String },
     #[error(
         "Could not tell how dot-agent-deck is installed on the remote (exit {status}): {detail}"
     )]
@@ -2737,6 +2747,38 @@ fn install_remote_hooks(
     Ok(())
 }
 
+/// Issue #2663: `remote add --service`. Run `daemon install` on the remote
+/// with the binary that was just installed and verified, so the service pins
+/// that binary: for a Homebrew install it runs with Homebrew's `bin` first on
+/// `PATH`, as [`install_remote_hooks`] does, because `daemon install` resolves
+/// the binary to pin the same way the hook installer does and would otherwise
+/// pin the versioned Cellar keg or a stray `~/.local/bin` copy. Prints what it
+/// reports (the unit it wrote, the lingering advice).
+fn install_remote_service(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+    installed: &Installed,
+    out: &mut dyn std::io::Write,
+) -> Result<(), RemoteAddError> {
+    let command = format!("{} daemon install", installed.remote_binary());
+    let command = match installed.homebrew_prefix.as_deref() {
+        Some(prefix) => with_homebrew_path(prefix, &command),
+        None => command,
+    };
+    let service = executor.run(target, &command)?;
+    if service.status != 0 {
+        return Err(RemoteAddError::ServiceInstallFailed {
+            status: service.status,
+            stderr: scrub_remote_text(&service.stderr),
+        });
+    }
+    let report = scrub_remote_text(&service.stdout);
+    if !report.is_empty() {
+        let _ = writeln!(out, "{report}");
+    }
+    Ok(())
+}
+
 /// Run the `add` flow. Returns the registry entry that was written, so
 /// callers (and tests) can assert on it. Progress goes to stdout.
 pub fn add(
@@ -2827,6 +2869,13 @@ pub fn add_reporting_to(
     // 5. Hook install on the remote, by the binary that was just verified.
     install_remote_hooks(executor, &target, &installed, out)?;
 
+    // 5b. Issue #2663: `--service` runs the daemon there as a service, through
+    //     the same verified binary, before the registry write, so a failure
+    //     leaves no row behind, as a hooks failure does.
+    if opts.service {
+        install_remote_service(executor, &target, &installed, out)?;
+    }
+
     // 6. Append to registry.
     let entry = RemoteEntry {
         name: opts.name.clone(),
@@ -2854,11 +2903,17 @@ pub fn add_reporting_to(
     // the desktop may have saved a deck meanwhile.
     let entry = crate::deck_list::add(remotes_path, entry)?;
 
-    // 7. Final success line.
+    // 7. Final success line. It names the binary the deck resolved on the host
+    //    (issue #2663), which an already-current Homebrew install otherwise
+    //    leaves unsaid.
     let _ = writeln!(
         out,
-        "Added remote '{}' (ssh: {}, version {}). Run `dot-agent-deck connect {}` to attach.",
-        opts.name, opts.target, entry.version, opts.name,
+        "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `dot-agent-deck connect {}` to attach.",
+        opts.name,
+        opts.target,
+        entry.version,
+        installed.remote_binary(),
+        opts.name,
     );
 
     Ok(entry)
@@ -4200,6 +4255,7 @@ mod tests {
             version: "0.1.0+unknown".to_string(),
             no_install: true,
             release_base: "https://example.test/releases/download".to_string(),
+            service: false,
         };
         for no_install in [true, false] {
             let opts = AddOptions {
@@ -4322,6 +4378,7 @@ mod tests {
             version: "0.24.5".to_string(),
             no_install: true,
             release_base: "https://example.test/releases/download".to_string(),
+            service: false,
         };
         let cases = [
             AddOptions {
@@ -4381,6 +4438,7 @@ mod tests {
             // two-call script; the download path has its own test above.
             no_install: true,
             release_base: "https://example.test/releases/download".to_string(),
+            service: false,
         };
 
         // (label, ssh script, variant matcher, a substring of the remote's
@@ -4607,8 +4665,9 @@ mod tests {
 /// - `curl` is a script that writes a deck stand-in to its `-o` path, so the
 ///   `~/.local/bin` installer "succeeds" exactly as it does against a real
 ///   release — which is what made the second copy invisible.
-/// - each deck stand-in answers `--version` and records `hooks install` along
-///   with the path it was invoked as.
+/// - each deck stand-in answers `--version` and records `hooks install` and
+///   `daemon install` along with the path it was invoked as; `daemon install`
+///   fails when `$HOME/.fail-daemon-install` exists (issue #2663).
 ///
 /// None of this reaches a real remote, a real `ssh` or a real Homebrew; what
 /// it pins is the remote-side behaviour of the commands themselves.
@@ -4678,10 +4737,13 @@ pub(crate) mod homebrew_remote_tests {
     }
 
     /// A deck stand-in that reports `version` and logs `hooks install` as
-    /// `hooks <the path it was invoked as> PATH=<its PATH>`.
+    /// `hooks <the path it was invoked as> PATH=<its PATH>`, and `daemon
+    /// install` as `daemon-install <path> PATH=<its PATH>`. `daemon install`
+    /// fails, writing nothing to the log, when `$HOME/.fail-daemon-install`
+    /// exists.
     fn deck_script(version: &str, log: &Path) -> String {
         format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo \"dot-agent-deck {version}\" ;;\nhooks) echo \"hooks $0 PATH=$PATH\" >> '{log}' ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo \"dot-agent-deck {version}\" ;;\nhooks) echo \"hooks $0 PATH=$PATH\" >> '{log}' ;;\ndaemon) if [ -e \"$HOME/.fail-daemon-install\" ]; then echo 'no service manager here' >&2; exit 3; fi\necho \"daemon-$2 $0 PATH=$PATH\" >> '{log}'\necho 'wrote the service unit' ;;\nesac\n",
             log = log.display()
         )
     }
@@ -5221,6 +5283,173 @@ pub(crate) mod homebrew_remote_tests {
         assert_eq!(remote.entry().remote_binary(), brew_binary);
     }
 
+    /// Issue #2663: `remote add` with the options under test, through a
+    /// sandbox shell the caller keeps, so the commands it ran can be read.
+    fn add_mac(
+        remote: &Remote,
+        version: &str,
+        service: bool,
+    ) -> (Result<RemoteEntry, RemoteAddError>, String, Vec<String>) {
+        let opts = AddOptions {
+            name: "mac".to_string(),
+            remote_type: "ssh".to_string(),
+            target: "user@mac".to_string(),
+            port: 22,
+            key: None,
+            version: version.to_string(),
+            no_install: false,
+            release_base: "https://example.test/releases/download".to_string(),
+            service,
+        };
+        let shell = remote.shell(BrewAt::PrefixOnly);
+        let mut out = Vec::new();
+        let result = add_reporting_to(&opts, &shell, &remote.registry, &mut out);
+        let commands = shell.commands.borrow().clone();
+        (result, String::from_utf8(out).unwrap(), commands)
+    }
+
+    /// Issue #2663: `remote add`'s success line names the binary it resolved
+    /// on the host, for a `~/.local/bin` install.
+    #[test]
+    fn add_names_the_local_bin_binary_in_its_success_line() {
+        let remote = Remote::new(Fixture {
+            brew: None,
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        let (result, out, _) = add_mac(&remote, "0.43.0", false);
+        result.expect("add must succeed");
+        assert!(
+            out.contains(&format!(
+                "Added remote 'mac' (ssh: user@mac, version 0.43.0, deck at {REMOTE_INSTALL_PATH})."
+            )),
+            "{out}"
+        );
+    }
+
+    /// Issue #2663: a Homebrew install already at the requested version is
+    /// registered without a word about how it was installed; the success line
+    /// still names the binary, so the user knows which one the deck runs.
+    #[test]
+    fn add_names_the_homebrew_binary_when_it_is_already_at_the_version() {
+        let remote = Remote::new(Fixture {
+            brew: Some("0.43.0"),
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        let (result, out, _) = add_mac(&remote, "0.43.0", false);
+        result.expect("add must succeed");
+        assert!(
+            out.contains(&format!(
+                "(ssh: user@mac, version 0.43.0, deck at {})",
+                remote.brew_binary().display()
+            )),
+            "{out}"
+        );
+    }
+
+    /// Issue #2663: `remote add --service` runs `daemon install` through the
+    /// binary it verified, with Homebrew's `bin` first on `PATH` for a
+    /// Homebrew install and no wrapper for a `~/.local/bin` one, before the
+    /// row is written, and prints what `daemon install` reported.
+    #[test]
+    fn add_with_service_runs_daemon_install_through_the_verified_binary() {
+        let remote = Remote::new(Fixture {
+            brew: Some("0.43.0"),
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        let (result, out, commands) = add_mac(&remote, "0.43.0", true);
+        let entry = result.expect("add --service must succeed");
+        let prefix = remote.brew_prefix.display().to_string();
+        let binary = remote.brew_binary().display().to_string();
+        assert!(
+            commands.contains(&format!(
+                "PATH={prefix}/bin:\"$PATH\" {binary} daemon install"
+            )),
+            "{commands:#?}"
+        );
+        let log = remote.log();
+        assert!(
+            log.contains(&format!("daemon-install {binary} PATH={prefix}/bin:")),
+            "{log}"
+        );
+        assert!(out.contains("wrote the service unit"), "{out}");
+        assert_eq!(entry, remote.entry());
+
+        let remote = Remote::new(Fixture {
+            brew: None,
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        let (result, _, commands) = add_mac(&remote, "0.43.0", true);
+        result.expect("add --service must succeed");
+        assert!(
+            commands.contains(&format!("{REMOTE_INSTALL_PATH} daemon install")),
+            "{commands:#?}"
+        );
+        let log = remote.log();
+        assert!(
+            log.contains(&format!(
+                "daemon-install {} PATH=",
+                remote.local_bin_copy().display()
+            )),
+            "{log}"
+        );
+    }
+
+    /// Issue #2663: without `--service`, `remote add` runs no `daemon
+    /// install` on the host.
+    #[test]
+    fn add_without_service_runs_no_daemon_install() {
+        let remote = Remote::new(Fixture {
+            brew: None,
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        let (result, _, commands) = add_mac(&remote, "0.43.0", false);
+        result.expect("add must succeed");
+        assert!(
+            !commands.iter().any(|c| c.contains("daemon install")),
+            "{commands:#?}"
+        );
+        assert!(!remote.log().contains("daemon-"), "{}", remote.log());
+    }
+
+    /// Issue #2663: a `--service` whose `daemon install` fails registers
+    /// nothing, and the error says how to register the host without one.
+    #[test]
+    fn a_failed_service_install_registers_nothing() {
+        let remote = Remote::new(Fixture {
+            brew: None,
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        std::fs::write(remote.home.join(".fail-daemon-install"), "").unwrap();
+        let (result, _, _) = add_mac(&remote, "0.43.0", true);
+        let err = result.expect_err("a failed service install fails the add");
+        assert!(
+            matches!(&err, RemoteAddError::ServiceInstallFailed { status: 3, stderr } if stderr == "no service manager here"),
+            "{err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("Nothing was registered"), "{msg}");
+        assert!(msg.contains("without `--service`"), "{msg}");
+        assert!(
+            RemotesFile::load(&remote.registry)
+                .unwrap()
+                .remotes
+                .is_empty(),
+            "a failed service install wrote a row"
+        );
+    }
+
     /// `remote add` registers a Homebrew install as it is: no download, no
     /// `brew upgrade`, nothing in `~/.local/bin`, and the version Homebrew has
     /// is what is recorded, with the difference from the requested one said.
@@ -5241,6 +5470,7 @@ pub(crate) mod homebrew_remote_tests {
             version: "0.43.0".to_string(),
             no_install: false,
             release_base: "https://example.test/releases/download".to_string(),
+            service: false,
         };
         let mut out = Vec::new();
         let entry = add_reporting_to(

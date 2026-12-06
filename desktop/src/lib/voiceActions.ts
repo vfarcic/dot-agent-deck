@@ -360,15 +360,27 @@ export type VoiceActionContext = {
    */
   switchDeck: (selection: string, identity?: VoiceDeckIdentityDto) => string | undefined;
   /**
-   * PRD #2274 — open the Add a daemon dialog over the screen that is up: the
-   * add form Settings → Daemons uses, in a dialog, so finishing or cancelling
-   * returns to that screen.
+   * Issue #2663 — open Add a deck over the screen that is up: it starts the
+   * agent that installs the deck on another machine (on this machine's
+   * daemon), or first asks which agent when several are installed, so
+   * finishing or cancelling returns to that screen. (PRD #2274's Add a daemon
+   * form, which it opened before, stays in Settings → Daemons.)
    *
    * **Served by the SHELL**, for {@link switchDeck}'s reason: the selector's
-   * Add a daemon… entry sits on the deck and on the overview, and the dialog
-   * writes the shell's settings.
+   * Add a deck… entry sits on the deck and on the overview.
    */
   openAddDaemon: () => void;
+  /**
+   * Issue #2663 — open Add a deck asking it to start the agent the user named
+   * (`agent`, the user's own words). The dialog resolves the name against the
+   * agents this machine's daemon reports installed and starts that agent's
+   * registered command — never the words themselves — through the start its
+   * Start button makes; a name that is not an installed agent opens the
+   * picker with a sentence saying so. Answers `undefined` when it opened, or
+   * the sentence saying why not (Add a deck is already open). Served by the
+   * shell, as {@link openAddDaemon} is.
+   */
+  openAddDeckWithAgent: (agent: string) => string | undefined;
   /**
    * PR #1451 round 3, change 4 — turn the page of the list on screen that is
    * split into pages while voice is on: the New agent dialog's while it has
@@ -1374,15 +1386,30 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* PRD #2274 — the Daemon selector's Add a daemon… entry, the empty-agents
-     note's Add a daemon button and the spoken `add_daemon` are one control by
-     three routes. Opening the dialog stores nothing: the user fills the form
-     in and confirms it there. */
+  /* Issue #2663 — the Dashboard's Add a deck button, the Daemon selector's
+     Add a deck… entry and the spoken `add_daemon` are one control by three
+     routes: Add a deck, which starts the briefed agent that installs the deck
+     on another machine, or asks which agent first. It stores no setting; the
+     agent registers the deck with `remote add` once it is installed. */
   addDaemon: {
-    label: "Add a daemon",
+    label: "Add a deck",
     voice: true,
     needs: ["openAddDaemon"],
     run: (context: Pick<VoiceActionContext, "openAddDaemon">) => context.openAddDaemon(),
+  },
+
+  /* Issue #2663 — Add a deck with the agent the user names: the voice route
+     to the picker's agent buttons and its Start, for a user who cannot press
+     them. The words are a NAME the dialog looks up among the installed
+     agents; what starts is that agent's registered command. */
+  addDeckWithAgent: {
+    label: "Add a deck using a named agent",
+    voice: true,
+    needs: ["openAddDeckWithAgent"],
+    run: (context: Pick<VoiceActionContext, "openAddDeckWithAgent"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
+      const refused = context.openAddDeckWithAgent(target.commandText ?? "");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
   },
 
   /* PR #1451 round 3, change 4 — a page turn changes which items of a list
@@ -3129,12 +3156,12 @@ export type VoiceScreenContext = Omit<VoiceActionContext, keyof VoicePanelContex
  * no member of its own, read from the fence's stack, which spans both screens
  * ({@link VoiceActionContext.closeOverlay}), and switching deck (PRD #1195),
  * whose selector sits on both screens and writes the shell's settings, as
- * the Add a daemon dialog the selector opens does (PRD #2274). PRD
+ * Add a deck, which the selector opens, does (issue #2663). PRD
  * #1885's review dialog is the shell's too: it opens over the New agent dialog
  * on the overview and over the Runs screen on the deck. Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

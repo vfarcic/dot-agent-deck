@@ -437,6 +437,20 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // all zero for it.
     "remote_daemon",
     "remote_doctor",
+    // Issue #2663, argued rather than added quietly. `remote_test` holds the
+    // ONE copy of a deck test's verdicts, which the desktop's Test connection
+    // and `dot-agent-deck remote test` both report (CLAUDE.md rule 22): the
+    // `EndpointTestState` wire enum, the sentence for each state, the typed
+    // ssh-failure classification and the daemon-socket discovery over ssh. A
+    // desktop-side copy is the second copy of the verdicts the move ended.
+    // The module's `run` and `record_discovered_socket` write a discovered
+    // socket into the deck list (`remotes.toml`, the per-user file
+    // `deck_list` already edits for the desktop), never a project's state,
+    // and the desktop's production code calls neither. Checked against this
+    // rule's lines: the module resolves no project, names no FORBIDDEN_SYMBOL
+    // or project-state literal, and contains no `std::env::current_dir` — all
+    // zero for it.
+    "remote_test",
     // Issue #1635, argued rather than added quietly. `self_upgrade` is the ONE
     // implementation of upgrading this machine's own copies — install
     // detection, the plan and every sentence a client shows about it,

@@ -1,0 +1,1225 @@
+//! Issue #2663: `dot-agent-deck remote test <name>`, and the pieces of the
+//! desktop's **Test connection** that both clients share.
+//!
+//! `remote test` runs the desktop's remote Test connection steps from a
+//! terminal: it discovers the daemon's socket over ssh when the row has none
+//! ([`discover_socket`]), opens the same tunnel the app opens
+//! ([`crate::remote_tunnel::RemoteTunnel::open`], same forced options, same
+//! generated `-F` config), sends the `Hello` the app sends
+//! ([`crate::daemon_client::DaemonClient::hello_response`]) and classifies the
+//! reply ([`state_from_hello`]). The compatibility verdict is this build's, so
+//! it agrees with the app's whenever the app is connected to the local daemon
+//! this binary belongs to; it does not reproduce an environment the app sees
+//! and this shell does not (an `SSH_AUTH_SOCK` set only for a GUI, say).
+//!
+//! # The shared pieces
+//!
+//! [`EndpointTestState`], [`state_from_tunnel_error`], [`discover_socket`]
+//! and [`message_for`] moved here from the desktop crate's `endpoint_test`,
+//! which re-exports and calls them, so one copy classifies for both clients
+//! (the `daemon_start` pattern). The serde names of [`EndpointTestState`] are
+//! unchanged, so the webview's type is too.
+//!
+//! # Recording the socket
+//!
+//! `remote test` writes the discovered socket into the row through
+//! [`crate::deck_list::update_if`], the deck list's locked editor, and only
+//! when all of these hold: the row had no socket when the run started and
+//! still has none, its route is unchanged ([`crate::remote::RemoteEntry::same_route`]),
+//! and a daemon answered the handshake at the discovered path, whatever its
+//! verdict ([`socket_to_record`]): discovery's fallback rungs print a computed
+//! path even when no daemon runs there, and recording that would store a path
+//! no daemon may ever bind. The desktop's Test connection reports a socket to
+//! write back through the same function, so the two clients agree.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::daemon_protocol::{
+    AttachResponse, ContractComparison, PROTOCOL_VERSION, compare_contract_breaks,
+};
+use crate::remote::RemoteEntry;
+use crate::untrusted_text::strip_control_and_bidi;
+
+/// What a `Test connection` found, as one named state.
+///
+/// Ordered as the probe reaches them: the things that stop it before it leaves
+/// this machine, then the ssh hop, then the deck at the other end.
+///
+/// Every outcome is a distinct named state, and not one of them is "failed":
+/// "your ssh config has never seen this host's key", "the deck over there is
+/// not running" and "this build and that daemon disagree about the wire" are
+/// three different things for a user to do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointTestState {
+    /// The selection names a deck this document no longer holds — a row the
+    /// user removed, or a token a newer build wrote. `SelectionFallback::UnknownDeck`.
+    UnknownDeck,
+    /// No `ssh` program was found at any of the standard absolute locations.
+    /// Nothing about the endpoint is wrong; this machine has no client.
+    SshUnavailable,
+    /// The row has no remote socket path and discovery could not produce one.
+    /// `SelectionFallback::NoRemoteSocket`, and the state the panel turns into
+    /// "not configured yet — press Test connection".
+    NoRemoteSocket,
+    /// ssh could not reach the host at all: refused, unresolvable, no route, or
+    /// timed out.
+    HostUnreachable,
+    /// The host's key is not in this machine's `known_hosts`, or has changed.
+    /// Carries the run-`ssh`-once remedy, built from the endpoint the tunnel
+    /// actually uses — bastion and port included.
+    HostKeyUnverified,
+    /// ssh reached the host and was refused: no usable key, wrong user.
+    AuthFailed,
+    /// ssh authenticated and something else about the transport failed — a
+    /// forward that would not bind, a config that would not write, a child that
+    /// died saying something this build cannot name.
+    TransportFailed,
+    /// The ssh connection is up and nothing is listening on the remote socket
+    /// path: the tunnel came up but no forwarded socket appeared, or the far
+    /// end closed it. Usually "the deck is not running over there".
+    DeckNotAnswering,
+    /// A daemon answered and refused the `Hello` itself.
+    HandshakeRefused,
+    /// A daemon answered and the wire versions disagree. The two numbers are in
+    /// the report; this is the one state no override can reach.
+    ProtocolRefused,
+    /// The wire agreed and the two builds' DECLARED CONTRACT BREAKS did not, so
+    /// a compatibility break somebody wrote down sits between them (issue #801).
+    ///
+    /// Not a stamp comparison, which is what this state used to be: the stamps
+    /// are reported beside it and are not what was measured.
+    ContractDiffers,
+    /// The deck answered and this build can talk to it.
+    Reachable,
+}
+
+impl EndpointTestState {
+    /// Whether this verdict says a daemon answered the handshake — usable or
+    /// not. `HandshakeRefused`, `ProtocolRefused`, `ContractDiffers` and
+    /// `Reachable` are each classified from a daemon's `Hello` reply; every
+    /// other state is reached before or without one.
+    pub fn daemon_answered(self) -> bool {
+        matches!(
+            self,
+            Self::HandshakeRefused
+                | Self::ProtocolRefused
+                | Self::ContractDiffers
+                | Self::Reachable
+        )
+    }
+
+    /// Whether this state means the deck can be used right now.
+    ///
+    /// `ContractDiffers` is deliberately **not** ok, for either deck kind. The
+    /// protocol agreed, so it is overridable on the desktop's connection
+    /// screen — but an override is a judgement the user makes there, and not
+    /// something a green tick here should pre-empt. Issue #801 removed the
+    /// build stamp from the classification, so what is left is a declared
+    /// break, which is not noise for a deck of either kind.
+    pub fn is_ok(self) -> bool {
+        matches!(self, Self::Reachable)
+    }
+}
+
+/// Which client a [`message_for`] sentence is written for: the desktop app
+/// calls itself "this app", the CLI "this deck".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    App,
+    Cli,
+}
+
+impl Speaker {
+    fn this(self) -> &'static str {
+        match self {
+            Self::App => "this app",
+            Self::Cli => "this deck",
+        }
+    }
+}
+
+/// One sentence per state, in the user's terms and naming the deck.
+///
+/// `handshake_error` is the sentence the desktop's handshake classifier wrote
+/// for a refused handshake; when given, the three handshake-refusal states use
+/// it instead of their own. Written beside the classification because a state
+/// whose sentence lives with it cannot drift from it.
+pub fn message_for(
+    state: EndpointTestState,
+    deck: &str,
+    handshake_error: Option<&str>,
+    speaker: Speaker,
+) -> String {
+    let this = speaker.this();
+    let refused = |fallback: String| handshake_error.map(str::to_string).unwrap_or(fallback);
+    match state {
+        EndpointTestState::Reachable => format!("{deck} answered and is compatible with {this}."),
+        EndpointTestState::ContractDiffers => refused(match speaker {
+            Speaker::App => format!(
+                "{deck} answered, but it is a different version from this app, so the app has not connected: it could misread some of what that daemon reports."
+            ),
+            Speaker::Cli => format!(
+                "{deck} answered, but it is a different version from this deck, so the desktop app will not connect to it: it could misread some of what that daemon reports."
+            ),
+        }),
+        EndpointTestState::ProtocolRefused => refused(format!(
+            "{deck} answered, but it is a different version from {this} and the two cannot work together."
+        )),
+        EndpointTestState::HandshakeRefused => refused(format!("{deck} turned {this} away.")),
+        EndpointTestState::DeckNotAnswering => format!(
+            "The ssh connection to {deck} works, but nothing is listening on its daemon socket over there. Start DOT Deck on that machine, then test again."
+        ),
+        EndpointTestState::HostUnreachable => format!("ssh could not reach {deck}."),
+        EndpointTestState::HostKeyUnverified => format!(
+            "This machine has not verified {deck}'s host key. Run the command below once in a terminal, then test again."
+        ),
+        EndpointTestState::AuthFailed => {
+            format!("ssh reached {deck} and the login was refused. Check the user and the key.")
+        }
+        EndpointTestState::TransportFailed => {
+            format!("The ssh tunnel to {deck} could not be established.")
+        }
+        EndpointTestState::SshUnavailable => {
+            "No ssh program was found on this machine, so no remote daemon can be reached. Install an OpenSSH client.".to_string()
+        }
+        EndpointTestState::NoRemoteSocket => format!(
+            "{deck} has no daemon socket path yet, and this test could not discover one."
+        ),
+        EndpointTestState::UnknownDeck => {
+            "That daemon is no longer in this settings document.".to_string()
+        }
+    }
+}
+
+/// Classify a `Hello` reply the way the desktop's handshake classifier
+/// (`classify_handshake` and `contract_refusal`) does, minus its
+/// build-mismatch override, which a CLI has no use for: a refused `Hello` is
+/// [`EndpointTestState::HandshakeRefused`], another wire version
+/// [`EndpointTestState::ProtocolRefused`], a diverged set of declared
+/// contract breaks [`EndpointTestState::ContractDiffers`], and anything else
+/// [`EndpointTestState::Reachable`]. An undeclared set is not a refusal, as in
+/// the app.
+pub fn state_from_hello(resp: &AttachResponse) -> EndpointTestState {
+    if !resp.ok {
+        return EndpointTestState::HandshakeRefused;
+    }
+    if resp.server_version != Some(PROTOCOL_VERSION) {
+        return EndpointTestState::ProtocolRefused;
+    }
+    match compare_contract_breaks(resp.contract_breaks.as_deref()) {
+        ContractComparison::Diverged { .. } => EndpointTestState::ContractDiffers,
+        ContractComparison::Undeclared | ContractComparison::Agreed => EndpointTestState::Reachable,
+    }
+}
+
+/// The technical facts behind a handshake verdict, for the line a user reads
+/// only when they want to know more: the daemon's own reason for a refusal,
+/// both protocol numbers, the declared breaks that differ, and both build
+/// stamps. Every byte the daemon sent is scrubbed of control and bidi
+/// characters.
+fn hello_detail(resp: &AttachResponse) -> String {
+    let scrub = |text: &str| strip_control_and_bidi(text, false);
+    let mut parts = Vec::new();
+    if !resp.ok {
+        parts.push(format!(
+            "The daemon's reply: {}.",
+            resp.error
+                .as_deref()
+                .map(scrub)
+                .unwrap_or_else(|| "it rejected Hello without a reason".to_string())
+        ));
+    } else if resp.server_version != Some(PROTOCOL_VERSION) {
+        parts.push(format!(
+            "This deck speaks protocol {PROTOCOL_VERSION}; the daemon reports {}.",
+            resp.server_version
+                .map(|version| format!("protocol {version}"))
+                .unwrap_or_else(|| "no protocol version".to_string())
+        ));
+    } else if let ContractComparison::Diverged {
+        peer_lacks,
+        this_build_lacks,
+    } = compare_contract_breaks(resp.contract_breaks.as_deref())
+    {
+        if !peer_lacks.is_empty() {
+            parts.push(format!(
+                "The daemon lacks these declared compatibility breaks: {}.",
+                scrub(&peer_lacks.join(", "))
+            ));
+        }
+        if !this_build_lacks.is_empty() {
+            parts.push(format!(
+                "This deck lacks these declared compatibility breaks: {}.",
+                scrub(&this_build_lacks.join(", "))
+            ));
+        }
+    }
+    parts.push(format!(
+        "Builds: this deck {}, daemon {}.",
+        crate::build_id::local_build_id(),
+        resp.build_version
+            .as_deref()
+            .map(scrub)
+            .unwrap_or_else(|| "unreported".to_string())
+    ));
+    parts.join(" ")
+}
+
+/// Classify a transport failure into one of the named states, with the remedy
+/// where there is one (PRD #741 M10).
+///
+/// Pure over the TYPED error, so every arm is reachable from a test without an
+/// ssh binary, and so a verdict is never re-derived from the flattened,
+/// scrubbed string (PRD #741 final audit **F3**).
+#[cfg(unix)]
+pub fn state_from_tunnel_error(
+    error: &crate::remote_tunnel::TunnelError,
+) -> (EndpointTestState, Option<String>) {
+    use crate::remote::SshError;
+    use crate::remote_tunnel::TunnelError;
+    match error {
+        TunnelError::SshNotFound { .. } | TunnelError::SshPathNotAbsolute { .. } => {
+            (EndpointTestState::SshUnavailable, None)
+        }
+        // The ssh connection came up and the forward did not. Either nothing is
+        // listening on the remote socket path, or the path is wrong — both of
+        // which are things about the deck over there rather than about ssh.
+        TunnelError::ForwardTimeout { .. } | TunnelError::ForwardFailed { .. } => {
+            (EndpointTestState::DeckNotAnswering, None)
+        }
+        TunnelError::Ssh { source, .. } => match source {
+            SshError::HostKeyVerificationFailed { remedy, .. } => (
+                EndpointTestState::HostKeyUnverified,
+                Some(remedy.to_string()),
+            ),
+            SshError::ConnectionRefused { .. } => (EndpointTestState::HostUnreachable, None),
+            SshError::AuthFailed { .. } => (EndpointTestState::AuthFailed, None),
+            SshError::Io { .. } | SshError::Other { .. } => {
+                (EndpointTestState::TransportFailed, None)
+            }
+        },
+        // Everything else is this machine failing to prepare a tunnel: a socket
+        // path the OS or ssh could not use, a config that would not write, a
+        // spawn that failed. None of it says anything about the far host.
+        _ => (EndpointTestState::TransportFailed, None),
+    }
+}
+
+/// Why [`discover_socket`] could not produce a socket path. `detail` is ssh's
+/// own words, scrubbed of control and bidi characters.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryFailure {
+    pub state: EndpointTestState,
+    pub remedy: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// The socket path a discovery probe printed: the LAST non-empty line of its
+/// stdout, validated as a [`crate::remote_tunnel::RemoteSocketPath`]. The probe
+/// prints exactly one line; anything before it (a login banner, a shell that
+/// echoes) is ignored, and a last line that is not a valid path is no path.
+pub fn socket_from_probe_stdout(stdout: &str) -> Option<crate::remote_tunnel::RemoteSocketPath> {
+    let line = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    crate::remote_tunnel::RemoteSocketPath::parse(line).ok()
+}
+
+/// Ask the far host where its deck listens: one bounded ssh exec of
+/// [`crate::remote_tunnel::REMOTE_SOCKET_PROBE`], through the same generated
+/// config and forced options as the tunnel. Blocking; the desktop runs it on a
+/// blocking worker.
+///
+/// A non-zero exit or unusable output is not folded into a generic failure:
+/// ssh's own stderr is classified exactly as the tunnel's is, so a host-key
+/// problem discovered here reads the same as one discovered a step later.
+#[cfg(unix)]
+pub fn discover_socket(
+    ssh: &crate::remote_tunnel::SshProgram,
+    destination: &crate::remote_tunnel::SshDestination,
+) -> Result<crate::remote_tunnel::RemoteSocketPath, DiscoveryFailure> {
+    use crate::remote_tunnel::{
+        ProbeConfig, REMOTE_SOCKET_PROBE, TunnelError, remote_command_args, run_probe,
+    };
+
+    let probe = ProbeConfig::create().and_then(|config| {
+        let args = remote_command_args(destination, config.path(), REMOTE_SOCKET_PROBE);
+        run_probe(ssh, &args)
+    });
+    let output = match probe {
+        Ok(output) => output,
+        Err(error) => {
+            let (state, remedy) = state_from_tunnel_error(&error);
+            return Err(DiscoveryFailure {
+                state,
+                remedy,
+                detail: Some(strip_control_and_bidi(&error.to_string(), false)),
+            });
+        }
+    };
+
+    if output.status == Some(0)
+        && !output.truncated
+        && let Some(socket) = socket_from_probe_stdout(&output.stdout)
+    {
+        return Ok(socket);
+    }
+
+    // Nothing usable came back. Classify what ssh said rather than reporting
+    // "discovery failed", because the reason is almost always the connection.
+    let target = destination.ssh_target();
+    let classified = crate::remote::classify_ssh_error_with_remedy(
+        &target,
+        &output.stderr,
+        &destination.host_key_remedy(),
+    );
+    let detail = output.stderr_text();
+    let detail = (!detail.is_empty()).then(|| strip_control_and_bidi(&detail, false));
+    let (state, remedy) = state_from_tunnel_error(&TunnelError::Ssh {
+        deck: destination.describe(),
+        source: classified,
+    });
+    // `classify_ssh_error` folds anything it cannot name into `Other`, which
+    // lands on `TransportFailed`. For a probe that connected and simply printed
+    // nothing useful, the honest state is that the row has no socket path and
+    // this run could not learn one.
+    let state = if state == EndpointTestState::TransportFailed && output.stderr.trim().is_empty() {
+        EndpointTestState::NoRemoteSocket
+    } else {
+        state
+    };
+    Err(DiscoveryFailure {
+        state,
+        remedy,
+        detail,
+    })
+}
+
+/// Issue #2663: the socket a Test connection records — the one discovery
+/// learned this run, and only when a daemon then answered the handshake at it
+/// ([`EndpointTestState::daemon_answered`]), whatever its verdict. Discovery's
+/// fallback rungs print a computed path even when nothing listens there, and
+/// recording that would store a path no daemon may ever bind. `remote test`
+/// and the desktop's Test connection both decide through this, so the two
+/// clients record the same paths.
+pub fn socket_to_record<T>(discovered: Option<T>, state: EndpointTestState) -> Option<T> {
+    discovered.filter(|_| state.daemon_answered())
+}
+
+/// What [`record_discovered_socket`] did with a socket `remote test`
+/// discovered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SocketRecord {
+    /// The row now carries the socket.
+    Recorded,
+    /// The row's route or socket changed while the test ran, so the result
+    /// was about another route; nothing was written.
+    RouteChanged,
+    /// The row is no longer in the deck list; nothing was written.
+    Gone,
+}
+
+/// Why the deck list refused a socket write: the row moved, or the file
+/// could not be read or written.
+enum RecordRefusal {
+    RouteChanged,
+    Config(crate::remote::RemoteConfigError),
+}
+
+impl From<crate::remote::RemoteConfigError> for RecordRefusal {
+    fn from(error: crate::remote::RemoteConfigError) -> Self {
+        Self::Config(error)
+    }
+}
+
+/// Write `socket` into the row `started` names, as the deck list holds it now:
+/// only when the row still has the route `started` had (which includes having
+/// no socket), and only into a row that has none, so a probe never overwrites
+/// a path the user typed. Run only after a daemon answered the handshake at
+/// `socket`.
+pub fn record_discovered_socket(
+    remotes_path: &Path,
+    started: &RemoteEntry,
+    socket: &crate::remote_tunnel::RemoteSocketPath,
+) -> Result<SocketRecord, crate::remote::RemoteConfigError> {
+    let written = crate::deck_list::update_if(
+        remotes_path,
+        crate::deck_list::DeckRef::Name(&started.name),
+        |entry| {
+            if entry.same_route(started) && entry.socket.is_none() {
+                Ok(())
+            } else {
+                Err(RecordRefusal::RouteChanged)
+            }
+        },
+        |entry| {
+            if entry.socket.is_none() {
+                entry.socket = Some(socket.as_str().to_string());
+            }
+        },
+    );
+    match written {
+        Ok(Some(_)) => Ok(SocketRecord::Recorded),
+        Ok(None) => Ok(SocketRecord::Gone),
+        Err(RecordRefusal::RouteChanged) => Ok(SocketRecord::RouteChanged),
+        Err(RecordRefusal::Config(error)) => Err(error),
+    }
+}
+
+/// `remote test` could not run at all: the exit-2 cases.
+#[derive(Debug, thiserror::Error)]
+pub enum RemoteTestError {
+    #[error(transparent)]
+    Lookup(#[from] crate::connect::RemoteConnectError),
+    #[error(
+        "Remote '{name}' cannot be tested: {reason}. Fix it in Settings → Daemons or remove it with `dot-agent-deck remote remove {name}`."
+    )]
+    UnusableRow { name: String, reason: String },
+}
+
+/// What one `remote test` run found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTestOutcome {
+    pub state: EndpointTestState,
+    /// Whether the run recorded the daemon's socket in the row.
+    pub recorded: bool,
+    /// A socket answered but could not be recorded, so the desktop app still
+    /// cannot connect to the deck.
+    pub record_failed: bool,
+}
+
+impl RemoteTestOutcome {
+    /// 0 only for a `Reachable` deck whose socket, when one was discovered,
+    /// is recorded; 1 for every other state.
+    pub fn exit_code(&self) -> u8 {
+        if self.state.is_ok() && !self.record_failed {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+/// How long `remote test` waits for the daemon's `Hello` reply, the desktop's
+/// own bound for a deck's reply.
+#[cfg(unix)]
+const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The `ssh` program `remote test` runs: the app's fixed-path resolution
+/// ([`crate::remote_tunnel::SshProgram::resolve`]). An `e2e` build also
+/// takes an absolute stand-in from `DOT_AGENT_DECK_E2E_SSH_PROGRAM`, so a
+/// lane-1 test can play the remote without a real sshd; a release build has
+/// no such override.
+#[cfg(unix)]
+fn resolve_ssh() -> Result<crate::remote_tunnel::SshProgram, crate::remote_tunnel::TunnelError> {
+    #[cfg(feature = "e2e")]
+    if let Some(path) = std::env::var_os("DOT_AGENT_DECK_E2E_SSH_PROGRAM") {
+        return crate::remote_tunnel::SshProgram::at(std::path::PathBuf::from(path));
+    }
+    crate::remote_tunnel::SshProgram::resolve()
+}
+
+/// What one probe of a remote produced, before it is printed.
+#[derive(Debug, Default)]
+struct Probe {
+    state: Option<EndpointTestState>,
+    remedy: Option<String>,
+    detail: Option<String>,
+    /// The socket discovery learned this run, when the row had none.
+    discovered: Option<crate::remote_tunnel::RemoteSocketPath>,
+}
+
+/// Run `remote test <name>` against the deck list at `remotes_path`, printing
+/// what it found to `out`.
+pub fn run(
+    name: &str,
+    remotes_path: &Path,
+    out: &mut dyn std::io::Write,
+) -> Result<RemoteTestOutcome, RemoteTestError> {
+    let entry = crate::connect::lookup_remote(name, remotes_path)?;
+    let unusable = |reason: String| RemoteTestError::UnusableRow {
+        name: name.to_string(),
+        reason,
+    };
+    let destination = crate::deck_list::ssh_destination(&entry).map_err(unusable)?;
+    let stored = entry
+        .socket
+        .as_deref()
+        .map(crate::remote_tunnel::RemoteSocketPath::parse)
+        .transpose()
+        .map_err(|error| unusable(format!("its socket is {error}")))?;
+    let deck = destination.describe();
+    let probe = probe(&destination, stored);
+    Ok(report(name, &entry, &deck, remotes_path, probe, out))
+}
+
+/// Print what `probe` found and record its discovered socket when a daemon
+/// answered: the half of [`run`] after the network.
+fn report(
+    name: &str,
+    entry: &RemoteEntry,
+    deck: &str,
+    remotes_path: &Path,
+    probe: Probe,
+    out: &mut dyn std::io::Write,
+) -> RemoteTestOutcome {
+    let state = probe.state.unwrap_or(EndpointTestState::TransportFailed);
+
+    let _ = writeln!(out, "remote test {name}: {state:?}");
+    let _ = writeln!(out, "{}", message_for(state, deck, None, Speaker::Cli));
+    if let Some(remedy) = &probe.remedy {
+        let _ = writeln!(out, "Run: {remedy}");
+    }
+    if let Some(detail) = &probe.detail {
+        let _ = writeln!(out, "Details: {detail}");
+    }
+
+    let mut outcome = RemoteTestOutcome {
+        state,
+        recorded: false,
+        record_failed: false,
+    };
+    if let Some(socket) = socket_to_record(probe.discovered, state) {
+        match record_discovered_socket(remotes_path, entry, &socket) {
+            Ok(SocketRecord::Recorded) => {
+                outcome.recorded = true;
+                let _ = writeln!(
+                    out,
+                    "Recorded the daemon's socket {} for {name}.",
+                    socket.as_str()
+                );
+            }
+            Ok(SocketRecord::RouteChanged) => {
+                outcome.record_failed = true;
+                let _ = writeln!(
+                    out,
+                    "Did not record the daemon's socket: {name} was changed while the test ran. Run `remote test {name}` again."
+                );
+            }
+            Ok(SocketRecord::Gone) => {
+                outcome.record_failed = true;
+                let _ = writeln!(
+                    out,
+                    "Did not record the daemon's socket: {name} was removed while the test ran."
+                );
+            }
+            Err(error) => {
+                outcome.record_failed = true;
+                let _ = writeln!(
+                    out,
+                    "Could not record the daemon's socket for {name}: {error}"
+                );
+            }
+        }
+    }
+    if outcome.exit_code() == 0 {
+        let _ = writeln!(
+            out,
+            "{name} is on the desktop app's Dashboard and in Settings → Daemons, and `dot-agent-deck connect {name}` reaches it from a terminal."
+        );
+    }
+    outcome
+}
+
+/// Discover (when `stored` is `None`), tunnel and handshake, as the desktop's
+/// remote Test connection does.
+#[cfg(unix)]
+fn probe(
+    destination: &crate::remote_tunnel::SshDestination,
+    stored: Option<crate::remote_tunnel::RemoteSocketPath>,
+) -> Probe {
+    use crate::daemon_client::{DaemonClient, RemoteEndpoint};
+    use crate::remote_tunnel::{EndpointConnection, RemoteTunnel};
+
+    let mut probe = Probe::default();
+    let ssh = match resolve_ssh() {
+        Ok(ssh) => ssh,
+        Err(error) => {
+            probe.state = Some(EndpointTestState::SshUnavailable);
+            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            return probe;
+        }
+    };
+    let socket = match stored {
+        Some(socket) => socket,
+        None => match discover_socket(&ssh, destination) {
+            Ok(socket) => {
+                probe.discovered = Some(socket.clone());
+                socket
+            }
+            Err(failure) => {
+                probe.state = Some(failure.state);
+                probe.remedy = failure.remedy;
+                probe.detail = failure.detail;
+                return probe;
+            }
+        },
+    };
+
+    let mut endpoint =
+        RemoteEndpoint::new(destination.host().clone(), socket).with_port(destination.port());
+    if let Some(user) = destination.user() {
+        endpoint = endpoint.with_user(user.clone());
+    }
+    if let Some(key) = destination.key() {
+        endpoint = endpoint.with_key(key.clone());
+    }
+    if let Some(jump) = destination.jump() {
+        endpoint = endpoint.with_jump(jump.clone());
+    }
+    let tunnel = match RemoteTunnel::open(&ssh, &endpoint) {
+        Ok(tunnel) => tunnel,
+        Err(error) => {
+            let (state, remedy) = state_from_tunnel_error(&error);
+            probe.state = Some(state);
+            probe.remedy = remedy;
+            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            return probe;
+        }
+    };
+    let connection = EndpointConnection::Remote(Box::new(tunnel));
+    let client = DaemonClient::for_connection(&connection);
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            probe.state = Some(EndpointTestState::TransportFailed);
+            probe.detail = Some(format!("could not start the client runtime: {error}"));
+            return probe;
+        }
+    };
+    let reply = runtime
+        .block_on(async { tokio::time::timeout(HELLO_TIMEOUT, client.hello_response()).await });
+    match reply {
+        Ok(Ok(resp)) => {
+            probe.state = Some(state_from_hello(&resp));
+            probe.detail = Some(hello_detail(&resp));
+        }
+        Ok(Err(error)) => {
+            probe.state = Some(EndpointTestState::DeckNotAnswering);
+            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+        }
+        Err(_) => {
+            probe.state = Some(EndpointTestState::DeckNotAnswering);
+            probe.detail = Some(format!(
+                "the daemon did not answer within {} seconds",
+                HELLO_TIMEOUT.as_secs()
+            ));
+        }
+    }
+    drop(connection);
+    probe
+}
+
+/// The tunnel is Unix-only, so on another platform a remote deck is reported
+/// as exactly that.
+#[cfg(not(unix))]
+fn probe(
+    _destination: &crate::remote_tunnel::SshDestination,
+    _stored: Option<crate::remote_tunnel::RemoteSocketPath>,
+) -> Probe {
+    Probe {
+        state: Some(EndpointTestState::SshUnavailable),
+        detail: Some("Remote daemons are not supported on this platform yet.".to_string()),
+        ..Probe::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon_protocol::{CONTRACT_BREAKS, RunningAgentsSummary};
+
+    fn hello() -> AttachResponse {
+        let mut reply = AttachResponse::hello(PROTOCOL_VERSION)
+            .with_running_agents(RunningAgentsSummary::default());
+        reply.contract_breaks = Some(CONTRACT_BREAKS.iter().map(|s| s.to_string()).collect());
+        reply
+    }
+
+    /// Issue #2663: the CLI's handshake ladder, over the replies the desktop's
+    /// classifier distinguishes: an accepted `Hello` of this protocol with the
+    /// same declared breaks is Reachable, a refused one HandshakeRefused,
+    /// another protocol ProtocolRefused, a diverged set of declared breaks
+    /// ContractDiffers, and a daemon that declares none is not refused.
+    #[test]
+    fn state_from_hello_follows_the_desktops_ladder() {
+        assert_eq!(state_from_hello(&hello()), EndpointTestState::Reachable);
+
+        let mut refused = hello();
+        refused.ok = false;
+        refused.error = Some("busy".into());
+        assert_eq!(
+            state_from_hello(&refused),
+            EndpointTestState::HandshakeRefused
+        );
+
+        let mut other_protocol = hello();
+        other_protocol.server_version = Some(PROTOCOL_VERSION + 1);
+        assert_eq!(
+            state_from_hello(&other_protocol),
+            EndpointTestState::ProtocolRefused
+        );
+        let mut no_protocol = hello();
+        no_protocol.server_version = None;
+        assert_eq!(
+            state_from_hello(&no_protocol),
+            EndpointTestState::ProtocolRefused
+        );
+
+        let mut diverged = hello();
+        diverged
+            .contract_breaks
+            .as_mut()
+            .unwrap()
+            .push("9999-a-break-from-the-future".into());
+        assert_eq!(
+            state_from_hello(&diverged),
+            EndpointTestState::ContractDiffers
+        );
+        let detail = hello_detail(&diverged);
+        assert!(
+            detail.contains(
+                "This deck lacks these declared compatibility breaks: 9999-a-break-from-the-future."
+            ),
+            "{detail}"
+        );
+
+        let mut undeclared = hello();
+        undeclared.contract_breaks = None;
+        assert_eq!(state_from_hello(&undeclared), EndpointTestState::Reachable);
+    }
+
+    /// The detail line scrubs every byte the daemon sent of control and bidi
+    /// characters, and names both protocol numbers.
+    #[test]
+    fn hello_detail_names_the_protocols_and_scrubs_the_daemons_bytes() {
+        let mut other = hello();
+        other.server_version = Some(PROTOCOL_VERSION + 1);
+        other.build_version = Some("0.1\x1b[31m\u{202e}".into());
+        let detail = hello_detail(&other);
+        assert!(
+            detail.contains(&format!(
+                "This deck speaks protocol {PROTOCOL_VERSION}; the daemon reports protocol {}.",
+                PROTOCOL_VERSION + 1
+            )),
+            "{detail}"
+        );
+        assert!(
+            !detail.contains('\x1b') && !detail.contains('\u{202e}'),
+            "{detail:?}"
+        );
+    }
+
+    /// The CLI's sentences call it "this deck", the app's "this app", and a
+    /// handshake sentence the app's classifier wrote replaces the default.
+    #[test]
+    fn message_for_speaks_for_the_client_that_asks() {
+        assert_eq!(
+            message_for(EndpointTestState::Reachable, "dev@box", None, Speaker::App),
+            "dev@box answered and is compatible with this app."
+        );
+        assert_eq!(
+            message_for(EndpointTestState::Reachable, "dev@box", None, Speaker::Cli),
+            "dev@box answered and is compatible with this deck."
+        );
+        assert_eq!(
+            message_for(
+                EndpointTestState::ProtocolRefused,
+                "dev@box",
+                Some("The daemon is older."),
+                Speaker::App
+            ),
+            "The daemon is older."
+        );
+    }
+
+    /// The discovery probe's socket is its last non-empty line, validated: a
+    /// banner before it is ignored, and a last line that is not a path is no
+    /// path.
+    #[test]
+    fn the_discovered_socket_is_the_last_line_validated() {
+        assert_eq!(
+            socket_from_probe_stdout("Welcome!\n/run/user/1000/dot-agent-deck-attach.sock\n\n")
+                .map(|s| s.as_str().to_string()),
+            Some("/run/user/1000/dot-agent-deck-attach.sock".to_string())
+        );
+        assert_eq!(socket_from_probe_stdout(""), None);
+        assert_eq!(
+            socket_from_probe_stdout("/ok.sock\nnot a path; rm -rf ~\n"),
+            None
+        );
+    }
+
+    /// A scrubbed detail cannot promote a failure into a host-key verdict: the
+    /// classification follows the typed `SshError`, never the flattened text
+    /// (PRD #741 final audit F3; moved with the function from the desktop).
+    #[cfg(unix)]
+    #[test]
+    fn a_scrubbed_detail_cannot_promote_a_failure_into_a_host_key_verdict() {
+        use crate::remote::SshError;
+        use crate::remote_tunnel::TunnelError;
+
+        let error = TunnelError::Ssh {
+            deck: "deploy@build-box".into(),
+            source: SshError::Other {
+                target: "build-box".into(),
+                detail: "Host key verification failed.".into(),
+            },
+        };
+        let (state, remedy) = state_from_tunnel_error(&error);
+        assert_eq!(state, EndpointTestState::TransportFailed);
+        assert!(remedy.is_none());
+        assert!(
+            error.to_string().contains("Host key verification failed."),
+            "the flattened string is exactly what a substring classifier would have matched"
+        );
+    }
+
+    /// Every transport failure this build can meet maps to a distinct state,
+    /// and the host-key one keeps its remedy (moved with the function from the
+    /// desktop).
+    #[cfg(unix)]
+    #[test]
+    fn each_transport_failure_is_a_distinct_named_state() {
+        use crate::remote::SshError;
+        use crate::remote_tunnel::TunnelError;
+
+        let deck = "deploy@build-box".to_string();
+        let ssh = |source| TunnelError::Ssh {
+            deck: deck.clone(),
+            source,
+        };
+
+        let (state, remedy) = state_from_tunnel_error(&ssh(SshError::HostKeyVerificationFailed {
+            target: deck.clone(),
+            remedy: "ssh -J bastion -p 2222 deploy@build-box".into(),
+        }));
+        assert_eq!(state, EndpointTestState::HostKeyUnverified);
+        assert_eq!(
+            remedy.as_deref(),
+            Some("ssh -J bastion -p 2222 deploy@build-box"),
+            "the remedy must name the endpoint the tunnel uses — bastion and port included"
+        );
+        assert_eq!(
+            state_from_tunnel_error(&ssh(SshError::ConnectionRefused {
+                host: "build-box".into(),
+                port: 22,
+                detail: String::new(),
+            }))
+            .0,
+            EndpointTestState::HostUnreachable
+        );
+        assert_eq!(
+            state_from_tunnel_error(&ssh(SshError::AuthFailed {
+                target: deck.clone(),
+                detail: String::new(),
+            }))
+            .0,
+            EndpointTestState::AuthFailed
+        );
+        assert_eq!(
+            state_from_tunnel_error(&ssh(SshError::Other {
+                target: deck.clone(),
+                detail: String::new(),
+            }))
+            .0,
+            EndpointTestState::TransportFailed
+        );
+        assert_eq!(
+            state_from_tunnel_error(&TunnelError::ForwardTimeout {
+                deck: deck.clone(),
+                secs: 10,
+                remote: "/run/user/1000/dot-agent-deck-attach.sock".into(),
+            })
+            .0,
+            EndpointTestState::DeckNotAnswering
+        );
+        assert_eq!(
+            state_from_tunnel_error(&TunnelError::SshNotFound {
+                searched: "/usr/bin/ssh".into(),
+            })
+            .0,
+            EndpointTestState::SshUnavailable
+        );
+        assert_eq!(
+            state_from_tunnel_error(&TunnelError::SocketPathHasColon {
+                path: "/tmp/a:b.sock".into(),
+            })
+            .0,
+            EndpointTestState::TransportFailed
+        );
+    }
+
+    fn entry(name: &str, socket: Option<&str>) -> RemoteEntry {
+        RemoteEntry {
+            name: name.to_string(),
+            kind: "ssh".to_string(),
+            host: "dev@box".to_string(),
+            port: 22,
+            key: None,
+            version: "0.50.0".to_string(),
+            added_at: "2026-12-05T00:00:00Z".to_string(),
+            upgraded_at: None,
+            last_connected: None,
+            install: Some("local-bin".to_string()),
+            binary: None,
+            id: None,
+            user: None,
+            jump_host: None,
+            socket: socket.map(str::to_string),
+        }
+    }
+
+    fn registry_with(rows: Vec<RemoteEntry>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("remotes.toml");
+        crate::remote::RemotesFile { remotes: rows }
+            .save(&path)
+            .expect("save registry");
+        (dir, path)
+    }
+
+    fn socket(path: &str) -> crate::remote_tunnel::RemoteSocketPath {
+        crate::remote_tunnel::RemoteSocketPath::parse(path).unwrap()
+    }
+
+    fn stored_socket(path: &Path, name: &str) -> Option<String> {
+        crate::remote::RemotesFile::load(path)
+            .unwrap()
+            .remotes
+            .into_iter()
+            .find(|row| row.name == name)
+            .unwrap()
+            .socket
+    }
+
+    /// Issue #2663: a discovered socket is written into a row that has none,
+    /// keeps the row's install, and never replaces a path a row already has.
+    #[test]
+    fn records_the_socket_only_when_the_row_has_none() {
+        let started = entry("box", None);
+        let (_dir, path) = registry_with(vec![started.clone()]);
+        assert_eq!(
+            record_discovered_socket(&path, &started, &socket("/run/user/1000/d.sock")).unwrap(),
+            SocketRecord::Recorded
+        );
+        assert_eq!(
+            stored_socket(&path, "box").as_deref(),
+            Some("/run/user/1000/d.sock")
+        );
+        let row = crate::remote::RemotesFile::load(&path).unwrap().remotes[0].clone();
+        assert_eq!(
+            row.install.as_deref(),
+            Some("local-bin"),
+            "the install is kept"
+        );
+
+        // A row whose socket was typed in is never overwritten, even by a run
+        // that started from it.
+        let typed = entry("typed", Some("/srv/typed.sock"));
+        let (_dir, path) = registry_with(vec![typed.clone()]);
+        assert_eq!(
+            record_discovered_socket(&path, &typed, &socket("/run/user/1000/d.sock")).unwrap(),
+            SocketRecord::RouteChanged
+        );
+        assert_eq!(
+            stored_socket(&path, "typed").as_deref(),
+            Some("/srv/typed.sock")
+        );
+    }
+
+    /// Issue #2663: a row that was moved to another route, or given a socket,
+    /// while the test ran is not written; a removed row is reported as gone.
+    #[test]
+    fn refuses_to_record_onto_a_row_whose_route_changed() {
+        let started = entry("box", None);
+        let mut moved = started.clone();
+        moved.host = "dev@elsewhere".to_string();
+        let (_dir, path) = registry_with(vec![moved]);
+        assert_eq!(
+            record_discovered_socket(&path, &started, &socket("/run/d.sock")).unwrap(),
+            SocketRecord::RouteChanged
+        );
+        assert_eq!(stored_socket(&path, "box"), None);
+
+        let mut given = started.clone();
+        given.socket = Some("/srv/typed-meanwhile.sock".to_string());
+        let (_dir, path) = registry_with(vec![given]);
+        assert_eq!(
+            record_discovered_socket(&path, &started, &socket("/run/d.sock")).unwrap(),
+            SocketRecord::RouteChanged
+        );
+        assert_eq!(
+            stored_socket(&path, "box").as_deref(),
+            Some("/srv/typed-meanwhile.sock")
+        );
+
+        let (_dir, path) = registry_with(vec![entry("other", None)]);
+        assert_eq!(
+            record_discovered_socket(&path, &started, &socket("/run/d.sock")).unwrap(),
+            SocketRecord::Gone
+        );
+    }
+
+    /// Issue #2663: the record rule both clients share — a discovered socket
+    /// is recorded after any verdict a daemon's `Hello` produced, and after
+    /// no other.
+    #[test]
+    fn a_socket_is_recorded_only_after_a_daemon_answered() {
+        use EndpointTestState::*;
+        for state in [
+            HandshakeRefused,
+            ProtocolRefused,
+            ContractDiffers,
+            Reachable,
+        ] {
+            assert_eq!(
+                socket_to_record(Some("/run/d.sock"), state),
+                Some("/run/d.sock"),
+                "{state:?}"
+            );
+        }
+        for state in [
+            UnknownDeck,
+            SshUnavailable,
+            NoRemoteSocket,
+            HostUnreachable,
+            HostKeyUnverified,
+            AuthFailed,
+            TransportFailed,
+            DeckNotAnswering,
+        ] {
+            assert_eq!(
+                socket_to_record(Some("/run/d.sock"), state),
+                None,
+                "{state:?}"
+            );
+        }
+        assert_eq!(socket_to_record::<&str>(None, Reachable), None);
+    }
+
+    /// Issue #2663: a run in which no daemon answered records nothing, so a
+    /// path discovery merely computed never reaches the deck list; one in
+    /// which a daemon answered records it and says so.
+    #[test]
+    fn records_nothing_when_no_daemon_answered() {
+        let started = entry("box", None);
+        let (_dir, path) = registry_with(vec![started.clone()]);
+        let mut out = Vec::new();
+        let outcome = report(
+            "box",
+            &started,
+            "dev@box",
+            &path,
+            Probe {
+                state: Some(EndpointTestState::DeckNotAnswering),
+                discovered: Some(socket("/run/user/1000/computed.sock")),
+                ..Probe::default()
+            },
+            &mut out,
+        );
+        assert_eq!(outcome.exit_code(), 1);
+        assert!(!outcome.recorded);
+        assert_eq!(stored_socket(&path, "box"), None);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("remote test box: DeckNotAnswering\n"),
+            "{out}"
+        );
+        assert!(!out.contains("Recorded"), "{out}");
+
+        let mut out = Vec::new();
+        let outcome = report(
+            "box",
+            &started,
+            "dev@box",
+            &path,
+            Probe {
+                state: Some(EndpointTestState::Reachable),
+                discovered: Some(socket("/run/user/1000/live.sock")),
+                ..Probe::default()
+            },
+            &mut out,
+        );
+        assert_eq!(outcome.exit_code(), 0);
+        assert!(outcome.recorded);
+        assert_eq!(
+            stored_socket(&path, "box").as_deref(),
+            Some("/run/user/1000/live.sock")
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("Recorded the daemon's socket /run/user/1000/live.sock for box."),
+            "{out}"
+        );
+        assert!(out.contains("Dashboard"), "{out}");
+    }
+
+    /// Issue #2663: an unknown name and a row the app cannot represent are
+    /// refused before any ssh, as exit-2 errors.
+    #[test]
+    fn an_unknown_name_or_an_unusable_row_is_refused_before_any_ssh() {
+        let mut kube = entry("kube", None);
+        kube.kind = "kubernetes".to_string();
+        let mut relative_key = entry("relkey", None);
+        relative_key.key = Some("keys/id".to_string());
+        let (_dir, path) = registry_with(vec![kube, relative_key]);
+        let mut out = Vec::new();
+        assert!(matches!(
+            run("missing", &path, &mut out),
+            Err(RemoteTestError::Lookup(
+                crate::connect::RemoteConnectError::UnknownName { .. }
+            ))
+        ));
+        assert!(matches!(
+            run("kube", &path, &mut out),
+            Err(RemoteTestError::Lookup(_))
+        ));
+        match run("relkey", &path, &mut out) {
+            Err(RemoteTestError::UnusableRow { reason, .. }) => {
+                assert!(reason.starts_with("its key is"), "{reason}")
+            }
+            other => panic!("expected UnusableRow, got {other:?}"),
+        }
+        assert!(
+            out.is_empty(),
+            "nothing was probed: {:?}",
+            String::from_utf8_lossy(&out)
+        );
+    }
+
+    /// Exit 0 only for a Reachable deck whose discovered socket was recorded.
+    #[test]
+    fn only_a_reachable_recorded_deck_exits_zero() {
+        let ok = RemoteTestOutcome {
+            state: EndpointTestState::Reachable,
+            recorded: true,
+            record_failed: false,
+        };
+        assert_eq!(ok.exit_code(), 0);
+        assert_eq!(
+            RemoteTestOutcome {
+                record_failed: true,
+                ..ok.clone()
+            }
+            .exit_code(),
+            1
+        );
+        assert_eq!(
+            RemoteTestOutcome {
+                state: EndpointTestState::ContractDiffers,
+                ..ok
+            }
+            .exit_code(),
+            1
+        );
+    }
+}

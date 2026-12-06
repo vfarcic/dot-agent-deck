@@ -26,9 +26,7 @@ use std::path::{Path, PathBuf};
 
 use dot_agent_deck::deck_list::{self, DeckName, DeckRef, NameDigest, RenameDeckError};
 use dot_agent_deck::remote::{RemoteConfigError, RemoteEntry, RemotesFile};
-use dot_agent_deck::remote_tunnel::{
-    HostAlias, Hostname, KeyPath, RemoteSocketPath, SshPort, SshUser,
-};
+use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath, SshPort, SshUser};
 
 use crate::settings::{EndpointId, RemoteEndpointSettings};
 
@@ -78,26 +76,15 @@ pub fn load_rows(path: &Path) -> Result<Vec<RemoteEndpointSettings>, RemoteConfi
 /// applies, so a hand-edited `remotes.toml` cannot smuggle past what
 /// `desktop.toml` would have refused.
 pub fn row_from_entry(entry: &RemoteEntry) -> Result<RemoteEndpointSettings, String> {
-    if entry.kind != "ssh" {
-        return Err("it is not an ssh deck".to_string());
-    }
-    let (user, host) = deck_list::login_and_host(entry);
+    // The ssh half through the main crate's one conversion (issue #2663), so
+    // `remote test` refuses exactly the rows this app cannot represent.
+    let destination = deck_list::ssh_destination(entry)?;
     let invalid = |field: &str, error: &dyn std::fmt::Display| format!("its {field} is {error}");
     Ok(RemoteEndpointSettings {
-        host: Hostname::parse(host).map_err(|error| invalid("host", &error))?,
+        host: destination.host().clone(),
         id: EndpointId::parse(&deck_list::deck_id(entry)).map_err(|error| invalid("id", &error))?,
-        identity: entry
-            .key
-            .as_deref()
-            .map(KeyPath::parse)
-            .transpose()
-            .map_err(|error| invalid("key", &error))?,
-        jump: entry
-            .jump_host
-            .as_deref()
-            .map(HostAlias::parse)
-            .transpose()
-            .map_err(|error| invalid("jump_host", &error))?,
+        identity: destination.key().cloned(),
+        jump: destination.jump().cloned(),
         // A name written before the slug rule is not refused: the deck is
         // still shown, by its address, and can be renamed (issue #1426). The
         // row then carries the name's digest, never the name, so a rename can
@@ -106,17 +93,14 @@ pub fn row_from_entry(entry: &RemoteEntry) -> Result<RemoteEndpointSettings, Str
         name_digest: DeckName::parse(&entry.name)
             .is_err()
             .then(|| NameDigest::of(&entry.name)),
-        port: SshPort::parse(entry.port).map_err(|error| invalid("port", &error))?,
+        port: SshPort::parse(destination.port()).map_err(|error| invalid("port", &error))?,
         socket: entry
             .socket
             .as_deref()
             .map(RemoteSocketPath::parse)
             .transpose()
             .map_err(|error| invalid("socket", &error))?,
-        user: user
-            .map(SshUser::parse)
-            .transpose()
-            .map_err(|error| invalid("user", &error))?,
+        user: destination.user().cloned(),
     })
 }
 
@@ -632,6 +616,7 @@ fn fresh_id(base: &EndpointId, entries: &[RemoteEntry]) -> EndpointId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dot_agent_deck::remote_tunnel::{HostAlias, KeyPath};
 
     fn row(id: &str, host: &str) -> RemoteEndpointSettings {
         RemoteEndpointSettings::new(

@@ -3,6 +3,7 @@ mod agent_view;
 mod antigravity_notice;
 mod appearance;
 mod daemon_bridge;
+mod deck_list_watch;
 mod decks;
 mod dto;
 mod endpoint_test;
@@ -3522,6 +3523,25 @@ async fn list_directories_on(
     ))
 }
 
+/// Issue #2663: the installation docs, which Add a deck's "no supported agent"
+/// note links to. A fixed address, so nothing the webview sends becomes one.
+const INSTALL_DOCS_URL: &str = "https://deck.devopstoolkit.ai/docs/installation/";
+
+/// Open [`INSTALL_DOCS_URL`] in the user's browser. Answers the sentence to
+/// show when no browser could be started, and nothing when one was.
+#[tauri::command]
+async fn desktop_open_install_docs(webview: Webview) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(|| {
+        use dot_agent_deck::system_browser::{LAUNCH_GRACE, open_with_platform_opener};
+        open_with_platform_opener(INSTALL_DOCS_URL, LAUNCH_GRACE)
+            .err()
+            .map(|_| format!("No browser could be opened. The installation docs are at {INSTALL_DOCS_URL}, or run `dot-agent-deck docs installation` in a terminal."))
+    })
+    .await
+    .map_err(|error| format!("Could not open the installation docs: {error}"))
+}
+
 /// [`desktop_new_agent_options`] minus the webview. Resolves its deck exactly
 /// as [`list_directories_on`] does.
 async fn new_agent_options_on(
@@ -3561,6 +3581,7 @@ async fn new_agent_options_on(
                 .collect(),
             authoring_kinds: options.authoring_kinds,
             last_command,
+            installed_agents: options.installed_agents,
         },
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
@@ -3878,9 +3899,13 @@ fn init_features() {
 #[tauri::command]
 async fn desktop_get_settings(
     webview: Webview,
+    voice_state: State<'_, VoiceState>,
 ) -> Result<settings::DesktopSettingsSnapshot, String> {
     ensure_main_webview(&webview)?;
-    Ok(settings::load_snapshot())
+    // Issue #2663: read while holding the saves' order and stamped after the
+    // read, so the revision orders with the contents — see
+    // `settings::load_snapshot_in_order`.
+    settings::load_snapshot_in_order(&voice_state.saves, settings::load_snapshot).await
 }
 
 /// Persist the desktop app's settings document and return what was written.
@@ -3945,7 +3970,7 @@ async fn desktop_set_settings(
     voice_state: State<'_, VoiceState>,
     settings: DesktopSettings,
     base: Option<DesktopSettings>,
-) -> Result<DesktopSettings, crate::dto::DesktopSettingsSaveError> {
+) -> Result<crate::dto::RevisedSettings, crate::dto::DesktopSettingsSaveError> {
     ensure_main_webview(&webview)?;
     // Held from the write until its voice settings are in force, so the saves
     // put them in force in the order they were written and an older save
@@ -3965,13 +3990,15 @@ async fn desktop_set_settings(
     })?;
     let failure = match saved {
         Ok(written) => {
+            // Issue #2663: stamped while `order` is held, after the write.
+            let written = crate::dto::RevisedSettings::stamp(written);
             // Issue #1620: published while `order` is still held, so the
             // newest deck list `apply_selection` can find is the newest write.
-            state.saved_selections.publish(&written);
+            state.saved_selections.publish(&written.settings);
             voice_state
                 .put_saved_in_force(
                     order,
-                    &written,
+                    &written.settings,
                     |consented| {
                         if consented {
                             emit_reading_consent_on(&app)
@@ -3999,32 +4026,55 @@ async fn desktop_set_settings(
     // is what is on disk. Re-read both, put that deck list into force — so a
     // removed deck's tunnel closes and an added one is watched — and hand it to
     // the window with the error, so it shows what is actually there.
-    let Ok(disk) =
-        tauri::async_runtime::spawn_blocking(|| crate::settings::load_snapshot().settings).await
-    else {
+    let Some(disk) = load_disk_settings().await else {
         return Err(message.into());
     };
-    state.saved_selections.publish(&disk);
-    voice_state
-        .put_saved_in_force(
-            order,
-            &disk,
-            |consented| {
-                if consented {
-                    emit_reading_consent_on(&app)
-                } else {
-                    emit_reading_consent_off(&app)
-                }
-            },
-            apply_selection(&app, &state),
-        )
-        .await;
+    let disk = crate::dto::RevisedSettings::stamp(disk);
+    put_settings_in_force(&app, &state, &voice_state, order, &disk.settings).await;
     Err(crate::dto::DesktopSettingsSaveError::Partial(Box::new(
         crate::dto::DesktopPartialSettingsSave {
             message,
             written: disk,
         },
     )))
+}
+
+/// The settings as they are on disk, the deck list included, read on a
+/// blocking worker; `None` when the task did not complete.
+async fn load_disk_settings() -> Option<DesktopSettings> {
+    tauri::async_runtime::spawn_blocking(|| crate::settings::load_snapshot().settings)
+        .await
+        .ok()
+}
+
+/// Put `settings`, read from disk, into force as a settings save's are: publish
+/// its deck list while `order` (the saves' order) is still held, then its voice
+/// settings, then the deck work (watchers for decks that arrived, the
+/// selection retargeted). The partial-save path and the deck-list watch
+/// (issue #2663, [`deck_list_watch`]) share it, so a deck list changed outside
+/// the app goes into force exactly as one the app wrote.
+async fn put_settings_in_force(
+    app: &AppHandle,
+    state: &DesktopState,
+    voice_state: &VoiceState,
+    order: tokio::sync::MutexGuard<'_, ()>,
+    settings: &DesktopSettings,
+) {
+    state.saved_selections.publish(settings);
+    voice_state
+        .put_saved_in_force(
+            order,
+            settings,
+            |consented| {
+                if consented {
+                    emit_reading_consent_on(app)
+                } else {
+                    emit_reading_consent_off(app)
+                }
+            },
+            apply_selection(app, state),
+        )
+        .await;
 }
 
 /// Rename a remote deck (issue #1426) and return the settings as they are now
@@ -4059,7 +4109,7 @@ async fn desktop_rename_deck(
     voice_state: State<'_, VoiceState>,
     deck: crate::settings::RemoteEndpointSettings,
     name: String,
-) -> Result<DesktopSettings, crate::dto::DesktopSettingsSaveError> {
+) -> Result<crate::dto::RevisedSettings, crate::dto::DesktopSettingsSaveError> {
     use dot_agent_deck::deck_list::RenameDeckError;
     ensure_main_webview(&webview)?;
     // Bounded before it is handed on: nothing longer can be a valid name.
@@ -4094,7 +4144,8 @@ async fn desktop_rename_deck(
             else {
                 return Err(message.into());
             };
-            state.saved_selections.publish(&disk);
+            let disk = crate::dto::RevisedSettings::stamp(disk);
+            state.saved_selections.publish(&disk.settings);
             drop(order);
             apply_selection(&app, &state).await;
             return Err(crate::dto::DesktopSettingsSaveError::Partial(Box::new(
@@ -4106,7 +4157,8 @@ async fn desktop_rename_deck(
         }
         Err(error) => return Err(rename_error_message(error).into()),
     };
-    state.saved_selections.publish(&written);
+    let written = crate::dto::RevisedSettings::stamp(written);
+    state.saved_selections.publish(&written.settings);
     drop(order);
     apply_selection(&app, &state).await;
     refresh_and_emit(&app, &state.daemon).await;
@@ -8703,6 +8755,10 @@ pub fn run() {
             // connection banner renders — a silent substitution is how a user
             // ends up acting on the wrong machine's agents.
             crate::dto::apply_settings_selection(&stored);
+            // Issue #2663: a deck list changed outside the app (`remote add`,
+            // `remote test`, `remote remove` in a terminal, or the Add a deck
+            // agent) goes into force within a poll, without a restart.
+            deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
                 // PRD #1105 M11: seed the focus state, in case the window came up
@@ -8830,6 +8886,7 @@ pub fn run() {
             star_prompt::desktop_star_prompt_choose,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
+            desktop_open_install_docs,
             desktop_list_directories,
             desktop_inbox_action,
             desktop_generate_config,

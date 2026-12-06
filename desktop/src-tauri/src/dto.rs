@@ -1760,7 +1760,32 @@ pub struct DesktopPartialSettingsSave {
     /// The whole error, naming which half was saved, through [`safe_message`].
     pub message: String,
     /// The settings re-read from disk after the failure.
-    pub written: crate::settings::DesktopSettings,
+    pub written: RevisedSettings,
+}
+
+/// Issue #2663: a settings document as the app hands it to its window, with
+/// the revision it was read or put into force at
+/// ([`crate::settings::next_settings_revision`]): a save's and a rename's
+/// reply, a failed save's re-read, and the deck-list event. Flattened, so the
+/// wire is the document with one more key, `revision`, which the window reads
+/// to drop a snapshot older than one it already holds. The document's own
+/// deserializer ignores the key, so a document the window sends back with it
+/// is read as before.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RevisedSettings {
+    #[serde(flatten)]
+    pub settings: crate::settings::DesktopSettings,
+    pub revision: u64,
+}
+
+impl RevisedSettings {
+    /// `settings`, stamped with the next revision now.
+    pub fn stamp(settings: crate::settings::DesktopSettings) -> Self {
+        Self {
+            settings,
+            revision: crate::settings::next_settings_revision(),
+        }
+    }
 }
 
 impl From<String> for DesktopSettingsSaveError {
@@ -2259,6 +2284,10 @@ pub enum DesktopNewAgentOptions {
         /// TUI's form, and otherwise the one this app last started there.
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
+        /// Issue #2663: the `agents` ids installed on the deck's host, which
+        /// the Dashboard's **Add a deck** picks from. Empty from a deck that
+        /// detected none or predates the field.
+        installed_agents: Vec<String>,
     },
     /// The deck does not advertise `new-agent-options` — a deck older than PRD
     /// #1223 — so nothing here comes from it.
@@ -2277,7 +2306,7 @@ pub enum DesktopNewAgentOptions {
 pub struct DesktopAgentOption {
     /// The registry's stable key (`claude`, `opencode`, …), verbatim.
     pub id: String,
-    /// The registry's label, made safe to render.
+    /// The registry's display name (`Claude Code`), made safe to render.
     pub display_name: String,
     /// What choosing this agent writes into Command, **verbatim**.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2296,7 +2325,7 @@ impl DesktopAgentOption {
 
 /// The agent registry compiled into this app, projected the way a deck
 /// projects its own for `new-agent-options`: each entry's first
-/// `detect_basenames` value as the id, its label, its default command, in
+/// `detect_basenames` value as the id, its display name, its default command, in
 /// registry order — and an entry with no basename left out rather than given an
 /// invented id.
 ///
@@ -2309,7 +2338,7 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
         .filter_map(|spec| {
             Some(DesktopAgentOption::new(
                 (*spec.detect_basenames.first()?).to_string(),
-                spec.label,
+                spec.display_name,
                 spec.default_command.map(str::to_string),
             ))
         })
@@ -6985,17 +7014,24 @@ mod tests {
             serde_json::json!("disk full")
         );
         let written = crate::settings::DesktopSettings::default();
+        let mut expected = serde_json::to_value(&written).unwrap();
+        // Issue #2663: the re-read carries its revision beside the document's
+        // own keys.
+        expected["revision"] = serde_json::json!(7);
         assert_eq!(
             serde_json::to_value(DesktopSettingsSaveError::Partial(Box::new(
                 DesktopPartialSettingsSave {
                     message: "the deck list was saved".into(),
-                    written: written.clone(),
+                    written: RevisedSettings {
+                        settings: written.clone(),
+                        revision: 7,
+                    },
                 }
             )))
             .unwrap(),
             serde_json::json!({
                 "message": "the deck list was saved",
-                "written": serde_json::to_value(&written).unwrap(),
+                "written": expected,
             })
         );
     }

@@ -189,39 +189,39 @@ for (const screen of SCREENS) {
     });
 
     /*
-      PRD #2274 — the menu's last entry opens the add form Settings uses, in a
-      dialog over this screen. Adding stores and chooses the daemon as Settings
-      does, so the selector names it and a reload comes back on it.
+      Issue #2663 — the menu's last entry is Add a deck, which starts the
+      agent that installs the deck on another machine. With no default command
+      on this machine's daemon and two agents installed, it asks which; the
+      start goes to this machine's daemon and stores no setting.
     */
-    test("Add a daemon… adds a daemon from the menu, and it survives a reload", async ({ page }) => {
+    test("Add a deck… starts the briefed agent from the menu", async ({ page }) => {
       await screen.open(page);
       const menu = await openMenu(page);
-      await expect(menu.getByRole("button").last()).toHaveText("Add a daemon…");
+      await expect(menu.getByRole("button").last()).toHaveText("Add a deck…");
 
       await menu.getByTestId("deck-selector-add").click();
 
       await expect(menu).toBeHidden();
-      const dialog = page.getByRole("dialog", { name: "Add a daemon" });
+      const dialog = page.getByRole("dialog", { name: "Add a deck" });
       await expect(dialog).toBeVisible();
-      await expect(dialog.getByLabel("Host", { exact: true })).toBeFocused();
-      await dialog.getByLabel("Host", { exact: true }).fill("new-box.example.com");
-      await dialog.getByLabel("User", { exact: true }).fill("dev");
-      await dialog.getByTestId("add-daemon-save").click();
+      await expect(dialog.getByTestId("add-deck-start")).toBeDisabled();
+      await dialog.getByTestId("add-deck-agent-codex").click();
+      await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");
+      await dialog.getByTestId("add-deck-start").click();
 
       await expect(dialog).toBeHidden();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("dev@new-box.example.com");
-      await page.reload();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("dev@new-box.example.com");
+      await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
+      await expect.poll(() => storedSelection(page)).toBe("local");
     });
 
-    /* PRD #2274 — Cancel and Escape close the dialog, store nothing, and leave the screen as it was. */
-    test("cancelling the Add a daemon dialog changes nothing", async ({ page }) => {
+    /* Issue #2663 — Cancel and Escape close Add a deck, start nothing, and leave the screen as it was. */
+    test("cancelling Add a deck changes nothing", async ({ page }) => {
       await screen.open(page);
       for (const dismiss of ["cancel", "escape"] as const) {
         await (await openMenu(page)).getByTestId("deck-selector-add").click();
-        const dialog = page.getByRole("dialog", { name: "Add a daemon" });
-        await dialog.getByLabel("Host", { exact: true }).fill("never-stored");
-        if (dismiss === "cancel") await dialog.getByTestId("add-daemon-cancel").click();
+        const dialog = page.getByRole("dialog", { name: "Add a deck" });
+        await expect(dialog.getByTestId("add-deck-picker")).toBeVisible();
+        if (dismiss === "cancel") await dialog.getByTestId("add-deck-cancel").click();
         else await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
       }
