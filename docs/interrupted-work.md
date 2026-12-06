@@ -2,7 +2,7 @@
 
 When the daemon of DOT Deck (`dot-agent-deck`) restarts, the agents it was running stop. As soon as it runs again, the deck brings back on its own the agents it can: one it can restore with its conversation, such as Claude Code, comes back in it and waits for you, and one it cannot yet restore that way starts over in its folder. Orchestrations and dispatched units come back as teams ([Teams after a restart](#teams-after-a-restart)). Everything else stays behind with its branch, worktree and reports in **Interrupted work**: open it on the desktop app's dashboard, press `I` in the TUI, or run `dot-agent-deck interrupted list` to see it, restore an agent, reclaim worktrees you no longer need and read reports nobody received.
 
-The TUI, the desktop app and the `dot-agent-deck interrupted` command show the same list with the same words. Bringing a listed agent back by hand is on [Restore an Agent](interrupted-work-restore.md).
+The desktop app, the TUI and the `dot-agent-deck interrupted` command show the same list with the same words. Bringing a listed agent back by hand is on [Restore an Agent](interrupted-work-restore.md).
 
 ## What comes back on its own
 
@@ -14,13 +14,13 @@ Each restart counts: the daemon crashed, you stopped it with `dot-agent-deck dae
 
 An agent the deck brings back waits for you, whether it came back with its conversation or started over. The deck decides that from the agent's command and the options its program on `PATH` is started with, so it does not see a task that a script of yours adds, that your command sends by other means such as a pipe, or that reaches an agent started by its full path. The deck itself starts agents with a command that gives them no task and sends the task as a message.
 
-A restored or started-over agent appears as a new agent under the same name, a card in the TUI and a row on the desktop app's dashboard. Its item leaves the list once every agent of it is back, unless the item holds a report nobody read, which stays listed with it ([Reports nobody received](#reports-nobody-received)). Two agents that were working side by side in one folder both come back.
+A restored or started-over agent appears as a new agent under the same name, a row on the desktop app's dashboard and a card in the TUI. Its item leaves the list once every agent of it is back, unless the item holds a report nobody read, which stays listed with it ([Reports nobody received](#reports-nobody-received)). Two agents that were working side by side in one folder both come back.
 
 **Closing an agent is how you keep it from coming back.** An agent you closed is finished, not interrupted, so a restart does not bring it back. Stopping the deck on purpose, with `daemon stop` or the TUI's **Stop**, still brings its agents back on the next start; close the ones you are done with first.
 
 ### Teams after a restart
 
-An orchestration comes back as a team: each role that comes back is in its seat in its orchestration, shown as the orchestration's tab in the TUI and in the orchestration's group on the desktop app's dashboard, and a dispatched unit's agents come back the same way. Each member waits for you like any agent the deck brings back, and the deck sends none of them a task or a report again.
+An orchestration comes back as a team: each role that comes back is in its seat in its orchestration, shown in the orchestration's group on the desktop app's dashboard and as the orchestration's tab in the TUI, and a dispatched unit's agents come back the same way. Each member waits for you like any agent the deck brings back, and the deck sends none of them a task or a report again.
 
 - **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back too, even when you restore the members one at a time. A task a worker was given before the restart keeps its id, so when you tell the worker to continue, its report for that task reaches the restored orchestrator, and the orchestrator can delegate new tasks as before. A unit keeps its id and its name, so `dot-agent-deck close` still finds it, and no agent but the one that dispatched it can close it, including once the unit has reported before that agent came back. A report sent while the agent it goes to is not back yet is kept and listed with its work in Interrupted work. A unit an older version of the deck dispatched, which did not record which agent dispatched it, comes back with no dispatcher: no agent receives its report or can close it, its report is kept and listed with its work, and you close or dismiss it yourself.
 - **Each member that comes back with its conversation is told who it is now.** The message a restored role or unit gets says the pane it runs in now, its role and orchestration, who it reports to (its orchestrator's role, or the name of the agent that dispatched the unit), and which task or unit is still open because its `work-done` report has not arrived, to be sent once the agent is told to continue, or that none is. For a unit an older version of the deck dispatched, it says that the unit's dispatcher cannot be identified and that its report is kept for you. A restored orchestrator is told which tasks it is still waiting for, and from which role. After **Restore only** (always, for an automatic restore), the message also asks the agent to wait for you before it does anything.
@@ -41,7 +41,7 @@ The desktop app and the TUI show a notice saying what the restart did, with the 
 - While the deck is still bringing agents back, the notice says `Bringing agents back after the restart…` and fills in as each agent comes back.
 - When a started-over unit's saved task was not sent, the TUI's notice adds `Its saved task was not sent. Select its card and press T to send it.`
 - When the restart left work behind, the notice also says how many interrupted items there are.
-- In the desktop app, close it with its `×`; in the TUI, `a` shows the whole notice and `c` dismisses it. The notice stays until you dismiss it. If the daemon restarts again before you do, the new restart's outcomes are added beside the earlier ones (in the TUI in the same notice, in the desktop app as a notice of their own).
+- In the desktop app, close it with its `×`; in the TUI, `a` shows the whole notice and `c` dismisses it. The notice stays until you dismiss it. If the daemon restarts again before you do, the new restart's outcomes are added beside the earlier ones (in the desktop app as a notice of their own, in the TUI in the same notice).
 
 From a shell, `dot-agent-deck interrupted list` prints the notice's words for the running daemon's last restart above the list, also when nothing is left listed, and `dot-agent-deck interrupted show <id>` prints the same line under each agent the deck started over or did not bring back. If that status cannot be read, for example because the daemon did not answer in time or was restarted after `show` read the item, `show` prints the item with `After-restart status could not be read.` under it instead; with a daemon from an older version that does not report the status, it prints the item with no status line.
 
@@ -119,7 +119,7 @@ The prediction goes by what the deck can read now: a task a script of yours adds
 
 **Stopping waits only for agents that would lose work.** `dot-agent-deck daemon stop`, `daemon restart`, the desktop app's **Stop daemon** and the TUI's **Stop** refuse while an agent runs that would start over or not come back, and name those agents. A worker of a `clear = true` role that is between tasks does not hold the stop up when the deck would otherwise bring it back on its own, although it starts over, whichever agent it runs: it would have started fresh for its next task anyway. Apart from such a worker, the same goes for an orchestration's roles as for any agent: a role that comes back with its conversation no longer holds the stop up, and one that would start over or not come back, or whose agent has exited, does. A daemon from a deck version that does not bring teams back still refuses while any orchestration role runs.
 
-When the desktop app's **Stop daemon** or the TUI's **Stop** is refused, the deck and its agents keep running, and both show the same `Stop refused` dialog: the refusal, each agent that holds it up with what would become of it, and `To stop anyway, run: dot-agent-deck daemon stop --force`. Neither app stops anyway by itself; run that command on the daemon's computer if you accept that those agents start over or stay listed. Press Enter or Esc in the TUI, or **OK** in the desktop app, to return. When the daemon does not answer whether a stop is safe, they stop nothing and say `The deck could not check whether a stop is safe, so it stopped nothing.`, followed by the same command.
+When the desktop app's **Stop daemon** or the TUI's **Stop** is refused, the deck and its agents keep running, and both show the same `Stop refused` dialog: the refusal, each agent that holds it up with what would become of it, and `To stop anyway, run: dot-agent-deck daemon stop --force`. Neither app stops anyway by itself; run that command on the daemon's computer if you accept that those agents start over or stay listed. Press **OK** in the desktop app, or Enter or Esc in the TUI, to return. When the daemon does not answer whether a stop is safe, they stop nothing and say `The deck could not check whether a stop is safe, so it stopped nothing.`, followed by the same command.
 
 An upgrade asks you before it restarts a daemon that runs agents; an upgrade with nobody to ask, such as `remote upgrade` without a terminal, keeps the old daemon running.
 
@@ -145,6 +145,21 @@ Each kept report is shown with its id and `kept until <date>`, the day the deck 
 
 ## Open the list
 
+### Desktop app
+
+On the agent dashboard, each daemon that has interrupted work shows a banner in its section, such as `3 interrupted items from before the restart`, and **Show** and **Hide** buttons. **Show** opens that daemon's **Interrupted work** dialog. **Hide** hides the banner until the app connects to a restarted daemon or is started again. A daemon that could not read its whole work journal shows a banner saying so, with the same buttons. After a restart, the notice in the corner that names the stopped agents also says how many interrupted items there are, with a **Show** button.
+
+You can also press `I` on the dashboard. It asks the daemons again before deciding. With one daemon connected, it opens that daemon's dialog; with several, it opens the dialog of the one that has interrupted work, or, when several have or may have it, the dashboard says which ones and you open the one you want from its banner. If a daemon could not be asked, the dashboard says so rather than that there is nothing. `X` hides the banner, as its **Hide** button does; with several banners on the dashboard, `X` hides none and you use the **Hide** of the one you mean.
+
+In the dialog, click an item to select it, or use the keys of the TUI's list ([TUI](#tui) has the table): `j` / `k`, `Enter`, `n` / `p`, `r`, `d`, `D`, `s`, `y` / `n`, and `Esc`, `q` or `I`. `X` hides the daemon's banner behind the dialog and leaves the dialog open. In an item's details, its reports and a question, `j` / `k` scroll the dialog. The buttons along the dialog's bottom are **Details**, **Show reports**, **Next reports**, **Previous reports**, **Reclaim**, **Dismiss**, **Dismiss all**, **Back** and **Restore**.
+
+By voice ([Voice Control](desktop/voice-commands.md#interrupted-work)), say:
+
+- **"show interrupted work"** (or "what did the restart leave behind?") to open the dialog. With several daemons, name the one you mean, for example "show interrupted work on build box".
+- **"reclaim the first one"**, or name the item, such as "reclaim fix-login". The app checks what reclaiming would do and reads the answer back; the reclaim itself waits for you to confirm on screen.
+- **"dismiss the second one"** or **"dismiss all"**: the dialog asks, and you confirm on screen.
+- **"show the details of the first one"**, **"show its reports"**, **"next reports"** and **"previous reports"** to read an item on screen. The app does not read them aloud.
+
 ### TUI
 
 When the daemon the TUI is attached to has interrupted work, a row above the footer says how many items there are, such as `3 interrupted items from before the restart`, with `[Show I]` and `[Hide X]`. In command mode, press `I` (or click `[Show I]`) to open the **Interrupted work** list, and `X` to hide the row; if you are typing in a pane, press `Ctrl+D` first. `I` asks the daemon again, so it also finds a report kept since the row was counted, and it opens the list whether or not the row is shown. Hiding the row is not saved: it comes back when the TUI attaches to a restarted daemon or is started again. If the daemon could not read its whole work journal, the row says `The deck could not read its whole work journal, so some interrupted work may not be listed.` instead, with the same buttons. After a restart, the notice that `a` opens also says how many interrupted items there are, and `I` opens their list from there.
@@ -159,27 +174,12 @@ The list shows its keys along its bottom:
 | `r` | **Reclaim** the selected unit or orchestration (asks first) |
 | `d` | **Dismiss** the selected item |
 | `D` | **Dismiss all** (asks first) |
-| `s` | **Restore** the selected agent ([Restore an Agent](interrupted-work-restore.md#tui-and-desktop-app)) |
+| `s` | **Restore** the selected agent ([Restore an Agent](interrupted-work-restore.md#desktop-app-and-tui)) |
 | `y` / `n` | Answer a reclaim or dismiss-all question |
 | `Esc`, `q` or `I` | `I` closes from the item list; `Esc` or `q` return from an item's details or a question, then close from the list |
 | `X` | Hide the row above the footer; the list stays open and nothing is dismissed |
 
 You can rebind `I` and `X` in `keybindings.toml` (`interrupted_work` and `hide_interrupted_work`, see [Keyboard Shortcuts](keyboard-shortcuts.md#actions-and-defaults)); the keys inside the list are fixed.
-
-### Desktop app
-
-On the agent dashboard, each daemon that has interrupted work shows a banner in its section with the same words, such as `3 interrupted items from before the restart`, and **Show** and **Hide** buttons. **Show** opens that daemon's **Interrupted work** dialog. **Hide** hides the banner until the app connects to a restarted daemon or is started again. A daemon that could not read its whole work journal shows a banner saying so, with the same buttons. After a restart, the notice in the corner that names the stopped agents also says how many interrupted items there are, with a **Show** button.
-
-You can also press `I` on the dashboard. It asks the daemons again before deciding. With one daemon connected, it opens that daemon's dialog; with several, it opens the dialog of the one that has interrupted work, or, when several have or may have it, the dashboard says which ones and you open the one you want from its banner. If a daemon could not be asked, the dashboard says so rather than that there is nothing. `X` hides the banner, as its **Hide** button does; with several banners on the dashboard, `X` hides none and you use the **Hide** of the one you mean.
-
-In the dialog, click an item to select it, or use the same keys as the TUI: `j` / `k`, `Enter`, `n` / `p`, `r`, `d`, `D`, `s`, `y` / `n`, and `Esc`, `q` or `I` as in the TUI. `X` hides the daemon's banner behind the dialog and leaves the dialog open. In an item's details, its reports and a question, `j` / `k` scroll the dialog. The buttons along the dialog's bottom are **Details**, **Show reports**, **Next reports**, **Previous reports**, **Reclaim**, **Dismiss**, **Dismiss all**, **Back** and **Restore**.
-
-By voice ([Voice Control](desktop/voice-commands.md#interrupted-work)), say:
-
-- **"show interrupted work"** (or "what did the restart leave behind?") to open the dialog. With several daemons, name the one you mean, for example "show interrupted work on build box".
-- **"reclaim the first one"**, or name the item, such as "reclaim fix-login". The app checks what reclaiming would do and reads the answer back; the reclaim itself waits for you to confirm on screen.
-- **"dismiss the second one"** or **"dismiss all"**: the dialog asks, and you confirm on screen.
-- **"show the details of the first one"**, **"show its reports"**, **"next reports"** and **"previous reports"** to read an item on screen. The app does not read them aloud.
 
 ### From a shell
 
@@ -254,16 +254,16 @@ Rarely, the same refusal appears outside a pane: when the deck cannot read which
 
 ## Differences between the clients
 
-- The TUI shows the interrupted work of the daemon it is attached to. The desktop app shows a banner for each daemon on its dashboard, and `I` and "show interrupted work" ask you to pick one when several have interrupted work.
+- The desktop app shows a banner for each daemon on its dashboard, and `I` and "show interrupted work" ask you to pick one when several have interrupted work. The TUI shows the interrupted work of the daemon it is attached to.
 - With several daemons' banners on the dashboard, the desktop app's `X` hides none of them; use the **Hide** button of the one you mean.
-- The TUI's `I`, `X` and `T` (Send saved task) can be rebound in `keybindings.toml`; the desktop app's keys are fixed. The TUI's `T` sends the selected card's saved task; the desktop app's dashboard has no selected row, so its `T` sends the task that is waiting when there is one, and with several you use the button on the row you mean.
+- The desktop app's keys are fixed; the TUI's `I`, `X` and `T` (Send saved task) can be rebound in `keybindings.toml`. The desktop app's dashboard has no selected row, so its `T` sends the task that is waiting when there is one, and with several you use the button on the row you mean; the TUI's `T` sends the selected card's saved task.
 - Voice control is in the desktop app only.
 
 ## When something goes wrong
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `The running deck daemon does not support interrupted work. …` (exit 2), and the desktop app and the TUI show no row or banner | The daemon was started by an older version of the deck. | Finish or stop the agents it runs, since stopping it stops them, then stop it with `dot-agent-deck daemon restart`. That command only stops the daemon: start the new one by opening the TUI, pressing **Start daemon** in the desktop app, or running `dot-agent-deck daemon serve` ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)). |
+| `The running deck daemon does not support interrupted work. …` (exit 2), and the desktop app and the TUI show no row or banner | The daemon was started by an older version of the deck. | Finish or stop the agents it runs, since stopping it stops them, then stop it with `dot-agent-deck daemon restart`. That command only stops the daemon: start the new one by pressing **Start daemon** in the desktop app, opening the TUI, or running `dot-agent-deck daemon serve` ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)). |
 | `… was not started: The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. …` when the TUI starts | The agent is listed in Interrupted work, or the list could not be read, so the deck could not tell. With the [deck log](troubleshooting.md#enabling-debug-logs) on, the TUI says why it could not read the list. | Open Interrupted work (`I`) and restore the agent or start it over. If it is not listed there, start it yourself with a new pane. |
 | An agent did not come back after a restart | The notice names it under `Not brought back`, or one of the cases in [When nothing comes back on its own](#when-nothing-comes-back-on-its-own) applies. | Open Interrupted work (`I`) and the item's details, which say whether the agent can be restored by hand and, if not, why. Restore it (`s`) or use Start over; otherwise see [When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored). |
 | `The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. …` | The daemon stopped unexpectedly while it was bringing agents back, or within five minutes after. | Look at the listed agents before restoring them by hand. If restoring one stops the deck again, leave it listed and report the problem with the [deck log](troubleshooting.md#enabling-debug-logs). |
@@ -294,7 +294,7 @@ Moved to [Restore an Agent](interrupted-work-restore.md#what-the-restored-agent-
 
 ### TUI and desktop app
 
-Moved to [Restore an Agent](interrupted-work-restore.md#tui-and-desktop-app).
+Moved to [Restore an Agent](interrupted-work-restore.md#desktop-app-and-tui).
 
 ### From a shell
 

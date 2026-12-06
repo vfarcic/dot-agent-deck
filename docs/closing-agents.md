@@ -33,7 +33,7 @@ To close one unit by the id a list printed, use `--unit-id`:
 dot-agent-deck close --unit-id u-3f9a2c71d04e8b56-4
 ```
 
-**Check it worked:** the output has a `closed:` section naming each unit and each of its panes with `— stopped`, and a `worktrees:` section saying what happened to each worktree. The unit's card (or its tab in the TUI, its **ORCHESTRATION** group in the desktop app) disappears from every client attached to the daemon.
+**Check it worked:** the output has a `closed:` section naming each unit and each of its panes with `— stopped`, and a `worktrees:` section saying what happened to each worktree. The unit's card (or its **ORCHESTRATION** group in the desktop app, its tab in the TUI) disappears from every client attached to the daemon.
 
 ```
 closed:
@@ -138,7 +138,7 @@ dot-agent-deck close fix-auth-bug --keep-worktree
 dot-agent-deck close fix-auth-bug --keep-worktree --dry-run
 ```
 
-`--keep-worktree` works with every way of choosing what to close: unit names, `--unit-id`, `--pane`, `--orchestration-of` and `--all --yes`. With `--dry-run` it shows `would be kept on request` instead of closing anything. The `worktrees:` section reports the directory as `kept on request` and reminds you how to find it again. If you close just one role of a running orchestration with `--keep-worktree` (`--pane <PANE_ID> --force`, since `close` otherwise refuses to leave the rest of the team without it), the worktree the roles share stays on disk even after you close the other roles without `--keep-worktree`. The desktop app and the TUI offer the same choice in their close confirmations (see [Closing in the TUI and the desktop app](#closing-in-the-tui-and-the-desktop-app)).
+`--keep-worktree` works with every way of choosing what to close: unit names, `--unit-id`, `--pane`, `--orchestration-of` and `--all --yes`. With `--dry-run` it shows `would be kept on request` instead of closing anything. The `worktrees:` section reports the directory as `kept on request` and reminds you how to find it again. If you close just one role of a running orchestration with `--keep-worktree` (`--pane <PANE_ID> --force`, since `close` otherwise refuses to leave the rest of the team without it), the worktree the roles share stays on disk even after you close the other roles without `--keep-worktree`. The desktop app and the TUI offer the same choice in their close confirmations (see [Closing in the desktop app and the TUI](#closing-in-the-desktop-app-and-the-tui)).
 
 A worktree kept this way is yours: closing a later agent you start in the same directory does not remove it. When you are done with it, `dot-agent-deck worktree list` shows it and `dot-agent-deck worktree reclaim` removes it under the same rules as any other leftover worktree, which keep a worktree whose pull request has not merged ([Dispatcher Mode → Finish up](dispatcher-mode.md#finish-up)); run both from the repository the worktree belongs to. To remove it before that, run `git worktree remove <directory>` there, adding `--force` to discard uncommitted changes in it.
 
@@ -146,7 +146,7 @@ If the daemon you are running was started by an older version of the deck, it ca
 
 ### Leftover worktrees
 
-After a daemon restart, the units it interrupted are listed in [Interrupted Work](interrupted-work.md), in the TUI (`I`), the desktop app and `dot-agent-deck interrupted list`, where **Reclaim** removes a unit's worktree and keeps its branch. To clean up other worktrees the deck no longer knows about, use `dot-agent-deck worktree list` and `dot-agent-deck worktree reclaim` ([Dispatcher Mode → Finish up](dispatcher-mode.md#finish-up)). A kept branch blocks dispatching the same name again until you delete it (`git branch -D agent/dispatch-<name>`).
+After a daemon restart, the units it interrupted are listed in [Interrupted Work](interrupted-work.md), in the desktop app, the TUI (`I`) and `dot-agent-deck interrupted list`, where **Reclaim** removes a unit's worktree and keeps its branch. To clean up other worktrees the deck no longer knows about, use `dot-agent-deck worktree list` and `dot-agent-deck worktree reclaim` ([Dispatcher Mode → Finish up](dispatcher-mode.md#finish-up)). A kept branch blocks dispatching the same name again until you delete it (`git branch -D agent/dispatch-<name>`).
 
 ## Exit status and JSON
 
@@ -165,7 +165,7 @@ With `--all --yes`, the list that was closed from is under `preview`. `truncated
 
 A script that closes the units whose pull requests merged can join `close --all --json` with `dot-agent-deck worktree list --json`, which reports each worktree's PR state, on the branch, and close each selected unit with `close --unit-id` and the `unit_id` from `listed`.
 
-## Closing in the TUI and the desktop app
+## Closing in the desktop app and the TUI
 
 The desktop app and the TUI close the same things and clean up worktrees the same way, with a confirmation dialog instead of the refusals `close` prints ([What is refused, and why](#what-is-refused-and-why)).
 
@@ -199,3 +199,9 @@ The agent rules stop an agent from closing the wrong thing by mistake: a unit an
 - [Dispatcher Mode](dispatcher-mode.md): start units and hear back from them
 - [Orchestration](orchestration.md): the teams a unit can start as
 - [Session Management](session-management.md): what each status means
+
+## Sections that moved to other pages
+
+### Closing in the TUI and the desktop app
+
+Moved to [Closing in the desktop app and the TUI](#closing-in-the-desktop-app-and-the-tui).

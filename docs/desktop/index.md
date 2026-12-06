@@ -2,7 +2,7 @@
 
 The desktop app of DOT Deck (`dot-agent-deck`) is a graphical client of the same daemon the TUI talks to. Open it and its **Dashboard** lists your agents; press **New agent** to start one, or click an agent's row to open its terminal.
 
-The daemon owns every agent, whichever client started it: an agent started in the TUI appears on the desktop Dashboard, and one started from the desktop app appears as a card in the TUI. Quitting the desktop app leaves your agents running, as detaching the TUI does.
+The daemon owns every agent, whichever client started it: an agent started from the desktop app appears as a card in the TUI, and one started in the TUI appears on the desktop Dashboard. Quitting the desktop app leaves your agents running, as detaching the TUI does.
 
 The desktop app is an **alpha**. Its downloads are named `dot-agent-deck-desktop-alpha-*` and are not covered by the support expectations of the CLI. Builds exist for macOS on Apple Silicon (`.dmg`) and Linux amd64 (`.deb`) only. [Installation → Desktop app](../installation.md#desktop-app) says what to download and how to install it.
 
