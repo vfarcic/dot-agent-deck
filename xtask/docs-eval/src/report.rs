@@ -70,13 +70,14 @@ pub struct Report {
     pub started: String,
     pub model: String,
     /// `git rev-parse HEAD` of the checkout the docs were built from, and
-    /// whether `docs/` had uncommitted changes, both observed when the site
-    /// was built.
+    /// whether `docs/` had uncommitted changes, both observed just before the
+    /// site was built.
     pub commit: String,
     pub docs_dirty: bool,
-    /// Whether the commit or the `docs/` dirty state differed at the end of
-    /// the run from what was built: the report still describes the built
-    /// docs, but the checkout no longer matches them.
+    /// Whether the HEAD or the `docs/` dirty bit observed at the end of the
+    /// run differs from the observation made before the site was built. An
+    /// observation, not a content check: an edit to an already-dirty `docs/`
+    /// is not seen.
     pub source_changed: bool,
     pub correct: usize,
     pub total: usize,
@@ -210,8 +211,9 @@ impl Report {
         ));
         if self.source_changed {
             out.push_str(
-                "**The source checkout changed during the run**: the commit above is the one the \
-                 site was built from, and the checkout no longer matches it.\n\n",
+                "**The source checkout changed during the run**: its HEAD or the dirty state of \
+                 `docs/` observed at the end differs from what was observed before the site was \
+                 built (the commit above), so do not use this run as before/after evidence.\n\n",
             );
         }
         if self.usage_incomplete > 0 {

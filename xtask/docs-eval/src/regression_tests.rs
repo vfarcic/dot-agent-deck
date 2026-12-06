@@ -420,7 +420,7 @@ fn reports_expose_incomplete_usage_after_a_timeout() {
 fn workspace_refuses_group_writable_ancestor_before_seeding() {
     use std::os::unix::fs::PermissionsExt;
     for mode in [0o700, 0o770] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tempdir();
         // Keep the fixture reachable: a private outer ancestor would prevent
         // another member of the parent's group from reaching the base.
         fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o711)).unwrap();
@@ -459,7 +459,7 @@ fn workspace_refuses_group_writable_ancestor_before_seeding() {
 /// Scenario: Cleanup deletes the invocation's fresh child and preserves existing base files.
 #[test]
 fn workspace_cleanup_preserves_unrelated_base_files() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let base = tmp.path().join("base");
     fs::create_dir(&base).unwrap();
     // A base must not be group-writable, which `create_dir` under a 0002
@@ -504,7 +504,7 @@ fn workspace_cleanup_preserves_unrelated_base_files() {
 /// Scenario: Concurrent invocations sharing a base allocate different fresh children.
 #[test]
 fn workspace_allocations_do_not_collide_in_the_same_second() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let base = tmp.path().join("base");
     let checkout = tmp.path().join("checkout");
     let out = tmp.path().join("out");
@@ -539,7 +539,7 @@ fn workspace_allocations_do_not_collide_in_the_same_second() {
 #[test]
 fn workspace_refuses_existing_home_and_site_symlinks() {
     for name in ["base", "home", "site"] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tempdir();
         let base = tmp.path().join("base");
         let target = tmp.path().join("target");
         if name != "base" {
@@ -576,7 +576,7 @@ fn workspace_refuses_existing_home_and_site_symlinks() {
 /// Scenario: An output directory inside the supplied base is refused or survives cleanup.
 #[test]
 fn workspace_cleanup_cannot_delete_outputs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let base = tmp.path().join("base");
     let out = base.join("results");
     fs::create_dir_all(&out).unwrap();
@@ -599,7 +599,7 @@ fn workspace_cleanup_cannot_delete_outputs() {
 /// Scenario: Missing CLI prerequisites are reported before any credential copy is attempted.
 #[test]
 fn prerequisites_are_checked_before_credentials_are_copied() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let copied = Cell::new(false);
     let result = with_workspace(
         &tmp.path().join("base"),
@@ -618,7 +618,7 @@ fn prerequisites_are_checked_before_credentials_are_copied() {
 }
 
 fn seed_fake_login(home: &Path) -> Result<(), String> {
-    let source = tempfile::tempdir().unwrap();
+    let source = private_tempdir();
     let file = source.path().join("credentials.json");
     fs::write(
         &file,
@@ -640,7 +640,7 @@ fn seed_fake_login(home: &Path) -> Result<(), String> {
 fn credential_home_is_removed_on_success_error_and_keep_work() {
     for keep in [false, true] {
         for fail in [false, true] {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = private_tempdir();
             let paths = RefCell::new((PathBuf::new(), PathBuf::new()));
             let result = with_workspace(
                 &tmp.path().join("base"),
@@ -676,7 +676,7 @@ fn credential_home_is_removed_on_success_error_and_keep_work() {
 /// Scenario: A seeding error after writing the token also removes the credential HOME.
 #[test]
 fn credential_home_is_removed_when_seeding_fails_after_copy() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let path = RefCell::new(PathBuf::new());
     let result = with_workspace(
         &tmp.path().join("base"),
@@ -708,7 +708,7 @@ fn failed_runs_write_reports_then_return_failure() {
         (false, None, Some(100.0)),
         (true, None, Some(100.0)),
     ] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tempdir();
         let out = tmp.path().join("reports");
         let result = write_and_check(&report_with(correct, error), &out, threshold);
         let score = if correct { 100.0 } else { 0.0 };
@@ -762,7 +762,7 @@ fn tmpfs_work_dirs_are_refused_with_an_injected_mount_table() {
 #[cfg(unix)]
 fn stand_in(script: &str) -> (tempfile::TempDir, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let path = tmp.path().join("claude-stand-in");
     fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();

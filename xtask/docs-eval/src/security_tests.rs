@@ -22,7 +22,7 @@ fn private_dir(path: &Path) {
 #[cfg(unix)]
 fn rejects_writable_base(mode: u32) {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let base = tmp.path().join("base");
     private_dir(&base);
     fs::set_permissions(&base, fs::Permissions::from_mode(mode)).unwrap();
@@ -67,7 +67,7 @@ fn workspace_refuses_foreign_owner_before_seeding() {
     // SAFETY: geteuid has no pointer arguments or side effects.
     let ours = unsafe { libc::geteuid() };
     for owner in [ours, ours.wrapping_add(1)] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tempdir();
         let base = tmp.path().join("base");
         private_dir(&base);
         let seeded = Cell::new(false);
@@ -108,7 +108,7 @@ fn workspace_refuses_foreign_owner_before_seeding() {
 #[test]
 fn workspace_creates_base_mode_0700_before_seeding() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let base = tmp.path().join("new-base");
     with_workspace(
         &base,
@@ -133,7 +133,7 @@ fn workspace_creates_base_mode_0700_before_seeding() {
 #[test]
 fn credential_home_is_removed_when_run_panics() {
     for keep in [false, true] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tempdir();
         let home_path = RefCell::new(None);
         let panicked = catch_unwind(AssertUnwindSafe(|| {
             with_workspace(
@@ -303,7 +303,7 @@ fn passing_question_and_run() -> (questions::Question, agent::Run) {
 }
 
 fn artifact_failure_is_reported(extension: &str) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let (q, run) = passing_question_and_run();
     let attempted = RefCell::new(Vec::new());
     let result = record_run(&q, &run, tmp.path(), tmp.path(), |path, text| {
@@ -401,7 +401,7 @@ fn process_running(pid: libc::pid_t) -> bool {
 #[cfg(target_os = "linux")]
 fn cancellation_stops_group(leader_exits: bool) {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let cli = tmp.path().join("stand-in");
     // Both shell and descendant self-terminate in two seconds on the broken implementation.
     // The pid file is the readiness handshake; no real signal is sent to the test process.
@@ -511,4 +511,220 @@ fn cancellation_kills_and_reaps_the_running_process_group_and_removes_home() {
 #[test]
 fn cancellation_bounds_pipe_collection_after_the_leader_exits() {
     cancellation_stops_group(true);
+}
+
+/// Scenario: The work base is given through an intermediate symlink that is repointed at an attacker's tree after the run starts; cleanup still removes only the real run's HOME and an outside `home/sentinel` survives.
+#[cfg(unix)]
+#[test]
+fn workspace_pins_the_canonical_base_past_a_repointed_intermediate_symlink() {
+    use std::os::unix::fs::symlink;
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let trusted = root.join("trusted");
+    private_dir(&trusted);
+    private_dir(&trusted.join("base"));
+    let outside = root.join("outside");
+    fs::create_dir_all(outside.join("home")).unwrap();
+    fs::write(outside.join("home/sentinel"), "must survive").unwrap();
+    let evil = root.join("evil");
+    fs::create_dir_all(evil.join("base")).unwrap();
+    let link = root.join("link");
+    symlink(&trusted, &link).unwrap();
+    let real_home = RefCell::new(None);
+    let result = with_workspace(
+        &link.join("base"),
+        &root.join("checkout"),
+        &root.join("out"),
+        false,
+        || Ok("stand-in".into()),
+        fake_seed,
+        |_, _, home| {
+            assert!(
+                home.starts_with(trusted.join("base")),
+                "the run was allocated through the mutable link: {}",
+                home.display()
+            );
+            let run_name = home.parent().unwrap().file_name().unwrap();
+            // The link's owner repoints it at a tree whose copy of the run
+            // directory leads outside.
+            symlink(&outside, evil.join("base").join(run_name)).unwrap();
+            fs::remove_file(&link).unwrap();
+            symlink(&evil, &link).unwrap();
+            *real_home.borrow_mut() = Some(home.to_path_buf());
+            Ok(())
+        },
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        outside.join("home/sentinel").exists(),
+        "cleanup followed the repointed link and deleted outside/home/sentinel"
+    );
+    let home = real_home.into_inner().expect("run callback never started");
+    assert!(!home.exists(), "the real credential HOME survived");
+    assert!(
+        !home.parent().unwrap().exists(),
+        "the real run directory survived"
+    );
+}
+
+/// How the injected collector start fails after the child was spawned.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+enum CollectorFailure {
+    Error,
+    Panic,
+}
+
+#[cfg(target_os = "linux")]
+fn collector_failure_stops_group(failure: CollectorFailure) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = private_tempdir();
+    let cli = tmp.path().join("stand-in");
+    // The descendant self-terminates in two seconds, bounding the fixture if
+    // the evaluator leaves it running. The pid file is the readiness handshake.
+    fs::write(
+        &cli,
+        "#!/bin/sh\n/bin/sleep 2 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$HOME/pids\"\nwait\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let captured = RefCell::new(None);
+    let started = Instant::now();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        with_workspace(
+            &tmp.path().join("base"),
+            &tmp.path().join("checkout"),
+            &tmp.path().join("out"),
+            false,
+            || Ok(cli.clone()),
+            fake_seed,
+            |cli, site, home| {
+                let calls = Cell::new(0);
+                let spawn = |reader: Box<dyn FnOnce() + Send + 'static>| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 1 {
+                        std::thread::Builder::new().spawn(reader).map(drop)
+                    } else {
+                        let limit = Instant::now() + Duration::from_secs(5);
+                        let pids: Vec<libc::pid_t> = loop {
+                            if let Ok(text) = fs::read_to_string(home.join("pids")) {
+                                let pids: Vec<libc::pid_t> = text
+                                    .split_whitespace()
+                                    .filter_map(|p| p.parse().ok())
+                                    .collect();
+                                if pids.len() == 2 {
+                                    break pids;
+                                }
+                            }
+                            assert!(Instant::now() < limit, "stand-in did not publish readiness");
+                            std::thread::yield_now();
+                        };
+                        *captured.borrow_mut() = Some((home.to_path_buf(), pids));
+                        match failure {
+                            CollectorFailure::Error => {
+                                Err(std::io::Error::other("injected thread-creation failure"))
+                            }
+                            CollectorFailure::Panic => panic!("injected panic after spawn"),
+                        }
+                    }
+                };
+                let run = agent::run_claude_supervised(
+                    cli,
+                    site,
+                    home,
+                    agent::Auth::OAuth,
+                    "stand-in",
+                    "fixture",
+                    Duration::from_secs(4),
+                    &AtomicBool::new(false),
+                    &spawn,
+                );
+                match run.error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
+            },
+        )
+    }));
+    let (home, pids) = captured
+        .into_inner()
+        .expect("the failing collector was never started");
+    match (failure, &outcome) {
+        (CollectorFailure::Error, Ok(Err(e))) => assert!(
+            e.contains("injected thread-creation failure"),
+            "collector failure was not reported: {e}"
+        ),
+        (CollectorFailure::Panic, Err(_)) => {}
+        _ => panic!("unexpected outcome for {failure:?}: {outcome:?}"),
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "the evaluator waited for the child's natural exit"
+    );
+    assert!(!home.exists(), "credential HOME survived {failure:?}");
+    for pid in &pids {
+        assert!(
+            !process_running(*pid),
+            "process group member {pid} survived {failure:?}"
+        );
+    }
+    // SAFETY: waitpid is restricted to our recorded stand-in child and a stack status integer.
+    let mut child_status = 0;
+    let waited = unsafe { libc::waitpid(pids[0], &mut child_status, libc::WNOHANG) };
+    assert_eq!(
+        waited, -1,
+        "stand-in leader was not reaped after {failure:?}"
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD)
+    );
+}
+
+/// Scenario: Starting the stderr reader fails after the stand-in agent was spawned; its process group is killed, the child reaped and HOME removed.
+#[cfg(target_os = "linux")]
+#[test]
+fn collector_start_failure_kills_and_reaps_the_spawned_group() {
+    collector_failure_stops_group(CollectorFailure::Error);
+}
+
+/// Scenario: A panic while starting the stderr reader unwinds past a spawned stand-in agent; its process group is killed, the child reaped and HOME removed.
+#[cfg(target_os = "linux")]
+#[test]
+fn panic_after_spawn_kills_and_reaps_the_spawned_group() {
+    collector_failure_stops_group(CollectorFailure::Panic);
+}
+
+/// Scenario: A run is cancelled and its reports cannot be written; the cancellation error says so instead of pointing at partial reports.
+#[test]
+fn cancellation_keeps_a_report_write_failure() {
+    let tmp = private_tempdir();
+    let (q, run) = passing_question_and_run();
+    let result = record_run(&q, &run, tmp.path(), tmp.path(), |_, _| Ok(()));
+    let report = Report::new(
+        RunInfo {
+            started: "fixture".into(),
+            model: "stand-in".into(),
+            commit: "fixture".into(),
+            docs_dirty: false,
+        },
+        vec![result],
+        &[q.page],
+        vec![],
+        0,
+    );
+    // A file where the output directory should be: the write fails.
+    let out = tmp.path().join("occupied");
+    fs::write(&out, "not a directory").unwrap();
+    let err = conclude(&report, &out, None, true, 2).unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+    assert!(
+        err.contains("could not be written"),
+        "cancellation hid the report-write failure: {err}"
+    );
+    assert!(!err.contains("partial reports in"), "{err}");
+    let written = tmp.path().join("written");
+    let err = conclude(&report, &written, None, true, 2).unwrap_err();
+    assert!(err.contains("partial reports in"), "{err}");
+    assert!(written.join("results.json").exists());
 }

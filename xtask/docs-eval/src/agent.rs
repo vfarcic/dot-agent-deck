@@ -13,7 +13,7 @@
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -287,6 +287,49 @@ pub(crate) fn run_claude_cancellable(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Run {
+    run_claude_supervised(
+        claude,
+        site,
+        home,
+        auth,
+        model,
+        prompt,
+        timeout,
+        cancelled,
+        &spawn_collector_thread,
+    )
+}
+
+/// Starts one pipe reader; [`spawn_collector_thread`] in production, a failing
+/// or panicking stand-in in tests.
+pub(crate) type SpawnCollector<'a> =
+    &'a dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>;
+
+/// Start `reader` on a thread of its own, returning the OS's refusal as an
+/// error rather than panicking as `std::thread::spawn` does.
+fn spawn_collector_thread(reader: Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("docs-eval-pipe".into())
+        .spawn(reader)
+        .map(drop)
+}
+
+/// [`run_claude_cancellable`] with the pipe readers' thread creation injected.
+/// From a successful spawn on, the child is held by a [`ChildGuard`], so a
+/// collector that cannot start (an error from `spawn`) or a panic unwinding
+/// out of this function kills the child's process group and reaps the child.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_claude_supervised(
+    claude: &Path,
+    site: &Path,
+    home: &Path,
+    auth: Auth,
+    model: &str,
+    prompt: &str,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+    spawn: SpawnCollector<'_>,
+) -> Run {
     let started = Instant::now();
     let Some(deadline) = started.checked_add(timeout) else {
         return Run {
@@ -324,7 +367,7 @@ pub(crate) fn run_claude_cancellable(
         cmd.env("ANTHROPIC_API_KEY", key);
     }
     let mut child = match cmd.spawn() {
-        Ok(c) => c,
+        Ok(c) => ChildGuard::new(c),
         Err(e) => {
             return Run {
                 stdout: String::new(),
@@ -334,11 +377,31 @@ pub(crate) fn run_claude_cancellable(
             };
         }
     };
-    let stdout = Collector::start(child.stdout.take().expect("stdout is piped"));
-    let stderr = Collector::start(child.stderr.take().expect("stderr is piped"));
+    let pipes = child.pipes();
+    let collectors = pipes.and_then(|(out, err)| {
+        let stdout = Collector::start(out, spawn)?;
+        let stderr = Collector::start(err, spawn)?;
+        Ok((stdout, stderr))
+    });
+    let (stdout, stderr) = match collectors {
+        Ok(pair) => pair,
+        Err(e) => {
+            child.stop();
+            return Run {
+                stdout: String::new(),
+                stderr: String::new(),
+                duration: started.elapsed(),
+                error: Some(format!(
+                    "cannot read the output of {}: {e}",
+                    claude.display()
+                )),
+            };
+        }
+    };
 
     let mut error = None;
     let mut stop = None;
+    let mut exited = false;
     // The child's exit, within the deadline.
     loop {
         if cancelled.load(Ordering::SeqCst) {
@@ -347,6 +410,7 @@ pub(crate) fn run_claude_cancellable(
         }
         match child.try_wait() {
             Ok(Some(status)) => {
+                exited = true;
                 if !status.success() {
                     error = Some(format!("claude exited with {status}"));
                 }
@@ -377,7 +441,7 @@ pub(crate) fn run_claude_cancellable(
         }
     }
     if let Some(stop) = stop {
-        kill_group(&mut child);
+        child.stop();
         let grace = Instant::now() + KILL_GRACE;
         stdout.wait_until(grace);
         stderr.wait_until(grace);
@@ -385,7 +449,12 @@ pub(crate) fn run_claude_cancellable(
             Stop::TimedOut => format!("timed out after {timeout:?}"),
             Stop::Cancelled => "cancelled: the evaluator was interrupted".to_string(),
         });
+    } else if exited {
+        // Reaped by `try_wait` and its output collected: nothing to stop.
+        child.disarm();
     }
+    // Otherwise (the wait itself failed) the guard's drop stops the child.
+    drop(child);
     Run {
         stdout: stdout.take(),
         stderr: stderr.take(),
@@ -407,9 +476,56 @@ const POLL: Duration = Duration::from_millis(10);
 /// taken without them.
 const KILL_GRACE: Duration = Duration::from_millis(200);
 
-/// Kill the child and, on Unix, every process in its group, reap the child,
-/// then wait up to [`KILL_GRACE`] for the group to be gone, so a descendant is
-/// no longer running when this returns.
+/// Owns a spawned child from the moment `spawn` succeeds. Unless
+/// [`ChildGuard::disarm`] is called after the child was reaped, dropping it
+/// (an early return or a panic unwinding past it) runs [`kill_group`], so a
+/// child holding the credential is not left running without a deadline.
+struct ChildGuard {
+    child: std::process::Child,
+    armed: bool,
+}
+
+impl ChildGuard {
+    fn new(child: std::process::Child) -> Self {
+        Self { child, armed: true }
+    }
+
+    /// The child's piped stdout and stderr.
+    fn pipes(&mut self) -> std::io::Result<(ChildStdout, ChildStderr)> {
+        let missing = |name: &str| std::io::Error::other(format!("{name} is not piped"));
+        let out = self.child.stdout.take().ok_or_else(|| missing("stdout"))?;
+        let err = self.child.stderr.take().ok_or_else(|| missing("stderr"))?;
+        Ok((out, err))
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Kill the group and reap the child now.
+    fn stop(&mut self) {
+        if std::mem::replace(&mut self.armed, false) {
+            kill_group(&mut self.child);
+        }
+    }
+
+    /// The child exited and was reaped: dropping the guard does nothing.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Send SIGKILL to the child and, on Unix, to its process group, reap the
+/// child, then wait up to [`KILL_GRACE`] for the group to have no members.
+/// The kill and wait results are ignored: this is a kill/reap attempt and a
+/// bounded wait for the group to exit, not a guarantee that every descendant
+/// is gone when it returns.
 fn kill_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     let group = libc::pid_t::try_from(child.id()).ok();
@@ -444,11 +560,15 @@ struct Collector {
 }
 
 impl Collector {
-    fn start(mut pipe: impl Read + Send + 'static) -> Self {
+    /// Start reading `pipe` on a thread `spawn` creates; its error is returned.
+    fn start(
+        mut pipe: impl Read + Send + 'static,
+        spawn: SpawnCollector<'_>,
+    ) -> std::io::Result<Self> {
         let buffer = Arc::new(Mutex::new(Vec::new()));
         let (tx, done) = mpsc::channel();
         let sink = Arc::clone(&buffer);
-        std::thread::spawn(move || {
+        spawn(Box::new(move || {
             let mut chunk = [0u8; 8192];
             loop {
                 match pipe.read(&mut chunk) {
@@ -460,12 +580,12 @@ impl Collector {
                 }
             }
             let _ = tx.send(());
-        });
-        Self {
+        }))?;
+        Ok(Self {
             buffer,
             done,
             finished: std::cell::Cell::new(false),
-        }
+        })
     }
 
     /// Whether the pipe reached its end by `deadline`.
