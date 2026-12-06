@@ -72,9 +72,10 @@ fn telemetry_is_a_step_of_the_story() {
 }
 
 /// More videos, each a plain link beside the step or card it is about, with
-/// its month (issue #2664): orchestration in step 03, the remote machine and
-/// the agent server in the card about agents outliving the window. None adds
-/// a player, and the video showing a much older deck is not linked.
+/// its month (issue #2664): orchestration in step 03, the remote machine in
+/// the card about agents outliving the window. None adds a player, and
+/// neither the video showing a much older deck nor the agent-server video,
+/// which names the product without DOT and lists two agents, is linked.
 #[test]
 fn the_feature_videos_are_plain_links_beside_their_features() {
     let html = landing_html();
@@ -93,25 +94,27 @@ fn the_feature_videos_are_plain_links_beside_their_features() {
         .find("<h3>Closing the window does not stop the work</h3>")
         .map(|at| &html[at..at + html[at..].find("</article>").unwrap()])
         .expect("the landing page lost the card about agents outliving the window");
-    for (id, month) in [("hjGgPhaxe8A", "July 2026"), ("tCEhU9bQ-XY", "June 2026")] {
-        let link = format!("<a href=\"https://www.youtube.com/watch?v={id}\">");
-        let at = card
-            .find(&link)
-            .unwrap_or_else(|| panic!("video {id} is not in its card: {card}"));
-        let item = &card[at..at + card[at..].find("</li>").unwrap()];
-        assert!(
-            item.contains(&format!("video, {month}")),
-            "video {id} lost its month: {item}"
-        );
-    }
-    for id in ["ZIWWDDu02Ik", "hjGgPhaxe8A", "tCEhU9bQ-XY"] {
+    let at = card
+        .find("<a href=\"https://www.youtube.com/watch?v=hjGgPhaxe8A\">")
+        .unwrap_or_else(|| panic!("the remote-machine video is not in its card: {card}"));
+    let item = &card[at..at + card[at..].find("</li>").unwrap()];
+    assert!(
+        item.contains("video, July 2026"),
+        "the remote-machine video lost its month: {item}"
+    );
+    for id in ["ZIWWDDu02Ik", "hjGgPhaxe8A"] {
         assert!(
             !html.contains(&format!("embed/{id}")),
             "video {id} has a player"
         );
     }
-    assert!(
-        !html.contains("dNmaFkOVIa8"),
-        "the video showing a much older deck is linked"
-    );
+    for (id, why) in [
+        ("dNmaFkOVIa8", "shows a much older deck"),
+        (
+            "tCEhU9bQ-XY",
+            "names the product without DOT and lists two agents",
+        ),
+    ] {
+        assert!(!html.contains(id), "video {id}, which {why}, is linked");
+    }
 }
