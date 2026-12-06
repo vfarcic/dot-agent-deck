@@ -16,7 +16,7 @@ The user docs under `docs/` (not `docs/develop/`, which is never published) and 
 
 A feature one client lacks is the exception, and it is stated, not left implicit: say which client has it, so a reader of the other client knows why they do not see it. Known examples when this was last checked: the Schedules manager is TUI-only; voice control and several daemons on one dashboard are desktop-only. Treat that list, and the desktop feature inventory in `prds/done/1321-user-docs-both-clients.md`, as a starting point that goes stale as features move, not the source of truth: check "both have it" or "only one has it" against the code before writing it (CLAUDE.md rule 17).
 
-On the landing page, the reader should not have to choose a client, so both clients' images sit **side by side**, each labelled (the story rows in `site/landing/index.html` are the pattern). In `docs/installation.md`, one image per client goes under a `**TUI:**` and a `**Desktop:**` label, TUI first, with a blank line around each image.
+On the landing page, the reader should not have to choose a client, so both clients' images sit **side by side**, each labelled (the story rows in `site/landing/index.html` are the pattern). **The desktop app comes first** in every pair, on the left or on top when stacked, and in text that names both clients, because the desktop app is becoming the main interface (the maintainer's decision of 2026-12-05, issue #2664); `xtask/site/tests/landing_page_clients.rs` checks the landing page's pairs. In `docs/installation.md`, one image per client goes under a `**Desktop:**` and a `**TUI:**` label, desktop first, with a blank line around each image.
 
 ## 1. Describe the screen in words, not with an image
 

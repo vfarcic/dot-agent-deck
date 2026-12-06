@@ -20,7 +20,7 @@ description = "Install the binary, launch the deck, start one agent and check ea
 [[page]]
 slug = "installation"
 title = "Installation"
-description = "Install, verify, upgrade and uninstall the dot-agent-deck binary (Homebrew, release download, Nix or source), its agent hooks, and the desktop app; inspect and stop the local daemon."
+description = "Choose a client (the desktop app, the terminal UI or both), then install, verify, upgrade and uninstall it: the dot-agent-deck binary (Homebrew, release download, Nix or source), its agent hooks, and the desktop app; inspect and stop the local daemon."
 
 [[page]]
 slug = "session-management"

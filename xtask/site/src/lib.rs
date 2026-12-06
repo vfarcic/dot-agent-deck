@@ -94,8 +94,9 @@ pub(crate) fn strip_site_origin<'a>(target: &'a str, base_url: &str) -> Option<&
 
 /// The one-paragraph summary at the top of both `llms` files.
 pub(crate) const SUMMARY: &str = "DOT Deck (`dot-agent-deck`) is a dashboard for running several AI coding agents in \
-parallel, in a terminal UI (the `dot-agent-deck` binary) or a desktop app. A background daemon \
-owns the agents, so both clients show and control the same ones.";
+parallel, in a desktop app or a terminal UI (the `dot-agent-deck` binary). A background daemon on \
+each machine owns that machine's agents: the desktop app shows several daemons at once, the \
+terminal UI attaches to one at a time, and both show and control the same agents.";
 
 /// The "start here, by goal" list at the top of `llms.txt`: what the user
 /// wants, and the manifest slug of the page that sets it up. An agent handed
@@ -104,8 +105,11 @@ owns the agents, so both clients show and control the same ones.";
 /// the entries whose slug is in the manifest, and a test pins every slug to
 /// the real one.
 pub const START_BY_GOAL: &[(&str, &str)] = &[
+    // An agent told only "install it" installed the terminal UI and never
+    // mentioned the desktop app (issue #2664), so the goal says to ask first.
     (
-        "Install, upgrade or uninstall dot-agent-deck",
+        "Install, upgrade or uninstall dot-agent-deck; before installing, ask the user whether \
+         they want the desktop app, the terminal UI or both",
         "installation",
     ),
     (
