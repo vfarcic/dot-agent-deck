@@ -728,3 +728,330 @@ fn cancellation_keeps_a_report_write_failure() {
     assert!(err.contains("partial reports in"), "{err}");
     assert!(written.join("results.json").exists());
 }
+
+/// Run [`with_workspace_hooks`] on `base` with a stand-in CLI, the fake seed
+/// and `run`, judging owners with `uid` and calling `after_step` after each
+/// resolver step.
+#[cfg(unix)]
+fn workspace_with_hooks(
+    base: &Path,
+    root: &Path,
+    uid: &mut dyn FnMut(&Path, workdir::Kind, &workdir::Observed) -> Result<u32, String>,
+    after_step: &mut dyn FnMut(&Path),
+    run: impl FnOnce(&Path, &Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    with_workspace_hooks(
+        base,
+        &root.join("checkout"),
+        &root.join("out"),
+        false,
+        || Ok("stand-in".into()),
+        fake_seed,
+        run,
+        &mut workdir::Hooks { uid, after_step },
+    )
+}
+
+#[cfg(unix)]
+fn run_dirs_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("run-"))
+        .collect()
+}
+
+/// Scenario: The work base is given through an intermediate symlink that is retargeted at an attacker's tree right after the resolver read it; the owner the base is judged by is the one `fstat` reports for the held descriptor of the genuine base, the run stays in the genuine tree, and an outside `home/sentinel` survives cleanup.
+#[cfg(unix)]
+#[test]
+fn workspace_owner_comes_from_the_held_descriptor_past_a_retargeted_link() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let trusted = root.join("trusted");
+    private_dir(&trusted);
+    private_dir(&trusted.join("base"));
+    let evil = root.join("evil");
+    private_dir(&evil);
+    private_dir(&evil.join("base"));
+    let outside = root.join("outside");
+    fs::create_dir_all(outside.join("home")).unwrap();
+    fs::write(outside.join("home/sentinel"), "must survive").unwrap();
+    let link = root.join("link");
+    symlink(&trusted, &link).unwrap();
+    let genuine = fs::metadata(trusted.join("base")).unwrap();
+    let judged = RefCell::new(Vec::new());
+    let retargeted = Cell::new(false);
+    let result = workspace_with_hooks(
+        &link.join("base"),
+        &root,
+        &mut |path, kind, observed| {
+            judged
+                .borrow_mut()
+                .push((path.to_path_buf(), kind, *observed));
+            Ok(observed.uid)
+        },
+        &mut |path| {
+            if path == link {
+                // The link's owner repoints it between the resolver reading
+                // it and the base being opened and judged.
+                fs::remove_file(&link).unwrap();
+                symlink(&evil, &link).unwrap();
+                retargeted.set(true);
+            }
+        },
+        |_, _, home| {
+            assert!(
+                home.starts_with(trusted.join("base")),
+                "the run left the checked tree: {}",
+                home.display()
+            );
+            let run_name = home.parent().unwrap().file_name().unwrap();
+            symlink(&outside, evil.join("base").join(run_name)).unwrap();
+            Ok(())
+        },
+    );
+    assert!(retargeted.get(), "the link was never resolved");
+    assert!(result.is_ok(), "{result:?}");
+    let judged = judged.into_inner();
+    let base_judgement = judged
+        .iter()
+        .find(|(_, kind, _)| *kind == workdir::Kind::Base)
+        .expect("the base's owner was never judged");
+    assert_eq!(base_judgement.0, trusted.join("base"));
+    assert_eq!(
+        (
+            base_judgement.2.uid,
+            base_judgement.2.dev,
+            base_judgement.2.ino
+        ),
+        (genuine.uid(), genuine.dev(), genuine.ino()),
+        "the owner was not read from the held descriptor of the checked base"
+    );
+    assert!(
+        !judged.iter().any(|(p, _, _)| p.starts_with(&evil)),
+        "the retargeted link's tree was inspected: {judged:?}"
+    );
+    assert!(outside.join("home/sentinel").exists());
+    assert!(run_dirs_in(&trusted.join("base")).is_empty());
+}
+
+/// Scenario: A symlink owned by another user (presented through the injected owner) sits in the supplied work-dir path; the eval refuses it before seeding with a message to pass the real path, and creates nothing behind it.
+#[cfg(unix)]
+#[test]
+fn workspace_refuses_a_symlink_component_another_user_could_repoint() {
+    use std::os::unix::fs::symlink;
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let trusted = root.join("trusted");
+    private_dir(&trusted);
+    private_dir(&trusted.join("base"));
+    let link = root.join("link");
+    symlink(&trusted, &link).unwrap();
+    // SAFETY: geteuid has no pointer arguments or side effects.
+    let foreign = unsafe { libc::geteuid() }.wrapping_add(1);
+    let ran = Cell::new(false);
+    let result = workspace_with_hooks(
+        &link.join("base"),
+        &root,
+        &mut |_, kind, observed| {
+            Ok(if kind == workdir::Kind::Symlink {
+                foreign
+            } else {
+                observed.uid
+            })
+        },
+        &mut |_| {},
+        |_, _, _| {
+            ran.set(true);
+            Ok(())
+        },
+    );
+    let err = result.unwrap_err();
+    assert!(!ran.get(), "the run started behind a foreign symlink");
+    assert!(
+        err.contains("symlink") && err.contains("real path") && err.contains("link"),
+        "unclear refusal: {err}"
+    );
+    assert!(run_dirs_in(&trusted.join("base")).is_empty());
+}
+
+/// Scenario: At every step of resolving the work base (after each component is opened, and after the run directory is allocated) the prefix `A` is renamed away and an attacker's tree moved into its place, with a symlink to an outside directory planted where the run directory would be; each run is either refused before seeding or confined to the genuinely checked base, nothing is left behind there, and the outside `home/sentinel` survives.
+#[cfg(unix)]
+#[test]
+fn workspace_prefix_swapped_between_component_opens_is_refused_or_confined() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    // SAFETY: geteuid has no pointer arguments or side effects.
+    let foreign = unsafe { libc::geteuid() }.wrapping_add(1);
+    for step in 0.. {
+        let tmp = private_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        let a = root.join("A");
+        private_dir(&a);
+        private_dir(&a.join("inner"));
+        private_dir(&a.join("inner/base"));
+        let replacement = root.join("replacement");
+        private_dir(&replacement);
+        private_dir(&replacement.join("inner"));
+        private_dir(&replacement.join("inner/base"));
+        let outside = root.join("outside");
+        fs::create_dir_all(outside.join("home")).unwrap();
+        fs::write(outside.join("home/sentinel"), "must survive").unwrap();
+        let id = |p: &Path| {
+            let m = fs::metadata(p).unwrap();
+            (m.dev(), m.ino())
+        };
+        let genuine = id(&a.join("inner/base"));
+        // The attacker's inner directories, presented as another user's.
+        let hostile = [
+            id(&replacement.join("inner")),
+            id(&replacement.join("inner/base")),
+        ];
+        let calls = Cell::new(0);
+        let swapped = Cell::new(false);
+        let confined = Cell::new(None);
+        let result = workspace_with_hooks(
+            &a.join("inner/base"),
+            &root,
+            &mut |_, _, observed| {
+                Ok(if hostile.contains(&(observed.dev, observed.ino)) {
+                    foreign
+                } else {
+                    observed.uid
+                })
+            },
+            &mut |path| {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n != step {
+                    return;
+                }
+                fs::rename(&a, root.join("A-old")).unwrap();
+                fs::rename(&replacement, &a).unwrap();
+                if let Some(name) = path
+                    .file_name()
+                    .filter(|n| n.to_string_lossy().starts_with("run-"))
+                {
+                    symlink(&outside, a.join("inner/base").join(name)).unwrap();
+                }
+                swapped.set(true);
+            },
+            |_, _, home| {
+                let base = home.parent().unwrap().parent().unwrap();
+                confined.set(Some(id(base) == genuine));
+                Ok(())
+            },
+        );
+        if !swapped.get() {
+            // Past the last step: the unswapped run succeeds.
+            assert!(result.is_ok(), "{result:?}");
+            assert!(step > 3, "the walk took only {step} step(s)");
+            break;
+        }
+        match &result {
+            Ok(()) => assert_eq!(
+                confined.get(),
+                Some(true),
+                "step {step}: the run used a tree that was not checked"
+            ),
+            Err(e) => assert_eq!(
+                confined.get(),
+                None,
+                "step {step}: refused ({e}) only after the run started"
+            ),
+        }
+        assert_eq!(
+            fs::read_to_string(outside.join("home/sentinel")).unwrap(),
+            "must survive",
+            "step {step}: cleanup followed the swapped tree"
+        );
+        let genuine_now = [root.join("A-old/inner/base"), a.join("inner/base")]
+            .into_iter()
+            .find(|p| p.exists() && id(p) == genuine)
+            .expect("the genuine base vanished");
+        assert!(
+            run_dirs_in(&genuine_now).is_empty(),
+            "step {step}: a run directory was left in the genuine base"
+        );
+    }
+}
+
+/// Scenario: The run leaves symlinks to an outside directory inside its `site/` and `home/`; cleanup unlinks them without entering them, so the outside `home/sentinel` survives and the run directory is gone.
+#[cfg(unix)]
+#[test]
+fn workspace_cleanup_never_follows_a_symlink_inside_the_run_directory() {
+    use std::os::unix::fs::symlink;
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let outside = root.join("outside");
+    fs::create_dir_all(outside.join("home")).unwrap();
+    fs::write(outside.join("home/sentinel"), "must survive").unwrap();
+    let run_dir = RefCell::new(None);
+    with_workspace(
+        &root.join("base"),
+        &root.join("checkout"),
+        &root.join("out"),
+        false,
+        || Ok("stand-in".into()),
+        fake_seed,
+        |_, site, home| {
+            symlink(&outside, site.join("escape")).unwrap();
+            symlink(&outside, home.join("escape")).unwrap();
+            symlink(outside.join("home"), home.join("nested")).unwrap();
+            *run_dir.borrow_mut() = Some(home.parent().unwrap().to_path_buf());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(outside.join("home/sentinel")).unwrap(),
+        "must survive"
+    );
+    assert!(!run_dir.into_inner().unwrap().exists());
+}
+
+/// Scenario: SIGINT arrives while the reports are being written (an injected writer sets the cancellation flag after writing); the run still ends in a cancellation error naming the partial reports, while the same passing run without the flag succeeds.
+#[test]
+fn cancellation_during_report_writing_fails_the_run() {
+    let tmp = private_tempdir();
+    let (q, run) = passing_question_and_run();
+    let result = record_run(&q, &run, tmp.path(), tmp.path(), |_, _| Ok(()));
+    let report = Report::new(
+        RunInfo {
+            started: "fixture".into(),
+            model: "stand-in".into(),
+            commit: "fixture".into(),
+            docs_dirty: false,
+        },
+        vec![result],
+        &[q.page],
+        vec![],
+        0,
+    );
+    for signal in [false, true] {
+        let flag = AtomicBool::new(false);
+        let out = tmp.path().join(format!("out-{signal}"));
+        let outcome = conclude_with(
+            &report,
+            &out,
+            None,
+            || flag.load(Ordering::SeqCst),
+            1,
+            |report, out| {
+                let written = write_reports(report, out);
+                flag.store(signal, Ordering::SeqCst);
+                written
+            },
+        );
+        assert!(out.join("results.json").exists());
+        if signal {
+            let err = outcome.unwrap_err();
+            assert!(
+                err.contains("cancelled") && err.contains("partial reports in"),
+                "{err}"
+            );
+        } else {
+            assert!(outcome.is_ok(), "{outcome:?}");
+        }
+    }
+}

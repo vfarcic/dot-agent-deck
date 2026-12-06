@@ -21,6 +21,7 @@ pub mod grade;
 pub mod questions;
 pub mod report;
 pub mod transcript;
+mod workdir;
 
 #[cfg(test)]
 mod regression_tests;
@@ -29,7 +30,7 @@ mod regression_tests;
 mod security_tests;
 
 /// A temporary directory made mode 0700 explicitly, whatever the umask: a
-/// work base under it must pass the ancestor checks in [`prepare_base`],
+/// work base under it must pass the ancestor checks in [`workdir::open_base`],
 /// which refuse a group-writable parent such as a `tempdir` made under a
 /// `0002` umask.
 #[cfg(test)]
@@ -49,7 +50,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use xtask_site::published_docs;
@@ -340,19 +341,21 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
             source.display()
         );
     }
-    conclude(
+    // The flag is read after the reports are written, so a signal arriving
+    // while they are being written still fails the run.
+    conclude_with(
         &report,
         &out,
         o.require_score,
-        cancelled.load(Ordering::SeqCst),
+        || cancelled.load(Ordering::SeqCst),
         questions_total,
+        write_reports,
     )
 }
 
-/// Write the reports, then decide the run's result: a cancellation error when
-/// `cancelled` (naming the reports, or why they could not be written), else a
-/// write failure, else [`check_report`]'s verdict. "wrote" is printed only
-/// after both reports were written.
+/// [`conclude_with`] with the real report writer and a cancellation already
+/// decided.
+#[cfg(test)]
 fn conclude(
     report: &Report,
     out: &Path,
@@ -360,12 +363,35 @@ fn conclude(
     cancelled: bool,
     questions_total: usize,
 ) -> Result<(), String> {
-    let written = write_reports(report, out);
+    conclude_with(
+        report,
+        out,
+        require_score,
+        || cancelled,
+        questions_total,
+        write_reports,
+    )
+}
+
+/// Write the reports with `write`, then decide the run's result: a
+/// cancellation error when `cancelled()` (asked after the reports were
+/// written, naming them or why they could not be written), else a write
+/// failure, else [`check_report`]'s verdict. "wrote" is printed only after
+/// both reports were written.
+fn conclude_with(
+    report: &Report,
+    out: &Path,
+    require_score: Option<f64>,
+    cancelled: impl FnOnce() -> bool,
+    questions_total: usize,
+    write: impl FnOnce(&Report, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let written = write(report, out);
     println!("{}", report.score_line());
     if written.is_ok() {
         println!("docs-eval: wrote {}", out.display());
     }
-    if cancelled {
+    if cancelled() {
         let reports = match &written {
             Ok(()) => format!("partial reports in {}", out.display()),
             Err(e) => format!("the partial reports could not be written: {e}"),
@@ -530,28 +556,34 @@ fn record_run(
 ///   own directory; it is not followed).
 /// - `resolve` finds the prerequisites (the `claude` CLI) before any
 ///   credential is copied; its error is returned as is.
-/// - `base` itself is created mode 0700 when missing. On Unix, before any
-///   credential is copied, it must be a real directory (not a symlink), owned
-///   by the effective user and not group- or other-writable, and each
-///   directory above its canonical path must be owned by root or the
-///   effective user and, if group- or other-writable, sticky (`/var/tmp`).
-///   Otherwise another local user (a member of a shared group included) could
-///   rename the base or the run directory and swap in a tree or a symlink of
-///   their own, turning the cleanup below into a deletion elsewhere.
-/// - `base` is canonicalised once, and the checks, the allocation and the
-///   cleanup all use that path, so a symlink in an intermediate component of
-///   the supplied path is resolved once and not followed again.
-/// - The run directory is `base/run-<time>-<pid>-<n>`, created with
-///   `create_dir` so two invocations never share one, mode 0700.
+/// - On Unix, before any credential is copied, `base` is resolved from `/`
+///   downward through held directory descriptors ([`workdir::open_base`]):
+///   each directory on the way must be owned by root or the effective user
+///   and, if group- or other-writable, sticky (`/var/tmp`); `base` itself
+///   must be a real directory (not a symlink) owned by the effective user and
+///   not group- or other-writable. Missing directories are created mode 0700.
+///   A symlink on the way is followed only when root or the effective user
+///   owns it; any other is refused. Otherwise another local user (a member of
+///   a shared group included) could rename the base or the run directory and
+///   swap in a tree or a symlink of their own, turning the cleanup below into
+///   a deletion elsewhere.
+/// - Each check is made on the descriptor that is then used, so renaming a
+///   component after it was checked cannot redirect what follows. The run
+///   directory `base/run-<time>-<pid>-<n>` is created under the held base
+///   descriptor (mode 0700, so two invocations never share one), and its path
+///   is confirmed to lead to it before anything is written there.
 /// - `seed` writes the credential into `home`; `run` gets the resolved CLI,
-///   `site` and `home`.
+///   `site` and `home`, as paths under the resolved base.
 /// - Afterwards `home` is removed, and unless `keep_work` the whole run
 ///   directory is too, on success, on a returned error and when `seed` or
 ///   `run` panics (a drop guard); a removal failure is returned (or, while
-///   unwinding, printed). A process killed outright (SIGKILL, power loss)
-///   runs no cleanup and can leave the run directory behind. The removal
-///   targets only the run's own directory, so unrelated files under `base`,
-///   and an `out` directory there, survive.
+///   unwinding, printed). The removal goes through the held descriptors and
+///   follows no symlink, so it stays inside the run's own directory: unrelated
+///   files under `base`, and an `out` directory there, survive. A process
+///   killed outright (SIGKILL, the OOM killer, power loss) runs no cleanup and
+///   can leave the run directory behind. Root, the same user, or a change of
+///   mount namespace can still change the tree during the run; see
+///   [`workdir`] for what that can and cannot redirect.
 pub fn with_workspace<R, S, F>(
     base: &Path,
     checkout: &Path,
@@ -566,25 +598,16 @@ where
     S: FnOnce(&Path) -> Result<(), String>,
     F: FnOnce(&Path, &Path, &Path) -> Result<(), String>,
 {
-    with_workspace_owner(base, checkout, out, keep_work, resolve, seed, run, |path| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            path.symlink_metadata()
-                .map(|m| m.uid())
-                .map_err(|e| e.to_string())
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            Ok(0)
-        }
+    workdir::Hooks::production(|hooks| {
+        with_workspace_hooks(base, checkout, out, keep_work, resolve, seed, run, hooks)
     })
 }
 
-/// [`with_workspace`] with the owner lookup for `base` injected, so a test can
-/// present a foreign owner without `chown`. `owner` is called once, with
-/// `base`, after `base` exists and before any credential is copied.
+/// [`with_workspace`] with `base`'s owner injected, so a test can present a
+/// foreign owner without `chown`. `owner` is called once, with `base`, after
+/// `base` was opened and before any credential is copied; its answer replaces
+/// the owner `fstat` reported for the held base descriptor.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn with_workspace_owner<R, S, F>(
     base: &Path,
@@ -595,6 +618,44 @@ fn with_workspace_owner<R, S, F>(
     seed: S,
     run: F,
     owner: impl FnOnce(&Path) -> Result<u32, String>,
+) -> Result<(), String>
+where
+    R: FnOnce() -> Result<PathBuf, String>,
+    S: FnOnce(&Path) -> Result<(), String>,
+    F: FnOnce(&Path, &Path, &Path) -> Result<(), String>,
+{
+    let mut owner = Some(owner);
+    let mut uid = |_: &Path, kind: workdir::Kind, observed: &workdir::Observed| match kind {
+        workdir::Kind::Base => (owner.take().expect("the base is inspected once"))(base),
+        _ => Ok(observed.uid),
+    };
+    let mut after_step = |_: &Path| {};
+    with_workspace_hooks(
+        base,
+        checkout,
+        out,
+        keep_work,
+        resolve,
+        seed,
+        run,
+        &mut workdir::Hooks {
+            uid: &mut uid,
+            after_step: &mut after_step,
+        },
+    )
+}
+
+/// [`with_workspace`] with the resolver's [`workdir::Hooks`] injected.
+#[allow(clippy::too_many_arguments)]
+fn with_workspace_hooks<R, S, F>(
+    base: &Path,
+    checkout: &Path,
+    out: &Path,
+    keep_work: bool,
+    resolve: R,
+    seed: S,
+    run: F,
+    hooks: &mut workdir::Hooks<'_>,
 ) -> Result<(), String>
 where
     R: FnOnce() -> Result<PathBuf, String>,
@@ -623,24 +684,27 @@ where
         }
     }
     let cli = resolve()?;
-    // Everything from here on uses the canonical path the checks ran on, so a
-    // symlink in an intermediate component of `base` that its owner later
-    // repoints cannot redirect allocation or cleanup.
-    let base = prepare_base(base, owner)?;
-    let dir = allocate_run_dir(&base)?;
+    // From here on everything goes through the descriptors the checks ran on
+    // (creation and cleanup) or through the resolved path of that checked
+    // chain, confirmed to lead to the held run directory (the callbacks).
+    let base = workdir::open_base(base, hooks)?;
+    let run_dir = base.allocate(hooks)?;
     let mut guard = RunDirGuard {
-        home: dir.join("home"),
-        site: dir.join("site"),
-        dir,
+        home: run_dir.path.join("home"),
+        run_dir,
         out: out.to_path_buf(),
         keep_work,
         armed: true,
     };
-    let (site, home) = (guard.site.clone(), guard.home.clone());
-    let result = make_private_dir(&site)
-        .and_then(|()| make_private_dir(&home))
-        .and_then(|()| seed(&home))
-        .and_then(|()| run(&cli, &site, &home));
+    let result = guard
+        .run_dir
+        .verify_path()
+        .and_then(|()| guard.run_dir.make_private_child("site"))
+        .and_then(|site| Ok((site, guard.run_dir.make_private_child("home")?)))
+        .and_then(|(site, home)| {
+            seed(&home)?;
+            run(&cli, &site, &home)
+        });
     let cleanup = guard.clean();
     match (result, cleanup.is_empty()) {
         (Err(e), true) => Err(e),
@@ -652,10 +716,10 @@ where
 
 /// Removes a run's credential HOME, and unless `keep_work` its whole run
 /// directory, when [`RunDirGuard::clean`] is called or, failing that, when it
-/// is dropped (a panic unwinding through [`with_workspace`]).
+/// is dropped (a panic unwinding through [`with_workspace`]). Both removals go
+/// through the run's held descriptors.
 struct RunDirGuard {
-    dir: PathBuf,
-    site: PathBuf,
+    run_dir: workdir::RunDir,
     home: PathBuf,
     out: PathBuf,
     keep_work: bool,
@@ -667,7 +731,7 @@ impl RunDirGuard {
     fn clean(&mut self) -> Vec<String> {
         self.armed = false;
         let mut problems = Vec::new();
-        if let Err(e) = std::fs::remove_dir_all(&self.home)
+        if let Err(e) = self.run_dir.remove_child("home")
             && e.kind() != std::io::ErrorKind::NotFound
         {
             problems.push(format!(
@@ -676,13 +740,14 @@ impl RunDirGuard {
             ));
         }
         if !self.keep_work {
-            if absolute(&self.out).starts_with(absolute(&self.dir)) {
+            let dir = &self.run_dir.path;
+            if absolute(&self.out).starts_with(absolute(dir)) {
                 problems.push(format!(
                     "kept {} because the results are inside it",
-                    self.dir.display()
+                    dir.display()
                 ));
-            } else if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-                problems.push(format!("cannot remove {}: {e}", self.dir.display()));
+            } else if let Err(e) = self.run_dir.remove() {
+                problems.push(format!("cannot remove {}: {e}", dir.display()));
             }
         }
         problems
@@ -697,154 +762,6 @@ impl Drop for RunDirGuard {
             }
         }
     }
-}
-
-/// Create `base` (mode 0700, missing parents 0700 too) when it does not
-/// exist, then refuse it unless it is safe to put a credential under; see
-/// [`with_workspace`] for the rules. `owner` reports `base`'s owner uid.
-/// Returns `base` canonicalised: the checks run on that path, and the caller
-/// allocates and cleans up through it rather than through `base`.
-fn prepare_base(
-    base: &Path,
-    owner: impl FnOnce(&Path) -> Result<u32, String>,
-) -> Result<PathBuf, String> {
-    if let Err(e) = base.symlink_metadata() {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("cannot inspect {}: {e}", base.display()));
-        }
-        if let Some(parent) = base.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder
-                .create(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
-        match make_private_dir(base) {
-            Ok(()) => {}
-            // Someone created it meanwhile: the checks below decide.
-            Err(_) if base.symlink_metadata().is_ok() => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let meta = base
-        .symlink_metadata()
-        .map_err(|e| format!("cannot inspect {}: {e}", base.display()))?;
-    if meta.file_type().is_symlink() {
-        return Err(format!(
-            "the work dir {} is a symlink; pass a real directory",
-            base.display()
-        ));
-    }
-    if !meta.is_dir() {
-        return Err(format!(
-            "the work dir {} is not a directory",
-            base.display()
-        ));
-    }
-    let canonical = base
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
-    let uid = owner(base)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // The canonical path must name the directory just inspected; it has
-        // no symlink in it, so every check below is about that directory.
-        let resolved = canonical
-            .symlink_metadata()
-            .map_err(|e| format!("cannot inspect {}: {e}", canonical.display()))?;
-        if !resolved.is_dir() || (resolved.dev(), resolved.ino()) != (meta.dev(), meta.ino()) {
-            return Err(format!(
-                "the work dir {} changed while it was being checked; try again",
-                base.display()
-            ));
-        }
-        // SAFETY: geteuid takes no arguments and cannot fail.
-        let me = unsafe { libc::geteuid() };
-        if uid != me {
-            return Err(format!(
-                "the work dir {} is owned by uid {uid}, not by you (uid {me}); pass a \
-                 --work-dir of your own",
-                base.display()
-            ));
-        }
-        let mode = resolved.permissions().mode() & 0o7777;
-        if mode & 0o022 != 0 {
-            return Err(format!(
-                "the work dir {} is group- or other-writable (mode {mode:o}); run `chmod 700 {}` \
-                 or pass another --work-dir",
-                base.display(),
-                base.display()
-            ));
-        }
-        check_ancestors(base, &canonical, me)?;
-    }
-    #[cfg(not(unix))]
-    let _ = uid;
-    Ok(canonical)
-}
-
-/// Refuse a `base` with a directory above its canonical path that another
-/// user could rename entries in: one owned by neither root nor `me`, or one
-/// that is group- or other-writable without the sticky bit. A shared group
-/// is not trusted: any member could rename the base and put their own tree in
-/// its place.
-#[cfg(unix)]
-fn check_ancestors(base: &Path, canonical: &Path, me: u32) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    for dir in canonical.ancestors().skip(1) {
-        let meta = dir
-            .symlink_metadata()
-            .map_err(|e| format!("cannot inspect {}: {e}", dir.display()))?;
-        let mode = meta.permissions().mode();
-        let foreign = meta.uid() != 0 && meta.uid() != me;
-        let unprotected = mode & 0o022 != 0 && mode & 0o1000 == 0;
-        if foreign || unprotected || !meta.is_dir() {
-            return Err(format!(
-                "the work dir {} sits under {} (owner uid {}, mode {:o}), where another user \
-                 could replace it; pass a --work-dir under a directory only you or root can \
-                 change (not group-writable), or under a sticky one such as /var/tmp",
-                base.display(),
-                dir.display(),
-                meta.uid(),
-                mode & 0o7777
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Create a new, uniquely named run directory under `base`.
-fn allocate_run_dir(base: &Path) -> Result<PathBuf, String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
-    loop {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("run-{stamp}-{}-{n}", std::process::id()));
-        match make_private_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(_) if dir.symlink_metadata().is_ok() => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// Create `dir`, which must not exist yet, readable by its owner only.
-fn make_private_dir(dir: &Path) -> Result<(), String> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))
 }
 
 /// Write `results.json` and `summary.md` into `out`, then fail when any
@@ -1093,7 +1010,7 @@ fn which(program: &str) -> Option<PathBuf> {
 /// before the site is built and again when the run ends; a difference between
 /// the two observations is reported as a source change. It identifies no
 /// content: an edit to an already-dirty `docs/`, or one made during the
-/// build, leaves both observations unchanged.
+/// build, can leave both observations unchanged.
 struct SourceSnapshot<G> {
     state: G,
     built: (String, bool),
