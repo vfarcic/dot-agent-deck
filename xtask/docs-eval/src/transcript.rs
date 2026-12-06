@@ -325,6 +325,26 @@ mod tests {
         assert!(!t.usage_incomplete);
     }
 
+    /// Scenario: Read the same site file successfully twice with distinct tool
+    /// calls. Both returned texts count toward bytes read, while files_read
+    /// records the file only once.
+    #[test]
+    fn records_two_successful_reads_of_the_same_file_once() {
+        let jsonl = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/var/tmp/eval/site/llms.txt"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":"first"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r2","name":"Read","input":{"file_path":"/var/tmp/eval/site/llms.txt","offset":10}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r2","content":[{"type":"text","text":"second"}]}]}}"#,
+            r#"{"type":"result","is_error":false,"result":"done"}"#,
+        ]
+        .join("\n");
+        let t = parse(&jsonl, Path::new(SITE));
+        assert_eq!(t.files_read, vec!["llms.txt"]);
+        assert_eq!(t.tool_calls.len(), 2);
+        assert_eq!(t.bytes_read, 11);
+        assert!(!t.is_error);
+    }
+
     #[test]
     fn counts_tool_result_bytes_in_both_content_shapes() {
         let t = parse(&transcript(), Path::new(SITE));
