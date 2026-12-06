@@ -460,7 +460,9 @@ fn workspace_refuses_group_writable_ancestor_before_seeding() {
 #[test]
 fn workspace_cleanup_preserves_unrelated_base_files() {
     let tmp = private_tempdir();
-    let base = tmp.path().join("base");
+    // The callbacks get paths under the resolved base, so resolve the temp
+    // root first: macOS's is under the `/var` → `private/var` symlink.
+    let base = tmp.path().canonicalize().unwrap().join("base");
     fs::create_dir(&base).unwrap();
     // A base must not be group-writable, which `create_dir` under a 0002
     // umask would make it; pin the mode so the fixture is umask-independent.
