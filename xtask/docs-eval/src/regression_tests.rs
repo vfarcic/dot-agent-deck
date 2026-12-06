@@ -414,6 +414,48 @@ fn reports_expose_incomplete_usage_after_a_timeout() {
     );
 }
 
+/// Scenario: A private work base beneath a non-sticky group-writable parent is refused before credentials are copied; a private parent remains accepted.
+#[cfg(unix)]
+#[test]
+fn workspace_refuses_group_writable_ancestor_before_seeding() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o700, 0o770] {
+        let tmp = tempfile::tempdir().unwrap();
+        // Keep the fixture reachable: a private outer ancestor would prevent
+        // another member of the parent's group from reaching the base.
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o711)).unwrap();
+        let parent = tmp.path().join("parent");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
+        let base = parent.join("base");
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let seeded = Cell::new(false);
+        let result = with_workspace(
+            &base,
+            &tmp.path().join("checkout"),
+            &tmp.path().join("out"),
+            false,
+            || Ok("stand-in".into()),
+            |_| {
+                seeded.set(true);
+                Ok(())
+            },
+            |_, _, _| Ok(()),
+        );
+        if mode == 0o700 {
+            assert!(result.is_ok(), "private ancestor was refused: {result:?}");
+            assert!(seeded.get(), "private ancestor never reached seeding");
+        } else {
+            assert!(
+                !seeded.get(),
+                "credentials seeded beneath a non-sticky group-writable ancestor mode {mode:o}"
+            );
+            assert!(result.is_err(), "group-writable ancestor was accepted");
+        }
+    }
+}
+
 /// Scenario: Cleanup deletes the invocation's fresh child and preserves existing base files.
 #[test]
 fn workspace_cleanup_preserves_unrelated_base_files() {
