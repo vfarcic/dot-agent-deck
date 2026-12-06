@@ -1,7 +1,7 @@
 [package]
 name = "dot-agent-deck-desktop"
 version = "0.1.0"
-description = "Opt-in desktop control surface for dot-agent-deck"
+description = "DOT Deck desktop app: a control deck for your AI coding agents"
 edition = "2024"
 rust-version.workspace = true
 

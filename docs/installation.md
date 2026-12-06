@@ -62,7 +62,7 @@ The same check works on every file a release uploads: the CLI binaries, the desk
 ### macOS
 
 1. Open the `.dmg` and drag DOT Deck (`Agent Deck.app`) to **Applications**.
-2. Launch it from Applications, where it is listed under its bundle name, **Agent Deck**. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
+2. Launch DOT Deck from Applications; its file there is `Agent Deck.app`. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
 
 If macOS reports the app as damaged or from an unidentified developer:
 
@@ -80,7 +80,7 @@ curl -fsSL -O \
 sudo apt install ./dot-agent-deck-desktop-alpha-linux-amd64.deb
 ```
 
-`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package is named `agent-deck`. It adds DOT Deck to the application menu under the name the package still carries, **Agent Deck**, and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the same binary as the CLI downloads). If another `dot-agent-deck` comes earlier on your `PATH`, `command -v dot-agent-deck` shows which one runs.
+`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package is named `agent-deck`. It adds **DOT Deck** to the application menu and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the same binary as the CLI downloads). If another `dot-agent-deck` comes earlier on your `PATH`, `command -v dot-agent-deck` shows which one runs.
 
 Launch it from the application menu or with `dot-agent-deck-desktop`. Remove it with `sudo apt remove agent-deck`.
 

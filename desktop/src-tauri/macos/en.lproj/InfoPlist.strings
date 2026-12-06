@@ -1,0 +1,5 @@
+/* The name macOS shows for Agent Deck.app: Finder, the Dock, Launchpad,
+   Spotlight and the menu bar. Info.plist explains why the bundle keeps its
+   file name and how this file is reached. */
+CFBundleDisplayName = "DOT Deck";
+CFBundleName = "DOT Deck";
