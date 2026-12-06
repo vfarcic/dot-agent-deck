@@ -420,6 +420,13 @@ fn workspace_cleanup_preserves_unrelated_base_files() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().join("base");
     fs::create_dir(&base).unwrap();
+    // A base must not be group-writable, which `create_dir` under a 0002
+    // umask would make it; pin the mode so the fixture is umask-independent.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     fs::write(base.join("unrelated"), "keep").unwrap();
     fs::create_dir_all(base.join("site/docs")).unwrap();
     fs::write(base.join("site/docs/stale.md"), "old").unwrap();
