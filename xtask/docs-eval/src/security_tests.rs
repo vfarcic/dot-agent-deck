@@ -1,0 +1,514 @@
+//! Security contracts for the local docs evaluator; fake credentials and children only.
+
+use super::*;
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+fn fake_seed(home: &Path) -> Result<(), String> {
+    fs::write(home.join("fake-token"), "not-a-real-credential").map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn private_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn rejects_writable_base(mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("base");
+    private_dir(&base);
+    fs::set_permissions(&base, fs::Permissions::from_mode(mode)).unwrap();
+    let seeded = Cell::new(false);
+    let result = with_workspace(
+        &base,
+        &tmp.path().join("checkout"),
+        &tmp.path().join("out"),
+        false,
+        || Ok("stand-in".into()),
+        |_| {
+            seeded.set(true);
+            Ok(())
+        },
+        |_, _, _| Ok(()),
+    );
+    assert!(
+        !seeded.get(),
+        "credentials seeded into writable base mode {mode:o}"
+    );
+    assert!(result.is_err(), "writable base mode {mode:o} was accepted");
+}
+
+/// Scenario: A group-writable work base is refused before a credential can be copied.
+#[cfg(unix)]
+#[test]
+fn workspace_refuses_group_writable_base_before_seeding() {
+    rejects_writable_base(0o770);
+}
+
+/// Scenario: An other-writable work base is refused before a credential can be copied.
+#[cfg(unix)]
+#[test]
+fn workspace_refuses_other_writable_base_before_seeding() {
+    rejects_writable_base(0o707);
+}
+
+/// Scenario: Injected ownership metadata permits our private base and refuses a foreign owner's base before seeding.
+#[cfg(unix)]
+#[test]
+fn workspace_refuses_foreign_owner_before_seeding() {
+    // SAFETY: geteuid has no pointer arguments or side effects.
+    let ours = unsafe { libc::geteuid() };
+    for owner in [ours, ours.wrapping_add(1)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("base");
+        private_dir(&base);
+        let seeded = Cell::new(false);
+        let inspected = Cell::new(false);
+        let result = with_workspace_owner(
+            &base,
+            &tmp.path().join("checkout"),
+            &tmp.path().join("out"),
+            false,
+            || Ok("stand-in".into()),
+            |_| {
+                seeded.set(true);
+                Ok(())
+            },
+            |_, _, _| Ok(()),
+            |path| {
+                assert_eq!(path, base);
+                inspected.set(true);
+                Ok(owner)
+            },
+        );
+        assert!(inspected.get(), "work base ownership was never inspected");
+        assert_eq!(
+            seeded.get(),
+            owner == ours,
+            "credential seeding ignored base ownership"
+        );
+        assert_eq!(
+            result.is_ok(),
+            owner == ours,
+            "foreign base was accepted or private base refused"
+        );
+    }
+}
+
+/// Scenario: A newly allocated base is private before the credential seed callback is invoked.
+#[cfg(unix)]
+#[test]
+fn workspace_creates_base_mode_0700_before_seeding() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("new-base");
+    with_workspace(
+        &base,
+        &tmp.path().join("checkout"),
+        &tmp.path().join("out"),
+        false,
+        || Ok("stand-in".into()),
+        |_| {
+            assert_eq!(
+                fs::metadata(&base).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "new work base is not private before credential seeding"
+            );
+            Ok(())
+        },
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+}
+
+/// Scenario: A run callback panics after seeding; unwinding removes HOME even when the site is kept.
+#[test]
+fn credential_home_is_removed_when_run_panics() {
+    for keep in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home_path = RefCell::new(None);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            with_workspace(
+                &tmp.path().join("base"),
+                &tmp.path().join("checkout"),
+                &tmp.path().join("out"),
+                keep,
+                || Ok("stand-in".into()),
+                fake_seed,
+                |_, _, home| {
+                    assert!(home.join("fake-token").exists());
+                    *home_path.borrow_mut() = Some(home.to_path_buf());
+                    panic!("injected panic after seeding")
+                },
+            )
+        }));
+        assert!(panicked.is_err(), "injected panic did not unwind");
+        let home = home_path.into_inner().expect("run callback never started");
+        assert!(
+            !home.exists(),
+            "credential HOME survived run panic: keep={keep}"
+        );
+    }
+}
+
+/// Scenario: An unrepresentable timeout is rejected before the evaluator could seed credentials.
+#[test]
+fn absurd_timeout_is_refused_before_seeding() {
+    let parsed = catch_unwind(|| parse_args(&["--timeout".into(), u64::MAX.to_string()]));
+    assert!(parsed.is_ok(), "timeout validation panicked");
+    assert!(
+        parsed.unwrap().is_err(),
+        "u64::MAX timeout was accepted before credential seeding"
+    );
+    assert!(
+        parse_args(&["--timeout".into(), "300".into()])
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// Scenario: The source metadata commands disable executable fsmonitor and global/system config.
+#[test]
+fn source_git_commands_disable_execution_capable_configuration() {
+    for args in [
+        vec!["rev-parse", "HEAD"],
+        vec!["status", "--porcelain", "--", "docs"],
+    ] {
+        let cmd = git_command(Path::new("/source"), &args);
+        let argv: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            argv.windows(2).any(|w| w == ["-c", "core.fsmonitor=false"]),
+            "source metadata command can execute core.fsmonitor: {argv:?}"
+        );
+        let env: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("GIT_CONFIG_NOSYSTEM")),
+            Some(&Some(std::ffi::OsStr::new("1"))),
+            "source metadata inherits system config"
+        );
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("GIT_CONFIG_GLOBAL")),
+            Some(&Some(std::ffi::OsStr::new(if cfg!(windows) {
+                "NUL"
+            } else {
+                "/dev/null"
+            }))),
+            "source metadata inherits global config"
+        );
+    }
+}
+
+/// Scenario: Provenance is observed at the build boundary and unchanged sources remain unflagged.
+#[test]
+fn provenance_captures_git_state_before_model_runs() {
+    let observations = Cell::new(0);
+    let snapshot = SourceSnapshot::capture(|| {
+        observations.set(observations.get() + 1);
+        ("built-commit".into(), false)
+    });
+    assert_eq!(
+        observations.get(),
+        1,
+        "source provenance was not captured at site-build time"
+    );
+    assert_eq!(snapshot.finish(), ("built-commit".into(), false, false));
+    assert_eq!(
+        observations.get(),
+        2,
+        "source was not compared again after the model runs"
+    );
+}
+
+/// Scenario: A commit or dirty-state change during evaluation preserves the built snapshot and flags the change.
+#[test]
+fn provenance_preserves_built_state_and_flags_source_changes() {
+    for before in [
+        ("built-commit".to_string(), false),
+        ("built-commit".to_string(), true),
+    ] {
+        let state = RefCell::new(before.clone());
+        let snapshot = SourceSnapshot::capture(|| state.borrow().clone());
+        *state.borrow_mut() = ("new-commit".into(), false);
+        let (commit, dirty, changed) = snapshot.finish();
+        assert_eq!(
+            (commit, dirty),
+            before,
+            "report provenance identifies post-run docs instead of built docs"
+        );
+        assert!(changed, "source changes during evaluation were not flagged");
+    }
+    let state = Cell::new(false);
+    let snapshot = SourceSnapshot::capture(|| ("same-commit".into(), state.get()));
+    state.set(true);
+    assert!(
+        snapshot.finish().2,
+        "dirty-only source change during evaluation was not flagged"
+    );
+}
+
+/// Scenario: Both authentication modes disable ancestor instructions while retaining the restricted file tools.
+#[test]
+fn claude_disables_customizations_without_weakening_confinement() {
+    let args = agent::claude_args("haiku", "fixture prompt");
+    for flag in [
+        "-p",
+        "--restricted",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+    ] {
+        assert!(
+            args.iter().any(|a| a == flag),
+            "confinement flag missing: {flag}"
+        );
+    }
+    for flag in ["--tools", "--allowedTools"] {
+        let index = args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[index + 1], "Read,Glob,Grep");
+    }
+    assert!(
+        args.iter().any(|a| a == "--safe-mode"),
+        "ancestor CLAUDE.md/customizations are not disabled with --safe-mode"
+    );
+    assert!(
+        !args.iter().any(|a| a == "--bare"),
+        "--bare disables OAuth authentication"
+    );
+    assert_eq!(args.last().unwrap(), "fixture prompt");
+}
+
+fn passing_question_and_run() -> (questions::Question, agent::Run) {
+    let q = questions::parse(include_str!("../questions.toml"))
+        .unwrap()
+        .into_iter()
+        .find(|q| q.id == "session-management-01")
+        .unwrap();
+    let run = agent::Run {
+        stdout: json!({"type":"result", "is_error":false, "result":"ANSWER: Blocked"}).to_string(),
+        stderr: "stand-in diagnostic".into(),
+        duration: Duration::ZERO,
+        error: None,
+    };
+    (q, run)
+}
+
+fn artifact_failure_is_reported(extension: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (q, run) = passing_question_and_run();
+    let attempted = RefCell::new(Vec::new());
+    let result = record_run(&q, &run, tmp.path(), tmp.path(), |path, text| {
+        attempted
+            .borrow_mut()
+            .push(path.extension().unwrap().to_string_lossy().into_owned());
+        if path.extension().unwrap() == extension {
+            Err(std::io::Error::other(format!(
+                "injected {extension} write failure"
+            )))
+        } else {
+            fs::write(path, text)
+        }
+    });
+    assert!(
+        result.correct,
+        "artifact failure discarded the passing answer/grade"
+    );
+    assert_eq!(result.answer, "ANSWER: Blocked");
+    assert_eq!(
+        *attempted.borrow(),
+        ["jsonl", "stderr"],
+        "one artifact failure skipped the other write"
+    );
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains(&format!("injected {extension} write failure"))),
+        "{extension} artifact write failure was silently dropped: {:?}",
+        result.error
+    );
+    let report = Report::new(
+        RunInfo {
+            started: "fixture".into(),
+            model: "stand-in".into(),
+            commit: "fixture".into(),
+            docs_dirty: false,
+        },
+        vec![result],
+        &[q.page],
+        vec![],
+        0,
+    );
+    assert_eq!(report.errors, 1, "report hides artifact failure");
+    assert!(
+        report
+            .markdown()
+            .contains(&format!("injected {extension} write failure")),
+        "summary hides artifact failure for a correct answer"
+    );
+    for threshold in [None, Some(100.0)] {
+        let out = tmp.path().join(if threshold.is_some() {
+            "gate"
+        } else {
+            "ungated"
+        });
+        assert!(
+            write_and_check(&report, &out, threshold).is_err(),
+            "lost evidence still exits successfully"
+        );
+        let json: Value =
+            serde_json::from_slice(&fs::read(out.join("results.json")).unwrap()).unwrap();
+        assert_eq!(json["correct"], 1);
+        assert!(
+            json["results"][0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("write failure")
+        );
+    }
+}
+
+/// Scenario: Losing a raw transcript preserves the grade but records the failure and fails the release gate.
+#[test]
+fn transcript_write_failure_is_reported_and_fails_the_gate() {
+    artifact_failure_is_reported("jsonl");
+}
+
+/// Scenario: Losing nonempty stderr preserves the grade but records the failure and fails the release gate.
+#[test]
+fn stderr_write_failure_is_reported_and_fails_the_gate() {
+    artifact_failure_is_reported("stderr");
+}
+
+#[cfg(target_os = "linux")]
+fn process_running(pid: libc::pid_t) -> bool {
+    // A killed descendant can await init's reap. A zombie cannot retain a pipe or run requests.
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, fields)| !fields.starts_with('Z'))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn cancellation_stops_group(leader_exits: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("stand-in");
+    // Both shell and descendant self-terminate in two seconds on the broken implementation.
+    // The pid file is the readiness handshake; no real signal is sent to the test process.
+    fs::write(
+        &cli,
+        format!(
+            "#!/bin/sh\n/bin/sleep 2 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$HOME/pids\"\n{}\n",
+            if leader_exits { "exit 0" } else { "wait" }
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let cancellation = AtomicBool::new(false);
+    let captured = RefCell::new(None);
+    let started = Instant::now();
+    let status = with_workspace(
+        &tmp.path().join("base"),
+        &tmp.path().join("checkout"),
+        &tmp.path().join("out"),
+        true,
+        || Ok(cli.clone()),
+        fake_seed,
+        |cli, site, home| {
+            let pids_path = home.join("pids");
+            let (run, pids) = std::thread::scope(|scope| {
+                let ready = scope.spawn(|| {
+                    let limit = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        if let Ok(text) = fs::read_to_string(&pids_path) {
+                            let pids: Vec<libc::pid_t> = text
+                                .split_whitespace()
+                                .map(|p| p.parse().unwrap())
+                                .collect();
+                            if pids.len() == 2 {
+                                cancellation.store(true, Ordering::SeqCst);
+                                return pids;
+                            }
+                        }
+                        assert!(Instant::now() < limit, "stand-in did not publish readiness");
+                        std::thread::yield_now();
+                    }
+                });
+                let run = agent::run_claude_cancellable(
+                    cli,
+                    site,
+                    home,
+                    agent::Auth::OAuth,
+                    "stand-in",
+                    "fixture",
+                    Duration::from_secs(4),
+                    &cancellation,
+                );
+                (run, ready.join().unwrap())
+            });
+            *captured.borrow_mut() = Some((home.to_path_buf(), pids, run.error.clone()));
+            match run.error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        },
+    );
+    let (home, pids, error) = captured.into_inner().expect("run never started");
+    assert!(
+        cancellation.load(Ordering::SeqCst),
+        "cancellation was never requested"
+    );
+    assert!(!home.exists(), "credential HOME survived cancellation");
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("cancel")),
+        "running child ignored cancellation: {error:?}; leader_exits={leader_exits}"
+    );
+    assert!(status.is_err(), "cancelled evaluation returned success");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "cancellation waited for child deadline/natural exit"
+    );
+    for pid in &pids {
+        assert!(
+            !process_running(*pid),
+            "cancelled process group member {pid} is still running"
+        );
+    }
+    // SAFETY: waitpid is restricted to our recorded stand-in child and a stack status integer.
+    let mut child_status = 0;
+    let waited = unsafe { libc::waitpid(pids[0], &mut child_status, libc::WNOHANG) };
+    assert_eq!(
+        waited, -1,
+        "stand-in leader was not reaped by the evaluator"
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD)
+    );
+}
+
+/// Scenario: Cancellation kills a running stand-in and its descendant, reaps the child, and removes HOME before returning.
+#[cfg(target_os = "linux")]
+#[test]
+fn cancellation_kills_and_reaps_the_running_process_group_and_removes_home() {
+    cancellation_stops_group(false);
+}
+
+/// Scenario: Cancellation also kills a pipe-holding descendant after its leader exits, then removes HOME.
+#[cfg(target_os = "linux")]
+#[test]
+fn cancellation_bounds_pipe_collection_after_the_leader_exits() {
+    cancellation_stops_group(true);
+}

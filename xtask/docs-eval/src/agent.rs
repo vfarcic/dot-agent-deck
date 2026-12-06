@@ -253,6 +253,30 @@ pub fn run_claude(
     prompt: &str,
     timeout: Duration,
 ) -> Run {
+    run_claude_cancellable(
+        claude,
+        site,
+        home,
+        auth,
+        model,
+        prompt,
+        timeout,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+// Stub seam: cancellation is deliberately ignored until B2 is implemented.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_claude_cancellable(
+    claude: &Path,
+    site: &Path,
+    home: &Path,
+    auth: Auth,
+    model: &str,
+    prompt: &str,
+    timeout: Duration,
+    _cancelled: &std::sync::atomic::AtomicBool,
+) -> Run {
     let started = Instant::now();
     let deadline = started + timeout;
     let mut cmd = Command::new(claude);

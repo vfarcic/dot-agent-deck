@@ -25,6 +25,9 @@ pub mod transcript;
 #[cfg(test)]
 mod regression_tests;
 
+#[cfg(test)]
+mod security_tests;
+
 use agent::AuthChoice;
 use report::{PageSize, QuestionResult, Report, RunInfo};
 use std::cell::Cell;
@@ -233,6 +236,7 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
 
     // The site the model reads, built in memory from the docs graded; only
     // its agent-facing half is written out (see `agent_view`).
+    let provenance = SourceSnapshot::capture(|| git_state(&source));
     let config = xtask_site::SiteConfig::from_workspace(&source);
     let site = xtask_site::build(&config)?;
     let base_url = config.base_url.as_str();
@@ -280,7 +284,7 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         },
     )?;
 
-    let (commit, dirty) = git_state(&source);
+    let (commit, dirty, _source_changed) = provenance.finish();
     let report = Report::new(
         RunInfo {
             started: started.to_rfc3339(),
@@ -333,15 +337,9 @@ fn ask_all(
                         &agent::prompt(&q.question, base_url),
                         o.timeout,
                     );
-                    let _ =
-                        std::fs::write(transcripts.join(format!("{}.jsonl", q.id)), &run.stdout);
-                    if !run.stderr.trim().is_empty() {
-                        let _ = std::fs::write(
-                            transcripts.join(format!("{}.stderr", q.id)),
-                            &run.stderr,
-                        );
-                    }
-                    let result = grade_run(&q, &run, site_dir);
+                    let result = record_run(&q, &run, site_dir, transcripts, |path, text| {
+                        std::fs::write(path, text)
+                    });
                     let mut done = results.lock().expect("results lock");
                     done.push(result);
                     let r = done.last().expect("just pushed");
@@ -371,6 +369,21 @@ fn ask_all(
     std::mem::take(&mut *results.lock().expect("results lock"))
 }
 
+// Test seam extracted without changing the existing discarded-write behavior.
+fn record_run(
+    q: &questions::Question,
+    run: &agent::Run,
+    site: &Path,
+    transcripts: &Path,
+    mut write: impl FnMut(&Path, &str) -> std::io::Result<()>,
+) -> QuestionResult {
+    let _ = write(&transcripts.join(format!("{}.jsonl", q.id)), &run.stdout);
+    if !run.stderr.trim().is_empty() {
+        let _ = write(&transcripts.join(format!("{}.stderr", q.id)), &run.stderr);
+    }
+    grade_run(q, run, site)
+}
+
 /// Run `run` in a fresh private directory of its own under `base`, holding
 /// `site/` and a credential `home/`, and clean up after it.
 ///
@@ -395,6 +408,39 @@ pub fn with_workspace<R, S, F>(
     resolve: R,
     seed: S,
     run: F,
+) -> Result<(), String>
+where
+    R: FnOnce() -> Result<PathBuf, String>,
+    S: FnOnce(&Path) -> Result<(), String>,
+    F: FnOnce(&Path, &Path, &Path) -> Result<(), String>,
+{
+    with_workspace_owner(base, checkout, out, keep_work, resolve, seed, run, |path| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            path.symlink_metadata()
+                .map(|m| m.uid())
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(0)
+        }
+    })
+}
+
+// Stub seam: owner inspection is deliberately unused until B1 is implemented.
+#[allow(clippy::too_many_arguments)]
+fn with_workspace_owner<R, S, F>(
+    base: &Path,
+    checkout: &Path,
+    out: &Path,
+    keep_work: bool,
+    resolve: R,
+    seed: S,
+    run: F,
+    _owner: impl FnOnce(&Path) -> Result<u32, String>,
 ) -> Result<(), String>
 where
     R: FnOnce() -> Result<PathBuf, String>,
@@ -714,20 +760,37 @@ fn which(program: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+// Stub seam preserving the old after-run-only provenance observation.
+struct SourceSnapshot<G> {
+    state: G,
+}
+
+impl<G: FnMut() -> (String, bool)> SourceSnapshot<G> {
+    fn capture(state: G) -> Self {
+        Self { state }
+    }
+
+    fn finish(mut self) -> (String, bool, bool) {
+        let (commit, dirty) = (self.state)();
+        (commit, dirty, false)
+    }
+}
+
+// Builder seam extracted with the existing argument/environment behavior.
+fn git_command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(args);
+    command
+}
+
 fn git_state(root: &Path) -> (String, bool) {
-    let head = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "HEAD"])
+    let head = git_command(root, &["rev-parse", "HEAD"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "unknown".into());
-    let dirty = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain", "--", "docs"])
+    let dirty = git_command(root, &["status", "--porcelain", "--", "docs"])
         .output()
         .ok()
         .filter(|o| o.status.success())
