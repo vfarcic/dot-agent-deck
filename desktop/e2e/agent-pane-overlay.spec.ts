@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { enterDeck, openOverview, ROW_EDGE } from "./support/overview";
-import { captureTerminals, pressedInPane, typedIntoPane } from "./support/terminal";
+import { captureTerminals, paneScreen, pressedInPane, typedIntoPane } from "./support/terminal";
 
 interface TerminalLayout {
   paneContentWidth: number;
@@ -253,6 +253,7 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
     await expect(overlay).toBeVisible();
     await expect(overlay.getByTestId("terminal-14")).toHaveAttribute("aria-disabled", "false");
     expect(await typedIntoPane(page, overlay, "hello sweep")).toBe("hello sweep");
+    await expect.poll(() => paneScreen(overlay)).toContain("hello sweep");
 
     expect(await pressedInPane(page, overlay, "Escape")).toBe("\x1b");
     await expect(overlay).toBeVisible();
@@ -276,6 +277,7 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
     await expect(overlay).toBeVisible();
     await expect(overlay.getByTestId("terminal-14")).toHaveAttribute("aria-disabled", "false");
     expect(await typedIntoPane(page, overlay, "hello sweep")).toBe("hello sweep");
+    await expect.poll(() => paneScreen(overlay)).toContain("hello sweep");
   });
 
   /**

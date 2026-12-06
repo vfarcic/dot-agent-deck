@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { enterDeck, selectOverview } from "./support/overview";
-import { captureTerminals, typedIntoPane } from "./support/terminal";
+import { captureTerminals, paneScreen, typedIntoPane } from "./support/terminal";
 
 const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
 
@@ -396,6 +396,7 @@ test.describe("numbered lists while voice is on", () => {
     /* Issue #2685 — opened by voice with voice on, the keyboard is in the
        agent's terminal, and voice is still on. */
     expect(await typedIntoPane(page, page.getByTestId("agent-pane-overlay"), "hello review")).toBe("hello review");
+    await expect.poll(() => paneScreen(page.getByTestId("agent-pane-overlay"))).toContain("hello review");
     await expect(page.getByTestId("voice-trigger")).toHaveAttribute("aria-pressed", "true");
   });
 });

@@ -6,14 +6,18 @@ import type { Locator, Page } from "@playwright/test";
  *
  * Asserting focus alone would be an adjacent artefact: a focused helper
  * textarea whose xterm has `disableStdin`, or whose `onData` nobody reads,
- * would pass a focus check while the agent receives nothing. So the helper
- * listens to the pane's own xterm, presses the keys with the engine's key
- * events, and returns exactly what reached the agent's input path.
+ * would pass a focus check while the agent receives nothing. So the helpers
+ * listen to the pane's own xterm, press the keys with the engine's key events,
+ * and return exactly what the terminal handed the app; `paneScreen` then reads
+ * the far end. The fixture bridge echoes what `sendTerminalInput` sends back
+ * into the target agent's own terminal, so the typed text appearing on the
+ * pane's screen proves the app sent it, and sent it to that agent.
  */
 
 interface CapturedTerminal {
   element?: HTMLElement;
   onData(listener: (data: string) => void): { dispose(): void };
+  buffer: { active: { length: number; getLine(row: number): { translateToString(trim: boolean): string } | undefined } };
 }
 
 type RecordingWindow = Window & { __dadE2eTerminals?: CapturedTerminal[]; __dadE2eTyped?: string[] };
@@ -69,4 +73,18 @@ export function typedIntoPane(page: Page, pane: Locator, keys: string): Promise<
 /** Press one chord with no click first: what the terminal inside `pane` sent the agent. */
 export function pressedInPane(page: Page, pane: Locator, chord: string): Promise<string> {
   return sentFromPane(page, pane, () => page.keyboard.press(chord));
+}
+
+/**
+ * What the terminal inside `pane` shows: every line of its buffer, joined.
+ * Poll it (`expect.poll`): the fixture's echo arrives asynchronously.
+ */
+export function paneScreen(pane: Locator): Promise<string> {
+  return pane.evaluate((root) => {
+    const terminal = (window as RecordingWindow).__dadE2eTerminals?.find((candidate) => candidate.element && root.contains(candidate.element));
+    if (!terminal) throw new Error("the pane's xterm was not captured: call captureTerminals before the page loads");
+    const lines: string[] = [];
+    for (let row = 0; row < terminal.buffer.active.length; row += 1) lines.push(terminal.buffer.active.getLine(row)?.translateToString(true) ?? "");
+    return lines.join("\n");
+  });
 }

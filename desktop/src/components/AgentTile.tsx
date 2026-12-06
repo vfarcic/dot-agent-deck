@@ -532,16 +532,17 @@ export function AgentTile({
   /*
    * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
    * so the user types a prompt without clicking the terminal first. Every way
-   * into one agent's view (a row, a card, a tile's Open, the palette, voice,
-   * the New agent dialog) ends in this tile at overlay presentation, so this
-   * is the one place that has to ask, and it asks through the same
-   * `focusToken` the palette's "Focus" entry uses.
+   * into one agent's view (a row, a card, a tile's Open, voice, the New agent
+   * dialog) ends in this tile at overlay presentation, so this is the one
+   * place that has to ask, and it asks through the viewport's `focusToken`, as
+   * the palette's "Focus" entry does.
    *
-   * Asked once per opening, when the presentation becomes `overlay`, and not
-   * when the pane moves to another agent (Previous / Next / Next needing you):
-   * `[`, `]` and `n` step through agents only while the keyboard is outside
-   * the terminal, so pulling it in after each step would make the second key
-   * a keystroke for the agent.
+   * Asked once per opening, when the presentation becomes `overlay`. The
+   * dashboard pane's Previous / Next / Next needing you keep the same tile
+   * open with another agent in it, so they ask nothing: `[`, `]` and `n` step
+   * through agents only while the keyboard is outside the terminal, and
+   * pulling it in after each step would make the second key a keystroke for
+   * the agent.
    *
    * The deliberate exceptions, each read at the moment the pane opens:
    * - the pane opens on its Card tab, where the terminal is covered;
@@ -553,16 +554,40 @@ export function AgentTile({
    * Voice is not one: listening, voice typing and Reading do not go through
    * the focused element, so the terminal takes focus with voice on as well.
    */
-  const [openFocusToken, setOpenFocusToken] = useState(0);
   const tileRef = useRef<HTMLElement>(null);
   const focusOnOpen = useRef(false);
   focusOnOpen.current = tab === "terminal" && !noTerminal && !input.readOnly;
+  /*
+   * One focus request at a time, handed to the viewport for ONE commit and
+   * then withdrawn (PR #2686 review). The viewport focuses whenever its token
+   * changes to a positive value, including on mount, so a token left standing
+   * would be replayed by any later remount of the terminal — a closed tile's
+   * tab switched away and back — and a token derived from the palette's
+   * per-agent value would change again when the palette targets another
+   * agent. `live` is cleared by the effect below, which runs after the
+   * viewport's own effect has focused (children's effects run first), so the
+   * viewport sees N, then 0, then N+1 for the next request.
+   */
+  const [focusRequest, setFocusRequest] = useState({ token: 0, live: false });
+  const request = useCallback(() => setFocusRequest((current) => ({ token: current.token + 1, live: true })), []);
   useEffect(() => {
     if (!overlay || !focusOnOpen.current) return;
     const dialog = document.activeElement?.closest("[aria-modal='true']");
     if (dialog && !(tileRef.current && dialog.contains(tileRef.current))) return;
-    setOpenFocusToken((token) => token + 1);
-  }, [overlay]);
+    request();
+  }, [overlay, request]);
+  /* The palette's request: a NEW positive value for this tile. Its value going
+     back to zero, when the palette targets another agent, asks nothing. */
+  const paletteToken = useRef(0);
+  useEffect(() => {
+    const token = terminalFocusToken ?? 0;
+    const asked = token > 0 && token !== paletteToken.current;
+    paletteToken.current = token;
+    if (asked) request();
+  }, [terminalFocusToken, request]);
+  useEffect(() => {
+    if (focusRequest.live) setFocusRequest((current) => ({ ...current, live: false }));
+  }, [focusRequest]);
 
   return (
     <article
@@ -925,8 +950,7 @@ export function AgentTile({
                   terminalFeed={terminalFeed}
                   readOnly={input.readOnly}
                   inputState={input.state}
-                  /* The sum moves whenever either asks, and never back. */
-                  focusToken={(terminalFocusToken ?? 0) + openFocusToken}
+                  focusToken={focusRequest.live ? focusRequest.token : 0}
                   onInput={handleInput}
                   onResize={handleResize}
                   applied={appliedGeometry}

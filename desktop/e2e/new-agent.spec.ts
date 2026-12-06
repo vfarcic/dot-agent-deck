@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { nextControl, pressLeavingFocus, previousControl } from "./support/host";
 import { openOverview } from "./support/overview";
-import { captureTerminals, typedIntoPane } from "./support/terminal";
+import { captureTerminals, paneScreen, typedIntoPane } from "./support/terminal";
 
 /**
  * PRD #1223 M4/M5 — the New agent flow, end to end on the fixture bridge: from
@@ -74,6 +74,7 @@ test.describe("the New agent flow", () => {
     // Issue #2685 — the new agent's terminal has the keyboard: typing reaches
     // it with no click.
     expect(await typedIntoPane(page, overlay, "first prompt")).toBe("first prompt");
+    await expect.poll(() => paneScreen(overlay)).toContain("first prompt");
 
     // The remote deck's group now lists it; closing the pane lands back on
     // the overview, where it is a row of that daemon and of no other. Escape
