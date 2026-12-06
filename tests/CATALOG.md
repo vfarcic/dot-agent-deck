@@ -19254,7 +19254,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 
 ##### desktop/agent-cards/098 — The pane's header moves between agents, each on Terminal, and the keys stay the agent's in its terminal.
 - **Test:** Playwright `desktop/agent-cards/098 — …` in `desktop/e2e/agent-card-tab.spec.ts` (1440 px), against `cards=tree`, chromium and webkit.
-- **Asserts:** from bench's pane on its Card tab, Next agent shows another agent's pane on Terminal and Previous agent returns to bench on Terminal; Next needing you lands on an agent whose Card tab reads "Card, needs you" with its bell, on Terminal; with focus on the header, `[` and `]` move, on Terminal; Escape leaves the pane; with focus in the terminal, typing `]`, `[` and `n` reaches the agent's terminal input exactly (`][n`) and the pane stays on bench (PR #2491 decisions 2026-11-25 and 2026-11-26).
+- **Asserts:** from bench's pane on its Card tab, Next agent shows another agent's pane on Terminal and Previous agent returns to bench on Terminal; Next needing you lands on an agent whose Card tab reads "Card, needs you" with its bell, on Terminal; with focus on the header, `[` and `]` move, on Terminal; Escape leaves the pane; reopened from bench's card with no click and no focus call, the keyboard is in the terminal (issue #2685), so typing `]`, `[` and `n` reaches the agent's terminal input exactly (`][n`) and the pane stays on bench (PR #2491 decisions 2026-11-25 and 2026-11-26); then Ctrl+D sends the agent nothing and `]` moves the pane off bench (the maintainer's decision of 2026-12-06).
 - **Does not assert:** the order's wrap-around (`004`).
 
 ##### desktop/agent-cards/099 — The Table view's row menu opens the agent's pane on Terminal.
