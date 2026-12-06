@@ -20,7 +20,17 @@ description = "Install the binary, launch the deck, start one agent and check ea
 [[page]]
 slug = "installation"
 title = "Installation"
-description = "Choose a client (the desktop app, the terminal UI or both), then install, verify, upgrade and uninstall it: the dot-agent-deck binary (Homebrew, release download, Nix or source), its agent hooks, and the desktop app; inspect and stop the local daemon."
+description = "Choose a client (the desktop app, the terminal UI or both), then install, verify and uninstall it: the dot-agent-deck binary (Homebrew, release download, Nix or source) and the desktop app (.dmg, .deb), how the desktop app gets a daemon, the platforms, and daemon status, stop and restart for the local daemon."
+
+[[page]]
+slug = "agent-hooks"
+title = "Agent Hooks"
+description = "The hooks and plugins dot-agent-deck installs into Claude Code, OpenCode, Codex, Devin and Antigravity to read their status: hooks install, refresh and uninstall, which copy of the binary they run, the notice when hooks run an older copy, OpenCode 2's --standalone, and setting up the Antigravity CLI (agy)."
+
+[[page]]
+slug = "upgrading"
+title = "Upgrading"
+description = "Upgrade the CLI and the desktop app: the update notice, u in the TUI, the desktop app's Upgrade button, dot-agent-deck upgrade (--check, --yes), what each install method does, beta and stable, upgrade error messages, the daemon version mismatch prompt, agent hooks and the resource collector after an upgrade, and parts on different releases."
 
 [[page]]
 slug = "session-management"
@@ -30,7 +40,22 @@ description = "What each agent status and card marker means in both clients, and
 [[page]]
 slug = "orchestration"
 title = "Orchestration"
-description = "Set up a multi-role orchestration in .dot-agent-deck.toml, start it in either client, and the full role, delegate and work-done reference."
+description = "Set up a multi-role orchestration in .dot-agent-deck.toml, start it in either client, restart or add workers, and fix common orchestration problems."
+
+[[page]]
+slug = "orchestration-config"
+title = "Orchestration configuration"
+description = "Every orchestration key in .dot-agent-deck.toml, the validate warnings and errors, the role library, example teams, and sharing roles with extends and default."
+
+[[page]]
+slug = "orchestration-delegation"
+title = "Delegation and messages"
+description = "The delegate, work-done, ack, inbox and pane commands roles run, one task per worker, announcements and pooled jobs, and messaging an orchestrator from outside with inbox send."
+
+[[page]]
+slug = "orchestration-delivery"
+title = "Message delivery"
+description = "What an agent's card says while a deck message waits and what to do, which agents wake on their own, the doorbell and input-box checks, and turning the doorbell off."
 
 [[page]]
 slug = "project-trust"
@@ -60,7 +85,12 @@ description = "Close dispatched units, one agent or a whole orchestration with d
 [[page]]
 slug = "interrupted-work"
 title = "Interrupted Work"
-description = "What a deck restart left behind — units, orchestrations, other agents and the reports nobody received — and how to list it, reclaim its worktrees and dismiss it from the TUI, the desktop app, voice or the CLI."
+description = "What happens to agents when the deck daemon restarts: which come back on their own, the restart notice, Send saved task, turning it off (restore_after_restart), what a stop or upgrade predicts, and the Interrupted work list — units, orchestrations, other agents and reports nobody received — with I, interrupted list, reclaim and dismiss."
+
+[[page]]
+slug = "interrupted-work-restore"
+title = "Restore an Agent"
+description = "Bring an agent the deck left in Interrupted work back with its conversation: Restore and continue, Restore only or Start over, the s/c/o/w keys, interrupted restore and start-over, which agents can be restored, the started-outside-the-launcher warning, and what each refusal means."
 
 [[page]]
 slug = "scheduled-tasks"
@@ -75,17 +105,37 @@ description = "Keep the daemon running across reboots, crashes and remote upgrad
 [[page]]
 slug = "telemetry"
 title = "Telemetry"
-description = "Send a metadata-only record of every agent run to an OpenTelemetry backend (Honeycomb example): turning it on in either client, every span and attribute sent, what is never sent, joining each agent's own telemetry, and trimming."
+description = "Send a metadata-only record of every agent run to an OpenTelemetry backend (Honeycomb example): turning it on in either client, connections, checking it works, what is never sent, joining each agent's own telemetry, trimming and turning it off."
+
+[[page]]
+slug = "telemetry-reference"
+title = "Telemetry Reference"
+description = "Every span, attribute, event and log record DOT Deck sends with telemetry on (agent.run with tokens, cost and how a run ended, agent.status, agent.operation, agent.ci, hand-offs, daemon.health, the daemon's warning log records), with each value's meaning, for writing backend queries."
+
+[[page]]
+slug = "telemetry-resources"
+title = "CPU, Memory and Disk per Run"
+description = "Install and run dot-agent-deck-collector (Linux) to send each agent run's CPU, memory and process count and each worktree's disk use to your OpenTelemetry backend: options, variables, the figures, what it misses, exact per-run cgroups."
 
 [[page]]
 slug = "configuration"
 title = "Configuration"
-description = "Every configuration file and environment variable: config.toml (default_command, default_dir, bell), the project .dot-agent-deck.toml, the experimental flag, and the desktop app's desktop.toml."
+description = "The configuration files and where they live: config.toml (default_command, default_dir, the bell, the doorbell, config get/set), the project .dot-agent-deck.toml (init, validate, Generate config, [fleet_view], subscriptions), the experimental flag, the desktop app's desktop.toml, and dot-agent-deck watch."
+
+[[page]]
+slug = "configuration-environment"
+title = "Environment Variables"
+description = "The user-facing environment variables dot-agent-deck reads, and where to set it so the daemon sees it: socket and file paths (DOT_AGENT_DECK_SOCKET, _ATTACH_SOCKET, _STATE_DIR, _BIN), logging (DOT_AGENT_DECK_LOG, RUST_LOG), the experimental flag, daemon behaviour (_AUTO_RESTORE, _IDLE_SHUTDOWN_SECS, retention and limits, OTEL_*), remote and desktop settings, and the variables the deck sets for agents."
 
 [[page]]
 slug = "remote-environments"
 title = "Remote Environments"
-description = "Run the deck and its agents on a remote host over ssh: connecting, detaching, reattaching, version skew and failure modes."
+description = "Run DOT Deck and its agents on a remote host over ssh: remote add, connect, detaching and reattaching, surviving sleep, remote doctor, failure modes and their errors, hooks and pull requests on the host, getting files there, using a remote from the desktop app, the remotes.toml registry, and limitations."
+
+[[page]]
+slug = "remote-upgrade"
+title = "Upgrading a Remote"
+description = "Upgrade the deck on a remote host and restart its daemon: remote upgrade (--version, --no-install, --json), the restart question when agents are running, remote upgrade --all and the TUI's Upgrade all daemons dialog, what to do when the daemon cannot be restarted, the upgrade offer on connect, and hosts where Homebrew installed the deck."
 
 [[page]]
 slug = "remote-requirements"
@@ -115,7 +165,12 @@ description = "The desktop app's main screen: agents per daemon, their statuses,
 [[page]]
 slug = "desktop/agent-cards"
 title = "Agent Cards"
-description = "The desktop Dashboard's Cards view: each agent's status, report, questions and actions on a card, the Card tab in the agent's pane, voice commands, the [catalog] of fields and actions, and the TUI's card commands."
+description = "The desktop Dashboard's Cards view: each agent's status, report, questions and actions on a card, the tree of cards, Needs you only, pull request and issue badges, the Card tab in the agent's pane, review before sending, sending one action to many agents, voice commands, and card list / card act from the TUI or a shell."
+
+[[page]]
+slug = "desktop/agent-cards-catalog"
+title = "Card Fields and Actions"
+description = "Change the fields and actions agents put on their cards: the default catalog, the desktop app's Card actions editor (add, edit, hide, remove, why a save is refused, voice commands), and the [catalog] table in config.toml."
 
 [[page]]
 slug = "desktop/new-agent"
@@ -135,12 +190,42 @@ description = "The desktop app's settings and desktop.toml: appearance, zoom, th
 [[page]]
 slug = "desktop/voice"
 title = "Voice Control"
-description = "Turn on and use voice control in the desktop app: dictating to an agent in typing mode, interrupting it and clearing or scratching its prompt, choosing between matches, the speech and command services it needs, their settings, and what is sent where."
+description = "Turn on voice control in the desktop app: how it understands you, the speech and command services it needs, their settings, what is sent where, and what to do when it does not work."
+
+[[page]]
+slug = "desktop/voice-commands"
+title = "Voice Commands"
+description = "Name agents, choose by number, pick from several matches, and the voice commands for each desktop screen and dialog."
+
+[[page]]
+slug = "desktop/voice-typing"
+title = "Typing and Answering Agents by Voice"
+description = "Dictate prompts, use typing mode, interrupt an agent, clear or scratch its prompt, and answer its questions by voice in the desktop app."
+
+[[page]]
+slug = "desktop/voice-reading"
+title = "Reading Agents Aloud"
+description = "Hear a spoken summary of each finished agent turn, permission prompt and error in the desktop app, and choose the voice."
 
 [[page]]
 slug = "troubleshooting"
 title = "Troubleshooting"
-description = "Symptoms, causes and fixes for common problems with logs, hooks, spawning agents, upgrades, delegation, panes, configuration, schedules, remotes and the desktop app."
+description = "Debug logs, daemon start and version-mismatch errors, upgrades, panes and the dashboard, copy and paste (OSC 52, tmux, macOS, Linux), settings with no effect, remotes and the desktop app. Agent, prompt-key, message and orchestration problems are on the three troubleshooting pages that follow."
+
+[[page]]
+slug = "troubleshooting-agents"
+title = "Troubleshooting agents, hooks and status"
+description = "Fix an agent pane that fails to spawn (a bare claude, codex or opencode not found in PATH), a card stuck with no status or detail, hook install and hook errors, stale-hook and integration-out-of-date notices, and Codex, OpenCode and Antigravity problems."
+
+[[page]]
+slug = "troubleshooting-messages"
+title = "Troubleshooting agent input and messages"
+description = "Fix keys in an agent's prompt (Shift+Enter or Ctrl+Enter sending instead of a new line, in tmux or another terminal; editing shortcuts; input held), deck messages that wait or are not delivered, the doorbell, and inbox fetch errors."
+
+[[page]]
+slug = "troubleshooting-orchestration"
+title = "Troubleshooting orchestrations and schedules"
+description = "Fix an orchestration that is not approved, delegate, work-done, ack and dispatch errors (hook capability token, refused or unconfirmed reports), saved reports, and schedules that do not run or run on the wrong days or open the wrong thing."
 
 [[page]]
 slug = "license"

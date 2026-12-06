@@ -55,3 +55,64 @@ Issue #588: the dashboard chooses the number of card columns and the card size t
 ## Keyboard enhancement
 
 PRD #227: the TUI pushes `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` only, and only when crossterm's `supports_keyboard_enhancement()` answers yes. It deliberately does not request `REPORT_ALL_KEYS_AS_ESCAPE_CODES`, which would re-encode ordinary text keys as CSI u and change how every dashboard binding arrives. The pop on exit (normal and panic paths) runs only if this process pushed, since an unmatched pop inside a multiplexer can discard another program's flags.
+
+## Detail moved off the published troubleshooting pages (issue #2664)
+
+Issue #2664 split the published troubleshooting page into [`troubleshooting.md`](../troubleshooting.md), [`troubleshooting-agents.md`](../troubleshooting-agents.md), [`troubleshooting-messages.md`](../troubleshooting-messages.md) and [`troubleshooting-orchestration.md`](../troubleshooting-orchestration.md), and trimmed each to what a user does, sees and configures (CLAUDE.md rule 21). The detail below was on the user page before that trim. It describes behaviour as the page stated it at the time; check the code before relying on a number here.
+
+### Hook install edge cases
+
+- **Unsafe entries another copy left behind.** On macOS and Linux, the next install replaces a hook entry for a path that contains a backslash with a safe entry, or removes it from a Codex or Devin hook event the deck no longer installs. An entry whose path contains shell metacharacters such as `;` or `$(` is rewritten so they are not run as commands. The user page says only that "an unsafe hook entry another copy left behind is fixed by the next install".
+- **One entry per event.** The pre-split page said that a hook whose binary still exists keeps calling that copy "until an installed copy of a newer release starts and switches the hooks to itself", and that "there is still one deck entry per event either way". The [Hook installers](#hook-installers) section above says two genuine installs can each keep a rule. The trimmed page drops the one-entry sentence; reconcile the two against `src/hooks_manage.rs` before restoring either claim.
+- **Codex trust-record cleanup.** Codex keeps the trust records under `[hooks.state]` in its `config.toml`, one per hook position in `hooks.json`. When the deck's hook moves to a different position, the deck removes the record it left at the old one the next time it records trust. It does not remove a record for one of the user's own hooks, for another Codex home's hooks, or for a position Codex still lists, and it removes nothing while Codex reports a warning or an error about the user's hook files.
+- **OpenCode plugin pin.** When the plugin names another installed copy of `dot-agent-deck`, the deck usually keeps that copy and updates the plugin around it; a newer installed copy of the deck can replace it instead.
+
+### The stale-hook notice ("hooks run an older dot-agent-deck")
+
+How the notice clears, as the pre-split page described it:
+
+- The deck reads the agents' hook settings again every minute, and also clears a notice as soon as the copy it names sends an event as a current release.
+- A notice about a copy the hooks are still set up to call stays, even while that copy sends nothing.
+- A copy the agent's own hook settings do not name (for example one a project's settings call) is known only from its events, so its notice goes away with one of the agent's events once that copy has sent nothing for at least five minutes.
+- Hook settings that call the deck by name alone cannot be attributed to a copy until the agent sends an event; a copy too old to report its version then raises a notice naming the command as written.
+- Restarting the daemon makes it check the copies the hooks are set up to call again; the notice stays while the copy it names is still older.
+
+### Pre-0.47 hooks and deck messages
+
+Hooks from a release before 0.47 never ask for the agent's messages. When their events carry the hook capability token, the card shows the too-old notice as soon as one reaches the deck, for Claude Code and for Codex alike. With those hooks the doorbell is still typed into Claude Code, and the agent fetches with the `dot-agent-deck` the daemon runs from; an older `inbox fetch` takes nothing. Hooks older still carry no token, so the deck cannot confirm which agent their events come from and shows no notice ([hook-provenance.md](hook-provenance.md)).
+
+### Doorbell waiting rules in full
+
+The user page lists the common cases. The full set the page used to carry:
+
+- The doorbell waits while the agent is busy, a permission or dialog answer is needed, its input box shows anything, a menu or dialog covers it, after Claude Code starts until its input box is on screen or it ends a turn, for about seven seconds after Codex's empty input box first appears, and after Antigravity starts until it reports that its input box is up.
+- It waits once anything has been typed into the input box since the deck last knew it was empty, even if the box looks empty again. The deck's own line, once the agent took it, does not count as typing.
+- Where the deck cannot check the box, clearing the box does not make it ring.
+- **Antigravity answers.** Answering a prompt or dialog, such as the folder-trust question `agy` asks in a new folder, does not count as typing when it is answered with one key (its number, Enter or Esc, after moving with the arrow keys if wanted), in the pane or from the card, nothing is pressed after that key, and nothing was typed into the box before the prompt appeared. Any other key while it is up (a letter, a paste), or any key after the answering one (an arrow included), counts. When `agy` takes a prompt sent with Enter and nothing was typed after it, the deck knows the box is empty again.
+- A `doorbell off` line naming `unknown_release` is written at a Claude Code or Codex start before the deck has read the version; nothing is logged when the doorbell comes back on.
+- For `unknown_release` with `closed at first prompt`, the page listed causes as examples, not a diagnosis, and noted that restarting the same way again does not help.
+
+### Input holds during an input-box check
+
+- **No time limit on a Claude Code check.** While the card says the agent "hasn't come back", letters still appear up to about 4 KB; `Enter`, `Backspace`, `Ctrl+C` and the other keys that wait for a check, and anything after them or after those 4 KB, are kept. With an editor the check opened in its own window, or a line editor such as `ed`, more than about 4 KB typed without `Enter` waits until the editor closes. The hold keeps up to 1024 separate inputs or 1 MiB; past that the card says `input held: too much typing is waiting; the rest is paused`.
+- **Refused `Ctrl+G`.** Each refused write shows its own notice, so pressing `Ctrl+G` several times can show it several times, and the TUI stays in the pane. The deck keeps typing instead of refusing when it cannot tell how the editor ended, or, in a Codex pane, when the editor ended before the deck saw it running.
+- **Discarded held typing.** The `not delivered: your held typing; …` line counts only what the user typed, not an answer the deck was sending. Replacing the agent again while nothing is held does not clear it.
+- **Editor helper lifetime.** A daemon that set the Claude Code editor helper up keeps it where it is until the daemon restarts. Each time a daemon sets the helper up, it removes the copies that daemons no longer running left there, keeping any that a running program might still use.
+
+### The restart notice in the TUI
+
+- The notice has a row of its own above the footer's buttons, so a filter or rename being typed does not hide it. Help or a dialog opens above it when the dialog fits there; a dialog that would lose part of itself in that space covers the notice while it is open.
+- `a` lists every agent, wrapping long names; in a terminal too short for the list it asks for a taller terminal. The list behind `a` also mentions interrupted items, and the desktop app adds that line to its notice. The desktop notice scrolls when the list is long.
+- An agent outside an orchestration started on the restarted deck while the TUI was still reconnecting gets a card of its own; the selection moves as it does when a card is closed.
+- The small-terminal confirmation protection (`Down`, `Enter` and Stop's `y` doing nothing on a choice not fully shown) does not yet cover the Schedules manager's delete confirmation, the star prompt or the directory picker ([issue #1799](https://github.com/vfarcic/dot-agent-deck/issues/1799)).
+- The TUI builds no tab or role cards for an orchestration started while it was reconnecting ([issue #1800](https://github.com/vfarcic/dot-agent-deck/issues/1800)); the user page gives the Detach-and-restart workaround.
+- "That agent is gone (the deck restarted)" covers opening or focusing an agent, typing into it, closing, renaming or messaging it, sending it the configuration request, retrying or cancelling one of its messages, and, in the desktop app, answering its question or having its replies read aloud by voice.
+- Restoring an agent from Interrupted work tells a Claude Code agent that the deck restarted.
+
+### Smaller details
+
+- **Replay after a resize.** Switches between clients within about a quarter of a second count as one resize, so the replay ring is dropped once ([Pane size and replay](#pane-size-and-replay)).
+- **Editing-shortcut history.** Earlier desktop apps sent nothing for `⌘←` and `⌘→`, deleted one character for `⌘⌫` and `Ctrl+Backspace`, and typed `Ctrl+V` into the agent on Windows instead of pasting; on a Mac they deleted one character, or nothing, for `Ctrl+Backspace` and `Ctrl+Delete`, and on Windows and Linux `Alt+Delete` made Claude Code delete everything after the cursor. Earlier TUIs deleted one character for `Ctrl+Backspace`, `Ctrl+Delete` and `⌘⌫`, and in some agents `⌥⌦` deleted one character and `Alt+←` / `Alt+→` moved one, while others typed `[3~`, `[D` or `[C` into the prompt.
+- **Inbox refusal notice.** In the TUI, when the window is too short for the whole `Messages can't reach this agent` notice, it says to make the window taller, unless the window is too small even for that line.
+- **`inbox fetch` output.** `inbox fetch` prints its error where it was run, so a model that ran it sees it. When part of a message was printed before the output closed, the deck offers it again marked as a possible repeat.
+- **Codex shared server.** After a deck upgrade, Codex panes started with a direct `codex` command no longer use a shared server that was already running; sessions connected to it stay connected. Whether this holds depends on how Codex decides to use its shared server.

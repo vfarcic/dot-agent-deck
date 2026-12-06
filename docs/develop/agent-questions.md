@@ -1,6 +1,6 @@
 # Agent questions: knowing and answering what an agent is waiting on
 
-PRD #1631 gives the daemon a model of the question each agent is waiting on — a permission prompt, a multiple-choice menu, a form of several questions — and a request to answer it through the agent's own channel. The desktop's voice panel is its client (user docs: [`docs/desktop/voice.md`](../desktop/voice.md#answering-an-agents-question)), and PRD #1497's reading mode announces the same prompts from the same detection (below). This page is the mechanism and its risks. The PRD is issue #1631's body, which carries the M1 inventory and follow-up measurements every table below rests on, tagged by how each fact was established; it ports closed PR #1561 (built for #1542, also closed) onto #1617's detection.
+PRD #1631 gives the daemon a model of the question each agent is waiting on — a permission prompt, a multiple-choice menu, a form of several questions — and a request to answer it through the agent's own channel. The desktop's voice panel is its client (user docs: [`docs/desktop/voice.md`](../desktop/voice-typing.md#answering-an-agents-question)), and PRD #1497's reading mode announces the same prompts from the same detection (below). This page is the mechanism and its risks. The PRD is issue #1631's body, which carries the M1 inventory and follow-up measurements every table below rests on, tagged by how each fact was established; it ports closed PR #1561 (built for #1542, also closed) onto #1617's detection.
 
 ## The model: `pending_question`
 

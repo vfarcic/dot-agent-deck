@@ -41,6 +41,18 @@ Stop and show the user the `MESSAGE` if `analyze.sh` exits non-zero or prints `E
 
 `cert-expiry.sh` is advisory and never blocks a release: it reads what the last release run's `desktop-sign` job logged about the Developer ID Application certificate (issue #1326). That job warns from 30 days before expiry, but only in a log and an annotation on a run that is usually green, so this is the one place the warning reliably reaches a person.
 
+## Step 1a — Verify the docs before cutting the release
+
+From the checkout of `main` recorded in Step 1, run the full question set with the developer's own Claude login or API key:
+
+```bash
+cargo xtask docs-eval --require-score 100 --concurrency 2
+```
+
+This is local-only: CLAUDE.md rule 5 keeps agent credentials for tests out of CI. The recorded 99-question Haiku runs in [`docs/develop/docs-eval.md`](../../../docs/develop/docs-eval.md) took about four minutes at concurrency 2 and cost $0.40–$0.44 per run. Read that page for credential setup and the reports.
+
+A non-zero exit stops the release: it means a score below 100%, an errored or timed-out question, or a run that could not start. Inspect `summary.md` and `results.json`; fix a regression in the docs, not by weakening the frozen questions or expectations. Resolve credential or runtime failures and rerun. If the docs need a fix, land it through a PR and return to Step 1 to record and verify the new release SHA before continuing.
+
 ## Step 2 — Confirm the version with the user
 
 **This is the human checkpoint, and it is the only one.** Everything after it is automated and the tag is irreversible. Present:

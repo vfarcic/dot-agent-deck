@@ -1,6 +1,6 @@
 # Closing Agents
 
-`dot-agent-deck close` stops agents from the command line: a unit a [dispatcher](dispatcher-mode.md) started, one agent, or a whole [orchestration](orchestration.md). It does what closing a card or a tab does in the TUI or the desktop app, and it works from a shell or from a dispatcher agent, so a dispatcher can tidy up the units it started when you ask it to.
+`dot-agent-deck close` stops agents of DOT Deck (`dot-agent-deck`) from the command line: a unit a [dispatcher](dispatcher-mode.md) started, one agent, or a whole [orchestration](orchestration.md). It does what closing a card or a tab does in the desktop app or the TUI, and it works from a shell or from a dispatcher agent, so a dispatcher can tidy up the units it started when you ask it to.
 
 By default, closing a dispatched unit also removes its worktree when that worktree has no uncommitted changes and no other worktrees inside it, unless you ask to keep it (see [Keep a worktree on purpose](#keep-a-worktree-on-purpose)). The unit's branch is always kept.
 
@@ -43,7 +43,7 @@ worktrees:
   /home/you/src/api-dispatch-fix-auth-bug: removed (branch agent/dispatch-fix-auth-bug kept)
 ```
 
-Inside a pane the deck started, `close` acts as that pane's agent, not as you, and the agent rules below apply. A plain shell you opened in a deck pane counts as that pane.
+Inside a pane the deck started, `close` acts as that pane's agent, not as you, and the rules in [Close from a dispatcher agent](#close-from-a-dispatcher-agent) apply. A plain shell you opened in a deck pane counts as that pane.
 
 ## Close from a dispatcher agent
 
@@ -77,7 +77,7 @@ dot-agent-deck close --all [--yes] [--dry-run] [--force] [--keep-worktree] [--js
 | `--all` | Nothing: it lists every unit you may close. |
 | `--all --yes` | The units `--all` listed. |
 | `--dry-run` | Nothing: it shows what would be closed and what would be refused. |
-| `--force` | Also closes a unit that has not reported back, an agent that is busy, and one role of a running orchestration (see the next section). |
+| `--force` | Also closes a unit that has not reported back, an agent that is busy, and one role of a running orchestration ([What is refused, and why](#what-is-refused-and-why)). |
 | `--keep-worktree` | Closes the same things, but leaves each dispatched worktree on disk instead of removing it (see [Keep a worktree on purpose](#keep-a-worktree-on-purpose)). |
 | `--json` | Prints the report as JSON instead of text. |
 
@@ -106,10 +106,10 @@ Without a terminal you cannot be shown a confirmation dialog, so `close` refuses
 
 **Has it reported back** is the check that works the same for every agent: it depends only on the unit running `work-done --done`. The `busy` check depends on the status each agent reports, and some report less than others:
 
-- **Pi** does not report **Needs Input** or **Blocked**, so a Pi agent at a prompt or out of credit is not refused as busy.
+- **Pi** reports **Needs Input** for a dialog another Pi extension raises, and `close` refuses that as busy. Pi has no permission prompts of its own and does not report **Blocked**, so a Pi agent out of credit is not refused as busy.
 - **Devin** does not report **Blocked** or **Error**.
-- **Antigravity** does not report **Blocked**. An `agy` started from a shell inside a pane reports **Needs Input** only from its first prompt on ([Installation → Antigravity CLI](installation.md#antigravity-cli)), so before that one at a start-up question is not refused as busy.
-- **Codex** reports its status fully when the deck's Codex hooks are trusted. When they are not (see [Codex events not showing](troubleshooting.md#codex-events-not-showing)), a Codex agent reads **Idle** once its screen has been still for about three seconds, including while a permission prompt waits for an answer, so it is not refused as busy.
+- **Antigravity** does not report **Blocked**. An `agy` started from a shell inside a pane reports **Needs Input** only from its first prompt on ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)), so before that one at a start-up question is not refused as busy.
+- **Codex** reports its status fully when the deck's Codex hooks are trusted. When they are not (see [Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)), a Codex agent reads **Idle** once its screen has been still for about three seconds, including while a permission prompt waits for an answer, so it is not refused as busy.
 
 An agent whose status the deck has not heard yet is not refused as busy either. Read the `--dry-run` output, or the agent's card, when it matters.
 
@@ -138,11 +138,11 @@ dot-agent-deck close fix-auth-bug --keep-worktree
 dot-agent-deck close fix-auth-bug --keep-worktree --dry-run
 ```
 
-`--keep-worktree` works with every way of choosing what to close: unit names, `--unit-id`, `--pane`, `--orchestration-of` and `--all --yes`. With `--dry-run` it shows `would be kept on request` instead of closing anything. The `worktrees:` section reports the directory as `kept on request` and reminds you how to find it again. If you close just one role of a running orchestration with `--keep-worktree` (`--pane <PANE_ID> --force`, since `close` otherwise refuses to leave the rest of the team without it), the worktree the roles share stays on disk even after you close the other roles without `--keep-worktree`. The TUI and the desktop app offer the same choice in their close confirmations (see [Closing in the TUI and the desktop app](#closing-in-the-tui-and-the-desktop-app)).
+`--keep-worktree` works with every way of choosing what to close: unit names, `--unit-id`, `--pane`, `--orchestration-of` and `--all --yes`. With `--dry-run` it shows `would be kept on request` instead of closing anything. The `worktrees:` section reports the directory as `kept on request` and reminds you how to find it again. If you close just one role of a running orchestration with `--keep-worktree` (`--pane <PANE_ID> --force`, since `close` otherwise refuses to leave the rest of the team without it), the worktree the roles share stays on disk even after you close the other roles without `--keep-worktree`. The desktop app and the TUI offer the same choice in their close confirmations (see [Closing in the TUI and the desktop app](#closing-in-the-tui-and-the-desktop-app)).
 
 A worktree kept this way is yours: closing a later agent you start in the same directory does not remove it. When you are done with it, `dot-agent-deck worktree list` shows it and `dot-agent-deck worktree reclaim` removes it under the same rules as any other leftover worktree, which keep a worktree whose pull request has not merged ([Dispatcher Mode → Finish up](dispatcher-mode.md#finish-up)); run both from the repository the worktree belongs to. To remove it before that, run `git worktree remove <directory>` there, adding `--force` to discard uncommitted changes in it.
 
-If the daemon you are running was started by an older version of the deck, it cannot keep a worktree on close. `close --keep-worktree` then refuses with `cannot keep a worktree on close; nothing was closed` and exits `2`, so nothing is closed and nothing is removed. Restart the daemon onto this version with `dot-agent-deck daemon restart` and run the command again. The TUI and the desktop app do not offer the choice against such a daemon.
+If the daemon you are running was started by an older version of the deck, it cannot keep a worktree on close. `close --keep-worktree` then refuses with `cannot keep a worktree on close; nothing was closed` and exits `2`, so nothing is closed and nothing is removed. Restart the daemon onto this version with `dot-agent-deck daemon restart` and run the command again. The desktop app and the TUI do not offer the choice against such a daemon.
 
 ### Leftover worktrees
 
@@ -153,32 +153,38 @@ After a daemon restart, the units it interrupted are listed in [Interrupted Work
 | Exit status | Meaning |
 |---|---|
 | `0` | Everything named was closed, or listed. |
-| `1` | Something was refused, a close failed or was only partial, or the command was run with an incomplete deck environment (see below). |
+| `1` | Something was refused, a close failed or was only partial, or the command was run with an incomplete deck environment ([When something goes wrong](#when-something-goes-wrong)). |
 | `2` | The running daemon is too old for `close`, or for `--keep-worktree`. Nothing was closed. |
-| `3` | No daemon is running. Nothing was closed. |
+| `3` | No daemon answered. Nothing was closed. |
 
-`--json` prints the daemon's report with four lists added for scripts: `closed`, `refused`, `listed` and `worktrees`, plus `exit_code`. Each entry names the unit in `name` and gives its `unit_id`. In `closed`, `refused` and `worktrees`, a unit id the deck does not know is `null`, and a refusal of the whole command, rather than of one unit, is an entry in `refused` whose `name` and `unit_id` are both `null`. Entries in `listed` always carry `panes`, and carry `name`, `unit_id`, `reported`, `completed_at_ms`, `worktree`, `branch` and `clone` only when there is something to report, leaving each one out rather than setting it to `null`: `completed_at_ms`, for example, is missing for a unit that has not finished. With `--all --yes`, the list that was closed from is under `preview`. `truncated` is `true` when `--all` listed only the first 256 units. An entry of the report's `targets`, and of `listed`, carries its own `truncated: true` when one of its lists — the candidates of an `ambiguous` refusal, their panes, the units it left open, or its panes — shows only part of what there was, or when a report too large to send whole had its long fields shortened, each ending in `…`; the human output says so under that entry. A unit's `unit_id` is never shortened, so you can always pass it to `close --unit-id`. A shortened list or field changes only the report: every pane of a unit that was closed is stopped.
+`--json` prints the daemon's report with four lists added for scripts: `closed`, `refused`, `listed` and `worktrees`, plus `exit_code`. Each entry names the unit in `name` and gives its `unit_id`.
+
+In `closed`, `refused` and `worktrees`, a unit id the deck does not know is `null`, and a refusal of the whole command, rather than of one unit, is an entry in `refused` whose `name` and `unit_id` are both `null`. Entries in `listed` always carry `panes`, and carry `name`, `unit_id`, `reported`, `completed_at_ms`, `worktree`, `branch` and `clone` only when there is something to report, leaving each one out rather than setting it to `null`: `completed_at_ms`, for example, is missing for a unit that has not finished.
+
+With `--all --yes`, the list that was closed from is under `preview`. `truncated` is `true` when `--all` listed only the first 256 units. An entry of the report's `targets`, and of `listed`, carries its own `truncated: true` when one of its lists — the candidates of an `ambiguous` refusal, their panes, the units it left open, or its panes — shows only part of what there was, or when a report too large to send whole had its long fields shortened, each ending in `…`; the human output says so under that entry. A unit's `unit_id` is never shortened, so you can always pass it to `close --unit-id`. A shortened list or field changes only the report: every pane of a unit that was closed is stopped.
 
 A script that closes the units whose pull requests merged can join `close --all --json` with `dot-agent-deck worktree list --json`, which reports each worktree's PR state, on the branch, and close each selected unit with `close --unit-id` and the `unit_id` from `listed`.
 
 ## Closing in the TUI and the desktop app
 
-The TUI and the desktop app close the same things and clean up worktrees the same way, with a confirmation dialog instead of the refusals above.
+The desktop app and the TUI close the same things and clean up worktrees the same way, with a confirmation dialog instead of the refusals `close` prints ([What is refused, and why](#what-is-refused-and-why)).
+
+**Desktop:** press the stop control on the agent's row and then **Close agent**, or **Close** on an orchestration's group header and then **Close all N roles**. For a role of an orchestration, the agent's confirmation offers both **Close agent**, which closes only that role, and **Close orchestration**, which closes every role as the group header's **Close** does; on the orchestrator, **Close orchestration** is the highlighted choice. As in the TUI, the confirmation warns when uncommitted changes, or other worktrees inside it, will keep a dispatched worktree, and names its directory and those worktrees.
 
 **TUI:** select the card on the dashboard, or go to the orchestration's tab, and press `Ctrl+W` in command mode, or click the card's `[Close]` button or the tab's `[×]`. Choose **Close** in the confirmation. If the unit's worktree has uncommitted changes, the confirmation says it will be kept and names it, and the status line reports what happened after the close. If other worktrees are inside it, the confirmation reads `Holds other worktrees, so it is KEPT:` and lists them under `holds:`. To keep a dispatched unit's worktree whatever its state, choose **Close, keep worktree** instead: the status line then reads `Worktree kept on request:` followed by its directory. The choice appears only when the deck daemon you are attached to can keep a worktree; after an upgrade, restart the daemon to get it. See [Keyboard Shortcuts](keyboard-shortcuts.md).
 
-**Desktop:** press the stop control on the agent's row and then **Close agent**, or **Close** on an orchestration's group header and then **Close all N roles**. For a role of an orchestration, the agent's confirmation offers both **Close agent**, which closes only that role, and **Close orchestration**, which closes every role as the group header's **Close** does; on the orchestrator, **Close orchestration** is the highlighted choice. As in the TUI, the confirmation warns when uncommitted changes, or other worktrees inside it, will keep a dispatched worktree, and names its directory and those worktrees. For a dispatched unit, the confirmation also shows a **Keep the worktree** checkbox; tick it and the close you press keeps the worktree whatever its state, and the notice then reads `Worktree kept on request:` followed by the directory. Closing one role of an orchestration with the box ticked keeps the worktree the roles share, even after you close the other roles without it. The TUI has no single-role close: closing a role's card closes its whole orchestration, so its keep choice keeps the worktree for every role at once, and it offers the keep as a separate **Close, keep worktree** choice rather than a checkbox. As in the TUI, the checkbox appears only when the daemon can keep a worktree. After the close, a notice names the daemon and the directory actually kept; it stays until you dismiss it with its **×**. See [Desktop App → Dashboard](desktop/dashboard.md#closing-agents-and-orchestrations).
+For a dispatched unit, the confirmation also shows a **Keep the worktree** checkbox; tick it and the close you press keeps the worktree whatever its state, and the notice then reads `Worktree kept on request:` followed by the directory. Closing one role of an orchestration with the box ticked keeps the worktree the roles share, even after you close the other roles without it. The TUI has no single-role close: closing a role's card closes its whole orchestration, so its keep choice keeps the worktree for every role at once, and it offers the keep as a separate **Close, keep worktree** choice rather than a checkbox. As in the TUI, the checkbox appears only when the daemon can keep a worktree. After the close, a notice names the daemon and the directory actually kept; it stays until you dismiss it with its **×**. See [Desktop App → Dashboard](desktop/dashboard.md#closing-agents-and-orchestrations).
 
 A unit closed with `close` disappears from both clients, and a unit closed in a client is gone from `close --all`.
 
 ## When something goes wrong
 
-Stopping an agent has a time limit. If its process does not confirm that it exited, the deck reports that the stop could not be confirmed instead of waiting indefinitely; the process may still be running. In the TUI and desktop app, the close error leaves the card available to inspect. With `close`, every pane whose stop is unconfirmed is listed as a survivor, the command exits `1`, and the deck does not report the unit closed or remove its worktree. Check the process and the daemon log, then retry the same close: the deck keeps the unconfirmed agent's cleanup record so the retry can finish the stop and its cleanup.
+Stopping an agent has a time limit. If its process does not confirm that it exited, the deck reports that the stop could not be confirmed instead of waiting indefinitely; the process may still be running. In the desktop app and the TUI, the close error leaves the card available to inspect. With `close`, every pane whose stop is unconfirmed is listed as a survivor, the command exits `1`, and the deck does not report the unit closed or remove its worktree. Check the process and the daemon log, then retry the same close: the deck keeps the unconfirmed agent's cleanup record so the retry can finish the stop and its cleanup.
 
 | Message | Cause | What to do |
 |---|---|---|
-| `the running daemon (…) is too old for close; nothing was closed` | The daemon was started by an older version of the deck. | Restart it onto this version with `dot-agent-deck daemon restart`, or close from the TUI or the desktop app. |
-| `no daemon is running …; nothing was closed` | No daemon is running for this user. `close` never starts one. | Nothing is running, so there is nothing to close. |
+| `the running daemon (…) is too old for close; nothing was closed` | The daemon was started by an older version of the deck. | Restart it onto this version with `dot-agent-deck daemon restart`, or close from the desktop app or the TUI. |
+| `no daemon is running …; nothing was closed` | No daemon answered at the address this command uses. `close` never starts one. | Check that you are on the machine whose daemon runs the agents, and that `DOT_AGENT_DECK_ATTACH_SOCKET` (if set) names that daemon's socket ([Environment Variables](configuration-environment.md#paths-and-endpoints)), before concluding the agents have stopped. |
 | `close: …` naming `DOT_AGENT_DECK_PANE_ID`, `DOT_AGENT_DECK_AGENT_ID` or `DOT_AGENT_DECK_PANE_CAPABILITY` | Some of the variables the deck sets in its panes are present and some are missing or empty, so `close` cannot tell whether a person or an agent is asking. It refuses rather than guess. | Run it from a terminal outside the deck, where none of them is set, or from the agent's own pane with the environment the deck gave it. |
 | `the running daemon (…) cannot keep a worktree on close; nothing was closed` | `--keep-worktree` was given, and the daemon was started by an older version of the deck. | Restart it onto this version with `dot-agent-deck daemon restart`, then run the command again. |
 | `PARTIALLY: still running: …` | Some agents of the unit stopped and some did not, or their exits could not be confirmed. | Inspect the named survivors. Close any still listed with `--pane`, or from a client. |

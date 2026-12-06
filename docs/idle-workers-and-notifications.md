@@ -1,23 +1,23 @@
 # Idle Workers & Notifications
 
-When a worker in an [orchestration](orchestration.md) gets stuck (it stops responding, sits at a prompt, stops on an error, runs out of provider credits, or exits without finishing its task), the deck sends a report to the orchestrator. What the orchestrator does next, such as chasing the worker, handing the task to another role, or telling you, depends on the instructions you give it.
+When a worker in an [orchestration](orchestration.md) gets stuck (it stops responding, sits at a prompt, stops on an error, runs out of provider credits, or exits without finishing its task), DOT Deck (`dot-agent-deck`) sends a report to the orchestrator. There is nothing to turn on: the reports come with every orchestration, and `worker_response_timeout_minutes` in `.dot-agent-deck.toml` sets how long a worker may take. What the orchestrator does next, such as chasing the worker, handing the task to another role, or telling you, depends on the instructions you give it.
 
 Reports are sent only inside an orchestration: an orchestration tab in the TUI, an **ORCHESTRATION** group on the desktop app's Dashboard, or an orchestration started by a dispatcher or a schedule. A standalone agent and a single-agent schedule get none. Apart from one notification for a question an agent has left waiting ([When a question waits](session-management.md#when-a-question-waits)), the deck does not message you itself; to be notified on your phone, see [Get notified when a run needs you](#get-notified-when-a-run-needs-you).
 
 ## The reports
 
-Each report waits in the orchestrator's inbox and reaches its conversation through the installed integration, in both clients. Its `Sent by:` line identifies a deck notice, and it asks the orchestrator to decide what to do. The TUI card and desktop tile show the [delivery badge](orchestration.md#delivery-in-the-tui-and-desktop-app); the desktop handoff rail also tracks worker handoffs.
+Each report waits in the orchestrator's inbox and reaches its conversation through the installed integration, in both clients. Its `Sent by:` line identifies a deck notice, and it asks the orchestrator to decide what to do. The desktop tile and TUI card show the [delivery badge](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app); the desktop handoff rail also tracks worker handoffs.
 
 | Report starts with | Sent when | Setting |
 |---|---|---|
-| `A delegated worker has not responded with work-done` | The worker has not run `work-done` within `worker_response_timeout_minutes` (default 120) of receiving its task. | [`worker_response_timeout_minutes`](#change-how-long-a-worker-may-take) |
+| `A delegated worker has not responded with work-done` | The worker has not reported the task with `work-done --task-id <id>` within `worker_response_timeout_minutes` (default 120) of receiving it. A plain `work-done` without the task's id is a note and leaves the task owed. | [`worker_response_timeout_minutes`](#change-how-long-a-worker-may-take) |
 | `Task m-… to the worker in role … has not reached the worker` | The task still has no receipt after five minutes; the report says whether it is queued or was taken without acknowledgement and, when the deck is holding the doorbell for the worker, why: for example an unsent draft in its input, a paste that has not finished, a prompt it may be waiting at, or that the deck does not type into that agent and it has to be sent a prompt. The report gives the reason as it stood when it was sent; the worker's card or tile shows the current one. | none needed for normal use |
 | `Task m-… to the worker in role … may or may not have reached the worker` | The deck handed the task to a Claude Code, OpenCode or Pi worker, lost track of whether it arrived, and its marked repeats did not settle it. The worker's card or tile offers **Retry** and **Cancel**. | none |
 | `Task m-… to the worker in role … is undeliverable` | The deck has stopped trying to deliver the task, and the report says why: the worker's pane ended before it took the task (the command started in the pane exited, with its exit code, the deck's connection to the pane ended, or the pane was closed or replaced), it was handed over as many times as the deck allows, or you cancelled it before it arrived. A pane ending doesn't prove that an agent started in the background ended, so check the worker before you give the task to another. Unless you cancelled it before it arrived, the report says the worker may have the task and asks the orchestrator to check the worker's pane first. A task handed over as many times as the deck allows can still be reported done. | none |
 | `Task m-… to the worker in role … was cancelled by the user after the deck had handed it over` | You pressed **Cancel** on a task that may already have reached the worker, which may be working on it. | none |
 | `Correction: task m-… to the worker in role …` | A task the orchestrator was told had not arrived, was uncertain, undeliverable or cancelled reached the worker after all. If the task was already given to someone else, it may now be done twice. | none |
 | `A delegated worker is waiting for input` | A worker that has not finished its task has been waiting for input for 30 seconds. | `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` |
-| `A delegated worker stopped on an error` | A worker that has not finished its task ended its turn on an error, such as a provider rate limit or outage, and has not started working again within 30 seconds. Its card shows **Error** (desktop **error**). Sent for Claude Code, Codex and OpenCode workers. | `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` |
+| `A delegated worker stopped on an error` | A worker that has not finished its task ended its turn on an error, such as a provider rate limit or outage, and has not started working again within 30 seconds. Its card shows **Error** (desktop **error**). Sent for Claude Code, Codex, OpenCode and Antigravity workers. | `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` |
 | `⚠ delegated worker exited without work-done` | The worker's agent exited before it reported. The report names the tasks it had not reported. | none |
 | `⚠ delegated worker never came up` | A `clear = true` worker restarted for a new task exited before it took the task, so the task was not delivered. | none |
 | `⚠ delegated worker respawn failed` | A `clear = true` worker could not be restarted at all, usually because the role's `command` fails, so the task was not delivered. | none |
@@ -27,17 +27,17 @@ What each report means for the orchestrator's next step:
 
 - **A task not yet acknowledged** produces a delivery notice for the orchestrator. Check the worker's inbox badge and pane before asking it to repeat the task.
 - **Uncertain, or cancelled after it was handed over:** the worker may or may not have the task. The report asks the orchestrator to check the worker's pane before delegating it again. A correction may follow if the deck later learns the worker has it; go by the pane, not by the absence of a correction.
-- **Undeliverable:** the deck will not deliver the task again. Before delegating it again, giving it to another role or telling you, the report asks the orchestrator to check the worker's pane, because a task the deck handed over before giving up can still have reached it; a `work-done` for it is to be trusted over this report. Otherwise the task can be done twice. [Delivery in the TUI and desktop app](orchestration.md#delivery-in-the-tui-and-desktop-app) explains **Retry** and **Cancel**.
+- **Undeliverable:** the deck will not deliver the task again. Before delegating it again, giving it to another role or telling you, the report asks the orchestrator to check the worker's pane, because a task the deck handed over before giving up can still have reached it; a `work-done --task-id` report for it is to be trusted over this report. Otherwise the task can be done twice. [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) explains **Retry** and **Cancel**.
 - **Waiting for input** includes the last lines of the worker's pane, so the orchestrator can see what needs an answer.
 - **Waiting for input** depends on the agent. For Claude Code it means a permission prompt; a Claude Code worker that asks a question in plain text simply ends its turn, so only the timeout report covers it. [Session Management](session-management.md) lists what each status means per agent.
 - **Stopped on an error:** the worker does not go on with the task by itself, and still counts as busy with it. The report includes the last lines of the worker's pane, where the error usually is. To have the same worker try again, the orchestrator delegates the task to that role again with `--supersede`; otherwise it gives the task to another role or tells you. A worker whose provider refused it for a usage limit or credits gets the **Blocked** report instead. Pi and Devin report no failed turn to the deck, so their workers get neither report; the timeout report covers them ([Which agents report which status](session-management.md#which-agents-report-which-status)).
-- **Exited:** the worker still counts as busy with its task. Run `dot-agent-deck pane restart <role>`, or delegate with `--supersede`, before giving that role new work ([One task per worker at a time](orchestration.md#one-task-per-worker-at-a-time)). A `work-done` that arrives just after this report is to be trusted over it.
+- **Exited:** the worker's unfinished tasks end with it and no longer count as busy. Delegate that work again. A `clear = false` worker has to be started again first (`dot-agent-deck pane restart <role>`); a `clear = true` worker is started for its next task. A report the deck had already begun accepting when the worker exited can still settle its task; a new report for a task that has already ended is refused.
 - **Never came up** and **respawn failed:** re-delegating to the same role runs the same `command` and fails the same way until the role's configuration is fixed, so the orchestrator should tell you or give the task to another role. See [A delegated worker never came up](orchestration.md#a-delegated-worker-never-came-up).
 - **Blocked:** a usage limit can clear on its own. The report asks the orchestrator to check the worker's card first: if it still shows Blocked, give the task to another role or tell you; if the worker is working again, keep waiting.
 
 The exited, never-came-up, respawn-failed and blocked reports name the worker by its pane id, not by its role. The pane id usually contains a form of the orchestration's name. The [daemon log](troubleshooting.md#enabling-debug-logs) line written beside each report names the role and, where there is one, the error.
 
-Native delivery leaves your input box alone. If the doorbell is needed, it waits while anything typed into the input box hasn't been checked; see [A deck prompt waits while you have an unsent draft](orchestration.md#a-deck-prompt-waits-while-you-have-an-unsent-draft).
+Native delivery leaves your input box alone. If the doorbell is needed, it waits while anything typed into the input box hasn't been checked; see [A deck prompt waits while you have an unsent draft](orchestration-delivery.md#a-deck-prompt-waits-while-you-have-an-unsent-draft).
 
 ## Change how long a worker may take
 
@@ -88,7 +88,7 @@ Comments and blank lines before it are fine. **Check:** the first non-comment, n
 
 ## Tune or turn off the other reports
 
-The waiting report and the stopped-on-an-error report share one environment setting. They are read by the daemon, so set them on the command that starts the daemon and restart a daemon that is already running; see [Setting the delivery variables](orchestration.md#setting-the-delivery-variables).
+The waiting report and the stopped-on-an-error report share one environment setting. They are read by the daemon, so set them on the command that starts the daemon and restart a daemon that is already running; see [Setting the delivery variables](orchestration-delivery.md#setting-the-delivery-variables).
 
 | Variable | Default | Values |
 |---|---|---|
@@ -103,8 +103,8 @@ DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS=0 dot-agent-deck
 ## What to expect
 
 - **One idle-worker report per task.** A worker stuck for a day produces one report, not a series.
-- **A `work-done` cancels the pending reports for that task**, even one that arrives a second before the deadline.
-- **Closing the worker's pane, or `dot-agent-deck pane restart <role>`, cancels them too.** A task that was still being handed to the worker when you restarted it goes to the replacement and is watched as usual.
+- **A `work-done --task-id <id>` report cancels the pending reports for that task**, even one that arrives a second before the deadline. A plain `work-done` is a note and cancels nothing.
+- **Closing the worker's pane, or `dot-agent-deck pane restart <role>`, cancels them too.** A restart also cancels the tasks the old worker still owed, so delegate any of them that is still needed again. A delegation that was waiting for the restart to finish is delivered to the replacement and watched as usual.
 - **Reports go only to the orchestrator that delegated the task.** If that orchestrator is gone when a report is due (its pane closed, or a different agent now runs in it), the report is dropped.
 - **Reports do not act on the worker.** Sending a report does not stop, restart or interrupt the worker; the orchestrator decides what happens next.
 - **Restarting the daemon forgets the tasks in progress.** Tasks delegated before the restart are not reported; tasks delegated after it are.

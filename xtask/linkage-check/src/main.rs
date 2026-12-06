@@ -64,6 +64,10 @@
 //! - `site` — PRD #1419: builds the website's output (published Markdown,
 //!   `llms.txt`, `llms-full.txt`, images) from `docs/published.toml` into the
 //!   directory given as its argument. The logic is `xtask-site`'s library.
+//! - `docs-eval` — issue #2664: asks a model the committed docs questions
+//!   with only the branch's built docs site in front of it and grades the
+//!   answers. Reaches a real model on the developer's own credential, so it is
+//!   local-only. The logic is `xtask-docs-eval`'s library.
 //! - `clean-e2e-tmp` — issue #322: reaps stale e2e harness temp dirs left
 //!   behind by SIGKILLed test processes. Decides by whether the owning PID
 //!   in the `dad-tests-<pid>-*` name is still alive rather than by age
@@ -1686,6 +1690,9 @@ fn main() -> ExitCode {
     }
     if matches!(args.first().map(String::as_str), Some("site")) {
         return xtask_site::run(&repo_root(), &args[1..]);
+    }
+    if matches!(args.first().map(String::as_str), Some("docs-eval")) {
+        return xtask_docs_eval::run(&repo_root(), &args[1..]);
     }
     if matches!(args.first().map(String::as_str), Some("affected-checks")) {
         return affected_checks::run(&repo_root(), &args[1..]);

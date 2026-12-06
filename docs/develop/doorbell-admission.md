@@ -1,6 +1,6 @@
 # Doorbell admission
 
-Maintainer reference for how the deck decides whether it may type the doorbell line into an agent's pane, and what it reads to decide. User behaviour belongs in [Orchestration](../orchestration.md#delivery-in-the-tui-and-desktop-app) and [Troubleshooting](../troubleshooting.md); the messaging model around it is in [Agent messaging](agent-messaging.md).
+Maintainer reference for how the deck decides whether it may type the doorbell line into an agent's pane, and what it reads to decide. User behaviour belongs in [Orchestration](../orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) and [Troubleshooting](../troubleshooting.md); the messaging model around it is in [Agent messaging](agent-messaging.md).
 
 ## What the doorbell does, in order
 
@@ -194,3 +194,11 @@ The pathological traces are erase-display with header-like rows at 512 × 512, l
 - The time figures are units times the cost per unit measured on one machine. A machine half as fast spends twice the time on the same units; the work bound is the same everywhere.
 - A pane whose every push stays under the evidence parser's per-push limit costs that much on every push for as long as it prints. The bound is per push, as decided, not a rate limit.
 - The prices are upper bounds read from `vt100` 0.18.1. A `vt100` update that adds an operation over many cells needs a price for it, and the calibration rerun.
+
+## The doorbell line's mechanics (moved from `docs/orchestration.md`, issue #2664)
+
+The user page now says what the doorbell line looks like and what to do when it is left in an input box ([Message delivery](../orchestration-delivery.md#a-deck-prompt-waits-while-you-have-an-unsent-draft)). These two paragraphs carried the mechanism and are kept here as the user page last worded them:
+
+The six letters in brackets are drawn afresh each time the deck types the line. They let the deck tell its own line from anything else on the screen, so it can check that the line reached the input box intact and that the agent took it. The deck does not type the doorbell into other agents ([Which agents wake for messages](../orchestration-delivery.md#which-agents-wake-for-messages)).
+
+The deck types the line, checks that the input box shows exactly that line, presses Enter, and then checks that the agent took it. If the deck sees the message taken some other way, or the agent stop being idle, before it presses Enter, it presses nothing. It checks the screen once more just before the Enter; a dialog that opens after that last look can still receive the Enter. If that happens, or the agent does not take the Enter, the deck deletes the line it typed only where it can confirm the input box is empty afterwards; with Claude Code it can't, so it leaves the line in the input box. When it has left its line there, or can't tell what happened to it, it types nothing more into that agent until you submit or clear its input box and a check of the box finds it empty (for an agent whose box it can't check, until the agent restarts), and the card tells you to check the input box: delete the line, or press Enter to send it, which asks the agent to fetch its messages. When the deck deleted a line whose Enter the agent did not take, the card says `the agent did not take the deck's Enter` instead. Keys you type in the pane while the deck is typing its line are held until the deck has finished, then sent exactly as you typed them.

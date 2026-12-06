@@ -375,7 +375,7 @@ fn key_forwarding_002_enhanced_keyboard_protocol_pushed_and_popped() {
          Shift+Enter has no distinct encoding and arrives as a bare CR — so the modifier is \
          gone before any deck code runs and the M1 encoder never sees it. This is the M2 half \
          of PRD #227, and it is what makes the fix work with NO user-side terminal \
-         configuration (docs/troubleshooting.md, changelog.d/227.feature.md).\nStream:\n{:?}",
+         configuration (docs/troubleshooting-messages.md, changelog.d/227.feature.md).\nStream:\n{:?}",
         deck.stream_text()
     );
 
