@@ -711,17 +711,36 @@ fn auto_restore_in_progress(iw: &InterruptedWork) -> bool {
 /// PRD #1790 (§3.3): the after-restart notice from the attached daemon's
 /// automatic restore, when it has something to say; with a held saved task,
 /// how to send it.
+///
+/// PR #2660 fix44 (CLAUDE.md rule 22): `T` is promised only for a held task
+/// whose new agent has an id a card can match
+/// ([`words::sendable_successor`], the check the CLI makes before it names
+/// its command). A held task with a missing or malformed id gets the CLI's
+/// by-hand sentence instead; with held tasks of both kinds, both are said.
 pub(super) fn auto_restore_notice(ui: &UiState) -> Option<String> {
-    let mut text = own_auto_status(&ui.interrupted).and_then(words::auto_restore_notice)?;
-    if holds_saved_task(ui) {
-        text.push_str(&format!(
-            " {} {}",
-            words::SAVED_TASK_NOT_SENT_HINT,
-            words::send_saved_task_key_hint(&display_notation(
-                &ui.keybindings,
-                KbAction::SendSavedTask
-            ))
-        ));
+    let auto = own_auto_status(&ui.interrupted)?;
+    let mut text = words::auto_restore_notice(auto)?;
+    let held = || {
+        auto.outcomes
+            .iter()
+            .filter(|outcome| outcome.saved_task_held)
+    };
+    let sendable = held().any(|outcome| words::sendable_successor(outcome).is_some());
+    let by_hand = held().any(|outcome| words::sendable_successor(outcome).is_none());
+    if sendable || by_hand {
+        text.push(' ');
+        text.push_str(words::SAVED_TASK_NOT_SENT_HINT);
+    }
+    if sendable {
+        text.push(' ');
+        text.push_str(&words::send_saved_task_key_hint(&display_notation(
+            &ui.keybindings,
+            KbAction::SendSavedTask,
+        )));
+    }
+    if by_hand {
+        text.push(' ');
+        text.push_str(words::SEND_SAVED_TASK_BY_HAND_HINT);
     }
     Some(text)
 }

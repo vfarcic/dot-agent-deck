@@ -37,7 +37,7 @@ In `ClientSpawns` mode (the desktop's local Replace) steps 1 and 3–6 are the s
 
 ## What is actually at stake
 
-The refusal exists because a daemon holds state that exists nowhere else. `pane_role_map`, `pane_orchestration_map`, `orchestrator_pane_ids` and `pane_cwd_map` are populated by `AppState::register_orchestration_role` and have no persistence path of any kind. Stopping the daemon deletes them, and an agent that has detached from the PTY it was born under survives the stop: it keeps running, keeps posting hook events, keeps looking healthy on its card — and can never delegate again. That is issue #770, and `CLAUDE.md` rule 15 carries the operational half.
+The refusal exists because a daemon holds state that exists nowhere else. `pane_role_map`, `pane_orchestration_map`, `orchestrator_pane_ids` and `pane_cwd_map` are populated by `AppState::register_orchestration_role` and have no persistence path of any kind. Stopping the daemon deletes them, and an agent that has detached from the PTY it was born under survives the stop: it keeps running, keeps posting hook events, keeps looking healthy on its card — and can never delegate again. That is issue #770, and `CLAUDE.md` rule 15 carries the operational half. Since PRD #1790 Stage 4 the `StopDaemon` verb leaves out of the refusal a role whose agent comes back with its conversation, because the restart registers that role again from its launch record ([`agent-restore.md`](agent-restore.md#teams-stage-4)); the pid path an older daemon takes still refuses for every role.
 
 Losing the agent *processes* is bad and recoverable. Losing the *registrations* is bad and not.
 

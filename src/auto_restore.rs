@@ -161,6 +161,17 @@ pub struct RunFile {
     /// by every later start, so it outlives the files that first set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_through_ms: Option<u64>,
+    /// PR #2660 review (Qodo): the attempts this start claimed and had not
+    /// started, nor begun to start, when a graceful stop was recorded. The
+    /// start that decides this run brings them back in its place
+    /// ([`Self::carried_from`]). An older build ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unstarted: Vec<String>,
+    /// PR #2660 review (Qodo): the stopped runs whose `unstarted` attempts
+    /// this start took over, so no later start takes them again. An older
+    /// build ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_from: Vec<String>,
 }
 
 /// A graceful stop of a run.
@@ -191,6 +202,9 @@ pub(crate) struct HeldTask {
     /// The unit's item, which sending the task closes.
     pub(crate) item: WorkId,
     pub(crate) cwd: String,
+    /// The identity `cwd` named when the unit's agent first started there
+    /// (PR #2660 fix20), checked again before the task is read from it.
+    pub(crate) cwd_identity: Option<crate::launch_records::FolderIdentity>,
     pub(crate) pane_id: String,
 }
 
@@ -277,6 +291,10 @@ struct Inner {
     /// ([`Admission`]), by admission.
     admitting: HashMap<u64, Admitting>,
     next_admission: u64,
+    /// PR #2660 review (Qodo): the claimed attempts whose start is under way
+    /// ([`AutoRestore::begin_starts`]), each from when its own start began:
+    /// a team's agents are begun one at a time.
+    in_flight: HashSet<String>,
 }
 
 /// PR #2646 review: a client's start [`AutoRestore::admit`] let through. Held
@@ -324,6 +342,37 @@ fn restoring(inner: &Inner) -> bool {
     )
 }
 
+/// PR #2660 review (Qodo): the attempts the plan in `inner` claimed that have
+/// no outcome yet and whose own start has not begun: what a stop now leaves
+/// for the next start, the agents of a team not begun yet included. Empty
+/// once the plan settled, and when it planned nothing.
+fn unstarted_claims(inner: &Inner) -> Vec<String> {
+    let Some(file) = inner.file.as_ref() else {
+        return Vec::new();
+    };
+    if file.phase != AutoRestorePhase::Running {
+        return Vec::new();
+    }
+    let handled: HashSet<&str> = inner
+        .status
+        .as_ref()
+        .map(|status| {
+            status
+                .outcomes
+                .iter()
+                .map(|outcome| outcome.attempt.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    file.claimed
+        .iter()
+        .filter(|attempt| {
+            !handled.contains(attempt.as_str()) && !inner.in_flight.contains(attempt.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
 /// The daemon's automatic restore: its status, the run file it keeps, the
 /// targets it guards and the saved tasks it holds. Held by the registry
 /// ([`AgentPtyRegistry::auto_restore`]).
@@ -367,8 +416,14 @@ impl AutoRestore {
         {
             let mut inner = self.lock();
             inner.stopped = true;
+            // PR #2660 review (Qodo): a stop before the plan's starts are
+            // all handled leaves the ones not begun to the next start.
+            let unstarted = unstarted_claims(&inner);
             match inner.file.as_mut() {
-                Some(file) => file.stopped = Some(stopped),
+                Some(file) => {
+                    file.stopped = Some(stopped);
+                    file.unstarted = unstarted;
+                }
                 None => return true,
             }
         }
@@ -427,6 +482,8 @@ impl AutoRestore {
                     how: "stop".into(),
                     ms: crate::launch_records::now_ms(),
                 });
+                // Nothing of this plan will start: the stop came first.
+                file.unstarted = file.claimed.clone();
             }
             let before = inner.file.replace(file.clone());
             (inner.store.clone(), before)
@@ -650,6 +707,44 @@ impl AutoRestore {
         if let Some(target) = agent.guarded().await {
             self.lock().successors.push((agent_id.to_string(), target));
         }
+    }
+
+    /// PR #2660 review (Qodo): the automatic restore is about to start the
+    /// claimed `attempts`. `false`, marking nothing, once a graceful stop was
+    /// recorded: those are left to the next start ([`RunFile::unstarted`]).
+    /// The check and the mark are one step under the lock [`Self::record_stopped`]
+    /// takes, so each attempt is either begun or left, never both. A restore
+    /// of an item marks each of its agents as that agent's start begins
+    /// ([`crate::agent_restore::restore_automatically`]).
+    pub(crate) fn begin_starts(&self, attempts: &[String]) -> bool {
+        let mut inner = self.lock();
+        if inner.stopped {
+            return false;
+        }
+        inner.in_flight.extend(attempts.iter().cloned());
+        true
+    }
+
+    /// The starts [`Self::begin_starts`] marked are over.
+    fn end_starts(&self, attempts: &[String]) {
+        let mut inner = self.lock();
+        for attempt in attempts {
+            inner.in_flight.remove(attempt);
+        }
+    }
+
+    /// Whether a graceful stop was recorded: the restore begins nothing more.
+    fn stopping(&self) -> bool {
+        self.lock().stopped
+    }
+
+    /// Whether `attempt` was left to the next start by a recorded stop
+    /// ([`RunFile::unstarted`]).
+    fn left_to_next_start(&self, attempt: &str) -> bool {
+        self.lock()
+            .file
+            .as_ref()
+            .is_some_and(|file| file.unstarted.iter().any(|a| a == attempt))
     }
 
     /// Review N4: the automatic restore is about to start an agent in
@@ -1030,9 +1125,12 @@ fn read_run_file(dir: &TrustedDir, name: &str, bytes: &mut u64) -> std::io::Resu
     }
     if run.decided_runs.len() > MAX_DECIDED_RUNS
         || run.claimed.len() > MAX_AUTO_RESTORE
+        || run.unstarted.len() > MAX_AUTO_RESTORE
+        || run.carried_from.len() > MAX_DECIDED_RUNS
         || !run
             .decided_runs
             .iter()
+            .chain(&run.carried_from)
             .all(|decided| valid_component(decided))
     {
         return Err(invalid("the run file's lists are out of bounds"));
@@ -1285,9 +1383,14 @@ struct Planned {
     attempt: AttemptId,
     name: Option<String>,
     resume: bool,
+    /// Why it is started over rather than restored with its conversation,
+    /// when `resume` is false, as the forecast says it.
+    start_over_reason: RestoreReason,
     unit: bool,
     work: WorkId,
     cwd: Option<String>,
+    /// The identity `cwd` named at launch (PR #2660 fix20).
+    cwd_identity: Option<crate::launch_records::FolderIdentity>,
     command: Option<String>,
 }
 
@@ -1502,6 +1605,8 @@ fn plan(
         held: None,
         stopped: None,
         adopted_through_ms: None,
+        unstarted: Vec::new(),
+        carried_from: Vec::new(),
     };
     let mut status = AutoRestoreStatus {
         process: process.to_string(),
@@ -1567,6 +1672,41 @@ fn plan(
     // it goes on to do with those runs.
     status.decided_runs = Some(file.decided_runs.clone());
     let files: HashMap<&str, &RunFile> = store.iter().map(|f| (f.run.as_str(), f)).collect();
+    // PR #2660 review (Qodo): a run stopped gracefully before it started
+    // every agent it claimed leaves those to this start, once: the runs it
+    // decided are not decided again, so its claims are taken over instead,
+    // and named here so no later start takes them again. A hold or the
+    // switch being off leaves them for a person, as it does the runs this
+    // start decides; one from before this boot does not come back
+    // (decision D1).
+    let carried_over: HashSet<&str> = store
+        .iter()
+        .flat_map(|f| f.carried_from.iter().map(String::as_str))
+        .collect();
+    let mut carried: HashSet<&str> = HashSet::new();
+    let mut carried_rebooted: HashSet<&str> = HashSet::new();
+    for stopped in store.iter().filter(|f| {
+        f.stopped.is_some()
+            && !f.unstarted.is_empty()
+            && !live(&f.run)
+            && !carried_over.contains(f.run.as_str())
+    }) {
+        if file.carried_from.len() >= MAX_DECIDED_RUNS {
+            break;
+        }
+        file.carried_from.push(stopped.run.clone());
+        let into = if from_before_boot(
+            stopped.boot.as_deref(),
+            boot.as_deref(),
+            stopped.started_ms,
+            boot_time,
+        ) {
+            &mut carried_rebooted
+        } else {
+            &mut carried
+        };
+        into.extend(stopped.unstarted.iter().map(String::as_str));
+    }
     let undecided_runs: Vec<&str> = undecided.iter().map(|(run, _)| *run).collect();
     if let Some((code, of_run, reason)) =
         hold_reason(&files, store_read.complete, &undecided_runs, switch)
@@ -1619,7 +1759,7 @@ fn plan(
         let mut agents = Vec::new();
         for agent in &item.agents {
             let run = agent.attempt.run();
-            if rebooted.contains(run) {
+            if rebooted.contains(run) || carried_rebooted.contains(agent.attempt.as_str()) {
                 if automatic_action(agent.restore, agent.agent_type.as_ref()).is_some() {
                     status.outcomes.push(left_out(
                         agent,
@@ -1629,7 +1769,7 @@ fn plan(
                 }
                 continue;
             }
-            if !candidates.contains(run) {
+            if !candidates.contains(run) && !carried.contains(agent.attempt.as_str()) {
                 continue;
             }
             let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
@@ -1668,13 +1808,25 @@ fn plan(
                 continue;
             }
             count += 1;
+            // PRD #1790 Stage 4, decision 5: a worker that starts fresh for
+            // each task comes back fresh while it is between tasks, whether
+            // or not its agent can be resumed.
+            let clear_worker = crate::team_restore::idle_clear_worker(&snap.read.lines, record);
             agents.push(Planned {
                 attempt: agent.attempt.clone(),
                 name: agent.name.clone(),
-                resume,
-                unit: item.kind == ItemKind::Unit,
+                resume: resume && !clear_worker,
+                start_over_reason: if clear_worker {
+                    RestoreReason::ClearWorker
+                } else {
+                    RestoreReason::AgentCannotResume
+                },
+                // A team's role is not a unit's agent waiting for its saved
+                // task.
+                unit: item.kind == ItemKind::Unit && !record.is_role(),
                 work: record.work.clone(),
                 cwd: record.cwd.clone(),
+                cwd_identity: record.cwd_identity,
                 command: record.command.clone(),
             });
         }
@@ -1827,6 +1979,9 @@ async fn run(
     if !written || items.is_empty() {
         return;
     }
+    // e2e only: the plan is on disk and nothing is started yet.
+    #[cfg(feature = "e2e")]
+    crate::task_completion::e2e_seams::pause("auto-restore-plan-committed").await;
     tracing::info!(
         agents = items.iter().map(|i| i.agents.len()).sum::<usize>(),
         "automatic restore: bringing agents back after the restart"
@@ -1859,6 +2014,13 @@ async fn run(
         item.agents = ready;
         let resume: Vec<&Planned> = item.agents.iter().filter(|a| a.resume).collect();
         if !resume.is_empty() {
+            // PR #2660 review (Qodo): the restore marks each agent's start as
+            // under way as it begins it, so a stop between two agents of a
+            // team leaves the ones not begun to the next start.
+            if auto.stopping() {
+                break;
+            }
+            let attempts: Vec<String> = resume.iter().map(|a| a.attempt.to_string()).collect();
             let outcome = with_busy_retry(|| {
                 crate::agent_restore::restore_automatically(
                     crate::agent_restore::Daemon {
@@ -1872,6 +2034,7 @@ async fn run(
             })
             .await;
             let mut outcomes = Vec::new();
+            let mut left = false;
             for agent in &resume {
                 if let Some(back) = outcome.restored.iter().find(|r| r.attempt == agent.attempt) {
                     started += 1;
@@ -1884,12 +2047,29 @@ async fn run(
                         .find(|r| r.attempt.as_ref() == Some(&agent.attempt))
                         .or_else(|| outcome.refused.iter().find(|r| r.attempt.is_none()))
                         .map(|r| r.reason);
+                    // Not begun when the stop was recorded, whatever a retry
+                    // after it answered: the next start brings it back, so
+                    // this run names no outcome for it.
+                    if auto.left_to_next_start(agent.attempt.as_str()) {
+                        left = true;
+                        continue;
+                    }
                     outcomes.push(not_restored(agent, refusal));
                 }
             }
             auto.update_status(|status| status.outcomes.extend(outcomes));
+            auto.end_starts(&attempts);
+            if left {
+                break;
+            }
         }
+        let mut stopping = false;
         for agent in item.agents.iter().filter(|a| !a.resume) {
+            let attempts = [agent.attempt.to_string()];
+            if !auto.begin_starts(&attempts) {
+                stopping = true;
+                break;
+            }
             let outcome = with_busy_retry_over(|| {
                 crate::agent_restore::start_over_automatically(
                     crate::agent_restore::Daemon {
@@ -1915,18 +2095,17 @@ async fn run(
                                 item: WorkId::parse(&item.item)
                                     .unwrap_or_else(|| agent.work.clone()),
                                 cwd: agent.cwd.clone().unwrap_or_default(),
+                                cwd_identity: agent.cwd_identity,
                                 pane_id: back.pane_id.clone(),
                             },
                         );
                     }
                     let mut result = restored(agent, back.agent_id);
                     result.outcome = AutoRestoreOutcomeKind::StartedOver;
-                    result.reason = Some(code(RestoreReason::AgentCannotResume));
+                    result.reason = Some(code(agent.start_over_reason));
                     result.message = Some(
-                        crate::interrupted_work::restore_reason_sentence(
-                            RestoreReason::AgentCannotResume,
-                        )
-                        .to_string(),
+                        crate::interrupted_work::restore_reason_sentence(agent.start_over_reason)
+                            .to_string(),
                     );
                     result.saved_task_held = held;
                     result
@@ -1934,6 +2113,10 @@ async fn run(
                 None => not_restored(agent, outcome.refused.map(|r| r.reason)),
             };
             auto.update_status(|status| status.outcomes.push(result));
+            auto.end_starts(&attempts);
+        }
+        if stopping {
+            break;
         }
     }
     let settled = crate::launch_records::now_ms();
@@ -2056,9 +2239,12 @@ fn busy(reason: RestoreRefusal) -> bool {
 // ---------------------------------------------------------------------------
 
 /// What a restart would do to the running agent of `attempt`, from the
-/// journal and the launch records alone, as the next start would read it
-/// (§7.3). A pure function, so the daemon's stop set, a local upgrade
-/// prompt and `daemon forecast` agree.
+/// journal, the launch records and the project configuration of an
+/// orchestration worker's folder (whether its role starts fresh for each
+/// task, [`crate::team_restore::idle_clear_worker`]), as the next start would
+/// read them (§7.3). It changes nothing, and the daemon's stop set, a local
+/// upgrade prompt and `daemon forecast` all ask it, so they agree. Blocking:
+/// reads the project configuration.
 pub fn forecast(
     read: &JournalRead,
     launches: &[LaunchRecord],
@@ -2074,8 +2260,10 @@ pub fn forecast(
         (Some(_), Some(_)) => return ComesBack::none(RestoreReason::AmbiguousRecord),
         (Some(record), None) => record,
     };
-    if record.role.is_some() || record.orchestration.is_some() {
-        return ComesBack::none(RestoreReason::OrchestrationLater);
+    // PRD #1790 Stage 4: a role comes back in its seat, which a record from
+    // before it was kept does not name.
+    if record.is_role() && record.tab_membership().is_none() {
+        return ComesBack::none(RestoreReason::RoleSeatUnknown);
     }
     if record.cwd.is_none() {
         return ComesBack::none(if record.cwd_moved_from.is_some() {
@@ -2112,11 +2300,20 @@ pub fn forecast(
             // PRD #1790 PR C: the agent running now was started outside the
             // deck's launcher, which a restore needs: what its card says.
             Some(_) if record.outside_launcher => ComesBack::none(RestoreReason::OutsideLauncher),
+            // PRD #1790 Stage 4, decision 5: as the plan reads it.
+            Some(_) if crate::team_restore::idle_clear_worker(&read.lines, record) => {
+                ComesBack::start_over(RestoreReason::ClearWorker)
+            }
             Some(_) => ComesBack::conversation(),
         },
         // Audit A4: nor is one started over on its own without it.
         None if record.pid.is_none() || record.pid_start.is_none() => {
             ComesBack::none(RestoreReason::OldProcessUnknown)
+        }
+        // Decision 5: an idle clear worker loses nothing by starting over,
+        // whether or not its agent can be resumed.
+        None if crate::team_restore::idle_clear_worker(&read.lines, record) => {
+            ComesBack::start_over(RestoreReason::ClearWorker)
         }
         None => ComesBack::start_over(RestoreReason::AgentCannotResume),
     }
@@ -2226,7 +2423,8 @@ pub struct NextStart<'a> {
 /// [`forecast_batch`], whose limit also counts what the next start would
 /// count beside `attempts` (PR #2646, fix where found): the agents of every
 /// other interrupted run that start would plan from (`next`; [`choose_runs`]),
-/// by the same [`takes_plan_slot`] rule. The runs of `attempts` are counted
+/// and the agents it would carry from a stopped run
+/// ([`carried_by_next_start`]), by the same [`takes_plan_slot`] rule. The runs of `attempts` are counted
 /// by `attempts`, which its callers pass whole: every live agent of the runs
 /// they forecast.
 pub fn forecast_batch_planned(
@@ -2325,7 +2523,13 @@ pub fn forecast_batch_planned(
                     .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
         })
         .count();
-    let others = choice.as_ref().map_or(0, |(choice, _)| {
+    // PR #2660 audit: and the agents a stopped run left unstarted, which the
+    // next start brings back in its place and counts in the same limit.
+    let others = choice.as_ref().map_or(0, |(choice, store)| {
+        let stays_live = |run: &str| {
+            !forecast_runs.contains(run) && next.is_some_and(|next| (next.stays_live)(run))
+        };
+        let carried = carried_by_next_start(store, &forecast_runs, &stays_live);
         listed
             .items
             .iter()
@@ -2333,7 +2537,7 @@ pub fn forecast_batch_planned(
             .filter(|agent| {
                 let run = agent.attempt.run();
                 !forecast_runs.contains(run)
-                    && choice.candidates.contains(run)
+                    && (choice.candidates.contains(run) || carried.contains(agent.attempt.as_str()))
                     && takes_plan_slot(agent, &launches.records)
             })
             .count()
@@ -2345,6 +2549,40 @@ pub fn forecast_batch_planned(
         }
     }
     forecasts
+}
+
+/// The attempts the next start would bring back in a stopped run's place, as
+/// `plan` carries them ([`RunFile::unstarted`]), for the forecast to count:
+/// the `unstarted` attempts of every stopped run no start took over yet and
+/// that does not stay live, and every attempt claimed by a run being
+/// forecast (`forecast_runs`) whose restore is still running, since its stop
+/// leaves the ones not begun to the next start. It counts more than `plan`
+/// carries where the forecast cannot tell (a claimed attempt already
+/// started, a run from before this boot, past [`MAX_DECIDED_RUNS`]), so the
+/// limit errs toward an agent not coming back rather than being promised.
+fn carried_by_next_start<'s>(
+    store: &'s [RunFile],
+    forecast_runs: &HashSet<&str>,
+    stays_live: &dyn Fn(&str) -> bool,
+) -> HashSet<&'s str> {
+    let carried_over: HashSet<&str> = store
+        .iter()
+        .flat_map(|f| f.carried_from.iter().map(String::as_str))
+        .collect();
+    let mut carried = HashSet::new();
+    for f in store {
+        if forecast_runs.contains(f.run.as_str()) {
+            if f.phase == AutoRestorePhase::Running {
+                carried.extend(f.claimed.iter().map(String::as_str));
+            }
+        } else if f.stopped.is_some()
+            && !stays_live(&f.run)
+            && !carried_over.contains(f.run.as_str())
+        {
+            carried.extend(f.unstarted.iter().map(String::as_str));
+        }
+    }
+    carried
 }
 
 /// Whether the plan counts `agent` toward [`MAX_AUTO_RESTORE`]: the checks
@@ -2515,10 +2753,7 @@ pub fn not_coming_back_forecast(
     };
     let forecasts = forecast_agents(&journal, ids, &registry.work().launch_decisions(ids));
     ids.iter()
-        .filter(|id| {
-            forecasts.get(*id).map(|f| f.kind)
-                != Some(crate::interrupted_work::ComesBackKind::Conversation)
-        })
+        .filter(|id| !forecasts.get(*id).is_some_and(ComesBack::loses_nothing))
         .map(|id| (id.clone(), forecasts.get(id).copied()))
         .unzip()
 }
@@ -2539,10 +2774,10 @@ pub fn not_coming_back_in(forecast: Option<&LocalForecast>, ids: &[String]) -> V
     };
     ids.iter()
         .filter(|id| {
-            !forecast.agents.iter().any(|agent| {
-                agent.id == **id
-                    && agent.comes_back.kind == crate::interrupted_work::ComesBackKind::Conversation
-            })
+            !forecast
+                .agents
+                .iter()
+                .any(|agent| agent.id == **id && agent.comes_back.loses_nothing())
         })
         .cloned()
         .collect()
@@ -2671,6 +2906,8 @@ mod tests {
             held: None,
             stopped: None,
             adopted_through_ms: None,
+            unstarted: Vec::new(),
+            carried_from: Vec::new(),
         }
     }
 
@@ -3102,6 +3339,7 @@ mod tests {
                     agent_type: Some(AgentType::ClaudeCode),
                     cwd: Some("/w".into()),
                     cwd_moved_from: None,
+                    cwd_identity: None,
                     name: None,
                     role: None,
                     orchestration: None,
@@ -3111,6 +3349,7 @@ mod tests {
                     pid_start: Some(1),
                     launch_nonce: None,
                     outside_launcher: false,
+                    seat: None,
                 })
                 .collect(),
             ..LaunchRead::default()
@@ -3242,6 +3481,7 @@ mod tests {
             agent_type: Some(AgentType::ClaudeCode),
             role: None,
             folder: Some("/w".into()),
+            orchestration_id: None,
             restore: RestoreVerdict::Resume,
         };
         assert_eq!(

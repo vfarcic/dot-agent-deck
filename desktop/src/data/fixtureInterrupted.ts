@@ -124,7 +124,7 @@ export const FIXTURE_SAVED_TASK_AGENT = "planner";
 export const FIXTURE_DOCS_SAVED_TASK_AGENT = "4";
 
 /** The fixture's automatic-restore scenes. */
-export type FixtureAutomatic = "held" | "started-over" | "docs";
+export type FixtureAutomatic = "held" | "started-over" | "docs" | "team";
 
 /** The agent a scene holds a saved task for. */
 function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undefined {
@@ -139,10 +139,25 @@ function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undef
  * saved task waits for Send saved task (`sent` once it was sent); or `docs`,
  * the `docs` state's agents as the docs screenshots show them: the two
  * Claude Code agents and the Codex back with their conversations, the Devin
- * unit started over, its saved task held.
+ * unit started over, its saved task held; or `team`, the three roles of
+ * `release-team` back in their seats: the orchestrator with its
+ * conversation, and its two workers, which start fresh for each task and
+ * were between tasks, started over.
  */
 function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: boolean): AutoRestoreStatus {
   if (automatic === "held") return { process, phase: "held", claimed: [], outcomes: [], held: { reason: "crash-after-restore", of_run: "fixture-crashed-run" } };
+  if (automatic === "team") {
+    return {
+      process,
+      phase: "settled",
+      claimed: ["fixture-run/1", "fixture-run/2", "fixture-run/3"],
+      outcomes: [
+        { attempt: "fixture-run/1", name: "orchestrator", outcome: "restored", successor_agent: "1" },
+        { attempt: "fixture-run/2", name: "coder", outcome: "started_over", reason: "clear-worker", successor_agent: "2" },
+        { attempt: "fixture-run/3", name: "reviewer", outcome: "started_over", reason: "clear-worker", successor_agent: "3" },
+      ],
+    };
+  }
   if (automatic === "docs") {
     return {
       process,
@@ -171,7 +186,8 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
   const items = (target: InterruptedTarget) => {
     let held = decks.get(target.deckId);
     if (!held) {
-      held = unread ? [] : restorable ? (longName ? fixtureRestoreItemsLong() : fixtureRestoreItems()) : [...fixtureInterruptedItems(), ...extraUnits(extra)];
+      /* The `team` scene's restore brought everything back: nothing is left interrupted. */
+      held = unread || automatic === "team" ? [] : restorable ? (longName ? fixtureRestoreItemsLong() : fixtureRestoreItems()) : [...fixtureInterruptedItems(), ...extraUnits(extra)];
       decks.set(target.deckId, held);
     }
     return held;

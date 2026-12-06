@@ -660,6 +660,15 @@ impl RoleStartFailure {
     ///
     /// * [`ClientError::Server`] is a refusal the deck composed, so it read the
     ///   request and started nothing;
+    /// * [`ClientError::StartMayHaveSpawned`] is the deck's answer to a start
+    ///   that failed after it started the agent's process, or one from a deck
+    ///   that cannot say which (PRD #1790 audit 8). The deck attempts to roll
+    ///   back what it started before it answers, so the start is finished and
+    ///   no answer to it is still pending; that rollback is best-effort and can
+    ///   leave a process whose stop was not confirmed, so "definitive" here
+    ///   means the request is over, not that every process stopped. Whether
+    ///   the command ran matters to the TUI's saved workspace, which the
+    ///   desktop does not keep;
     /// * [`ClientError::SocketMissing`] is decided before a connection exists.
     ///
     /// **Indeterminate** — everything else, because nothing here can tell a
@@ -679,7 +688,9 @@ impl RoleStartFailure {
     fn from_client(error: ClientError) -> Self {
         let indeterminate = !matches!(
             error,
-            ClientError::Server(_) | ClientError::SocketMissing(_)
+            ClientError::Server(_)
+                | ClientError::StartMayHaveSpawned(_)
+                | ClientError::SocketMissing(_)
         );
         Self {
             message: safe_message(error.to_string()),
@@ -6521,6 +6532,21 @@ async fn apply_selection(app: &AppHandle, state: &DesktopState) {
     refresh_and_emit(app, &state.daemon).await;
 }
 
+/// The label a `RenameAgent` action asks for: `None`, which clears the
+/// agent's name, for a name that is empty once trimmed (the TUI's Rename
+/// clears the same way), and the trimmed name otherwise, refused when the
+/// daemon would refuse it.
+fn rename_label(display_name: String) -> Result<Option<String>, String> {
+    let trimmed = display_name.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !is_valid_display_name(trimmed) {
+        return Err("displayName is invalid, oversized, or contains control characters".into());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 /// The `RenameAgent` arm of [`desktop_run_action`] minus the webview: read the
 /// agent's cwd from the deck's listing, then relabel it keeping that cwd.
 ///
@@ -6536,7 +6562,7 @@ async fn apply_selection(app: &AppHandle, state: &DesktopState) {
 async fn rename_agent_action(
     links: &DaemonLinks,
     agent_id: &str,
-    display_name: String,
+    display_name: Option<String>,
     incarnation: &Incarnation,
 ) -> Result<(), String> {
     let daemon = trusted_daemon(links).await?;
@@ -6551,7 +6577,7 @@ async fn rename_agent_action(
         .ok_or_else(|| format!("agent not found: {agent_id}"))?
         .cwd;
     client
-        .set_agent_label(agent_id, Some(display_name), existing_cwd)
+        .set_agent_label(agent_id, display_name, existing_cwd)
         .await
         .map_err(|error| safe_message(error.to_string()))
 }
@@ -8391,13 +8417,8 @@ async fn desktop_run_action(
             incarnation,
         } => {
             validate_agent_id(&agent_id)?;
-            if !is_valid_display_name(&display_name) {
-                return Err(
-                    "displayName is invalid, oversized, empty, or contains control characters"
-                        .into(),
-                );
-            }
-            rename_agent_action(&state.daemon, &agent_id, display_name, &incarnation).await?;
+            let label = rename_label(display_name)?;
+            rename_agent_action(&state.daemon, &agent_id, label, &incarnation).await?;
             result_agent_id = Some(agent_id);
         }
         DesktopAction::AttachTerminal {
@@ -8933,6 +8954,21 @@ mod tests {
     use std::collections::{HashSet, VecDeque};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// PR #2660: an empty Rename clears the agent's name, as it does in the
+    /// TUI, rather than being refused; a name is trimmed, and one the daemon
+    /// would refuse is still refused here.
+    #[test]
+    fn an_empty_rename_clears_the_name() {
+        assert_eq!(rename_label(String::new()), Ok(None));
+        assert_eq!(rename_label("   ".into()), Ok(None));
+        assert_eq!(
+            rename_label("  Payment API review ".into()),
+            Ok(Some("Payment API review".into()))
+        );
+        assert!(rename_label("bad\u{7}name".into()).is_err());
+        assert!(rename_label("x".repeat(129)).is_err());
+    }
 
     /// A subscription that never delivers an event, as on a quiet deck, and
     /// records when it is dropped.

@@ -29,9 +29,26 @@ fn item(id: &str, kind: ItemKind, name: &str) -> InterruptedItem {
 const UNIT_ID: &str = "w-abcdefgh-0000000000000001";
 const AGENT_ID: &str = "w-abcdefgh-0000000000000002";
 
+fn restart_outcomes() -> words::AutoRestoreStatus {
+    serde_json::from_value(serde_json::json!({
+        "process": "cli-outcomes-process",
+        "phase": "settled",
+        "outcomes": [
+            {"attempt": "runold/1", "name": "returned-coder", "outcome": "restored"},
+            {"attempt": "runold/2", "name": "fresh-unit", "outcome": "started_over",
+             "reason": "unsupported"},
+            {"attempt": "runold/3", "name": "failed-worker", "outcome": "not_restored",
+             "reason": "not-resumed"}
+        ]
+    }))
+    .unwrap()
+}
+
+/// Scenario: List interrupted work with a plain agent, a unit containing two interrupted agents and three automatic restore outcomes. The CLI keeps the work before the agents, prints the TUI's after-restart notice, and places the started-over and failed-return outcome lines beneath their respective attempts.
 #[test]
 fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fix-login");
+    unit.agents = (2..=3).map(listed_agent).collect();
     unit.reports.push(ItemReport {
         report_id: "r-1".into(),
         task_id: None,
@@ -44,7 +61,7 @@ fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
         items: vec![item(AGENT_ID, ItemKind::Agent, "shell"), unit],
         incomplete: false,
         omitted: 0,
-        auto_restore: None,
+        auto_restore: Some(restart_outcomes()),
     };
     let text = render_list(&list);
     let title = text.find(words::INTERRUPTED_WORK_TITLE).unwrap();
@@ -66,13 +83,259 @@ fn the_list_puts_plain_agents_under_their_own_heading_after_the_work() {
         text.trim_end().ends_with(&words::interrupted_footer(2)),
         "{text}"
     );
+    let notice = words::auto_restore_notice(list.auto_restore.as_ref().unwrap()).unwrap();
+    assert!(
+        text.contains(&notice),
+        "CLI list must show the TUI's after-restart notice {notice:?}; output:\n{text}"
+    );
+    for (n, agent) in list.items[1].agents.iter().enumerate() {
+        let detail =
+            words::auto_outcome_detail(list.auto_restore.as_ref(), agent.attempt.as_str()).unwrap();
+        let at = text.find(agent.attempt.as_str()).unwrap();
+        let end = list.items[1]
+            .agents
+            .get(n + 1)
+            .and_then(|next| {
+                text[at..]
+                    .find(next.attempt.as_str())
+                    .map(|offset| at + offset)
+            })
+            .unwrap_or_else(|| text.find(words::OTHER_AGENTS_GROUP).unwrap());
+        assert!(
+            text[at..end].contains(&detail),
+            "agent outcome must appear beneath its own attempt, not only in the summary: {detail:?}; output:\n{text}"
+        );
+    }
 }
 
+fn listed_agent(n: u64) -> crate::interrupted_work::ItemAgent {
+    serde_json::from_value(serde_json::json!({
+        "attempt": format!("runold/{n}"),
+        "name": format!("agent-{n}"),
+        "restore": {"kind": "resume"}
+    }))
+    .expect("valid interrupted agent fixture")
+}
+
+/// Scenario: Show an interrupted item while its optional after-restart lookup answers, stalls, fails, has no status, or is unsupported by the daemon. Replace the answering daemon between the item and outcome lookups, with and without outcomes in the replacement, or omit the showing daemon's instance id: the item still prints, but unverified outcomes must not appear and the unavailable status must be stated once.
+#[cfg(unix)]
+#[test]
+fn show_prints_the_item_when_the_optional_outcome_request_stalls() {
+    use crate::daemon_protocol::{AttachResponse, PROTOCOL_VERSION, read_frame, write_resp};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
+    let mut missing_notices = Vec::new();
+    for mode in [
+        "answered",
+        "stall",
+        "error",
+        "absent",
+        "unsupported",
+        "replaced",
+        "replaced-absent",
+        "unnamed-show",
+    ] {
+        let path = dir.path().join(format!("{mode}.sock"));
+        let listener = {
+            let _enter = rt.enter();
+            tokio::net::UnixListener::bind(&path).unwrap()
+        };
+        let mut unit = item(UNIT_ID, ItemKind::Unit, "visible-before-outcomes");
+        unit.agents.push(listed_agent(2));
+        let shown = InterruptedShow {
+            item: unit,
+            reports: Vec::new(),
+            incomplete: false,
+            bodies_omitted: 0,
+            reports_from: 0,
+            next_reports_from: None,
+        };
+        let requested = Arc::new(AtomicBool::new(false));
+        let log = requested.clone();
+        let item_served = Arc::new(AtomicBool::new(false));
+        rt.spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                // A connection belongs to the process that accepted it. Once
+                // show has answered, new connections reach the replacement.
+                let replaced = mode.starts_with("replaced") && item_served.load(Ordering::SeqCst);
+                let instance = if replaced {
+                    "replacement-process"
+                } else {
+                    "cli-outcomes-process"
+                };
+                let shown = shown.clone();
+                let log = log.clone();
+                let item_served = item_served.clone();
+                tokio::spawn(async move {
+                    while let Ok(Some((_kind, payload))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        let response = match request["op"].as_str().unwrap() {
+                            "hello"
+                                if mode == "unsupported" && item_served.load(Ordering::SeqCst) =>
+                            {
+                                AttachResponse::hello(PROTOCOL_VERSION)
+                            }
+                            "hello" => AttachResponse {
+                                instance_id: (mode != "unnamed-show").then(|| instance.into()),
+                                ..AttachResponse::hello(PROTOCOL_VERSION).with_capabilities()
+                            },
+                            "show-interrupted" => {
+                                item_served.store(true, Ordering::SeqCst);
+                                AttachResponse {
+                                    interrupted_item: Some(shown.clone()),
+                                    ..AttachResponse::ok()
+                                }
+                            }
+                            "list-interrupted-work" => {
+                                log.store(true, Ordering::SeqCst);
+                                if mode == "stall" {
+                                    // Keep this connection open without answering, rather than returning an EOF/error.
+                                    std::future::pending::<()>().await;
+                                }
+                                if mode == "error" {
+                                    let response = AttachResponse {
+                                        ok: false,
+                                        error: Some("fixture outcome lookup failed".into()),
+                                        ..AttachResponse::ok()
+                                    };
+                                    write_resp(&mut stream, &response).await.unwrap();
+                                    break;
+                                }
+                                AttachResponse {
+                                    interrupted_work: Some(InterruptedList {
+                                        auto_restore: matches!(
+                                            mode,
+                                            "answered" | "replaced" | "unnamed-show"
+                                        )
+                                        .then(|| {
+                                            let mut status = restart_outcomes();
+                                            status.process = instance.into();
+                                            status
+                                        }),
+                                        ..Default::default()
+                                    }),
+                                    ..AttachResponse::ok()
+                                }
+                            }
+                            other => panic!("unexpected fake-daemon request: {other}"),
+                        };
+                        if write_resp(&mut stream, &response).await.is_err() {
+                            break;
+                        }
+                        if mode.starts_with("replaced") && request["op"] == "show-interrupted" {
+                            // The old process exits after supplying the item.
+                            // A same-connection follow-up therefore fails too.
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let client = DaemonClient::new(path);
+        let start = Instant::now();
+        let result = rt.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                run_show(&client, UNIT_ID, None, None),
+            )
+            .await
+        });
+        if !mode.starts_with("replaced") {
+            assert_eq!(
+                requested.load(Ordering::SeqCst),
+                !matches!(mode, "unsupported" | "unnamed-show"),
+                "{mode}: fixture must reach ListInterruptedWork only when supported"
+            );
+        }
+        assert!(
+            result.is_ok(),
+            "show must print the available item within 8 seconds when the optional outcome request stalls; elapsed {:?}",
+            start.elapsed()
+        );
+        let out = result.unwrap();
+        assert_eq!(out.code, EXIT_OK, "{out:?}");
+        assert!(
+            out.stdout.contains("visible-before-outcomes") && out.stdout.contains(UNIT_ID),
+            "{out:?}"
+        );
+        let detail = words::auto_outcome_detail(Some(&restart_outcomes()), "runold/2").unwrap();
+        if out.stdout.contains(&detail) != (mode == "answered") {
+            missing_notices.push(format!(
+                "{mode}: only outcomes from the process that supplied the item may be printed; output: {}",
+                out.stdout
+            ));
+        }
+        let notices = out
+            .stdout
+            .lines()
+            .filter(|line| {
+                let line = line.to_ascii_lowercase();
+                line.contains("after-restart status") && line.contains("could not be read")
+            })
+            .count();
+        let expected = usize::from(matches!(
+            mode,
+            "stall" | "error" | "replaced" | "replaced-absent" | "unnamed-show"
+        ));
+        if notices != expected {
+            missing_notices.push(format!(
+                "{mode}: expected {expected} unavailable-status line(s), got {notices}; output: {}",
+                out.stdout
+            ));
+        }
+        if mode == "unnamed-show" {
+            assert_eq!(
+                out.stdout
+                    .lines()
+                    .filter(|line| line.trim() == "After-restart status could not be read.")
+                    .count(),
+                1,
+                "an unnamed showing daemon must give exactly one unavailable-status line: {out:?}"
+            );
+            for outcome in &restart_outcomes().outcomes {
+                let detail =
+                    words::auto_outcome_detail(Some(&restart_outcomes()), outcome.attempt.as_str());
+                if let Some(detail) = detail {
+                    assert!(
+                        !out.stdout.contains(&detail),
+                        "an unnamed showing daemon must print no outcome lines: {out:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        missing_notices.is_empty(),
+        "optional after-restart status availability must be explicit:\n{}",
+        missing_notices.join("\n")
+    );
+}
+
+/// Scenario: List no interrupted items, then list no items after a conversation returned automatically. The CLI says no work is interrupted in both cases and still names the returned agent in the TUI's after-restart wording.
 #[test]
 fn an_empty_list_says_so_and_has_no_footer() {
     let text = render_list(&InterruptedList::default());
     assert!(text.contains(words::NOTHING_INTERRUPTED), "{text}");
     assert!(!text.contains("from before the restart"), "{text}");
+    let mut status = restart_outcomes();
+    status
+        .outcomes
+        .retain(|outcome| outcome.outcome == words::AutoRestoreOutcomeKind::Restored);
+    let notice = words::auto_restore_notice(&status).unwrap();
+    let text = render_list(&InterruptedList {
+        auto_restore: Some(status),
+        ..Default::default()
+    });
+    assert!(text.contains(words::NOTHING_INTERRUPTED), "{text}");
+    assert!(
+        text.contains(&notice),
+        "CLI list must retain the conversation-return notice when no item remains: {notice:?}; output:\n{text}"
+    );
 }
 
 #[test]
@@ -896,6 +1159,7 @@ fn show_prints_each_agent_its_attempt_and_its_verdict() {
         agent_type: Some(crate::event::AgentType::ClaudeCode),
         role: None,
         folder: Some("/work/fix-login".into()),
+        orchestration_id: None,
         restore: words::RestoreVerdict::Resume,
     });
     unit.agents.push(words::ItemAgent {
@@ -904,6 +1168,7 @@ fn show_prints_each_agent_its_attempt_and_its_verdict() {
         agent_type: Some(crate::event::AgentType::Pi),
         role: None,
         folder: Some("/work/fix-login".into()),
+        orchestration_id: None,
         restore: words::RestoreVerdict::StartOver {
             reason: words::RestoreReason::NotResumed,
         },
@@ -1147,4 +1412,162 @@ fn a_dry_run_names_an_open_pull_request_on_the_items_branch() {
         ),
         format!("{} Restore?", words::RESTORE_PR_OPEN)
     );
+}
+
+/// A settled restore that started `attempt` over as agent `successor`, its
+/// saved task held.
+fn held_saved_task(attempt: &str, successor: &str) -> words::AutoRestoreStatus {
+    serde_json::from_value(serde_json::json!({
+        "process": "cli-saved-task-process",
+        "phase": "settled",
+        "outcomes": [
+            {"attempt": attempt, "name": "fresh-unit", "outcome": "started_over",
+             "reason": "unsupported", "successor_agent": successor,
+             "saved_task_held": true}
+        ]
+    }))
+    .unwrap()
+}
+
+/// Scenario: List interrupted work after the deck started a dispatched unit over with its saved task held, then show that unit. Both outputs name the command for a valid successor; a missing or malformed successor prints the single by-hand sentence, with no command and no Send saved task promise, and a sent task names no command.
+#[test]
+fn a_held_saved_task_names_the_command_that_sends_it() {
+    let status = held_saved_task(ATTEMPT, "42");
+    let command = "dot-agent-deck send-saved-task 42";
+    let mut unit = item(UNIT_ID, ItemKind::Unit, "fresh-unit");
+    unit.agents.push(words::ItemAgent {
+        attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
+        name: Some("fresh-unit".into()),
+        agent_type: Some(crate::event::AgentType::ClaudeCode),
+        role: None,
+        folder: Some("/work/fresh-unit".into()),
+        orchestration_id: None,
+        restore: words::RestoreVerdict::StartOver {
+            reason: words::RestoreReason::NotResumed,
+        },
+    });
+
+    let list = render_list(&InterruptedList {
+        items: vec![unit.clone()],
+        auto_restore: Some(status.clone()),
+        ..Default::default()
+    });
+    let notice = words::auto_restore_notice(&status).unwrap();
+    let hint = format!(
+        "fresh-unit: {} {}",
+        words::SAVED_TASK_NOT_SENT_HINT,
+        words::send_saved_task_command_hint("42")
+    );
+    let at_notice = list.find(&notice).expect("the after-restart notice");
+    let at_hint = list
+        .find(&hint)
+        .unwrap_or_else(|| panic!("{hint:?}\n{list}"));
+    assert!(at_notice < at_hint, "the hint follows the notice:\n{list}");
+    assert!(list.contains(command), "{list}");
+    assert_eq!(list.matches(command).count(), 1, "named once:\n{list}");
+
+    let show = render_show_with(
+        &InterruptedShow {
+            item: unit.clone(),
+            reports: Vec::new(),
+            incomplete: false,
+            bodies_omitted: 0,
+            reports_from: 0,
+            next_reports_from: None,
+        },
+        Some(&status),
+    );
+    assert!(
+        show.contains(&format!(
+            "{} {}",
+            words::SAVED_TASK_NOT_SENT_HINT,
+            words::send_saved_task_command_hint("42")
+        )),
+        "{show}"
+    );
+    assert!(show.contains(command), "{show}");
+    assert_eq!(show.matches(command).count(), 1, "named once:\n{show}");
+
+    let oversized = "7".repeat(256);
+    let mut fallback_failures = Vec::new();
+    for (case, successor) in [
+        ("shell separator", Some("7; touch /tmp/x")),
+        ("command substitution", Some("$(touch /tmp/x)")),
+        ("backticks", Some("`id`")),
+        ("quotes", Some("a'b\"c")),
+        ("control characters", Some("7\n\u{001b}[31m42")),
+        ("bidi characters", Some("7\u{202e}42")),
+        ("empty", Some("")),
+        ("missing", None),
+        ("excessive length", Some(oversized.as_str())),
+        ("non-ASCII digits", Some("\u{0664}\u{0662}")),
+        ("signed decimal", Some("+42")),
+        ("leading whitespace", Some(" 42")),
+    ] {
+        let mut malformed = status.clone();
+        malformed.outcomes[0].successor_agent = successor.map(str::to_owned);
+        let list = render_list(&InterruptedList {
+            items: vec![unit.clone()],
+            auto_restore: Some(malformed.clone()),
+            ..Default::default()
+        });
+        let show = render_show_with(
+            &InterruptedShow {
+                item: unit.clone(),
+                reports: Vec::new(),
+                incomplete: false,
+                bodies_omitted: 0,
+                reports_from: 0,
+                next_reports_from: None,
+            },
+            Some(&malformed),
+        );
+        for (surface, output) in [("list", list), ("show", show)] {
+            assert!(
+                !output.contains("dot-agent-deck send-saved-task"),
+                "{surface} must not print a send-saved-task command for {case} \
+                 (successor={successor:?}):\n{output}"
+            );
+            let hint = words::saved_task_command_sentence(&malformed.outcomes[0]).unwrap();
+            let by_hand = format!(
+                "{} {}",
+                words::SAVED_TASK_NOT_SENT_HINT,
+                words::SEND_SAVED_TASK_BY_HAND_HINT
+            );
+            if hint != by_hand {
+                fallback_failures.push(format!(
+                    "{surface}: {case} must print the by-hand sentence, got: {hint}"
+                ));
+            }
+            if !output.contains(&by_hand) {
+                fallback_failures.push(format!(
+                    "{surface}: {case} output lacks the by-hand sentence:\n{output}"
+                ));
+            }
+            if !hint.to_ascii_lowercase().contains("by hand") {
+                fallback_failures.push(format!("{surface}: {case} gives no by-hand route: {hint}"));
+            }
+            if hint.contains(words::SEND_SAVED_TASK) || output.contains(words::SEND_SAVED_TASK) {
+                fallback_failures.push(format!(
+                    "{surface}: {case} must not promise Send saved task:\n{output}"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        fallback_failures.is_empty(),
+        "a held task with no id a command can carry must get the by-hand sentence and no command:\n{}",
+        fallback_failures.join("\n")
+    );
+
+    // Control: a start-over whose task was sent names no command.
+    let mut sent = status;
+    sent.outcomes[0].saved_task_held = false;
+    let text = render_list(&InterruptedList {
+        auto_restore: Some(sent),
+        ..Default::default()
+    });
+    assert!(!text.contains("send-saved-task"), "{text}");
+    assert!(!text.contains(words::SAVED_TASK_NOT_SENT_HINT), "{text}");
 }
