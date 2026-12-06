@@ -496,6 +496,65 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.settings.revision).toBe(3);
   });
 
+  /** The two settings reads (the first, sent at once, and the one sent once the listener registered), each settled by hand. */
+  async function twoReads() {
+    type Snapshot = { settings: DesktopSettingsDto; path: string; problem?: string };
+    const reads: ((snapshot: Snapshot) => void)[] = [];
+    const getSettings = vi.fn(() => new Promise<Snapshot>((resolve) => { reads.push(resolve); }));
+    const { value, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    return { hook, reads };
+  }
+
+  /// Scenario: The window sends its first settings read and, once the listener registers, a second one. The backend runs them out of order: the second answers first with an older Light document, then the first answers with a newer Dark document saved in between. The window shows Dark, the newer document, rather than keeping the one that merely answered first (auditor review R20, PR #2676).
+  it("desktop/add-deck/006: an earlier-sent read with a newer revision is shown even when it answers last", async () => {
+    const { hook, reads } = await twoReads();
+
+    await act(async () => { reads[1]({ settings: { ...withMode("light"), revision: 10 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.appearance.mode).toBe("light");
+
+    await act(async () => { reads[0]({ settings: { ...withMode("dark"), revision: 12 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.settings.revision).toBe(12);
+  });
+
+  /// Scenario: As above, but the first-sent read really is the older one: the second read answers first with Dark at a newer revision, then the first answers with Light at an older one. The window keeps Dark.
+  it("desktop/add-deck/006: an earlier-sent read that is also older is not shown when it answers last", async () => {
+    const { hook, reads } = await twoReads();
+
+    await act(async () => { reads[1]({ settings: { ...withMode("dark"), revision: 12 }, path: "/tmp/desktop.toml" }); });
+    await act(async () => { reads[0]({ settings: { ...withMode("light"), revision: 10 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.settings.revision).toBe(12);
+  });
+
+  /// Scenario: The first read answers with a repaired, healthy Dark document at a newer revision. The second read, run earlier by the backend, answers afterwards with the file as it was while it could not be read. The window keeps Dark and shows no warning that the settings file cannot be read (auditor review R20, PR #2676).
+  it("desktop/add-deck/006: an older read's unreadable-file warning does not return next to a newer healthy document", async () => {
+    const { hook, reads } = await twoReads();
+
+    await act(async () => { reads[0]({ settings: { ...withMode("dark"), revision: 12 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.problem).toBeUndefined();
+
+    await act(async () => { reads[1]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 10 }, path: "/tmp/desktop.toml", problem: UNREADABLE }); });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.problem).toBeUndefined();
+    expect(hook.result.current.saveError).toBeUndefined();
+  });
+
+  /// Scenario: The second read answers first with the file while it could not be read, and the window warns about it. The first read, run later by the backend, answers afterwards with the repaired Dark document; the window shows Dark and the warning goes away.
+  it("desktop/add-deck/006: a newer healthy read that answers last clears an older read's warning", async () => {
+    const { hook, reads } = await twoReads();
+
+    await act(async () => { reads[1]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 10 }, path: "/tmp/desktop.toml", problem: UNREADABLE }); });
+    expect(hook.result.current.problem).toBe(UNREADABLE);
+
+    await act(async () => { reads[0]({ settings: { ...withMode("dark"), revision: 12 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.problem).toBeUndefined();
+  });
+
   /// Scenario: The app is open when a deck is registered from a terminal; the event arrives and the new deck is in the settings document the window shows, with no restart.
   it("shows the deck a terminal registered", async () => {
     const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings));

@@ -217,16 +217,29 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // stands on its own.
   //
   // Each answer is adopted through the same guards as before: the revision
-  // watermark (`takeNewer`), the edit gate and the accepted-save counter. A
-  // read answered after a LATER-sent read already answered is dropped whole:
-  // it describes the file no later than the one already handled, which
-  // matters for documents without a revision, which the watermark cannot
-  // order.
+  // watermark (`takeNewer`), the edit gate and the accepted-save counter. The
+  // two reads can answer in either order, and the order they were SENT in says
+  // nothing about which saw the newer file: the backend stamps a read's
+  // revision when its command runs, and nothing serializes the two (auditor
+  // review R20, PR #2676). So the revision decides whenever both sides carry
+  // one, and the send order is only the fallback for a document without one,
+  // which the watermark cannot order: such a read answered after a later-sent
+  // read already answered is not shown.
+  //
+  // What the read says about the FILE — its path and why it cannot be read —
+  // is ordered the same way, but by its own watermark (`fileRevision`,
+  // `fileOrder`) rather than the settings one: a read whose document the edit
+  // gate refuses still describes the file, and must not move the settings
+  // watermark (issue #2663 review R1).
   useEffect(() => {
     let cancelled = false;
     let stop: (() => void) | undefined;
     let sent = 0;
+    // The highest send order answered; only ever raised.
     let answered = 0;
+    // The newest read whose path and problem were taken.
+    let fileRevision: number | undefined;
+    let fileOrder = 0;
     const load = () => {
       const order = ++sent;
       // Taken when the read is sent, as it always was: a save accepted before
@@ -234,18 +247,27 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       const generation = accepted.current;
       void getSettings()
         .then((snapshot) => {
-          if (cancelled || order < answered) return;
-          answered = order;
-          // The path is always worth taking; the document is not, if the user has
-          // already moved on from it.
-          setPath(snapshot.path);
-          // So is the reason the document could not be read: it describes the file
-          // rather than the in-memory document, so an edit made while the read was
-          // in flight does not make it stale — that edit is exactly what the Rust
-          // side is about to refuse to save. A save ACCEPTED while it was in
-          // flight does make it stale, which is what `accepted` is for.
-          if (accepted.current === generation) setDocumentProblem(snapshot.problem);
-          takeNewer(snapshot.settings, !edited.current);
+          if (cancelled) return;
+          const stamped = snapshot.settings.revision;
+          const seen = revision.current;
+          const newerSettings = stamped !== undefined && seen !== undefined ? stamped > seen : order > answered;
+          const newerFile = stamped !== undefined && fileRevision !== undefined ? stamped > fileRevision : order > fileOrder;
+          answered = Math.max(answered, order);
+          if (newerFile) {
+            fileRevision = stamped ?? fileRevision;
+            fileOrder = Math.max(fileOrder, order);
+            // The path is always worth taking; the document is not, if the user
+            // has already moved on from it.
+            setPath(snapshot.path);
+            // So is the reason the document could not be read: it describes the
+            // file rather than the in-memory document, so an edit made while the
+            // read was in flight does not make it stale — that edit is exactly
+            // what the Rust side is about to refuse to save. A save ACCEPTED
+            // while it was in flight does make it stale, which is what
+            // `accepted` is for.
+            if (accepted.current === generation) setDocumentProblem(snapshot.problem);
+          }
+          takeNewer(snapshot.settings, newerSettings && !edited.current);
           setRead(true);
         })
         // Swallowed, and `settings` keeps the defaults it was seeded with — a
