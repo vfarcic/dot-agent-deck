@@ -129,7 +129,7 @@
     <div class="heroInner">
       <p class="eyebrow"><span class="dot" aria-hidden="true"></span>DOT Deck (dot-agent-deck) · Open source · MIT</p>
       <h1 class="heroTitle">Stop watching one agent.<br><span class="heroTitleAccent">Run the whole team.</span></h1>
-      <p class="heroLede">DOT Deck runs your AI coding agents in a background daemon on each machine, shows what each of them is doing in real time — in a desktop app or in a terminal UI, either one watching the same agents — and starts new work for you: a team under one orchestrator, an isolated unit in its own copy of the repo, or a task that fires on a schedule.</p>
+      <p class="heroLede">DOT Deck runs your AI coding agents, the LLM-powered command-line tools you already use, in a background daemon on each machine, shows what each of them is doing in real time — in a desktop app or in a terminal UI, either one watching the same agents — and starts new work for you: a team under one orchestrator, an isolated unit in its own copy of the repo, or a task that fires on a schedule.</p>
       <!--
         The hand-off to the user's own agent (PRD #1419), and the page's call
         to action. Everyone who uses the deck already runs a coding agent, so
@@ -344,7 +344,7 @@
         <div class="storyText">
           <span class="storyStep">05</span>
           <h3>Know what every run did</h3>
-          <p>Point the deck at the OpenTelemetry backend of your choice, hosted or your own, and it sends a record of every agent run: which agent ran, in which role, how long it worked, when you stepped in, what kinds of shell commands it ran, how long its pull request’s CI took, how it ended, and, for the agents that report them, how many tokens it used on which model and what they would cost at list price. Over weeks and across machines, that tells you which agent or model finishes a kind of task with the least help from you, and how much of a run went to tests and CI.</p>
+          <p>Point the deck at the OpenTelemetry backend of your choice, hosted or your own, and it sends a record of every agent run: which agent ran, in which role, how long it worked, when you stepped in, what kinds of shell commands it ran, how long its pull request’s CI took, how it ended, and, for the agents that report them, how many tokens it used on which LLM and what they would cost at list price. Over weeks and across machines, that tells you which agent or model finishes a kind of task with the least help from you, and how much of a run went to tests and CI.</p>
           <p>It is off until you turn it on, and works the same whichever client you use. The deck’s record is metadata only: prompts, file contents, agent output and your API key are never part of it, and each agent’s own telemetry, which the deck can switch on and tie to the same run, follows that agent’s settings. On Linux, an optional collector you run beside the deck adds CPU and memory per run, and disk per worktree.</p>
         </div>
         <!--

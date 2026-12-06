@@ -2,7 +2,7 @@
 
 DOT Deck (`dot-agent-deck`) is configured with a few files: `config.toml` for the commands, folders, bell and doorbell new agents get, a project's `.dot-agent-deck.toml` for its orchestrations, and `desktop.toml` for the desktop app. Change a `config.toml` setting with `dot-agent-deck config set <key> <value>` on the machine the daemon runs on, and check it with `dot-agent-deck config get <key>`. The environment variables are on [Environment Variables](configuration-environment.md).
 
-The TUI attaches to one daemon at a time, and the desktop app can connect to several. Settings that belong to a daemon come from the files on that daemon's machine and apply to both clients when they connect to it; each client also has a file of its own. `dot-agent-deck docs configuration` prints this page for the version you have installed.
+The desktop app can connect to several daemons, and the TUI attaches to one at a time. Settings that belong to a daemon come from the files on that daemon's machine and apply to both clients when they connect to it; each client also has a file of its own. `dot-agent-deck docs configuration` prints this page for the version you have installed.
 
 ## Where configuration lives
 
@@ -39,9 +39,9 @@ What it affects:
 - **TUI, the schedule and dispatcher modes:** a blank **Command** becomes `default_command`, or `claude` when that is empty, because these modes need an agent rather than a shell. The Schedules manager's **Add** and **Edit** pre-fill **Command** the same way.
 - **Daemon:** a single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent was started with no command or with one that only opens a shell. The daemon reads the file each time, so no restart is needed.
 
-The **last command** is the most recent command started from a New Agent form on that deck, from the desktop app or the TUI. The deck remembers it on its own host, so it survives restarting the TUI, the app or the daemon, and both clients offer the same one. Each deck remembers its own last command. When the TUI attaches to a deck that has none yet, it hands that deck the command the TUI last started, from whichever deck that was, so a deck can start out offering a command first used on another. A deck from a release before this one does not remember it: there the TUI offers the last command it started (kept in `session.toml`) and the desktop app the last command it started on that deck since the app was opened.
+The **last command** is the most recent command started from a New Agent form on that deck, from the desktop app or the TUI. The deck remembers it on its own host, so it survives restarting the TUI, the app or the daemon, and both clients offer the same one. Each deck remembers its own last command. When the TUI attaches to a deck that has none yet, it hands that deck the command the TUI last started, from whichever deck that was, so a deck can start out offering a command first used on another. A deck from a release before this one does not remember it: there the desktop app offers the last command it started on that deck since the app was opened, and the TUI the last command it started (kept in `session.toml`).
 
-Check it worked: open the New Agent form (`Ctrl+n` in the TUI, **New agent** in the desktop app) and look at the **Command** field. The TUI reads `config.toml` when it starts, so restart the TUI after changing it; the desktop app picks up the change the next time it opens New agent.
+Check it worked: open the New Agent form (**New agent** in the desktop app, `Ctrl+n` in the TUI) and look at the **Command** field. The desktop app picks up the change the next time it opens New agent; the TUI reads `config.toml` when it starts, so restart the TUI after changing it.
 
 ## Set the directory new agents start browsing in
 
@@ -52,7 +52,7 @@ dot-agent-deck config set default_dir "/home/me/projects"
 dot-agent-deck config set default_dir ""      # unset it
 ```
 
-`config set` refuses a relative path (`Invalid default_dir: "…" is not an absolute path (empty unsets it)`, exit code 1). The TUI's `Ctrl+n` directory picker and the Schedules manager's **Add** open there, and so does the desktop app's New agent dialog. Editing a schedule still opens at that schedule's own directory. It is a starting point, not a limit: you can still go above it with `..`.
+`config set` refuses a relative path (`Invalid default_dir: "…" is not an absolute path (empty unsets it)`, exit code 1). The desktop app's New agent dialog opens there, and so do the TUI's `Ctrl+n` directory picker and the Schedules manager's **Add**. Editing a schedule still opens at that schedule's own directory. It is a starting point, not a limit: you can still go above it with `..`.
 
 If the value is unset, or names something that is missing, not a directory, or cannot be opened, nothing fails: the TUI's picker opens in the directory the TUI was launched from, and the desktop dialog in the home directory on the daemon's host. If the picker does not open where you expect, run `dot-agent-deck config get default_dir` on the daemon's host and check that the directory exists and that you can list it.
 
@@ -76,7 +76,7 @@ Restart the TUI for a change to take effect.
 
 ## Turn the doorbell off for Claude Code, Codex or Antigravity
 
-The deck types a doorbell line into an idle Claude Code, Codex or Antigravity to tell it a message is waiting, and checks the agent's input box before it does where it can ([Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app)). It does that for every release of each agent, pre-release builds (a version such as `-beta.1` or `-alpha.1`) included. If an agent update makes the doorbell misbehave, turn it off for that agent in `config.toml` on the daemon's host:
+The deck types a doorbell line into an idle Claude Code, Codex or Antigravity to tell it a message is waiting, and checks the agent's input box before it does where it can ([Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)). It does that for every release of each agent, pre-release builds (a version such as `-beta.1` or `-alpha.1`) included. If an agent update makes the doorbell misbehave, turn it off for that agent in `config.toml` on the daemon's host:
 
 ```bash
 dot-agent-deck config set doorbell.claude false   # no doorbell or input-box check for Claude Code
@@ -182,7 +182,7 @@ Instead of starting from the template, you can ask an agent that is already runn
 4. The agent's pane comes to the front and the agent proposes a config. Tell it what to change; it writes the file after you approve.
 5. Run `dot-agent-deck validate` in the project, then start an agent there and choose the orchestration under **Mode** in the New agent form of either client.
 
-When the project already has a `.dot-agent-deck.toml`, the control reads **Update** (`[Update g]` in the TUI, **Update config** in the desktop app) and the dialog **Update .dot-agent-deck.toml**. The agent then reads the existing file and proposes changes to it, keeping what you wrote unless you agree to drop it, and edits it only after you approve. Both clients notice within a few seconds when the file appears or goes away, so after the agent writes it the control reads **Update**.
+When the project already has a `.dot-agent-deck.toml`, the control reads **Update** (**Update config** in the desktop app, `[Update g]` in the TUI) and the dialog **Update .dot-agent-deck.toml**. The agent then reads the existing file and proposes changes to it, keeping what you wrote unless you agree to drop it, and edits it only after you approve. Both clients notice within a few seconds when the file appears or goes away, so after the agent writes it the control reads **Update**.
 
 A `.dot-agent-deck.toml` that is a symbolic link counts as an existing config too: the agent edits the file the link points to and keeps the link, and if the link points to a file that does not exist, the agent tells you so instead of writing anything. When the deck can't tell whether the file exists, for example because the project is on a network drive that stopped answering, the control reads **Generate** and the dialog asks whether to have the agent check for `.dot-agent-deck.toml` and create it, or propose updates to it if it already exists.
 

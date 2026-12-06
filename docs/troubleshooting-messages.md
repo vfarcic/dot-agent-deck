@@ -8,7 +8,7 @@ Hooks and status are in [Troubleshooting agents, hooks and status](troubleshooti
 
 ### Shift+Enter or Ctrl+Enter Sends the Message
 
-In an agent's pane, in the TUI or in the [desktop app](desktop/index.md), **Shift+Enter** and **Ctrl+J** insert a new line in the agent's draft and **Enter** sends it, the same as when you run the agent directly. Both newline keys work in Claude Code, OpenCode, Codex, Pi and Devin; in Antigravity they have not been checked.
+In an agent's pane, in the [desktop app](desktop/index.md) or in the TUI, **Shift+Enter** and **Ctrl+J** insert a new line in the agent's draft and **Enter** sends it, the same as when you run the agent directly. Both newline keys work in Claude Code, OpenCode, Codex, Pi and Devin; in Antigravity they have not been checked.
 
 **Ctrl+Enter** reaches the agent as Ctrl+Enter, and agents do different things with it (an agent's update can change this):
 
@@ -54,7 +54,7 @@ Before the deck types into such an agent's input box, it checks that the box is 
 
 **To get a stuck pane back, close it and start the agent again:** in the desktop app, press the stop control on the agent's row and then **Close agent**; in the TUI, press `Ctrl+D` to leave the pane, then `Ctrl+W`, and choose **Close**. What was held is discarded, so type it again.
 
-**After the agent opened your editor during a check, a later `Ctrl+G` isn't delivered** until the agent restarts. Usually the deck refuses it, and the TUI's status line and the desktop tile say `Input not delivered: your Ctrl+G and what you typed after it; the deck passes no more Ctrl+G to this agent until it restarts`. That `Ctrl+G`, and anything typed straight after it, is lost; what you type from then on reaches the agent. This includes a `Ctrl+G` inside a terminal editor the agent has open in its pane: emacs's `C-g` and nano's help key stop working there until the agent restarts, so leave such an editor another way (emacs: `C-x C-c`; nano: `Ctrl+X`). Until the agent restarts, the deck doesn't type its messages into that agent's input box either. Sometimes the deck keeps your typing instead of refusing: the card shows `input held: …`, and what it kept is discarded when the agent restarts.
+**After the agent opened your editor during a check, a later `Ctrl+G` isn't delivered** until the agent restarts. Usually the deck refuses it, and the desktop tile and the TUI's status line say `Input not delivered: your Ctrl+G and what you typed after it; the deck passes no more Ctrl+G to this agent until it restarts`. That `Ctrl+G`, and anything typed straight after it, is lost; what you type from then on reaches the agent. This includes a `Ctrl+G` inside a terminal editor the agent has open in its pane: emacs's `C-g` and nano's help key stop working there until the agent restarts, so leave such an editor another way (emacs: `C-x C-c`; nano: `Ctrl+X`). Until the agent restarts, the deck doesn't type its messages into that agent's input box either. Sometimes the deck keeps your typing instead of refusing: the card shows `input held: …`, and what it kept is discarded when the agent restarts.
 
 **If your editor opens in its own window** (a GUI editor in `$VISUAL` or `$EDITOR`), what you type in the agent's pane while that window is open is kept: Claude Code gets it once you close the editor, and Codex discards it, so in a Codex pane type it again after the editor closes.
 
@@ -101,7 +101,7 @@ If `~/.codex` itself, or a directory above it, is writable by your group or othe
 
 ### A message says not delivered
 
-The TUI card shows **Error** and the desktop tile **error**, with a `not delivered: …` line naming the problem; the desktop app counts these agents under **ERROR**. When the agent's pane has ended, the desktop app no longer shows its tile: read the line in the evidence rail. An orchestration role whose command exited shows a row that says so ([A role card says "Exited"](orchestration.md#a-role-card-says-exited)).
+The desktop tile shows **error** and the TUI card **Error**, with a `not delivered: …` line naming the problem; the desktop app counts these agents under **ERROR**. When the agent's pane has ended, the desktop app no longer shows its tile: read the line in the evidence rail. An orchestration role whose command exited shows a row that says so ([A role card says "Exited"](orchestration.md#a-role-card-says-exited)).
 
 Open the pane first: the agent may have exited, or its integration may have repeatedly taken messages without acknowledging them. `dot-agent-deck daemon status` shows **INBOX** and **WAKE**; inside the recipient's pane, `dot-agent-deck inbox list` shows recent delivery states and `inbox fetch` reads and acknowledges waiting messages. `not delivered` means the deck stopped trying, not that the agent never got the message, so check the pane before posting it again; if the agent takes it after all, the error can clear and an orchestrator can be told the task arrived.
 
@@ -122,12 +122,12 @@ The deck handed a message to the agent, then lost track of whether the agent got
 
 ### A card says a message may not have reached the agent
 
-`✉ may not have reached the agent` appears only for Pi: the deck handed Pi a message, and Pi has been idle for a few minutes without starting on it. Pi usually took the message and could not start a turn: look in its pane for an error, such as a model provider it has no credentials for, and fix that first. Then, in the TUI press `i` on the card, or in the desktop app use the tile's buttons:
+`✉ may not have reached the agent` appears only for Pi: the deck handed Pi a message, and Pi has been idle for a few minutes without starting on it. Pi usually took the message and could not start a turn: look in its pane for an error, such as a model provider it has no credentials for, and fix that first. Then, in the desktop app use the tile's buttons, or in the TUI press `i` on the card:
 
 - **Retry** (`r`) if the message is not in Pi's pane, or Pi stopped before working on it. The deck sends it again, marked as a possible repeat.
 - **Cancel** (`c`) if you no longer want it delivered. It cannot take back a copy Pi already has.
 
-The notice goes away as soon as Pi starts working, and can come back a few minutes after that turn ends if the message is still not picked up. The deck does not send the message again until you choose Retry ([Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app)).
+The notice goes away as soon as Pi starts working, and can come back a few minutes after that turn ends if the message is still not picked up. The deck does not send the message again until you choose Retry ([Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)).
 
 ### A card says messages may repeat or deck messages are paused
 
@@ -165,7 +165,7 @@ The connection and socket errors read as they do for Claude Code ([Claude Code s
 
 ### An agent finishes an interrupted request before a delegated task
 
-If you interrupt an agent and a delegated task arrives soon after, the agent may finish the request you interrupted first. When its card or tile shows `✉ delivered`, or you can see the task in its pane, the order is the agent's choice; if it ends its turn without doing the task, ask it to, or delegate it again. If the badge still shows a count (`✉N queued`, `✉N waiting to wake: send it a prompt`, or `✉N` with a reason under the directory), the agent has not acknowledged the task yet, but the count includes messages it took without acknowledging, so look at its pane before delegating again ([Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app)).
+If you interrupt an agent and a delegated task arrives soon after, the agent may finish the request you interrupted first. When its card or tile shows `✉ delivered`, or you can see the task in its pane, the order is the agent's choice; if it ends its turn without doing the task, ask it to, or delegate it again. If the badge still shows a count (`✉N queued`, `✉N waiting to wake: send it a prompt`, or `✉N` with a reason under the directory), the agent has not acknowledged the task yet, but the count includes messages it took without acknowledging, so look at its pane before delegating again ([Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)).
 
 ### An inbox request is refused
 
@@ -199,7 +199,7 @@ Run `dot-agent-deck hooks install` after upgrading (for OpenCode, `--agent openc
 - **Where the deck checks the box** (Linux, Claude Code or Codex started in the pane by a command the deck recognises as that agent, or one whose role declares the agent, as [How the deck checks Claude Code's input box](orchestration-delivery.md#how-the-deck-checks-claude-codes-input-box) and [Codex's](orchestration-delivery.md#how-the-deck-checks-codexs-input-box) list; Claude Code also needs [somewhere safe for its helper](#claude-codes-input-box-is-never-checked)), it rings once the box is empty again, so clear it any way you like.
 - **Where it can't** (Claude Code or Codex through a launcher the deck does not recognise, such as `npx` or `devbox run`, whose role doesn't declare it, or typed into a shell pane; either on macOS; and Antigravity), once you have typed into the pane its doorbell stays off until the agent restarts, or for Antigravity until you send it a prompt. Ask the agent to run `dot-agent-deck inbox fetch`, or send it a prompt. For `agy`, a prompt sent with Enter with nothing typed after it, or a dialog (such as the folder-trust question) answered with a single key, number, Enter or Esc, leaves the doorbell on.
 
-**When messages have waited a couple of minutes** while the agent is not working, the card and the tile say why when the deck can tell, for example `waiting: ask the agent to run dot-agent-deck inbox fetch; …`, `the deck can't check this agent's input box`, `a paste into its input has not finished`, or `the agent may be waiting at a prompt` ([what each asks of you](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app)); otherwise `waiting to wake: send it a prompt`. Send the agent any prompt and it takes its messages at that turn. On a busy machine `the deck can't check this agent's input box` can appear for a while even if you didn't use `Ctrl+G`, the Up arrow or an editor: send a prompt, or wait for the next check.
+**When messages have waited a couple of minutes** while the agent is not working, the card and the tile say why when the deck can tell, for example `waiting: ask the agent to run dot-agent-deck inbox fetch; …`, `the deck can't check this agent's input box`, `a paste into its input has not finished`, or `the agent may be waiting at a prompt` ([what each asks of you](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)); otherwise `waiting to wake: send it a prompt`. Send the agent any prompt and it takes its messages at that turn. On a busy machine `the deck can't check this agent's input box` can appear for a while even if you didn't use `Ctrl+G`, the Up arrow or an editor: send a prompt, or wait for the next check.
 
 **When the card shows the agent busy for a long time**, the doorbell doesn't ring, and after 15 minutes of waiting with nothing from the agent the card and tile say `not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.` Look at its pane and, if it is idle, ask it to run `dot-agent-deck inbox fetch`.
 
