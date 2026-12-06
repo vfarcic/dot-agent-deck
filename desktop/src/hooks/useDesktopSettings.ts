@@ -458,8 +458,8 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // write made after it, whose outcome decides.
           if (cancelled || deferred.current !== held || newest.current !== held.ticket) return;
           deferred.current = undefined;
-          // A superseded write that came back newer than the event, and was
-          // never shown, holds the event's change and its own.
+          // Prefer an undisplayed write reply when it is newer than the held
+          // event.
           adoptDeckList(recoveryFor(held), rendered.current);
         });
       })
