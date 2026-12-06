@@ -229,19 +229,24 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
            another agent or Other… rather than retry the same command
            (Greptile, PR #2676). */
         const pick: Phase = { kind: "pick", ...target, agents: options.agents, installed };
+        /* Pre-selected before any start is tried, so the picker shows the
+           remembered installed agent however it opens: asked for, or as the
+           fallback of a refused start (auditor review R18). The choice is
+           rendered only by the picker, so a start that succeeds never shows
+           it. */
+        const remembered = rememberedAgent();
+        if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
         const spokenAgent = requested.current;
         if (spokenAgent !== undefined) {
           /* Voice named the agent: start THAT installed agent's registered
              command, or say why not over the picker. The spoken words are
              only ever a name to look up. */
           const named = namedAgent(spokenAgent, options.agents, installed);
-          const remembered = rememberedAgent();
           if (named?.installed) {
             void start(target, named.agent.defaultCommand!.trim(), named.agent.id, pick);
             return;
           }
           setNotice(notStartedNotice(spokenAgent, named));
-          if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
           setPhase(pick);
           return;
         }
@@ -254,8 +259,6 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
           void start(target, installed[0].defaultCommand!.trim(), undefined, pick);
           return;
         }
-        const remembered = rememberedAgent();
-        if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
         setPhase(pick);
       } catch (cause) {
         if (!cancelled) setPhase({ kind: "blocked", message: messageOf(cause) });

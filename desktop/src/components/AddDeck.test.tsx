@@ -200,7 +200,7 @@ describe("Add a deck from the Dashboard", () => {
     expect(current.runAction).toHaveBeenCalledTimes(2);
   });
 
-  /// Scenario: Add a deck starts at once, with the local daemon's configured launcher or with the one installed agent, and the daemon refuses that start. The dialog shows the refusal over the agent picker, so the user can choose another agent or type a command through Other…, and the agent chosen there starts (Greptile, PR #2676).
+  /// Scenario: Add a deck starts at once, with the local daemon's configured launcher or with the one installed agent, and the daemon refuses that start. The dialog shows the refusal over the agent picker, so the user can choose another agent or type a command through Other…, and the agent chosen there starts (Greptile, PR #2676). Opened again, the same start is tried first and refused again, and the picker it falls back to has Codex, the agent that last started, already selected (auditor review R18).
   it.each([
     ["the configured launcher", { defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] }],
     ["the single installed agent", { installedAgents: ["codex"] }],
@@ -217,6 +217,16 @@ describe("Add a deck from the Dashboard", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument());
     expect(current.runAction).toHaveBeenCalledTimes(2);
     expect(current.runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "start_agent", command: "codex", authoringKind: "add-deck" }));
+
+    // Reopened: the configured start is still tried first, and refused again.
+    const first = "defaultCommand" in options ? options.defaultCommand : "codex";
+    vi.mocked(current.runAction).mockResolvedValueOnce({ ok: false, message: "The daemon refused the command again." });
+    fireEvent.click(addDeck());
+    const again = await screen.findByRole("dialog", { name: /Add a deck/i });
+    expect(await within(again).findByRole("alert")).toHaveTextContent("The daemon refused the command again.");
+    expect(current.runAction).toHaveBeenCalledTimes(3);
+    expect(current.runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "start_agent", command: first }));
+    expect(within(again).getByRole("button", { name: /Codex/i })).toHaveAttribute("aria-pressed", "true");
   });
 
   /// Scenario: Several supported agents are installed and no default is configured. Say add a deck using Codex either directly or after add a deck has opened the picker; exactly one briefed Codex starts in HOME on the local daemon without another picker interaction.
