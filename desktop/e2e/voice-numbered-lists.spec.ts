@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { enterDeck, selectOverview } from "./support/overview";
+import { captureTerminals, paneScreen, typedIntoPane } from "./support/terminal";
 
 const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
 
@@ -373,8 +374,9 @@ test.describe("numbered lists while voice is on", () => {
     });
   }
 
-  /** Scenario: “open agent 3” opens the dashboard row visibly numbered 3, just as saying the bare number does. */
+  /** Scenario: “open agent 3” opens the dashboard row visibly numbered 3, just as saying the bare number does; typing then reaches that agent's terminal with no click, and voice stays on. */
   test("open agent 3 opens the dashboard agent showing 3", async ({ page }) => {
+    await captureTerminals(page);
     await openWithSpeech(page, "docs", ["open agent 3"]);
     await selectOverview(page);
     /* Read the third row before Voice turns on, as row 13 above is: the
@@ -391,5 +393,10 @@ test.describe("numbered lists while voice is on", () => {
     await expect(page.getByTestId("agent-pane-overlay").locator(".agent-assignment p"))
       .toHaveText("Check the payment API for breaking changes.");
     await expect(page.getByTestId("voice-report")).not.toContainText("no matching action");
+    /* Issue #2685 — opened by voice with voice on, the keyboard is in the
+       agent's terminal, and voice is still on. */
+    expect(await typedIntoPane(page, page.getByTestId("agent-pane-overlay"), "hello review")).toBe("hello review");
+    await expect.poll(() => paneScreen(page.getByTestId("agent-pane-overlay"))).toContain("hello review");
+    await expect(page.getByTestId("voice-trigger")).toHaveAttribute("aria-pressed", "true");
   });
 });

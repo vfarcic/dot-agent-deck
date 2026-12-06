@@ -151,9 +151,10 @@ interface TerminalViewportProps {
    */
   inputState?: SendResult;
   /**
-   * Increments when something outside asks this terminal to take focus — the
-   * command palette's "Message coordinator…" entry is the only caller today.
-   * `onFocus` reports focus outward; this is the way in.
+   * Increments when something outside asks this terminal to take focus: the
+   * command palette's "Focus" and "Message coordinator…" entries, and the
+   * agent's pane opening (issue #2685, `AgentTile`). `onFocus` reports focus
+   * outward; this is the way in.
    */
   focusToken?: number;
   onInput: (data: string) => void;
@@ -690,7 +691,8 @@ export function TerminalViewport({
   }, [label]);
 
   // Issue #1042 — take focus on request. Zero is the never-asked value, so a
-  // freshly mounted deck does not steal focus into a terminal nobody named.
+  // freshly mounted deck does not steal focus into a terminal nobody named;
+  // opening one agent's pane names one (issue #2685).
   useEffect(() => {
     if (focusToken > 0) terminalRef.current?.focus();
   }, [focusToken]);

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { VoiceNumber } from "./VoiceNumber";
 import {
   AlertTriangle,
@@ -118,6 +118,25 @@ const tileClock = (() => {
 })();
 
 const noSubscription = () => () => undefined;
+
+/**
+ * `Ctrl+D` switches the keyboard between an agent's terminal and the app, as
+ * it switches between typing and command mode in the TUI: it is the key that
+ * leaves a terminal, since `Escape` and `Tab` there are the agent's. The agent
+ * does not receive it from this app, as it does not from the TUI on its default
+ * keys. `Shift`, `Alt` and `⌘` with it are not it, so they keep whatever they
+ * did.
+ */
+function isTerminalSwitchKey(event: KeyboardEvent): boolean {
+  return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d";
+}
+
+/**
+ * The tile whose terminal `Ctrl+D` last left: with no pane open, `Ctrl+D`
+ * goes back to it, as the TUI's goes back to the pane you came from. One for
+ * the whole app, because the keyboard is one.
+ */
+let terminalLeft: HTMLElement | undefined;
 
 /** The shared tile clock, subscribed only while `ticking` — a tile with no uptime to count does not repaint on the tick. */
 function useTileClock(ticking: boolean): number {
@@ -529,8 +548,123 @@ export function AgentTile({
   const restoreWarningRow = restoreWarningText(agent.restoreWarning);
   const attention = agent.inbox?.attention ?? [];
 
+  /*
+   * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
+   * so the user types a prompt without clicking the terminal first. Every way
+   * into one agent's view (a row, a card, a tile's Open, voice, the New agent
+   * dialog) ends in this tile at overlay presentation, so this is the one
+   * place that has to ask, and it asks through the viewport's `focusToken`, as
+   * the palette's "Focus" entry does.
+   *
+   * Asked once per opening, when the presentation becomes `overlay`. The
+   * dashboard pane's Previous / Next / Next needing you keep the same tile
+   * open with another agent in it, so they ask nothing: `[`, `]` and `n` step
+   * through agents only while the keyboard is outside the terminal, and
+   * pulling it in after each step would make the second key a keystroke for
+   * the agent.
+   *
+   * The deliberate exceptions, each read at the moment the pane opens:
+   * - the pane opens on its Card tab, where the terminal is covered;
+   * - the agent has no terminal here (`noTerminal`), or its terminal is
+   *   read-only, whose helper textarea is disabled and cannot take focus — so
+   *   `Escape` still leaves such a pane;
+   * - another dialog has the keyboard (a confirmation, voice's "Which one?"),
+   *   which keeps it.
+   * Voice is not one: listening, voice typing and Reading do not go through
+   * the focused element, so the terminal takes focus with voice on as well.
+   */
+  const tileRef = useRef<HTMLElement>(null);
+  const focusOnOpen = useRef(false);
+  focusOnOpen.current = tab === "terminal" && !noTerminal && !input.readOnly;
+  /*
+   * One focus request at a time, handed to the viewport for ONE commit and
+   * then withdrawn (PR #2686 review). The viewport focuses whenever its token
+   * changes to a positive value, including on mount, so a token left standing
+   * would be replayed by any later remount of the terminal — a closed tile's
+   * tab switched away and back — and a token derived from the palette's
+   * per-agent value would change again when the palette targets another
+   * agent. `live` is cleared by the effect below, which runs after the
+   * viewport's own effect has focused (children's effects run first), so the
+   * viewport sees N, then 0, then N+1 for the next request.
+   */
+  const [focusRequest, setFocusRequest] = useState({ token: 0, live: false });
+  const request = useCallback(() => setFocusRequest((current) => ({ token: current.token + 1, live: true })), []);
+  useEffect(() => {
+    if (!overlay || !focusOnOpen.current) return;
+    const dialog = document.activeElement?.closest("[aria-modal='true']");
+    if (dialog && !(tileRef.current && dialog.contains(tileRef.current))) return;
+    request();
+  }, [overlay, request]);
+  /* The palette's request: a NEW positive value for this tile. Its value going
+     back to zero, when the palette targets another agent, asks nothing. */
+  const paletteToken = useRef(0);
+  useEffect(() => {
+    const token = terminalFocusToken ?? 0;
+    const asked = token > 0 && token !== paletteToken.current;
+    paletteToken.current = token;
+    if (asked) request();
+  }, [terminalFocusToken, request]);
+  useEffect(() => {
+    if (focusRequest.live) setFocusRequest((current) => ({ ...current, live: false }));
+  }, [focusRequest]);
+  /*
+   * `Ctrl+D` out of the terminal (see `isTerminalSwitchKey`). A capture
+   * listener on the tile, so it runs before xterm's own on its helper textarea
+   * and the agent never sees the key. In the open pane the keyboard goes to the
+   * pane itself, where `Escape`, `Tab` and `[` `]` `n` are the pane's again;
+   * in a tile on the daemon's screen it goes back to the app, whose keys
+   * (`?`, `1`–`4`, `⌘K`) then work.
+   */
+  useEffect(() => {
+    const tileNode = tileRef.current;
+    if (!tileNode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTerminalSwitchKey(event)) return;
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || !tileNode.contains(focused) || !focused.closest(".agent-terminal-stack")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      terminalLeft = tileNode;
+      const pane = overlay ? tileNode.closest<HTMLElement>("[aria-modal='true']") : null;
+      if (pane) pane.focus({ preventScroll: true });
+      else focused.blur();
+    };
+    tileNode.addEventListener("keydown", onKeyDown, true);
+    return () => tileNode.removeEventListener("keydown", onKeyDown, true);
+  }, [overlay]);
+  /*
+   * `Ctrl+D` back into the terminal: the open pane's, from anywhere in that
+   * pane, or with no pane open the one `Ctrl+D` last left. Not from a text
+   * field or another terminal, whose keys they are, nor from a dialog over
+   * them or a control beside the open pane, and only into a terminal that
+   * would take focus on opening (the Terminal tab, writable).
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const tileNode = tileRef.current;
+      if (!isTerminalSwitchKey(event) || !tileNode || !focusOnOpen.current) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest(".xterm, input, textarea, select, [contenteditable='true']")) return;
+      const dialog = focused?.closest("[aria-modal='true']");
+      if (overlay) {
+        /* From inside this pane, or with nothing focused; not from another
+           dialog, nor from a control beside the pane that it leaves
+           reachable (voice's), which keeps its own keys. */
+        const inPane = dialog ? dialog.contains(tileNode) : !focused || focused === document.body;
+        if (!inPane) return;
+      } else if (terminalLeft !== tileNode || dialog || document.querySelector(".agent-pane-overlay")) {
+        return;
+      }
+      event.preventDefault();
+      request();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [overlay, request]);
+
   return (
     <article
+      ref={tileRef}
       className={`agent-tile ${selected ? "is-selected" : ""}`}
       data-testid={`agent-tile-${agent.role.toLowerCase().replaceAll(" ", "-")}`}
       data-status={agent.status}
@@ -889,7 +1023,7 @@ export function AgentTile({
                   terminalFeed={terminalFeed}
                   readOnly={input.readOnly}
                   inputState={input.state}
-                  focusToken={terminalFocusToken}
+                  focusToken={focusRequest.live ? focusRequest.token : 0}
                   onInput={handleInput}
                   onResize={handleResize}
                   applied={appliedGeometry}
