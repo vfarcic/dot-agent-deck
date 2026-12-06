@@ -136,9 +136,10 @@ pub fn deck_unavailable(dir: &str) -> String {
          the deck; stopping the daemon also stops the agents it runs). dot-agent-deck daemon \
          stop refuses while orchestration roles are live, and forcing it leaves those \
          orchestrations unable to delegate: read 'The deck stopped taking reports or \
-         dispatches' in dot-agent-deck docs troubleshooting first. Reports it already saved stay \
-         in {dir}; after the restart they are kept there, but not delivered or listed. A restart \
-         also loses any dispatch result the deck holds only in memory."
+         dispatches' in dot-agent-deck docs troubleshooting-orchestration first. Reports it \
+         already saved stay in {dir}; after the restart they are kept there and listed in \
+         Interrupted work, but not delivered. A restart also loses any dispatch result the deck \
+         holds only in memory."
     )
 }
 
@@ -282,8 +283,8 @@ fn saved_for_recovery(report_id: Option<&str>) -> String {
     format!(
         "{saved} `dot-agent-deck interrupted list` can list a saved report with the work \
          that sent it, and `dot-agent-deck interrupted show <id>` shows it; so does Interrupted work \
-         in the TUI and the desktop app. `dot-agent-deck docs troubleshooting`, section \
-         \"Saved results and reports\", says where the file is."
+         in the TUI and the desktop app. `dot-agent-deck docs troubleshooting-orchestration`, \
+         section \"Saved results and reports\", says where the file is."
     )
 }
 
@@ -390,8 +391,9 @@ mod tests {
         let tail = "the deck saved the report to a file, report 0123abcd. `dot-agent-deck \
                     interrupted list` can list a saved report with the work that sent it, and \
                     `dot-agent-deck interrupted show <id>` shows it; so does Interrupted work \
-                    in the TUI and the desktop app. `dot-agent-deck docs troubleshooting`, \
-                    section \"Saved results and reports\", says where the file is.";
+                    in the TUI and the desktop app. `dot-agent-deck docs \
+                    troubleshooting-orchestration`, section \"Saved results and reports\", \
+                    says where the file is.";
         let cases = [
             (
                 WorkDoneDisposition::Accepted,

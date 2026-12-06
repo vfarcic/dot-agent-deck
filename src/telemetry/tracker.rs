@@ -2342,7 +2342,7 @@ pub fn status_name(status: &SessionStatus) -> &'static str {
         SessionStatus::Error => "error",
         SessionStatus::Blocked => "blocked",
         // Issue #1757: not `waiting`, which has meant Needs input since the
-        // attribute was published (docs/telemetry.md).
+        // attribute was published (docs/telemetry-reference.md).
         SessionStatus::Waiting => "awaiting_command",
         SessionStatus::Unknown => "unknown",
     }
@@ -5163,7 +5163,7 @@ pub(crate) mod tests {
         tracker.observe_event(&event("p1", EventType::SessionStart), 1);
         assert_eq!(
             MAX_PR_NUMBERS_PER_RUN, 32,
-            "docs/telemetry.md and the changelog promise 32"
+            "docs/telemetry-reference.md and the changelog promise 32"
         );
         let count = 33;
         for n in 1..=count {

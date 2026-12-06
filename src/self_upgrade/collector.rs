@@ -9,7 +9,7 @@
 //! is a file of its own, which nothing else upgrades, so once an upgrade has
 //! replaced, installed or staged a downloaded CLI, the client runs
 //! [`after_upgrade`]: a collector **in the same folder as that CLI**, the
-//! place `docs/telemetry.md` installs it, is upgraded to the same release with
+//! place `docs/telemetry-resources.md` installs it, is upgraded to the same release with
 //! the same checks (the manifest's provenance as the plan promised, the
 //! checksum, the new file's `--version`, and the re-hash before it is
 //! installed). One found anywhere else, one the folder only links to, and one
@@ -17,7 +17,7 @@
 //! collector, nothing is installed.
 //!
 //! A collector that is running keeps running the old file. When the systemd
-//! user service `docs/telemetry.md` sets up is running the file that was
+//! user service `docs/telemetry-resources.md` sets up is running the file that was
 //! replaced, it is restarted (`systemctl --user try-restart`), which the plan
 //! said before the user confirmed; otherwise the result says that a running
 //! collector keeps its old version until it is restarted.
@@ -38,14 +38,14 @@ use super::{
 /// The collector's file name, as every install method names it.
 pub const COLLECTOR_BINARY: &str = "dot-agent-deck-collector";
 
-/// The systemd user service `docs/telemetry.md` sets up.
+/// The systemd user service `docs/telemetry-resources.md` sets up.
 pub const COLLECTOR_SERVICE: &str = "dot-agent-deck-collector.service";
 
 /// What restarts that service, for the user to run.
 pub const RESTART_COMMAND: &str = "systemctl --user restart dot-agent-deck-collector";
 
 /// How long the service's restart may take: stopping the collector waits up
-/// to 10 seconds for its last send (`docs/telemetry.md`), and systemd's own
+/// to 10 seconds for its last send (`docs/telemetry-resources.md`), and systemd's own
 /// stop timeout comes on top.
 pub const RESTART_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
