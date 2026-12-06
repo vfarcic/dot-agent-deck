@@ -54,7 +54,7 @@ To identify the host, `remote add` reads only `uname -s -m`; it does not check t
   | Pi | `npm install -g @earendil-works/pi-coding-agent` (needs Node.js) |
   | Codex | `npm install -g @openai/codex` (needs Node.js) |
   | Devin | the vendor's install instructions; `devin` must end up on `PATH` |
-  | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`, then run `agy` once on the host, over `ssh`, to complete its first-run screens and sign in ([Antigravity CLI](installation.md#antigravity-cli)) |
+  | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`, then run `agy` once on the host, over `ssh`, to complete its first-run screens and sign in ([Antigravity CLI](agent-hooks.md#antigravity-cli)) |
 
   The daemon reads `PATH` from your login shell when it starts (it runs `$SHELL` as an interactive login shell), so a directory added to `PATH` in `~/.bashrc` or `~/.zshrc` is found. If an agent still fails to start with a bare command, see [A bare command fails to spawn](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
 
@@ -87,7 +87,7 @@ Disk is mostly the project's working tree and build caches. RAM grows with the n
 
 | What | Where on the host |
 |---|---|
-| The binary | `~/.local/bin/dot-agent-deck`, or `<homebrew prefix>/bin/dot-agent-deck` on a Homebrew host (see [Hosts where Homebrew installed the deck](remote-environments.md#hosts-where-homebrew-installed-the-deck)) |
+| The binary | `~/.local/bin/dot-agent-deck`, or `<homebrew prefix>/bin/dot-agent-deck` on a Homebrew host (see [Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)) |
 | Configuration | `~/.config/dot-agent-deck/` |
 | Claude Code hooks | `~/.claude/settings.json` |
 | Hook socket | `$DOT_AGENT_DECK_SOCKET` if set; else `$XDG_RUNTIME_DIR/dot-agent-deck.sock` if `XDG_RUNTIME_DIR` is set; else `dot-agent-deck-<uid>/hook.sock` in the temp directory (`$TMPDIR`, or `/tmp` when it is unset or empty) |

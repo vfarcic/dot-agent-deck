@@ -29,7 +29,7 @@ The collector runs beside the deck, not inside it. You start it, one per machine
 - A collector anywhere else, such as one you built from source, is left alone and named in the result: replace it the way you installed it. With no collector installed, the upgrade installs none.
 - The upgrade to the first release that does this runs from your older deck, so it leaves the collector as it was: replace it by hand that once.
 
-[The resource collector after an upgrade](installation.md#the-resource-collector-after-an-upgrade) lists what the result can say.
+[The resource collector after an upgrade](upgrading.md#the-resource-collector-after-an-upgrade) lists what the result can say.
 
 ## Run the collector
 

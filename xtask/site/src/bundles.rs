@@ -29,6 +29,8 @@ pub const AREAS: &[Area] = &[
         slugs: &[
             "getting-started",
             "installation",
+            "agent-hooks",
+            "upgrading",
             "session-management",
             "keyboard-shortcuts",
             "troubleshooting*",
@@ -45,7 +47,7 @@ pub const AREAS: &[Area] = &[
             "dispatcher-mode*",
             "fleet-view",
             "closing-agents",
-            "interrupted-work",
+            "interrupted-work*",
             "scheduled-tasks*",
         ],
     },

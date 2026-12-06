@@ -1,6 +1,8 @@
 # Configuration
 
-This page is the reference for the files and environment variables that configure dot-agent-deck, and the tasks you do with them. The TUI and the desktop app are both clients of one daemon: settings that belong to the daemon apply to both, while each client also has a file of its own. `dot-agent-deck docs configuration` prints this page for the version you have installed.
+DOT Deck (`dot-agent-deck`) is configured with a few files: `config.toml` for the commands, folders, bell and doorbell new agents get, a project's `.dot-agent-deck.toml` for its orchestrations, and `desktop.toml` for the desktop app. Change a `config.toml` setting with `dot-agent-deck config set <key> <value>` on the machine the daemon runs on, and check it with `dot-agent-deck config get <key>`. The environment variables are on [Environment Variables](configuration-environment.md).
+
+The TUI attaches to one daemon at a time, and the desktop app can connect to several. Settings that belong to a daemon come from the files on that daemon's machine and apply to both clients when they connect to it; each client also has a file of its own. `dot-agent-deck docs configuration` prints this page for the version you have installed.
 
 ## Where configuration lives
 
@@ -15,7 +17,7 @@ This page is the reference for the files and environment variables that configur
 | `session.toml` | the TUI's saved session (panes to restore, and its copy of the last command used) | the TUI | `~/.config/dot-agent-deck/session.toml` | `DOT_AGENT_DECK_SESSION` |
 | `config-gen-state.json` | small TUI state file | the TUI | beside `config.toml` | `DOT_AGENT_DECK_CONFIG_GEN_STATE` |
 | `star-prompt-state.json` | the [star reminder](desktop/index.md#the-star-reminder)'s state, shared by both clients | the TUI and the desktop app | beside `config.toml` | `DOT_AGENT_DECK_STAR_PROMPT` |
-| `antigravity-notice-state.json` | the [Antigravity experimental notice](installation.md#antigravity-cli)'s state, shared by both clients | the TUI and the desktop app | beside `config.toml` | `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` |
+| `antigravity-notice-state.json` | the [Antigravity experimental notice](agent-hooks.md#antigravity-cli)'s state, shared by both clients | the TUI and the desktop app | beside `config.toml` | `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` |
 
 `~/.config/dot-agent-deck/` is used on macOS and Linux whatever `XDG_CONFIG_HOME` says; of the files above, only `schedules.toml` consults `XDG_CONFIG_HOME`, and only when it is an absolute path: an empty or relative value is ignored. On Windows the directory is `%APPDATA%\dot-agent-deck`. Every override variable takes the full path of the file, not a directory.
 
@@ -130,9 +132,14 @@ antigravity = true
 question_after_minutes = 10
 ```
 
-`config set` rewrites the keys above and leaves the rest of the file as it is: other tables, such as the [agent cards' `[catalog]`](desktop/agent-cards.md#choose-the-fields-and-actions-agents-use), and comments outside the rewritten keys stay. A comment inside one of their tables, such as `[bell]`, can be lost, and so can a comment on a key that `config set` removes because it is back at its default. If the file does not parse, the TUI and `config` print `Invalid config at <path>: <error>` and use the defaults, and `config set` refuses to save over it (`Not saving config at <path>: it is not valid TOML …`, exit code 1). Fix the parse error by hand, then run `config set` again. A file that parses but gives one of the keys above a value of the wrong type is read as the defaults too, and `config set` then writes the defaults plus the key you set for the keys above, keeping the rest of the file. While the file can't be used, the daemon also holds the doorbell off for both Claude Code and Codex for the agents it starts, rather than turning it on by default ([`turned_off`](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). That includes a `config.toml` that is a link to a file that is no longer there, for example one that was moved or is on a drive that isn't mounted. For such a link, the TUI and `config` print `Failed to read config at <path>: it is a link whose target is missing`. `config get` then prints the default value and exits `0`, so the value it shows is not the doorbell setting the daemon uses, and `config set` keeps the link and writes a new file at its target with the defaults plus the key you set, or fails if the target's folder is gone too. Put the file back, or point the link at it, before running `config set`. The same goes for a config folder that is a link to a folder that is no longer there, such as `~/.config/dot-agent-deck`, or `~/.config` itself, linked into a dotfiles folder that was moved or is on a drive that isn't mounted: the doorbell stays off, the TUI and `config` print `Failed to read config at <path>: the folder <folder> is a link whose target is missing`, `config get` then prints the default value, and `config set` fails without writing anything. Put the folder back, or point the link at it. A config folder that doesn't exist yet, as on a first run, is not a problem: the deck uses the defaults and the doorbell is on. The deck can't tell a first run from a config folder that is where a drive mounts, while that drive isn't mounted: the folder is there and empty, so the deck uses the defaults, the doorbell is on, and `config set` writes a new file into the folder, which the drive hides once it is mounted again. Mount the drive before you start the deck or change a setting.
+`config set` rewrites the keys above and leaves the rest of the file as it is: other tables, such as the [agent cards' `[catalog]`](desktop/agent-cards-catalog.md), and comments outside the rewritten keys stay. A comment inside one of their tables, such as `[bell]`, can be lost, and so can a comment on a key that `config set` removes because it is back at its default.
 
-`config set` and the desktop app's [Card actions editor](desktop/agent-cards.md#the-card-actions-editor) wait briefly for each other's saves, so neither saves over the other. If the other keeps it waiting for more than a few seconds, `config set` saves nothing, prints `Not saving config at <path>: another program was saving it …; try again` and exits with code 1; run it again. It also saves nothing, and names the file, when the lock file beside the configuration file, `.dot-agent-deck-config.lock`, is not safe to use: one that another user made, that others can read or write, that has another hard link or that is not a regular file. `config set` makes that file itself, readable only by you; remove one you did not make, or ask whoever owns it to, then run `config set` again.
+**When the file cannot be used.** If the file does not parse, the TUI and `config` print `Invalid config at <path>: <error>` and use the defaults, and `config set` refuses to save over it (`Not saving config at <path>: it is not valid TOML …`, exit code 1): fix the parse error by hand, then run `config set` again. A file that parses but gives one of the keys above a value of the wrong type is read as the defaults too. While the file cannot be used, the daemon holds the doorbell off for Claude Code and Codex for the agents it starts, rather than turning it on by default ([`turned_off`](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)).
+
+- **A link whose target is missing.** A `config.toml`, or a config folder such as `~/.config/dot-agent-deck`, that is a link to something moved or on a drive that is not mounted, counts as a file that cannot be used: the TUI and `config` print `Failed to read config at <path>: it is a link whose target is missing` (or `the folder <folder> is a link whose target is missing`), and `config get` prints the default value, which is not what the daemon uses. Put the file or folder back, or point the link at it, before running `config set`.
+- **A config folder that does not exist yet**, as on a first run, is not a problem: the deck uses the defaults and the doorbell is on. A config folder where a drive mounts looks the same while the drive is not mounted, and `config set` then writes a file the drive hides once mounted: mount the drive before you start the deck or change a setting.
+
+**`config set` and the Card actions editor** wait briefly for each other's saves, so neither saves over the other. If the other keeps it waiting for more than a few seconds, `config set` saves nothing, prints `Not saving config at <path>: another program was saving it …; try again` and exits with code 1; run it again. It also saves nothing, and names the file, when the lock file beside the configuration file, `.dot-agent-deck-config.lock`, is not safe to use ([When a save is refused](desktop/agent-cards-catalog.md#when-a-save-is-refused)).
 
 ## Create a project configuration
 
@@ -289,82 +296,18 @@ or set `DOT_AGENT_DECK_EXPERIMENTAL=1` in the environment, which wins over the f
 - The daemon's value is fixed by where and how it was started. A daemon started from another directory, or before you set the variable, keeps its own value; stop it with `dot-agent-deck daemon stop` and relaunch.
 - The desktop app does not look for a project file. It reads `DOT_AGENT_DECK_EXPERIMENTAL`, or else the file named by `DOT_AGENT_DECK_FEATURES_CONFIG`, from its own environment once at startup, so set one of them before launching the app.
 
-Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, the `experimental: on` label shows on the bottom row only when the flag is on.
+Check it worked: with `DOT_AGENT_DECK_LOG` set ([Logging](configuration-environment.md#logging)), the log contains `experimental flag: ON` with the file it came from. In the TUI, the `experimental: on` label shows on the bottom row only when the flag is on.
 
 ## Environment variables
 
-**Variables are read by the process that has them.** The daemon is usually started for you by the first client that needs one, and it inherits that client's environment and working directory. After that, setting a variable in a new shell does not reach the running daemon. To apply a variable the daemon reads, stop it and start a client from an environment that has the variable:
+Environment variables set socket and file paths, logging, the experimental flag, the daemon's behaviour and remote settings. A variable the daemon reads reaches it only when the daemon starts, so stop the daemon (`dot-agent-deck daemon stop`) and start a client from a shell that has the variable:
 
 ```bash
-dot-agent-deck daemon stop                    # may refuse while agents are running; see below
+dot-agent-deck daemon stop
 DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon with it
 ```
 
-`daemon stop` refuses while the daemon runs agents that would not come back with their conversation after the restart, or orchestration roles, and names them; `--force` stops it anyway and ends those agents. Agents that come back with their conversation do not hold it up ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). `dot-agent-deck daemon status` lists what it manages. For the desktop app, set the variable in the environment you launch the app from. For a daemon that runs as a service, set it in the service and restart the service ([Run the Daemon as a Service](daemon-service.md#credentials-and-other-environment)).
-
-### Paths and endpoints
-
-| Variable | Default | Read by | Meaning |
-| --- | --- | --- | --- |
-| `DOT_AGENT_DECK_SOCKET` | `$XDG_RUNTIME_DIR/dot-agent-deck.sock`; without `XDG_RUNTIME_DIR`, `<temp dir>/dot-agent-deck-<uid>/hook.sock` | every process | Socket agents' hooks and `work-done`/`delegate` send events to. The daemon passes its socket path to the agents it starts. |
-| `DOT_AGENT_DECK_ATTACH_SOCKET` | `$XDG_RUNTIME_DIR/dot-agent-deck-attach.sock`; without `XDG_RUNTIME_DIR`, `<temp dir>/dot-agent-deck-<uid>/attach.sock` | every process | Socket the TUI and the desktop app connect to. |
-| `DOT_AGENT_DECK_STATE_DIR` | `$XDG_STATE_HOME/dot-agent-deck`, else `~/.local/state/dot-agent-deck` (`%LOCALAPPDATA%\dot-agent-deck` on Windows) | the client that starts a daemon, and the daemon | Where a daemon started in the background writes `daemon.log` (its output) and `spawn.lock`, and where the daemon keeps its saved results (`retained-reports/`). An empty value counts as unset. |
-| `DOT_AGENT_DECK_BIN` | unset | each agent's hooks | The absolute path of a `dot-agent-deck` executable for agents' hooks to run instead of the installed one their hook settings name. Agents started from an environment that has it report through that binary; every other agent keeps using the installed one. Whoever sets it chooses the program those hooks run, so only an absolute path is honoured: an empty value, a bare name such as `dot-agent-deck` or a relative path such as `./dot-agent-deck` counts as unset, and the hooks run the installed binary. It applies once the hooks have been installed by a release that writes the variable into them (see [Troubleshooting › Hooks](troubleshooting-agents.md#hooks)). On Windows, Claude Code and Codex hooks do not honour it and run the installed binary; the OpenCode plugin and the Pi extension do. It does not change the commands the deck writes for agents to run, such as the doorbell's `inbox fetch` or a task's `work-done`: those name the `dot-agent-deck` the deck daemon runs from. |
-| `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, `DOT_AGENT_DECK_KEYBINDINGS`, `DOT_AGENT_DECK_SCHEDULES`, `DOT_AGENT_DECK_REMOTES`, `DOT_AGENT_DECK_DESKTOP_CONFIG`, `DOT_AGENT_DECK_CONFIG_GEN_STATE`, `DOT_AGENT_DECK_STAR_PROMPT`, `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` | see [Where configuration lives](#where-configuration-lives) | the process reading that file | Full path of that file. |
-
-`<temp dir>` is `$TMPDIR` when set, else `/tmp`; on macOS `$TMPDIR` is normally a per-user directory under `/var/folders`. The deck creates `dot-agent-deck-<uid>` with mode `0700`. If another user already owns a directory of that name, the daemon uses a sibling named `dot-agent-deck-<uid>.` followed by 16 random hex digits instead, and clients find it without configuration. On Windows the endpoints are the named pipes `\\.\pipe\dot-agent-deck-<user>-hook` and `\\.\pipe\dot-agent-deck-<user>-attach`.
-
-To see where the running daemon is listening, run `dot-agent-deck daemon endpoint`; it prints the attach endpoint only when a live daemon answered there. When you set either socket variable, set it to the same value for every process that should reach the same daemon, and pick a directory only you can write to. Without them, every such process also needs the same `XDG_RUNTIME_DIR` and `TMPDIR`: a process with a different value looks for a different socket and does not find the running daemon, and a TUI started that way starts a daemon of its own.
-
-### Logging
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `DOT_AGENT_DECK_LOG` | unset (no log file) | Turns on the log file for the process that has it, including a daemon it starts. `1` or an empty value writes to `/tmp/dot-agent-deck.log` on macOS and Linux and to `dot-agent-deck.log` in the temp directory on Windows; any other value is the file path. The file is appended to. The daemon reads it only when it starts, so a daemon that is already running has to be restarted to pick it up; see [Troubleshooting › Enabling Debug Logs](troubleshooting.md#enabling-debug-logs), which also covers the desktop app. |
-| `RUST_LOG` | `error,dot_agent_deck=info` | Verbosity of that log, in [`tracing` filter syntax](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html), added after the default: `RUST_LOG=dot_agent_deck=debug` raises the deck to debug. It does nothing unless `DOT_AGENT_DECK_LOG` is also set. |
-
-A daemon started in the background also writes its standard output and error to `daemon.log` in the state directory above, whether or not `DOT_AGENT_DECK_LOG` is set. [Troubleshooting](troubleshooting.md#enabling-debug-logs) explains how to capture a useful log.
-
-### Features
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `DOT_AGENT_DECK_EXPERIMENTAL` | unset | `1`/`true` turns the experimental flag on, any other value turns it off; wins over `[features]`. See [Turn on experimental features](#turn-on-experimental-features). |
-| `DOT_AGENT_DECK_FEATURES_CONFIG` | unset | Path of the `.dot-agent-deck.toml` whose `[features]` table sets the flag. |
-
-### Daemon behaviour
-
-Set these in the daemon's environment (see the start of this section). Millisecond values must be whole non-negative numbers; a value that is not is ignored with a warning in the log, and a value above the maximum is lowered to it.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `DOT_AGENT_DECK_AUTO_RESTORE` | unset | `off`, `0`, `false` or `no` (any case) stops the daemon bringing back on its own the agents a restart stopped, and `on`, `1`, `true` or `yes` turns it on, whatever `daemon.restore_after_restart` says. Unset, or any other value, `daemon.restore_after_restart` decides. See [Interrupted Work](interrupted-work.md#turn-off-bringing-agents-back). |
-| `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` | `30` | The daemon exits this many seconds after it has no attached client, no agents and no pending schedules. `0` keeps it running. A value that is not a whole number uses the default. |
-| `DOT_AGENT_DECK_HOOK_PROVENANCE` | enforce | `warn` (any case) makes the daemon accept, with a warning, a `work-done`/`delegate`/`dispatch` or a status update from an agent pane that carries no hook capability token, which happens when the `dot-agent-deck` on the agent's `PATH` is older than the daemon. Any other value keeps refusing. See [Troubleshooting](troubleshooting.md). |
-| `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` | `30000` | How long a delegated worker must stay waiting for input, or stopped on an error, before its orchestrator is told. `0` turns both reports off; maximum `600000`. See [Idle Workers & Notifications](idle-workers-and-notifications.md#tune-or-turn-off-the-other-reports). |
-| `DOT_AGENT_DECK_ROLE_START_SPACING_MS` | `3000` | The least time between the starts of the fresh agents of `clear = true` workers handed tasks at the same time, across every orchestration on the daemon, so their first requests do not hit the provider's rate limit together. A worker with no other start just before it starts at once. `0` turns the spacing off; maximum `60000`. See [Orchestration](orchestration-delegation.md#what-clear-does-to-delivery). |
-| `DOT_AGENT_DECK_COORDINATION_RETENTION_DAYS` | `14` | Each time the deck writes an orchestration's context into the project's `.dot-agent-deck/` directory, Markdown files there last modified more than this many days ago are deleted, except saved copies of long messages (`inbox-message-*.md`), and an `orchestrator-context.md` left by an earlier version is deleted whatever its age, even with `0`. Subdirectories and symlinks are left alone. `0` turns this off; a value that is not a whole number uses the default. Set it where both the TUI and the daemon are started, since either can start an orchestration. |
-| `DOT_AGENT_DECK_RETAINED_REPORT_MAX_BYTES` | `268435456` (256 MiB) | How much the daemon keeps in its saved-results directory for one daemon run before it refuses new dispatches. See [Saved results and reports](troubleshooting-orchestration.md#saved-results-and-reports). A value that is not a whole number uses the default. |
-| `DOT_AGENT_DECK_RETAINED_REPORT_MAX_FILES` | `4096` | How many files the daemon keeps there for one daemon run before it refuses new dispatches. Values are kept between `1` and `65536`; one outside that range is moved to the nearer end, with a warning in the log. A value that is not a whole number uses the default. |
-| `DOT_AGENT_DECK_DISPATCH_FALLBACK_SLOTS` | `16` | How many dispatch results the daemon holds in memory when it cannot write them to disk, before it refuses new dispatches. A value that is not a whole number uses the default. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` and the other standard `OTEL_*` variables | unset | With an OTLP endpoint set, the daemon sends a record of every agent run to that OpenTelemetry backend and passes the configuration on to the agents it starts. It works the same in the TUI and the desktop app, because the daemon reads the variables when it starts; an app opened from the Dock, Finder or an application menu does not see your shell's variables, so see [Where to set the variables](telemetry.md#where-to-set-the-variables) for the desktop app, a daemon run as a service and remote hosts. See [Telemetry](telemetry.md). |
-
-The retired delivery settings `DOT_AGENT_DECK_DELEGATE_READINESS_BUFFER_MS`, `DOT_AGENT_DECK_DELEGATE_RETRY_SCHEDULE_MS`, `DOT_AGENT_DECK_DELEGATE_NO_EVENT_WINDOW_MS`, `DOT_AGENT_DECK_DRAFT_DEFER_CAP_MS`, `DOT_AGENT_DECK_SEED_FALLBACK_SECS` and `DOT_AGENT_DECK_SESSION_START_WAIT_MS` have no effect. A daemon started with one set logs a warning; remove it from your launch environment.
-
-Agent messages use an inbox in both clients; no readiness delay or forced submission over a draft is needed. [Orchestration → Delivery](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) describes the badge, agent support and diagnostic commands. `worker_response_timeout_minutes` above controls how long you wait for a worker's completed report; it is separate from message receipt.
-
-### Remote and desktop
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `DOT_AGENT_DECK_SSH_PROBE_TIMEOUT_SECS` | `10` | Seconds `connect` and the remote checks allow an ssh probe, kept within `1`–`3600`. Raise it for slow links; see [Remote Recipes](remote-recipes.md). |
-| `DOT_AGENT_DECK_BINARY` | unset | The `dot-agent-deck` executable the desktop app starts a local daemon with. Unset, the app looks next to its own executable, then in its parent directories, then on `PATH`. If it is set to something that is not an executable file, the app reports `DOT_AGENT_DECK_BINARY is not an executable file: <path>`. |
-
-### Set by the deck
-
-The deck puts these in each agent's environment; you do not set them. `DOT_AGENT_DECK_PANE_ID` names the pane and `DOT_AGENT_DECK_PANE_CAPABILITY` carries the token that lets that pane's `work-done`, `delegate`, `dispatch` and status updates be accepted. Running those commands in a shell the deck did not start (a plain terminal, or a tool that strips the environment) fails because these are missing; see [Orchestration](orchestration.md) and [Troubleshooting](troubleshooting.md).
-
-In a pane that another agent drives (an orchestration worker, or a single-agent unit started by `dispatch`) the deck also sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`, which turns off Claude Code's prompt suggestions there: each one costs a model request, and that pane takes its work from the orchestrator or from its task rather than from you. The orchestrator, a dispatcher and the panes you open yourself keep Claude Code's own setting. Other agents start as before.
+Each variable, its default and what reads it are on [Environment Variables](configuration-environment.md).
 
 ## `desktop.toml` reference
 
@@ -424,7 +367,7 @@ dot-agent-deck watch --interval 2 "kubectl get pods"
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
 | A `config.toml` change is not visible in the TUI | the TUI reads the file only at startup | restart the TUI |
-| A variable you exported changes nothing | the running daemon was started without it | `dot-agent-deck daemon stop`, then relaunch from a shell that has it ([Environment variables](#environment-variables)) |
+| A variable you exported changes nothing | the running daemon was started without it | `dot-agent-deck daemon stop`, then relaunch from a shell that has it ([Where to set them](configuration-environment.md#where-to-set-them)) |
 | `worker_response_timeout_minutes` seems ignored | the key is below a table header, or out of range | move it to the top of the file; use `0`–`10080` ([Top-level keys](#top-level-keys)) |
 | The experimental flag stays off | the process read a different `.dot-agent-deck.toml`, or the env var is set to something other than `1`/`true` | check the `experimental flag:` log line ([Turn on experimental features](#turn-on-experimental-features)) |
 | The desktop app offers no orchestrations for a directory the TUI handles | the project file is a symlink, not a regular file, or over 1 MiB | make it a regular file under 1 MiB |
@@ -432,3 +375,31 @@ dot-agent-deck watch --interval 2 "kubectl get pods"
 | Settings changes in the desktop app are not saved | `desktop.toml` cannot be read | read the **Settings** footer, then fix or remove the file |
 
 For other problems, see [Troubleshooting](troubleshooting.md).
+
+## Sections that moved to other pages
+
+These headings moved to other pages; each keeps a pointer here so older links still land.
+
+### Paths and endpoints
+
+Moved to [Environment Variables](configuration-environment.md#paths-and-endpoints).
+
+### Logging
+
+Moved to [Environment Variables](configuration-environment.md#logging).
+
+### Features
+
+Moved to [Environment Variables](configuration-environment.md#features).
+
+### Daemon behaviour
+
+Moved to [Environment Variables](configuration-environment.md#daemon-behaviour).
+
+### Remote and desktop
+
+Moved to [Environment Variables](configuration-environment.md#remote-and-desktop).
+
+### Set by the deck
+
+Moved to [Environment Variables](configuration-environment.md#set-by-the-deck).

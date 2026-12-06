@@ -107,7 +107,7 @@ The deck saves each worker report it accepts, and each dispatch's start and fail
 - **Read it:** [Interrupted Work](interrupted-work.md) lists such a report with the work that sent it, and the TUI, the desktop app and `dot-agent-deck interrupted show <id>` show its text. `work-done` prints the report's id when it saves one.
 - **Where the files are:** `retained-reports/` in the deck's state directory (`$XDG_STATE_HOME/dot-agent-deck`, else `~/.local/state/dot-agent-deck`, or `DOT_AGENT_DECK_STATE_DIR` when it is set), named `r-` followed by the report's id. The directory and its files are readable by your user only; another program running as you, your agents included, can still read and write them.
 - **How long they stay:** the deck removes a file 24 hours after its recipient acknowledged the message, and 7 days after the message could not be delivered.
-- **How much fits:** by default 256 MiB and 4096 files; [Daemon behaviour](configuration.md#daemon-behaviour) has the settings that change those limits.
+- **How much fits:** by default 256 MiB and 4096 files; [Daemon behaviour](configuration-environment.md#daemon-behaviour) has the settings that change those limits.
 
 When the store is full, `dispatch` is refused with `the deck cannot keep this dispatch's result: its saved-results store is full (<dir>)` or `… holds the most reports it keeps (<n> files, <dir>)`, and nothing is started; `work-done` is refused the same way, and nothing is reported. Remove files you no longer need from the named directory: the deck notices the room within the hour, or when it next starts.
 

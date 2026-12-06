@@ -61,7 +61,7 @@ On the **Dashboard** you can:
 - switch which daemon the app shows, such as "switch daemon to build", or show them all with "select all daemons";
 - open an agent's pane by asking for it and naming it the way you think of it ("open tester", "show me the tester"), or its card ("show the coder's card") ([Naming an agent](voice-commands.md#naming-an-agent));
 - show only the agents that need you, in the Table or the Cards view ("only the ones that need me"; [Needs you only](voice-commands.md#filtering-the-dashboard));
-- open a daemon's [Card actions](agent-cards.md#the-card-actions-editor) ("open card actions on build box"; with one daemon, "open card actions" is enough; with several, it opens the daemon your selected cards are on when they are all on one, and otherwise the app asks which daemon);
+- open a daemon's [Card actions](agent-cards-catalog.md#the-card-actions-editor) ("open card actions on build box"; with one daemon, "open card actions" is enough; with several, it opens the daemon your selected cards are on when they are all on one, and otherwise the app asks which daemon);
 - [open a daemon's Host figures](voice-commands.md#checking-a-daemons-machine), [open the counters](voice-commands.md#checking-the-counters), [scroll](voice-commands.md#scrolling-the-dashboard) and [filter](voice-commands.md#filtering-the-dashboard) the dashboard;
 - [open an agent's pull request](voice-commands.md#pull-requests), [ask an agent to generate the project's config](voice-commands.md#generating-a-config), or [send an agent its saved task](voice-commands.md#interrupted-work) after a restart started it over;
 - stop an agent or close an orchestration: the app shows the same confirmation as the buttons, and nothing stops until you confirm by hand.
@@ -70,7 +70,7 @@ In **an agent's pane** you can:
 
 - switch between its [Card tab](agent-cards.md#the-card-tab) and its terminal ("show the card"; "close the card", "show the terminal" or "back to the terminal");
 - move to the next or previous agent, or the next one that needs you, or open another agent's pane on its Card tab ("show the coder's card", [Agent Cards → By voice](agent-cards.md#by-voice));
-- with typing off, open the [Card actions](agent-cards.md#the-card-actions-editor) editor of the agent's daemon ("open card actions") and use its commands, as the Card tab's **Edit** does;
+- with typing off, open the [Card actions](agent-cards-catalog.md#the-card-actions-editor) editor of the agent's daemon ("open card actions") and use its commands, as the Card tab's **Edit** does;
 - [type into the agent's prompt and submit it](voice-typing.md#typing-into-an-agent), turn [typing mode](voice-typing.md#typing-mode) on and off, and in typing mode [interrupt the agent, clear its prompt, or scratch what you last dictated](voice-typing.md#interrupt-clear-and-scratch-that);
 - [answer the question the agent is waiting on](voice-typing.md#answering-an-agents-question);
 - with typing off, [scroll back through what the agent wrote](voice-commands.md#scrolling-an-agents-pane), [open its pull request or another agent's](voice-commands.md#pull-requests), or [ask it to generate the project's config](voice-commands.md#generating-a-config);

@@ -17,7 +17,7 @@ This task creates an orchestrator, a `coder` and a `reviewer` for one project, s
 Before you start:
 
 - `dot-agent-deck` is installed and `dot-agent-deck --version` prints a version. See [Installation](installation.md).
-- The agent CLI each role runs is installed and signed in. The example uses `claude` (Claude Code). The other agents the deck recognises are `opencode`, `pi`, `codex`, `devin` and `agy` (Antigravity; see [Installation → Antigravity CLI](installation.md#antigravity-cli)).
+- The agent CLI each role runs is installed and signed in. The example uses `claude` (Claude Code). The other agents the deck recognises are `opencode`, `pi`, `codex`, `devin` and `agy` (Antigravity; see [Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
 - The agent's hooks are installed, so role cards show live status. See [Getting Started](getting-started.md).
 
 ### 1. Write `.dot-agent-deck.toml`
@@ -130,7 +130,7 @@ If it does not work, the TUI's status line or the desktop app's notice says why;
 
 | Message | What it means | What to do |
 |---|---|---|
-| `This daemon is too old to generate a config. Upgrade the daemon to use Generate config.` | The daemon running your agents comes from a release without this feature. Nothing was sent. | Upgrade DOT Deck on the daemon's machine and restart the daemon on the new release ([After upgrading](installation.md#after-upgrading); for a daemon the desktop app watches, [Desktop app → Daemons](desktop/daemons.md)). Restarting the daemon stops its agents. |
+| `This daemon is too old to generate a config. Upgrade the daemon to use Generate config.` | The daemon running your agents comes from a release without this feature. Nothing was sent. | Upgrade DOT Deck on the daemon's machine and restart the daemon on the new release ([After upgrading](upgrading.md#after-upgrading); for a daemon the desktop app watches, [Desktop app → Daemons](desktop/daemons.md)). Restarting the daemon stops its agents. |
 | `Failed to send config prompt: <reason>` | The daemon could not send the request to that agent, for example because the agent exited, another agent replaced it in that pane, or the daemon does not know the agent's directory. Nothing was sent to another agent. `Failed to send config prompt: no answer from the daemon within 15s` means the request may or may not have arrived. | Fix what the reason names, or start a new agent on the project directory and try again. After `no answer from the daemon within 15s`, look in the agent's pane before asking again. |
 | `No active agent to send prompt to.` (TUI) · `That agent has no pane the daemon can send the request to, so nothing was sent.` (desktop) | The agent you chose has no running pane. | Select an agent that is running in the project, or start one. |
 
@@ -172,7 +172,7 @@ The sidebar shows each role's status live. A **background** orchestration tab's 
 
 ### Prompt suggestions are off in workers
 
-Claude Code suggests your next prompt after each turn, and each suggestion costs a model request. A worker takes its tasks from the orchestrator rather than from you, so the deck starts Claude Code workers with suggestions off. You can still type into a worker; you just get no suggestion there. The orchestrator keeps them, as you configured Claude Code. See [Configuration](configuration.md#set-by-the-deck).
+Claude Code suggests your next prompt after each turn, and each suggestion costs a model request. A worker takes its tasks from the orchestrator rather than from you, so the deck starts Claude Code workers with suggestions off. You can still type into a worker; you just get no suggestion there. The orchestrator keeps them, as you configured Claude Code. See [Configuration](configuration-environment.md#set-by-the-deck).
 
 ### Closing an orchestration
 

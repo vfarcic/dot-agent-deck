@@ -75,7 +75,7 @@ regex = []
 
 [[question]]
 id = "installation-02"
-page = "installation"
+page = "agent-hooks"
 question = "I installed Codex after setting up dot-agent-deck. What command installs the deck's hooks for Codex by hand?"
 all = ["dot-agent-deck hooks install --agent codex"]
 any = []
@@ -84,7 +84,7 @@ regex = []
 
 [[question]]
 id = "installation-03"
-page = "installation"
+page = "upgrading"
 question = "How can I see what a dot-agent-deck upgrade would do without changing anything?"
 all = ["dot-agent-deck upgrade --check"]
 any = []
@@ -349,7 +349,7 @@ regex = []
 
 [[question]]
 id = "interrupted-work-04"
-page = "interrupted-work"
+page = "interrupted-work-restore"
 question = "From the command line, how do I bring back an interrupted agent with its conversation and let it carry on working straight away?"
 all = ["dot-agent-deck interrupted restore", "--continue"]
 any = []
@@ -531,7 +531,7 @@ regex = []
 
 [[question]]
 id = "desktop-agent-cards-02"
-page = "desktop/agent-cards"
+page = "desktop/agent-cards-catalog"
 question = "I want to add my own card action by editing my user config file instead of using the editor. What TOML table header do I use for each action?"
 all = ["[[catalog.actions]]"]
 any = []
@@ -776,7 +776,7 @@ forbidden_regex = ['doorbell\.codex\W{0,3}true\b']
 
 [[question]]
 id = "configuration-04"
-page = "configuration"
+page = "configuration-environment"
 question = "Which environment variable turns on dot-agent-deck's log file?"
 all = ["DOT_AGENT_DECK_LOG"]
 any = []
@@ -803,7 +803,7 @@ regex = []
 
 [[question]]
 id = "remote-environments-03"
-page = "remote-environments"
+page = "remote-upgrade"
 question = "From the CLI, how do I upgrade every registered remote whose daemon runs an older release than my local dot-agent-deck, in one command?"
 all = ["dot-agent-deck remote upgrade --all"]
 any = []

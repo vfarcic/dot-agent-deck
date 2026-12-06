@@ -8,7 +8,7 @@ This page takes you from nothing to one agent running in the deck, then points t
 - **The TUI** (`dot-agent-deck`) is a terminal client of that daemon. Quitting it can leave the agents running.
 - **The desktop app** (alpha) is a second client of the same daemon. An agent started from either client shows up in both. It covers the dashboard, starting agents, several daemons at once, settings and voice control; see [Desktop app](desktop/index.md). It can start a daemon itself; this guide starts with the TUI.
 
-The deck tracks the status of six agents: [Claude Code](https://www.anthropic.com/claude-code) (`claude`), [OpenCode](https://opencode.ai) (`opencode`), [Pi](https://github.com/earendil-works/pi) (`pi`), [Codex](https://github.com/openai/codex) (`codex`), [Devin](https://devin.ai) (`devin`) and Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`). A pane can run any other command too, without status tracking. Install and sign in to each agent yourself; for Antigravity, run `agy` once in a terminal outside the deck to finish its first-run screens and sign in ([Installation → Antigravity CLI](installation.md#antigravity-cli)).
+The deck tracks the status of six agents: [Claude Code](https://www.anthropic.com/claude-code) (`claude`), [OpenCode](https://opencode.ai) (`opencode`), [Pi](https://github.com/earendil-works/pi) (`pi`), [Codex](https://github.com/openai/codex) (`codex`), [Devin](https://devin.ai) (`devin`) and Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`). A pane can run any other command too, without status tracking. Install and sign in to each agent yourself; for Antigravity, run `agy` once in a terminal outside the deck to finish its first-run screens and sign in ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
 
 ## Step 1: Install
 
@@ -49,7 +49,7 @@ If this says `command not found` after the Linux download, add `export PATH="$HO
 dot-agent-deck
 ```
 
-On startup the deck installs its status hooks for the agents it detects (see [Installation → Agent hooks](installation.md#agent-hooks)) and restores your previous workspace, if you had one (see [Resuming Sessions](session-management.md#resuming-sessions)).
+On startup the deck installs its status hooks for the agents it detects (see [Agent Hooks](agent-hooks.md)) and restores your previous workspace, if you had one (see [Resuming Sessions](session-management.md#resuming-sessions)).
 
 **Check:** on a first run the TUI shows an empty dashboard reading `No active agents. Press Ctrl+n to create an agent.`, with a row of buttons along the bottom and a ` COMMAND ` chip at its left.
 
@@ -95,7 +95,7 @@ On startup the deck installs its status hooks for the agents it detects (see [In
 
 ## How it runs
 
-The daemon outlives the TUI: detach, close the terminal or lose an ssh connection, and the agents keep running. Running `dot-agent-deck` again reattaches. Agents keep running until they exit by themselves or something stops them, for example closing them, quitting with **Stop**, `dot-agent-deck daemon stop --force`, restarting the daemon onto a new binary (the TUI asks first when agents are running; see [Upgrading](installation.md#upgrading)), or the machine shutting down. After a restart of the daemon, other than a reboot, the deck brings back on its own the agents it can, with their conversations where it can ([Interrupted Work](interrupted-work.md#what-comes-back-on-its-own)).
+The daemon outlives the TUI: detach, close the terminal or lose an ssh connection, and the agents keep running. Running `dot-agent-deck` again reattaches. Agents keep running until they exit by themselves or something stops them, for example closing them, quitting with **Stop**, `dot-agent-deck daemon stop --force`, restarting the daemon onto a new binary (the TUI asks first when agents are running; see [Upgrading](upgrading.md)), or the machine shutting down. After a restart of the daemon, other than a reboot, the deck brings back on its own the agents it can, with their conversations where it can ([Interrupted Work](interrupted-work.md#what-comes-back-on-its-own)).
 
 About 30 seconds after the last client disconnects, if no agent is running and no enabled schedule is registered, the daemon exits by itself. `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` sets that window in seconds (`0` keeps the daemon up until it is stopped). See [Configuration](configuration.md) for the other settings.
 
