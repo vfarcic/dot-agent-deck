@@ -2,7 +2,7 @@
 
 DOT Deck (`dot-agent-deck`) puts tasks, worker reports, dispatch results, scheduled prompts and deck notices in the recipient agent's inbox, and the agent's installed integration hands them over, or the deck types a one-line "doorbell" into the agent asking it to fetch them. This page says what each agent's card or tile shows while a message waits, what to do when one is stuck, which agents wake on their own, how the deck checks an input box before typing into it, and how to turn the doorbell off with `dot-agent-deck config set doorbell.<agent> false`. Delivery works the same in the desktop app and the TUI; `dot-agent-deck daemon status` shows it from a terminal.
 
-## Delivery in the TUI and desktop app
+## Delivery in the desktop app and the TUI
 
 The installed hooks, plugin or extension hand waiting messages to the agent and acknowledge receipt. A successful `delegate` means the task was accepted; delivery and finishing the work are separate steps. Delivered means the agent received the message; read its `work-done` report to judge the result.
 
@@ -42,7 +42,7 @@ While the deck holds a message for one of the reasons in [Why a message is waiti
 Both clients also name the held agents at the top of the screen, whichever tab or agent you are on, for example `✉ held: release / orchestrator, my-agent`:
 
 - The TUI shows it after the tabs in the tab bar, shortening the tab names to make room (or on the dashboard's title row when only the Dashboard tab is open). The desktop app shows it in its top bar, on the deck and on the agent dashboard, naming held agents on every daemon the dashboard shows.
-- Click a name to go to that agent: the TUI switches to its tab and selects its card, and the desktop app opens its pane. In the desktop app, hovering over a name shows its reason.
+- Click a name to go to that agent: the desktop app opens its pane, and the TUI switches to its tab and selects its card. In the desktop app, hovering over a name shows its reason.
 - With more than three held agents it shows a count, for example `✉ 4 held`, and so does the TUI when its row is too narrow for the names; in the desktop app, hover over the count to see who they are.
 - It lists the agents whose card, tile or row says `held` on a daemon that is answering, and goes when the reason goes; switching tabs or reconnecting doesn't clear it. When a daemon stops answering, the desktop app shows an open agent's last report greyed (`last seen` status and `held` marker included) and the top bar stops naming it until the daemon answers again.
 

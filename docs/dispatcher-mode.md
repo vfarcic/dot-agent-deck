@@ -10,6 +10,13 @@ Use it when you want something started without derailing the conversation you ar
 
 Before you start: the project directory is a git repository with at least one commit, and the agent you will use (`claude` by default) is installed.
 
+**Desktop:**
+
+1. Open **New agent** from the Dashboard (or press `Ctrl+N` / `⌘N`) and choose the daemon.
+2. Browse to the project directory and press **Use this directory**.
+3. Pick the **dispatcher** chip under **Mode**, and check that **Command** names the agent you want (empty starts your `default_command`, or `claude`).
+4. Press **Create agent**. The agent's terminal opens when the daemon lists it.
+
 **TUI:**
 
 1. Press `Ctrl+n`.
@@ -17,13 +24,6 @@ Before you start: the project directory is a git repository with at least one co
 3. Cycle the **Mode** field to `dispatcher`.
 4. Check that **Command** names the agent you want. An empty Command starts your configured `default_command` ([Configuration](configuration.md)), or `claude`.
 5. Press `Enter`.
-
-**Desktop:**
-
-1. Open **New agent** from the Dashboard (or press `Ctrl+N` / `⌘N`) and choose the daemon.
-2. Browse to the project directory and press **Use this directory**.
-3. Pick the **dispatcher** chip under **Mode**, and check that **Command** names the agent you want (empty starts your `default_command`, or `claude`).
-4. Press **Create agent**. The agent's terminal opens when the daemon lists it.
 
 **Check:** the new agent's pane shows it has been told about `dot-agent-deck dispatch`. Ask it *"what can you dispatch here?"*; it runs `dot-agent-deck dispatch --list-targets` and lists `single` plus any orchestrations your project defines.
 
@@ -83,7 +83,7 @@ When an agent working on its own decides the work needs a team, whether to start
 dot-agent-deck dispatch login-bug-team --dir . --orchestration 'prd' --task-file .dot-agent-deck/handoff-login-bug-2026-11-20.md
 ```
 
-The team's orchestrator gets the brief as its task and works from the same branch and files the agent left. Nothing reads a brief unless a task names it, so an old brief in the directory is never picked up by mistake. The deck keeps `handoff-*.md` files when a team starts; other Markdown files in `.dot-agent-deck/` that have not changed in a while are cleared out at that point, so a brief named any other way can be lost when you continue weeks later. This works the same from the TUI and from the desktop app: the agent runs the command in its own terminal either way, and the team appears as a tab in the TUI and as an **ORCHESTRATION** group in the desktop app.
+The team's orchestrator gets the brief as its task and works from the same branch and files the agent left. Nothing reads a brief unless a task names it, so an old brief in the directory is never picked up by mistake. The deck keeps `handoff-*.md` files when a team starts; other Markdown files in `.dot-agent-deck/` that have not changed in a while are cleared out at that point, so a brief named any other way can be lost when you continue weeks later. This works the same from the desktop app and from the TUI: the agent runs the command in its own terminal either way, and the team appears as an **ORCHESTRATION** group in the desktop app and as a tab in the TUI.
 
 ## `dispatch` reference
 
@@ -140,7 +140,7 @@ A turn beginning `dispatch:` that says why a unit could not start (a name alread
 
 A non-zero exit from `dispatch` means the request did not get that far: no daemon was reachable, the daemon refused it (the reason is printed), or the command line was unusable (outside a deck pane, or an unreadable `--task-file`). The deck also refuses a dispatch, before anything starts, when it cannot be sure of keeping its result; [When something goes wrong](#when-something-goes-wrong) lists those refusals.
 
-Each unit also appears on your deck like any other work: a card for a single agent, a tab (TUI) or an **ORCHESTRATION** group (desktop) for a team. Open it to watch, type into it, or take over.
+Each unit also appears on your deck like any other work: a card for a single agent, an **ORCHESTRATION** group (desktop) or a tab (TUI) for a team. Open it to watch, type into it, or take over.
 
 ### When a unit stays quiet
 
@@ -176,7 +176,7 @@ The deck keeps a copy of every unit's report, and of every dispatch's start and 
 
 A lost report does not touch the unit's work: its files stay in its directory and any commits it made stay on its branch. Reporting does not commit anything, so check both the working tree and the branch. When the dispatcher did not get the report, read the saved copy, or open the unit's card or tab, or its directory.
 
-Detaching the TUI or closing the desktop app does not close the dispatcher pane, which keeps running in the daemon, so a report that arrives while you are away is waiting in it when you come back.
+Closing the desktop app or detaching the TUI does not close the dispatcher pane, which keeps running in the daemon, so a report that arrives while you are away is waiting in it when you come back.
 
 ## Finish up
 
@@ -190,13 +190,13 @@ The same happens when other worktrees or Git checkouts are inside the unit's wor
 
 Closing a clean worktree also removes the files git ignores in it, such as the unit's `.dot-agent-deck/` (task files, saved reports, an orchestrator's notes) and its build cache.
 
-To stop a unit you mean to start again in the same directory, for example to upgrade the deck in the middle of a long orchestration and then let it continue, close it with the keep choice instead: **Close, keep worktree** in the TUI's `Ctrl+W` confirmation (or the tab's close confirmation for an orchestration), the **Keep the worktree** checkbox in the desktop app's close confirmation, or `dot-agent-deck close <name> --keep-worktree` from a shell. The worktree is then left on disk whatever its state, the status line, desktop notice or `close` output reports it as kept on request with its directory, and closing an agent you later start there does not remove it.
+To stop a unit you mean to start again in the same directory, for example to upgrade the deck in the middle of a long orchestration and then let it continue, close it with the keep choice instead: the **Keep the worktree** checkbox in the desktop app's close confirmation, **Close, keep worktree** in the TUI's `Ctrl+W` confirmation (or the tab's close confirmation for an orchestration), or `dot-agent-deck close <name> --keep-worktree` from a shell. The worktree is then left on disk whatever its state, the status line, desktop notice or `close` output reports it as kept on request with its directory, and closing an agent you later start there does not remove it.
 
 Keeping it while you close only one role of an orchestration (**Close agent** with **Keep the worktree** ticked in the desktop app; the TUI closes a role's whole orchestration instead) works the same way: the worktree stays even after the other roles are closed normally. When you are done with it, `dot-agent-deck worktree reclaim` can remove it once its pull request has merged ([Find leftover worktrees](#find-leftover-worktrees)); to remove it before that, run `git worktree remove <directory>` from your repository, adding `--force` to discard uncommitted changes in it. The desktop app and the TUI offer the keep only when the deck daemon can keep a worktree, and `close --keep-worktree` refuses without closing anything when it cannot; after an upgrade, restart the daemon to get it. See [Closing Agents → Keep a worktree on purpose](closing-agents.md#keep-a-worktree-on-purpose).
 
 The branch `agent/dispatch-<name>` is not deleted when a unit is closed, because it may hold committed work. Dispatching the same name again is therefore refused while that branch exists. Delete it when you are done (`git branch -D agent/dispatch-<name>`), or use a different name.
 
-After a daemon restart, the units it interrupted are listed in [Interrupted Work](interrupted-work.md) (`I` in the TUI, the banner in the desktop app, or `dot-agent-deck interrupted list`), where **Reclaim** removes a unit's worktree and keeps its branch, and **Dismiss** takes it off the list.
+After a daemon restart, the units it interrupted are listed in [Interrupted Work](interrupted-work.md) (the banner in the desktop app, `I` in the TUI, or `dot-agent-deck interrupted list`), where **Reclaim** removes a unit's worktree and keeps its branch, and **Dismiss** takes it off the list.
 
 ### Find leftover worktrees
 

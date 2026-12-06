@@ -644,6 +644,36 @@ describe("EndpointsPanel", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  /// Scenario: The user selects deck A, but that save fails, and renames A while the failed selection is still on screen. A deck list from disk then puts the selection back on This machine, so A's name field leaves the screen, and the rename is refused too. The panel says why the rename failed above the form, even though A is still listed, until the user chooses a deck (auditor review R25, PR #2676).
+  it("desktop/add-deck/009: a refused rename stays visible when a deck list from disk deselects its deck", async () => {
+    const row = deck({ name: "build" });
+    const refusal = "A daemon named 'taken' already exists.";
+    const answer = deferred<void>();
+    const renameDeck = vi.fn(async (): Promise<DesktopSettingsDto> => {
+      await answer.promise;
+      throw new Error(refusal);
+    });
+    const { update } = renderPanel({ endpoints: { remote: [row], selection: "local" } }, { renameDeck });
+
+    // The selection, shown before its save settles.
+    fireEvent.click(screen.getByTestId(`deck-choice-${row.id}`).querySelector("input")!);
+    update({ ...DEFAULT_DESKTOP_SETTINGS, endpoints: { remote: [row], selection: row.id } });
+    fireEvent.change(screen.getByLabelText("Daemon name"), { target: { value: "taken" } });
+    fireEvent.click(screen.getByTestId("rename-deck"));
+    await waitFor(() => expect(renameDeck).toHaveBeenCalledWith(row.id, "taken"));
+
+    // The selection save failed, and the deck list from disk selects This machine.
+    update({ ...DEFAULT_DESKTOP_SETTINGS, endpoints: { remote: [row], selection: "local" } });
+    await act(async () => { answer.resolve(); });
+
+    expect(screen.queryByLabelText("Daemon name")).toBeNull();
+    expect(screen.getByTestId(`deck-choice-${row.id}`)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(refusal));
+    // Choosing a deck is the deliberate action that retires it.
+    fireEvent.click(screen.getByTestId(`deck-choice-${row.id}`).querySelector("input")!);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   /**
    * Scenario: a settings document supplies a host carrying a right-to-left
    * override. The label renders without it, so the character cannot reorder the
@@ -748,6 +778,58 @@ describe("EndpointsPanel", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = onSave.mock.calls[0][0] as DesktopSettingsDto;
     expect(saved.endpoints?.remote[0].socket).toBe("/run/user/1000/dot-agent-deck-attach.sock");
+  });
+
+  /**
+   * Scenario (issue #2663): Test connection discovers a socket and a daemon
+   * answers there with a version this app will not connect to. The report
+   * carries the socket, since a daemon answered whatever its verdict, and the
+   * panel saves it even though the deck is not usable yet.
+   */
+  it("saves a discovered socket a daemon answered at, whatever the verdict", async () => {
+    const testEndpoint = vi.fn(async () =>
+      report({
+        state: "contract_differs",
+        ok: false,
+        message: "build-box answered, but it is a different version from this app.",
+        discoveredSocket: "/run/user/1000/dot-agent-deck-attach.sock",
+      }),
+    );
+    const { onSave } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const saved = onSave.mock.calls[0][0] as DesktopSettingsDto;
+    expect(saved.endpoints?.remote[0].socket).toBe("/run/user/1000/dot-agent-deck-attach.sock");
+  });
+
+  /**
+   * Scenario (issue #2663): Test connection discovers a socket path but no
+   * daemon answers there — discovery can print a computed path nothing
+   * listens on. The report hands no socket back, and the panel saves
+   * nothing, so the row stays unconfigured for the next test.
+   */
+  it("saves no socket when no daemon answered at the discovered path", async () => {
+    const testEndpoint = vi.fn(async () =>
+      report({
+        state: "deck_not_answering",
+        ok: false,
+        message: "No daemon answered at build-box.",
+      }),
+    );
+    const { onSave } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    await waitFor(() => expect(screen.getByTestId("deck-result")).toHaveAttribute("data-state", "deck_not_answering"));
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   /**

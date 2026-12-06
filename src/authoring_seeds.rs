@@ -147,6 +147,81 @@ When the user asks you to close units you dispatched, use `{bin} close <name>...
 
 The deck may ask you for a fleet view, your picture of the work you are running and of what needs the user; when it does, its request says how to compose and send it.";
 
+/// Issue #2663: the seed for the agent the desktop app (its **Add a deck**
+/// button and its New agent form's `add a deck` chip) and `remote setup`
+/// start, to install the deck on another machine and register it. The TUI
+/// offers no door to it (the maintainer's decision of 2026-12-06): the TUI
+/// attaches to one daemon at a time, so the deck it adds would not appear in
+/// it, and its New Agent form starts on whichever daemon it is attached to,
+/// which from a remote is the wrong machine to register a deck on.
+///
+/// Like the schedule seed, it confines the agent to the deck's own verbs for the
+/// part the deck owns (`remote add --service`, `remote test`, `remote doctor`)
+/// and lets it improvise only around them, for what differs per machine. It
+/// names no agent's own tools, so every agent the picker can start reads the
+/// same text (CLAUDE.md rule 20).
+///
+/// Every verb it runs runs on THIS machine and carries [`DECK_BIN_SLOT`] (issue
+/// #1385); none names a path on the new host, because `remote add --service`
+/// runs the host-side `daemon install` itself, through the binary it verified.
+/// The `connect` line is what the agent tells the user to type, so it keeps the
+/// bare name. Credential steps go to the user's own terminal, outside the
+/// session, so a secret never passes through the agent's pane.
+pub fn add_deck_seed_prompt() -> String {
+    with_deck_command_word(ADD_DECK_SEED_PROMPT)
+}
+
+/// [`add_deck_seed_prompt`] with [`DECK_BIN_SLOT`] still in it.
+const ADD_DECK_SEED_PROMPT: &str = "\
+You are helping the user add a deck on another machine to dot-agent-deck: install the deck there, register it on THIS machine, and confirm it answers. You run on THIS machine, the one the user will reach the new deck from, so its ssh keys, ssh config and network (Tailscale, for example) are the ones that matter.
+
+## First, ask
+Ask the user, in conversation, for:
+- the new machine's address (a host name, an IP address, or a Tailscale name);
+- the user to log in as there;
+- a name for the deck: 1 to 64 letters, digits, `.`, `-` or `_`, starting with a letter or digit. It is what the user picks the deck by on the desktop Dashboard and types after `connect`. Suggest one from the host name;
+- anything else they want done while you are at it (for example \"also add it to Tailscale\", or \"install Claude Code there\").
+Run `{bin} remote list` to see which names are already taken.
+
+## Install with the deck's own commands
+The install, the registration, the service and the check are done ONLY with these commands. Never improvise a replacement for them (no hand-copied binaries, no hand-edited remotes.toml, no socket path written by hand, no daemon started some other way):
+- `{bin} remote add <name> <user@host> --service` installs the deck on the host (it detects the OS and chip, downloads the matching release or registers a Homebrew install already there, and sets up the agent hooks), runs the deck's daemon there as a service so it is up whenever the user looks for it and comes back after a crash or a reboot, and registers the deck on this machine, so it appears on the desktop Dashboard and in Settings → Daemons. It also takes `--port <port>` and `--key <identity file>`. Leave out `--service` only when the user says they do not want the daemon run as a service. If it fails because the host has no service manager it can use, tell the user, and with their agreement run it again without `--service`.
+- `{bin} remote test <name>` runs the same checks as the desktop app's Test connection, from this machine: it opens the same ssh tunnel to the new deck's daemon, checks that the daemon answers and is compatible with this deck, and records where the daemon listens, which is what lets the desktop app connect to it.
+- `{bin} remote doctor <name>` diagnoses a registered host when either of those fails: whether ssh reaches it, whether the deck answers there, and whether the two can talk.
+Read what a host needs before you start: `{bin} docs remote-requirements`, and `{bin} docs remote-recipes` for bootstrap steps on a fresh Linux or macOS host.
+
+## Improvise only around those commands
+What a machine needs before `remote add` can work differs per machine, and that part is yours to work out with the user: joining a Tailscale network, turning on Remote Login on a Mac, creating an ssh key and installing it on the host, accepting the host key, installing an agent CLI on the host. `remote add`, `remote test` and `remote doctor` run ssh without a prompt, so before you run them ssh must already log in without asking anything: a key that needs no passphrase prompt (or one loaded into the ssh agent), and the host key already accepted. Check with `ssh -o BatchMode=yes <user@host> true`. When that fails because the host key is not accepted yet, ask the user to run `ssh <user@host> true` once in their own terminal and confirm the key there.
+
+## Stop for the user
+Some steps only the user can do. Stop, say exactly what they need to do and where, and wait for them to tell you it is done:
+- anything that asks for a password, a passphrase or a sudo answer. The user runs those commands in THEIR OWN terminal, outside this session, never here: whatever is typed or printed in this session can reach you, and a secret must not. Give them the exact command, for example `ssh-copy-id <user@host>` to install their key on the host, `ssh-add` for a key with a passphrase, or `ssh -t <user@host> sudo loginctl enable-linger <user>`, and wait for them to say it is done. NEVER type, guess or store a password yourself, never run a command you expect to ask for one, and never ask the user to tell you one. If a command you ran stops at a password, passphrase or sudo prompt anyway, end it and give it to the user to run in their own terminal instead;
+- login links, such as the one Tailscale prints to sign a machine in. When the command that prints the link needs sudo (`sudo tailscale up` on Linux), give it to the user to run in their own terminal, on that machine or over `ssh -t`, and let them open the link;
+- macOS permission prompts and settings, such as turning on Remote Login, which someone has to click on that Mac.
+
+## When the machine cannot be reached yet
+If ssh cannot reach the machine at all (it is not on the same network or tailnet, Remote Login is off, sshd is not installed or not running), do not keep retrying or report a bare error. Tell the user what has to be done ON THAT MACHINE first, in plain steps, and continue once they say it is done.
+
+## Finish
+1. Run `{bin} remote test <name>`. It succeeds only when it exits with status 0 AND reports `Reachable`. It prints `Reachable` before it records where the daemon listens, so `Reachable` with any other exit status means that record failed, and the deck list may not hold the socket the desktop app connects through: read the lines after it, fix what they say and run it again. Anything else says what is wrong: fix it with the user and run it again, using `{bin} remote doctor <name>` for more detail (its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS; its other lines check an optional reverse ssh tunnel, and a FAIL on RemoteForward is expected for a host used without one). Do not tell the user the deck is added until `remote test` exits with status 0 and reports `Reachable`. If the user did not want a service, no daemon is running there yet and `remote test` says nothing answers: tell the user to run `dot-agent-deck connect <name>` once from their own terminal, which starts it, then run `remote test` again.
+2. If `remote add` said lingering is off (a Linux host), the service starts when the user logs in there, not at boot. Unless the user does not need the deck back after a reboot, give them `ssh -t <user@host> sudo loginctl enable-linger <user>` to run in their own terminal.
+3. Tell the user the deck is added and how to reach it: in the desktop app it appears on the Dashboard within a few seconds, under the name they chose (pick it in the Daemon selector, or All daemons), and Settings → Daemons is where its details can be edited later; from a terminal, `dot-agent-deck connect <name>` attaches the TUI to it. Then tell them this pane existed only to add the deck and can be closed.";
+
+/// The `add a deck` seed (issue #2663): [`add_deck_seed_prompt`] plus the
+/// directory the agent was started in, the same line the other seeds append.
+/// Only the daemon composes it: no client seeds an `add-deck` agent itself.
+///
+/// Like the other `compose_*` functions, this does not check `working_dir`
+/// itself; [`seed_for_start`] does ([`is_safe_authoring_path`]) for a start
+/// that names an authoring kind.
+pub fn compose_add_deck_seed(working_dir: &Path) -> String {
+    format!(
+        "{seed}\n\nworking_dir: {dir} (the directory this session was started in; adding a deck does not depend on it)",
+        seed = add_deck_seed_prompt(),
+        dir = working_dir.display(),
+    )
+}
+
 /// The `schedule` seed: [`schedule_authoring_seed_prompt`] plus `working_dir` as
 /// the schedule's `working_dir` DEFAULT, so the agent's `schedule add` targets
 /// the directory it was started in unless the user names another (PRD #170).
@@ -226,7 +301,7 @@ pub fn compose_dispatcher_seed(working_dir: &Path) -> String {
 /// [`crate::daemon_protocol::AttachRequest::StartAgent`] asks the daemon to
 /// compose and deliver — the wire value of its `authoring_kind` field.
 ///
-/// Kebab-case on the wire (`schedule`, `dispatcher`),
+/// Kebab-case on the wire (`schedule`, `dispatcher`, `add-deck`),
 /// matching [`Self::as_str`] and the strings
 /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] advertises.
 /// The set is **closed on purpose**: a kind this build does not know fails the
@@ -249,27 +324,60 @@ pub enum AuthoringKind {
     /// The TUI's `dispatcher` option: an ordinary agent that also knows the
     /// `dot-agent-deck dispatch` verb.
     Dispatcher,
+    /// Issue #2663: the desktop's **Add a deck** button and `add a deck` chip,
+    /// and `remote setup`: an agent that installs the deck on another machine
+    /// and registers it here. Not offered by the TUI.
+    AddDeck,
 }
 
 impl AuthoringKind {
-    /// Every kind this build can compose, in the TUI Mode cycler's order.
-    pub const ALL: [AuthoringKind; 2] = [AuthoringKind::Schedule, AuthoringKind::Dispatcher];
+    /// Every kind this build can compose: the TUI Mode cycler's built-in
+    /// options in its order, then `add-deck`, which the cycler does not offer.
+    pub const ALL: [AuthoringKind; 3] = [
+        AuthoringKind::Schedule,
+        AuthoringKind::Dispatcher,
+        AuthoringKind::AddDeck,
+    ];
+
+    /// Issue #2663: whether every daemon that decodes a kind field on
+    /// `StartAgent` (`authoring_kind`, `client_seeded_kind`) knows this kind.
+    /// `schedule` and `dispatcher` predate both fields; a later kind does not,
+    /// and the set is closed, so an older daemon refuses the whole frame. A
+    /// client sends a later kind only to a daemon whose
+    /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] lists it:
+    /// [`crate::daemon_client::DaemonClient::start_form_authoring_agent`] and
+    /// [`crate::daemon_client::DaemonClient::start_authoring_agent`] check.
+    /// [`crate::daemon_client::DaemonClient::start_client_seeded_form_agent`]
+    /// does not, so its one caller, the TUI's form, sends it only the kinds
+    /// that return `true` here (`schedule` and `dispatcher`).
+    pub fn known_to_every_daemon(self) -> bool {
+        match self {
+            AuthoringKind::Schedule | AuthoringKind::Dispatcher => true,
+            AuthoringKind::AddDeck => false,
+        }
+    }
 
     /// The wire spelling — identical to what serde writes for this value.
     pub fn as_str(self) -> &'static str {
         match self {
             AuthoringKind::Schedule => "schedule",
             AuthoringKind::Dispatcher => "dispatcher",
+            AuthoringKind::AddDeck => "add-deck",
         }
     }
 
-    /// The seed the TUI delivers for this kind to an agent started in
-    /// `working_dir` — the same function the TUI's own spawn path calls, so the
-    /// two cannot type different text.
+    /// The seed the daemon delivers for this kind to an agent started in
+    /// `working_dir`. The schedule and dispatcher arms call the same composers
+    /// as the TUI's own spawn path, so a fresh schedule or dispatcher start in
+    /// the same directory gets the same text from either; the TUI's schedule
+    /// Edit start passes the existing task and so adds an editing brief this
+    /// arm never does. `AddDeck` has no TUI start, and its seed is composed
+    /// here for the desktop app's and `remote setup`'s starts.
     pub fn compose_seed(self, working_dir: &Path) -> String {
         match self {
             AuthoringKind::Schedule => compose_schedule_seed(None, working_dir),
             AuthoringKind::Dispatcher => compose_dispatcher_seed(working_dir),
+            AuthoringKind::AddDeck => compose_add_deck_seed(working_dir),
         }
     }
 }
@@ -505,6 +613,7 @@ mod tests {
         for (kind, constant) in [
             (AuthoringKind::Schedule, schedule_authoring_seed_prompt()),
             (AuthoringKind::Dispatcher, dispatcher_seed_prompt()),
+            (AuthoringKind::AddDeck, add_deck_seed_prompt()),
         ] {
             let seed = kind.compose_seed(dir);
             assert!(
@@ -582,6 +691,128 @@ mod tests {
         }
     }
 
+    /// Issue #2663: the add-a-deck briefing names the deck's own install,
+    /// check and diagnosis commands, the docs topics a host's needs live in,
+    /// and the command that reaches the deck later. Every verb it runs names
+    /// the running deck by its path (issue #1385), and none names a path on
+    /// the new host: `remote add --service` sets up the service itself.
+    #[test]
+    fn the_add_deck_seed_names_the_decks_own_commands() {
+        let bin = crate::platform::paths::binary_name();
+        let seed = compose_add_deck_seed(Path::new("/srv/repo"));
+        for invocation in [
+            "remote add <name> <user@host> --service",
+            "remote test <name>",
+            "remote doctor <name>",
+            "remote list",
+            "docs remote-requirements",
+            "docs remote-recipes",
+        ] {
+            assert!(
+                seed.contains(&format!("{bin} {invocation}")),
+                "the seed must name the running deck ({bin:?}) before {invocation:?}:\n{seed}"
+            );
+            assert!(
+                !seed.contains(&format!("`dot-agent-deck {invocation}")),
+                "the seed must not name the deck by its bare name before {invocation:?}:\n{seed}"
+            );
+        }
+        for absent in [
+            "daemon endpoint",
+            "daemon install",
+            crate::connect::REMOTE_INSTALL_PATH,
+        ] {
+            assert!(
+                !seed.contains(absent),
+                "the seed must not send the agent to {absent:?} on the host:\n{seed}"
+            );
+        }
+        // The maintainer's decision of 2026-12-06: the closing hint says how
+        // to reach the new deck from each client, since the TUI that may be
+        // open will not show it on its own.
+        for hint in [
+            "appears on the Dashboard within a few seconds",
+            "`dot-agent-deck connect <name>` attaches the TUI to it",
+        ] {
+            assert!(
+                seed.contains(hint),
+                "the seed's closing hint must say {hint:?}:\n{seed}"
+            );
+        }
+        // Review: `remote test` prints `Reachable` before a socket record that
+        // can still fail, so success is the exit status AND the word.
+        assert!(
+            seed.contains("exits with status 0 AND reports `Reachable`"),
+            "the seed must require remote test's exit status, not only its first word:\n{seed}"
+        );
+        assert!(
+            seed.contains("until `remote test` exits with status 0 and reports `Reachable`"),
+            "the deck is announced only after a zero exit:\n{seed}"
+        );
+        assert!(
+            !seed.contains(DECK_BIN_SLOT) && !seed.contains("{remote_bin}"),
+            "no command-word slot survives:\n{seed}"
+        );
+    }
+
+    /// Issue #2663: the agent asks for what it needs, never types a password,
+    /// and stops for the user on what only they can do. A credential step is
+    /// a command the user runs in their own terminal, never in the agent's
+    /// pane (review D).
+    #[test]
+    fn the_add_deck_seed_asks_first_and_never_types_a_password() {
+        let seed = add_deck_seed_prompt();
+        for needle in [
+            "address",
+            "the user to log in as",
+            "a name for the deck",
+            "also add it to Tailscale",
+            "NEVER type, guess or store a password",
+            "THEIR OWN terminal",
+            "sudo",
+            "login links",
+            "macOS permission prompts",
+            "ON THAT MACHINE first",
+            "Test connection",
+            "Dashboard",
+        ] {
+            assert!(
+                seed.contains(needle),
+                "the seed must say {needle:?}:\n{seed}"
+            );
+        }
+        for absent in ["in this pane", "into this pane"] {
+            assert!(
+                !seed.contains(absent),
+                "the seed must not send a secret through the agent's pane ({absent:?}):\n{seed}"
+            );
+        }
+    }
+
+    /// CLAUDE.md rule 20: the briefing names no tool of one agent, so every
+    /// agent the picker can start reads instructions it can follow.
+    #[test]
+    fn the_add_deck_seed_names_no_single_agents_tools() {
+        let seed = add_deck_seed_prompt();
+        for tool in [
+            "AskUserQuestion",
+            "TodoWrite",
+            "Bash tool",
+            "WebFetch",
+            "/login",
+        ] {
+            assert!(!seed.contains(tool), "the seed names {tool:?}:\n{seed}");
+        }
+    }
+
+    #[test]
+    fn the_add_deck_seed_is_its_constant_plus_the_working_dir() {
+        let constant = add_deck_seed_prompt();
+        let seed = compose_add_deck_seed(Path::new("/srv/picked dir"));
+        assert!(seed.starts_with(&constant));
+        assert!(seed[constant.len()..].contains("/srv/picked dir"));
+    }
+
     #[test]
     fn the_wire_spelling_is_kebab_case_and_matches_as_str() {
         let wire: Vec<String> = AuthoringKind::ALL
@@ -594,7 +825,7 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(wire, ["schedule", "dispatcher"]);
+        assert_eq!(wire, ["schedule", "dispatcher", "add-deck"]);
         for kind in AuthoringKind::ALL {
             assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
             let back: AuthoringKind =

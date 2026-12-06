@@ -112,7 +112,7 @@ A hook whose binary still **exists** keeps calling it, even when it names a diff
 
 ### The deck says an agent's hooks run an older dot-agent-deck
 
-The TUI shows a line at the bottom of the dashboard, and the desktop app a strip under a daemon's header, such as:
+The desktop app shows a strip under a daemon's header, and the TUI a line at the bottom of the dashboard, such as:
 
 ```text
 ⚠ Claude Code, Codex hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: brew upgrade dot-agent-deck
@@ -207,13 +207,13 @@ The notice under the card's directory says which. While it stands, the agent's m
 - **Hooks older still** get no notice ([`work-done`, `dispatch` or `delegate` fails with "refused: … hook capability token"](troubleshooting-orchestration.md#work-done-dispatch-or-delegate-fails-with-refused--hook-capability-token) says what they show instead): run `dot-agent-deck hooks refresh`, then restart the agent.
 - **Devin** hooks are updated by an upgrade or `dot-agent-deck hooks refresh`; the deck rewrites OpenCode's plugin and Pi's extension each time such an agent starts.
 
-After you upgrade from the TUI, `dot-agent-deck upgrade` or the desktop app, the result says whether it moved the hooks to the new copy ([Upgrading → Your agents' hooks after an upgrade](upgrading.md#your-agents-hooks-after-an-upgrade)). Restart an agent that was already running so it loads them.
+After you upgrade from the desktop app, the TUI or `dot-agent-deck upgrade`, the result says whether it moved the hooks to the new copy ([Upgrading → Your agents' hooks after an upgrade](upgrading.md#your-agents-hooks-after-an-upgrade)). Restart an agent that was already running so it loads them.
 
-**Restarting the agent does not hand it the messages that were waiting.** They show as not delivered, an orchestrator is told about each of its tasks so it can delegate them again, a job offered to the agent goes back to its pool, and other messages have to be posted again. An integration that connects without a restart, as for an agent that was still starting, delivers them ([Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app)).
+**Restarting the agent does not hand it the messages that were waiting.** They show as not delivered, an orchestrator is told about each of its tasks so it can delegate them again, a job offered to the agent goes back to its pool, and other messages have to be posted again. An integration that connects without a restart, as for an agent that was still starting, delivers them ([Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)).
 
 ### An OpenCode card says to add --standalone, to install the plugin, or to upgrade
 
-When the deck cannot fully support how an OpenCode agent runs, it says so in the notice under the agent's TUI card and in the same row of its desktop tile, in the same words. Each notice starts with what to do; the TUI card gives it up to three rows, and the desktop tile shows it whole. Each goes away once the deck sees the cause is gone, usually after you fix it and restart the agent.
+When the deck cannot fully support how an OpenCode agent runs, it says so in a row of the agent's desktop tile and in the notice under its TUI card, in the same words. Each notice starts with what to do; the desktop tile shows it whole, and the TUI card gives it up to three rows. Each goes away once the deck sees the cause is gone, usually after you fix it and restart the agent.
 
 - `Add --standalone to the command or run opencode service set disabled true, then restart: OpenCode 2's shared service hides this agent` — the agent runs OpenCode 2 on the background service every OpenCode 2 on the machine shares, where the deck cannot tell its events from another pane's. The deck adds `--standalone` itself when the command runs `opencode` directly, so a wrapper usually starts it (a script, `devbox run …`). Add `--standalone` to the `opencode` command inside the wrapper, or run `opencode service set disabled true` once for the whole machine, then restart the agent. The notice appears about ten seconds after OpenCode starts.
 - `Run dot-agent-deck hooks install --agent opencode, then restart: the deck's OpenCode plugin is not reporting from this agent` — OpenCode is running in the pane, but the deck's plugin has not reported from it for about 45 seconds. Run `dot-agent-deck hooks install --agent opencode`: it prints `Installed OpenCode plugin: <path>` for each file it wrote, or why it could not write one; fix that, then restart the agent. If the notice comes back, check that:

@@ -4,7 +4,7 @@
  *
  * Settings → Daemons had it inline until PRD #2274 opened the same form from
  * the dashboard's empty-agents note and the Daemon selector, in a dialog
- * (`AddDaemonDialog`). Two copies of a form whose confirmation carries three
+ * (`AddDaemonDialog`, which issue #2663 replaced with Add a deck). Two copies of a form whose confirmation carries three
  * races (the name check in flight, the user editing during it, the name taken
  * between check and save) would drift, so the state and the confirmation are
  * {@link useNewDaemon} and the fields are {@link DaemonNameRow} and

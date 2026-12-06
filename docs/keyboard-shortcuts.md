@@ -173,7 +173,7 @@ The desktop app has no copy mode: there the mouse reaches the pane directly, wit
 
 ## Editing an agent's prompt
 
-While you type in an agent's prompt, in the TUI or in the [desktop app](desktop/settings.md#editing-and-pasting-in-an-agents-prompt), these text-editing shortcuts work in Claude Code, Codex, OpenCode, Pi and Devin, and each does the same in both clients on macOS, Linux and Windows (in Antigravity they have not been checked):
+While you type in an agent's prompt, in the [desktop app](desktop/settings.md#editing-and-pasting-in-an-agents-prompt) or in the TUI, these text-editing shortcuts work in Claude Code, Codex, OpenCode, Pi and Devin, and each does the same in both clients on macOS, Linux and Windows (in Antigravity they have not been checked):
 
 | To | Press |
 | --- | --- |
@@ -189,7 +189,7 @@ While you type in an agent's prompt, in the TUI or in the [desktop app](desktop/
 
 `Home` and `End` with `Ctrl`, `Shift` or `Alt` held, `Shift+Delete`, `Ctrl+Shift+Backspace` and `Ctrl+Alt+Backspace` are not in the table: both clients pass them to the agent as you pressed them, and they do whatever that agent does with them. For example, `Shift+Home` selects to the start of the line in OpenCode and moves there in Claude Code, `Ctrl+Home` moves there in Pi, and Codex and Devin ignore them. To move along the line in each of those agents, use the keys in the table. A program that asks the terminal for the alternate form of the arrow keys, `Home` and `End`, as some editors and pagers do, gets that form from both clients.
 
-Paste is not in the table, because each client pastes the way its platform does: in the TUI with your terminal's paste key, and in the desktop app with `⌘V` on macOS, `Ctrl+V` or `Ctrl+Shift+V` on Windows and `Ctrl+Shift+V` on Linux. `Ctrl+V` goes to the agent wherever it is not the paste key, and Claude Code, for one, pastes an image with it.
+Paste is not in the table, because each client pastes the way its platform does: in the desktop app with `⌘V` on macOS, `Ctrl+V` or `Ctrl+Shift+V` on Windows and `Ctrl+Shift+V` on Linux, and in the TUI with your terminal's paste key. `Ctrl+V` goes to the agent wherever it is not the paste key, and Claude Code, for one, pastes an image with it.
 
 ### In the TUI: what your terminal passes on
 

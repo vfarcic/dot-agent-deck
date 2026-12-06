@@ -45,7 +45,7 @@ import { createPaneCardsChannel, usePaneCards, type PaneCardsChannel } from "./l
 import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmState } from "./components/ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { DeckSelector, chooseDeckSelection } from "./components/DeckSelector";
-import { AddDaemonDialog, AddDaemonOpener } from "./components/AddDaemonDialog";
+import { AddDeckDialog, AddDeckOpener, type AddDeckVoiceRequests } from "./components/AddDeck";
 import { HandoffRail } from "./components/HandoffRail";
 import { DeckAttention } from "./components/DeckAttention";
 import { SelectDeckNote } from "./components/SelectDeckNote";
@@ -681,14 +681,34 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     closeOverlays: () => closeOverlays(screen),
   }), [closeOverlays, screen, setOverlay]);
   /**
-   * PRD #2274 — the Add a daemon dialog opens over whichever screen is up, as
-   * Settings does, so finishing or cancelling it returns to that screen. The
-   * Daemon selector's entry, the empty-agents note and voice's `add_daemon`
-   * all reach it through `VOICE_ACTIONS.addDaemon`.
+   * Issue #2663 — Add a deck opens over whichever screen is up, as Settings
+   * does, so finishing or cancelling it returns to that screen. The
+   * Dashboard's Add a deck button, the Daemon selector's entry and voice's
+   * `add_daemon` all reach it through `VOICE_ACTIONS.addDaemon`.
    */
-  // voice-registry-exempt: this IS the dispatch context's `openAddDaemon`, which every control reaches through `VOICE_ACTIONS.addDaemon`
-  const openAddDaemon = useCallback(() => setOverlay(screen, "addDaemon", true), [screen, setOverlay]);
+  // voice-registry-exempt: the agent voice's `add_deck_with_agent` named for Add a deck, written only by the two openers below, which the registry's `addDaemon` and `addDeckWithAgent` reach
+  const [addDeckAgent, setAddDeckAgent] = useState<string | undefined>(undefined);
+  const openAddDaemon = useCallback(() => {
+    setAddDeckAgent(undefined);
+    // voice-registry-exempt: this IS the dispatch context's `openAddDaemon`, which every control reaches through `VOICE_ACTIONS.addDaemon`
+    setOverlay(screen, "addDaemon", true);
+  }, [screen, setOverlay]);
   const closeAddDaemon = useCallback(() => setOverlay(screen, "addDaemon", false), [screen, setOverlay]);
+  /* Issue #2663 — voice's `add_deck_with_agent`: Add a deck, told which agent
+     the user named. An open dialog takes the name itself, through the
+     handler it registers here: it starts that agent from its picker, and
+     refuses only while an agent is starting. */
+  const addDeckOpen = overlaysOpen.addDaemon ?? false;
+  const addDeckVoiceRequests: AddDeckVoiceRequests = useRef(undefined);
+  const openAddDeckWithAgent = useCallback((agent: string): string | undefined => {
+    const openDialog = addDeckVoiceRequests.current;
+    if (openDialog) return openDialog(agent);
+    if (addDeckOpen) return "Add a deck is still opening; say it again in a moment.";
+    setAddDeckAgent(agent);
+    // voice-registry-exempt: this IS the dispatch context's `openAddDeckWithAgent`, which voice reaches through `VOICE_ACTIONS.addDeckWithAgent`
+    setOverlay(screen, "addDaemon", true);
+    return undefined;
+  }, [addDeckOpen, screen, setOverlay]);
   /**
    * `Escape` closes Settings over the overview. The deck's own blanket
    * dismissal covers it there, and the overview has no such handler.
@@ -1847,8 +1867,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       ...(prBrowser && !pullRequestBrowserCovered() ? { closePullRequest: pullRequestContext.closePullRequest } : {}),
       /* The Deck selector's own write, which its menu calls too (PRD #1195). */
       switchDeck: (selection, identity) => chooseDeckSelection(latestSettings.current, selection, identity),
-      /* The selector's Add a daemon… entry opens the same dialog (PRD #2274). */
+      /* Add a deck, which the Dashboard's button and the selector's entry open too (issue #2663). */
       openAddDaemon,
+      /* Add a deck with the agent the user named (issue #2663). */
+      openAddDeckWithAgent,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
          nothing over it, a page turn there scrolls it by about a screen. */
@@ -1892,7 +1914,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, base, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, features.showDeck, onPrBrowserPage, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, screen, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, base, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, features.showDeck, onPrBrowserPage, openAddDeckWithAgent, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, screen, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */
@@ -2032,7 +2054,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     <OpenCardReference.Provider value={pullRequestContext.openCheckedReference}>
     <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
     <VoiceOn.Provider value={voiceOn}>
-      <AddDaemonOpener.Provider value={openAddDaemon}>
+      <AddDeckOpener.Provider value={openAddDaemon}>
       <VoiceNumberingContext.Provider value={numbering}>
       <VoicePagingContext.Provider value={paging}>
       <DialogNumbered.Provider value={dialogNumbered}>
@@ -2046,7 +2068,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {/* The newer-release dialog asks before upgrading anything, so it counts as a confirmation for voice too (issue #1635). */}
         {/* PRD #1401: with the pull request browser open, voice is on the browser's screen. */}
         <VoiceControlPanel runtime={runtime} screen={prBrowser ? "pull_request" : view.kind} onDispatch={dispatchVoice} channel={panelVoiceContext} directories={readDirectories} newAgent={readNewAgent} newAgentInstance={readNewAgentInstance} endpoints={readEndpoints} pane={voicePane} fleet={runtime.fleet} selectedDeckId={selectedDeckId} confirmationOpen={confirmationOpen || selfUpgradeOpen} reading={settings.loaded ? readingSwitch : undefined} readingAgents={readingAgents} readingDecks={readingDecks} onReadingSwitch={switchReading} onReadingNoticeShown={readingNoticeShown} onVoiceChange={setVoiceOn} agentIncarnations={readAgentIncarnations} numbered={readNumbered} pages={readPager} dashboard={readDashboard} onChoiceChange={setChoiceOpen} keyboard={panelKeyboard} />
-        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay(screen, "settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} />
+        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay(screen, "settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckAgent={addDeckAgent} addDeckVoiceRequests={addDeckVoiceRequests} onCloseAddDaemon={closeAddDaemon} />
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due} onChoose={star.choose} />
@@ -2073,7 +2095,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       </DialogNumbered.Provider>
       </VoicePagingContext.Provider>
       </VoiceNumberingContext.Provider>
-      </AddDaemonOpener.Provider>
+      </AddDeckOpener.Provider>
     </VoiceOn.Provider>
     </OpenFleetReference.Provider>
     </OpenCardReference.Provider>
@@ -2342,16 +2364,16 @@ export function ControlDeck(props: { runtime: DeckRuntimeState; onNavigate?: (vi
     openOverlay: (overlay) => setOverlay("deck", overlay, true),
     closeOverlays: () => closeOverlays("deck"),
   };
-  // voice-registry-exempt: the standalone deck's opener for `AddDaemonOpener`, which its selector reaches through `VOICE_ACTIONS.addDaemon`
+  // voice-registry-exempt: the standalone deck's opener for `AddDeckOpener`, which its selector reaches through `VOICE_ACTIONS.addDaemon`
   const openAddDaemon = useCallback(() => setOverlay("deck", "addDaemon", true), [setOverlay]);
   const closeAddDaemon = useCallback(() => setOverlay("deck", "addDaemon", false), [setOverlay]);
   return (
-    <AddDaemonOpener.Provider value={openAddDaemon}>
+    <AddDeckOpener.Provider value={openAddDaemon}>
       {/* voice-registry-exempt: the rail's shortcut-sheet button — the sheet is a `ShellOverlay`, not a `DeckOverlay`, and no registry entry opens it */}
       <NavigationRail screen="deck" overlays={open} context={context} connection={props.runtime.snapshot.connection} features={desktopFeaturesOf(props.runtime)} onShowShortcuts={() => setOverlay("deck", "shortcuts", true)} />
       <DeckSurface {...props} settings={settings} overlays={deck} />
       <ShellSettings runtime={props.runtime} settings={settings} open={open.settings ?? false} onClose={() => setOverlay("deck", "settings", false)} addDaemonOpen={open.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} />
-    </AddDaemonOpener.Provider>
+    </AddDeckOpener.Provider>
   );
 }
 
@@ -3639,7 +3661,7 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
  * holds the runtime, so this is where the bridge is; see
  * `lib/settingsBridge.tsx` for why it is a context and not a fifth panel prop.
  */
-function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false, onCloseAddDaemon }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; open: boolean; onClose: () => void; addDaemonOpen?: boolean; onCloseAddDaemon?: () => void }) {
+function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false, addDeckAgent, addDeckVoiceRequests, onCloseAddDaemon }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; open: boolean; onClose: () => void; addDaemonOpen?: boolean; addDeckAgent?: string; addDeckVoiceRequests?: AddDeckVoiceRequests; onCloseAddDaemon?: () => void }) {
   // Memoised so the context value is stable across renders; `runtime.testEndpoint`
   // is itself stable for the lifetime of the bridge.
   //
@@ -3688,9 +3710,9 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
         loaded={settings.loaded}
         mode={runtime.mode}
       />
-      {/* PRD #2274 — under the same bridge, because it is the same form:
-          the name it suggests and checks comes from the same library calls. */}
-      {addDaemonOpen && onCloseAddDaemon && <AddDaemonDialog settings={settings} onClose={onCloseAddDaemon} />}
+      {/* Issue #2663 — Add a deck, which starts the agent that installs the
+          deck on another machine; Settings → Daemons keeps the form. */}
+      {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} requestedAgent={addDeckAgent} voiceRequests={addDeckVoiceRequests} onClose={onCloseAddDaemon} />}
     </SettingsBridgeProvider>
   );
 }

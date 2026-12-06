@@ -4,14 +4,42 @@ A **remote environment** is a host that runs the daemon of DOT Deck (`dot-agent-
 
 Two words are used throughout this page: **your laptop** is the machine you connect *from*, and the **host** (or **remote**) is the machine the agents run on. That is a split of roles, not of hardware: the host can itself be a laptop.
 
-- **Desktop:** the desktop app opens an ssh tunnel to the daemon on the host and shows its agents beside your local ones. Adding a remote does not install DOT Deck on a new host; once DOT Deck is installed there, the app can start the host's daemon with **Start daemon**. See [Using a remote from the desktop app](#using-a-remote-from-the-desktop-app).
+- **Desktop:** the desktop app opens an ssh tunnel to the daemon on the host and shows its agents beside your local ones. Its **Add a deck** button starts an agent on your laptop that installs the deck on the host, runs its daemon there as a service and adds it for you. A host you add by hand in **Settings → Daemons** needs DOT Deck installed already; the app can then start its daemon with **Start daemon** and upgrade it. See [Using a remote from the desktop app](#using-a-remote-from-the-desktop-app).
 - **TUI:** `dot-agent-deck connect <name>` opens an ssh session and runs the TUI **on the host**, attached to the host's daemon. Your laptop supplies ssh and a terminal. When you disconnect, the agents on the host keep running.
+
+**An agent can set up the host for you.** In the desktop app press **Add a deck** at the bottom of the Dashboard (or say "add a deck"); from a terminal run `dot-agent-deck remote setup`. See [Let an agent add the host](#let-an-agent-add-the-host). [Register a remote](#register-a-remote) is the manual route, and the command that agent runs.
 
 Before registering a host, check it against [Remote Environment Requirements](remote-requirements.md). [Remote Recipes](remote-recipes.md) has bootstrap commands for a fresh Linux or macOS host and the reverse-tunnel setup. On the host, `~/.local/bin/dot-agent-deck docs <topic>` prints these pages for the version installed there.
 
+## Let an agent add the host
+
+Real machines need more than the install, and what differs cannot be predicted: joining a Tailscale network, turning on Remote Login on a Mac, setting up an ssh key, installing an agent CLI on the host. So instead of a form, the deck can start an agent on your laptop, briefed to install and register the deck on the host with you. Start it from the desktop app or a terminal:
+
+- **Desktop:** press **Add a deck** at the bottom of the Dashboard, always shown however many daemons you have added, or say "add a deck" with voice control on ("add a deck using codex" names the agent).
+- **Terminal:** `dot-agent-deck remote setup`, or `dot-agent-deck remote setup --command <cmd>` to name the command that starts the agent.
+
+The TUI's New Agent form does not offer it: the TUI shows one daemon at a time, so a deck added from it would not appear there. Once the deck is added, `dot-agent-deck connect <name>` attaches the TUI to it.
+
+In the desktop app, **Add a deck** starts your `default_command` when one is set ([Configuration](configuration.md)). Otherwise it looks for the agents installed on your laptop: one found starts straight away; several found show one button per agent, and the app remembers your pick; none found says so and points you to installing one or to `remote add` below. The choice always offers **Other…** for a command you type, such as a `devbox run …` launcher.
+
+An agent that is installed but not logged in asks you to log in. If it opens a sign-in in your browser, finish it there. Never type an API key, token, password or recovery code into the agent's pane, where the agent can read it: when an agent asks for one, quit it, sign it in from your own separate terminal, and start it again. Don't put a key or token in the **Other…** command either, since other programs running as you, the agent included, can read a command line; set it up in your own terminal so the agent finds it without the command naming it.
+
+With voice, "add a deck using <agent>" starts that agent when it is installed on your laptop, and otherwise opens the choice saying it is not; the words only ever pick an installed agent and are never run as a command.
+
+`remote setup` starts the agent on the daemon already running on your laptop, in your home directory, and prints where its pane is: a TUI attached to your laptop's daemon shows it as the `add a deck` card, where you answer its questions. With no daemon running it says so and starts nothing, and a daemon from a release before **add a deck** starts nothing and says to upgrade it. With `--command` it starts that command; without it, your `default_command` when one is set, else the one supported agent installed on your laptop; with several installed it lists them and asks for `--command`, and with none it says so and points to the installation docs and to `remote add` below.
+
+The agent runs on your laptop, where your ssh keys, ssh config and Tailscale are. In its pane it:
+
+1. asks for the host's address, the user to log in as, a name for the deck, and anything else you want done, such as "also add it to Tailscale";
+2. gets ssh to the host working and installs and registers the deck with `dot-agent-deck remote add --service` ([below](#register-a-remote)), with the daemon set up as a service there ([Run the Daemon as a Service](daemon-service.md));
+3. stops and tells you what to do whenever only you can do it. Anything that asks for a password, a passphrase or a `sudo` answer (installing your ssh key with `ssh-copy-id`, for example) it gives you as a command to run in your own terminal, outside the agent's pane, so the agent never sees the secret, and waits for you to say it is done. The same goes for a login link such as Tailscale's and for a macOS permission prompt. If the host cannot be reached yet, it tells you what to do on the host first;
+4. checks the new deck with `dot-agent-deck remote test` ([Test a remote](#test-a-remote)), which runs the same checks as the desktop app's **Test connection** and saves where the daemon listens, and tells you it is added: on the desktop Dashboard under the name you gave it, within a few seconds and without restarting the app, and reachable from a terminal with `dot-agent-deck connect <name>`.
+
+Close the agent's pane when it is done. A deck added this way is installed and managed by the deck, so `remote list` shows its version and `remote upgrade` keeps it current. In the desktop app, **Settings → Daemons** stays the place to change its details later.
+
 ## Register a remote
 
-Run this on your laptop:
+To add a host by hand, run this on your laptop:
 
 ```bash
 dot-agent-deck remote add my-vm deck@198.51.100.10
@@ -24,15 +52,18 @@ dot-agent-deck remote add my-vm deck@198.51.100.10
 3. Checks how the deck is already installed on the host. If a Homebrew formula owns it, that install is used (see [Upgrading a Remote → Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)). Otherwise the host downloads the release binary from GitHub with `curl` into `~/.local/bin/dot-agent-deck`, replacing any file already there.
 4. Runs `<binary> --version` on the host and checks it reports the expected version.
 5. Runs `<binary> hooks install` on the host, which writes the Claude Code hooks into `~/.claude/settings.json` there. Hooks for other agents are written when the deck starts on the host; see [Hooks on the remote](#hooks-on-the-remote).
-6. Adds the entry to your laptop's registry file (see [The registry file](#the-registry-file)).
+6. With `--service`, runs `<binary> daemon install` on the host, which runs the deck's daemon there as a service, so it is up whenever you connect and comes back after a crash or a reboot ([Run the Daemon as a Service](daemon-service.md)). It prints what `daemon install` reports, including whether you need to turn on lingering on a Linux host. If it fails, nothing is registered; run `remote add` again without `--service` to register the host without a service.
+7. Adds the entry to your laptop's registry file (see [The registry file](#the-registry-file)). A desktop app that is open lists it within a few seconds.
 
 Every ssh call `remote add` makes runs with `BatchMode=yes`, so ssh cannot prompt. Your key must work without a passphrase prompt (loaded into `ssh-agent`, or unencrypted), and the host's key must already be trusted, unless your `~/.ssh/config` accepts new host keys (`StrictHostKeyChecking accept-new`). Run `ssh deck@198.51.100.10 true` once first to accept the host key.
 
 On success the last line is:
 
 ```
-Added remote 'my-vm' (ssh: deck@198.51.100.10, version 0.44.0). Run `dot-agent-deck connect my-vm` to attach.
+Added remote 'my-vm' (ssh: deck@198.51.100.10, version 0.44.0, deck at ~/.local/bin/dot-agent-deck). Run `dot-agent-deck connect my-vm` to attach.
 ```
+
+`deck at` names the binary the deck runs on the host: `~/.local/bin/dot-agent-deck`, or the Homebrew one when Homebrew installed the deck there.
 
 Check it:
 
@@ -61,6 +92,7 @@ dot-agent-deck remote add [OPTIONS] <NAME> <TARGET>
 | `--key <KEY>` | none | ssh identity file, passed to ssh as `-i`. Without it, ssh's default key search and your `~/.ssh/config` apply. |
 | `--version <VERSION>` | this binary's version | Release to install on the host, `X.Y.Z` or `vX.Y.Z` (an optional `-suffix` is accepted). Usually leave it unset so the host matches your laptop. |
 | `--no-install` | off | Download nothing. The host must already have `~/.local/bin/dot-agent-deck` (or a Homebrew install) reporting exactly `--version`, or the command fails with `Installed binary reports ... but expected ...`. |
+| `--service` | off | Also run the deck's daemon on the host as a service (`daemon install` there, through the binary just installed), before the host is registered. If that fails, nothing is registered. See [Run the Daemon as a Service](daemon-service.md) for what the service needs on the host. |
 | `--type <KIND>` | `ssh` | Transport. `ssh` is the only one implemented; `kubernetes` is accepted by the parser and refused with `Remote type 'kubernetes' is not yet implemented`. |
 
 Example with a non-default key and port:
@@ -76,6 +108,7 @@ Other `remote` subcommands:
 | `dot-agent-deck remote list` | Prints the registry as a table. Offline. |
 | `dot-agent-deck remote upgrade <NAME> [--version <V>] [--no-install] [--json]` | Installs a new release on the host and restarts its daemon onto it, asking first when agents are running (see [Upgrading a Remote](remote-upgrade.md)). |
 | `dot-agent-deck remote upgrade --all [--json]` | Upgrades every remote whose daemon runs an older release than this binary, one after another (see [Upgrading a Remote → Upgrade every remote at once](remote-upgrade.md#upgrade-every-remote-at-once)). |
+| `dot-agent-deck remote test <NAME>` | Checks the remote from your laptop with the same steps as the desktop app's **Test connection**, and saves where its daemon listens (see [Test a remote](#test-a-remote)). |
 | `dot-agent-deck remote doctor <NAME>` | Read-only diagnosis of ssh, the install and reverse tunnels (see [Check a remote's health](#check-a-remotes-health)). |
 | `dot-agent-deck remote remove <NAME>` | Removes the entry from the registry. The binary, hooks, daemon and agents on the host are left as they are. |
 | `dot-agent-deck connect [NAME]` | Opens the TUI on the host (see [Connect](#connect)). |
@@ -163,6 +196,34 @@ dot-agent-deck remote upgrade my-vm
 
 [Upgrading a Remote](remote-upgrade.md) has the flags, the output, the upgrade offer on `connect`, hosts where Homebrew installed the deck, and what to do when the daemon cannot be restarted.
 
+## Test a remote
+
+```bash
+dot-agent-deck remote test my-vm
+```
+
+`remote test` is the terminal's counterpart of the desktop app's **Test connection**: it runs the same checks, from your laptop. When the remote has no daemon socket saved yet, it asks the host where the deck's daemon listens; then it opens the same ssh tunnel the app opens and checks that the daemon answers and is compatible with your laptop's deck. When a daemon answered at a socket it found, it saves that socket for the remote, which is what lets the desktop app connect to it, and prints `Recorded the daemon's socket <path> for my-vm.` It never replaces a socket that is already saved.
+
+The first line names the result, `remote test my-vm: <result>`, followed by a sentence saying what it means, a command to run when there is one, and the details behind it:
+
+| Result | What it means | What to do |
+|---|---|---|
+| `Reachable` | The daemon answered and works with your laptop's deck. The remote is on the desktop app's Dashboard and in **Settings → Daemons**. | Nothing. |
+| `DeckNotAnswering` | ssh works, but no daemon is listening on the host. | Run the daemon there as a service ([Run the Daemon as a Service](daemon-service.md)), or start agents under it with `dot-agent-deck connect my-vm` and detach. Then test again. |
+| `NoRemoteSocket` | The host did not say where its daemon listens. | Check the deck is installed there (`remote doctor my-vm`), start its daemon, and test again. |
+| `HostKeyUnverified` | Your laptop has not accepted the host's key. | Run the command it prints once in a terminal and accept the key. |
+| `AuthFailed` | ssh reached the host and the login was refused. | Check the user and the key. |
+| `HostUnreachable` | ssh could not reach the host. | Check the address, the network (VPN, Tailscale) and that sshd runs there. |
+| `TransportFailed` | The ssh tunnel could not be set up for another reason. | Read the details line; `remote doctor my-vm` checks ssh in more depth. |
+| `SshUnavailable` | No `ssh` program was found on your laptop. | Install an OpenSSH client. |
+| `ProtocolRefused` | The daemon answered, but it is a release that cannot work with your laptop's deck. | `dot-agent-deck remote upgrade my-vm`, or upgrade your laptop's deck. |
+| `ContractDiffers` | The daemon answered, but it is a different version, and the desktop app will not connect to it. | `dot-agent-deck remote upgrade my-vm`, or upgrade your laptop's deck. |
+| `HandshakeRefused` | The daemon answered and turned the connection away. | Read the daemon's reply on the details line. |
+
+The compatibility check is your laptop's CLI's, which matches the desktop app's when both are the same release. `remote test` never prompts: it does not ask for a password or a passphrase, and it does not accept a host key you have not accepted before. It runs with your shell's environment, so a difference only the app sees (an ssh agent set up only for desktop apps, say) does not show here.
+
+Exit status: `0` when the result is `Reachable`; `1` for any other result, or when a socket it found could not be saved (the remote was changed or removed while it ran); `2` when the remote is not registered, the registry cannot be read, or the entry cannot be tested (for example a `kubernetes` entry or a key path that is not absolute).
+
 ## Check a remote's health
 
 ```bash
@@ -246,6 +307,7 @@ Run the suggested `remote upgrade`. A different message, `Remote 'my-vm' rejecte
 | `Installed binary reports … but expected …` | The binary on the host is another version (common with `--no-install`). | Drop `--no-install`, or pass the version the host has. |
 | `The remote's dot-agent-deck build does not know its own version` | The binary on the host was built without a version (its `--version` ends in `+unknown`), so it cannot be checked against `--version`. | Drop `--no-install` to install a release, or rebuild the host's binary with `DAD_VERSION=<x.y.z>` set. |
 | `` `dot-agent-deck hooks install` on remote failed`` | Writing `~/.claude/settings.json` on the host failed. | Read the error it quotes; it is often a malformed existing `settings.json`. |
+| `` `dot-agent-deck daemon install` on remote failed`` | `remote add --service` could not set up the service on the host, for example because it has no service manager the deck can use. Nothing was registered. | Read the error it quotes and [Run the Daemon as a Service](daemon-service.md), or run `remote add` again without `--service`. |
 | `` `brew upgrade dot-agent-deck` on remote failed`` | Homebrew on the host failed. | Run `brew upgrade dot-agent-deck` on the host and read its output. |
 | `Could not tell how dot-agent-deck is installed on the remote` | The install check printed something unexpected. | Check that the host's login shell starts cleanly over non-interactive ssh (`ssh <target> true` prints nothing). |
 
@@ -292,12 +354,12 @@ If you registered the remote with `--port` or `--key`, pass the same values to `
 
 ## Using a remote from the desktop app
 
-The desktop app shows a remote daemon's agents alongside the local ones, reached through an ssh tunnel from your laptop. It needs DOT Deck installed on the host: adding a remote does not install DOT Deck on a new host, but the app can start the host's daemon:
+The desktop app shows a remote daemon's agents alongside the local ones, reached through an ssh tunnel from your laptop. **Add a deck** on the Dashboard does the install and the registration for you ([Let an agent add the host](#let-an-agent-add-the-host)). To add a host by hand instead, it needs DOT Deck installed on the host; adding a remote by hand does not install DOT Deck, but the app can start the host's daemon:
 
 1. Install DOT Deck on the host, most simply with `dot-agent-deck remote add my-vm deck@198.51.100.10` from a machine with the CLI.
-2. In the app, choose **Add a daemon…** at the bottom of the Dashboard's **Daemon** selector (or open **Settings → Daemons** and press **Add a daemon**), fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Then, in **Settings → Daemons** with the new daemon chosen, press **Test connection**, which also finds the daemon's socket.
+2. In the app, open **Settings → Daemons** and press **Add a daemon**, fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Then, in **Settings → Daemons** with the new daemon chosen, press **Test connection**, which also finds the daemon's socket and saves it once the daemon answers there.
 3. Pick the daemon in the **Daemon** selector on the Dashboard, or **All daemons**. When no daemon is running on the host, its section says so and offers **Start daemon**; press it and confirm ([Daemons → Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)).
-4. To keep the daemon up while nothing uses it, keep agents running under it, or run it as a service with `~/.local/bin/dot-agent-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)). A daemon with no agents and no enabled schedules exits about 30 seconds after its last client disconnects.
+4. To keep the daemon up while nothing uses it, keep agents running under it, or run it as a service: pass `--service` to `remote add`, or run `~/.local/bin/dot-agent-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)). A daemon with no agents and no enabled schedules exits about 30 seconds after its last client disconnects.
 
 [Daemons](desktop/daemons.md) explains the fields and every **Test connection** result. The app runs ssh non-interactively, so your key must work without a passphrase prompt, and the host's key must verify against the trust sources your ssh config sets up: its known-hosts files (a host certificate authority listed there included) or a `KnownHostsCommand`. The app has no first-use acceptance: it does not accept a new host key on its own, even when your ssh config would (`StrictHostKeyChecking accept-new`), so with the usual known-hosts setup, connect once with a plain `ssh` first.
 

@@ -260,8 +260,15 @@ pub type MaterializeFn = fn(&[(String, String)]);
 pub struct AgentSpec {
     /// The typed identity this entry is keyed by.
     pub agent_type: AgentType,
-    /// Human-facing label shown on cards / in the `Display` impl.
+    /// The compact label shown on the TUI's cards, in the `Display` impl and
+    /// matched by the `type:` filter (`ClaudeCode`, `OpenCode`, …).
     pub label: &'static str,
+    /// The agent's name as prose (`Claude Code`), for a client that prints it
+    /// in a sentence or on a button: [`crate::new_agent_options::AgentOption`]
+    /// sends it, and the desktop's Add a deck picker and New agent form show it
+    /// (issue #2663). It differs from [`Self::label`] only where the product's
+    /// own name has a space the label leaves out.
+    pub display_name: &'static str,
     /// Binary basenames that resolve to this agent in
     /// [`crate::event::AgentType::from_command`]. Empty for the neutral
     /// [`NONE`] placeholder (it is never detected from a command).
@@ -2803,6 +2810,7 @@ fn codex_uninstall() -> Result<(), String> {
 pub static CLAUDE_CODE: AgentSpec = AgentSpec {
     agent_type: AgentType::ClaudeCode,
     label: "ClaudeCode",
+    display_name: "Claude Code",
     detect_basenames: &["claude"],
     default_command: Some("claude"),
     strategy: Some(IntegrationStrategy::NativeHooks),
@@ -2887,6 +2895,7 @@ const CLAUDE_PROMPT_MAX_ROWS: usize = 8;
 pub static OPEN_CODE: AgentSpec = AgentSpec {
     agent_type: AgentType::OpenCode,
     label: "OpenCode",
+    display_name: "OpenCode",
     detect_basenames: &["opencode"],
     default_command: Some("opencode"),
     strategy: Some(IntegrationStrategy::Plugin),
@@ -2935,6 +2944,7 @@ pub static OPEN_CODE: AgentSpec = AgentSpec {
 pub static PI: AgentSpec = AgentSpec {
     agent_type: AgentType::Pi,
     label: "Pi",
+    display_name: "Pi",
     detect_basenames: &["pi"],
     default_command: Some("pi"),
     strategy: Some(IntegrationStrategy::Extension),
@@ -2986,6 +2996,7 @@ pub static PI: AgentSpec = AgentSpec {
 pub static CODEX: AgentSpec = AgentSpec {
     agent_type: AgentType::Codex,
     label: "Codex",
+    display_name: "Codex",
     detect_basenames: &["codex"],
     default_command: Some("codex"),
     strategy: Some(IntegrationStrategy::Wrapper),
@@ -3223,6 +3234,7 @@ const CODEX_COMPOSER_MAX_ROWS_ABOVE_FOOTER: usize = 6;
 pub static DEVIN: AgentSpec = AgentSpec {
     agent_type: AgentType::Devin,
     label: "Devin",
+    display_name: "Devin",
     detect_basenames: &["devin"],
     default_command: Some("devin"),
     strategy: Some(IntegrationStrategy::NativeHooks),
@@ -3276,6 +3288,7 @@ pub static DEVIN: AgentSpec = AgentSpec {
 pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     agent_type: AgentType::Antigravity,
     label: "Antigravity",
+    display_name: "Antigravity",
     detect_basenames: &["agy"],
     default_command: Some("agy"),
     strategy: Some(IntegrationStrategy::NativeHooks),
@@ -3359,6 +3372,7 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
 pub static NONE: AgentSpec = AgentSpec {
     agent_type: AgentType::None,
     label: "No agent",
+    display_name: "No agent",
     detect_basenames: &[],
     default_command: None,
     strategy: None,
@@ -3388,6 +3402,49 @@ pub static NONE: AgentSpec = AgentSpec {
 /// [`NONE`] placeholder — it is not a detectable agent and has no strategy to
 /// dispatch. Detection and startup auto-install iterate this slice.
 pub static ALL: &[&AgentSpec] = &[&CLAUDE_CODE, &OPEN_CODE, &PI, &CODEX, &DEVIN, &ANTIGRAVITY];
+
+/// Issue #2663 review E: whether an agent's configuration is on this machine,
+/// read without writing anything. The hook installers and the Add a deck
+/// picker ask through the same helpers ([`crate::hooks_manage::claude_presence_at`],
+/// [`crate::opencode_manage::opencode_presence`]), so the two cannot disagree
+/// about what "installed" means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// The directory exists.
+    Present,
+    /// The directory is confirmed missing.
+    Absent,
+    /// The directory could not be inspected; the text is the reason, worded
+    /// `could not inspect <path>: <error>`.
+    Uninspectable(String),
+}
+
+/// [`Presence`] of one directory: `try_exists`, with an inspection failure
+/// kept as its reason rather than folded into absence.
+pub(crate) fn dir_presence(dir: &std::path::Path) -> Presence {
+    match dir.try_exists() {
+        Ok(true) => Presence::Present,
+        Ok(false) => Presence::Absent,
+        Err(e) => Presence::Uninspectable(format!("could not inspect {}: {e}", dir.display())),
+    }
+}
+
+/// Issue #2663: whether `agent_type` is installed on this machine, by the same
+/// test its startup hook install guards on — Claude Code and OpenCode by their
+/// configuration directory, Codex, Devin, Antigravity and Pi by an executable
+/// on `PATH`. It says installed, not logged in, and cannot see an agent run
+/// through a launcher (`devbox run …`) whose command is not on `PATH`.
+pub fn installed_here(agent_type: &AgentType) -> bool {
+    match agent_type {
+        AgentType::ClaudeCode => crate::hooks_manage::claude_present(),
+        AgentType::OpenCode => crate::opencode_manage::opencode_present(),
+        AgentType::Pi => crate::orchestrator_ext::pi_on_path(),
+        AgentType::Codex => crate::codex_hooks_manage::codex_present_on_path(),
+        AgentType::Devin => crate::devin_hooks_manage::devin_present_on_path(),
+        AgentType::Antigravity => crate::antigravity_hooks_manage::agy_present_on_path(),
+        AgentType::None => false,
+    }
+}
 
 /// The registry entry for a given agent type. Total: every [`AgentType`]
 /// variant — including the neutral [`AgentType::None`] — maps to an entry, so

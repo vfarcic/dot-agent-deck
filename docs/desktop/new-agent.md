@@ -1,6 +1,6 @@
 # New Agent
 
-**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, or an agent that helps you write a schedule. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start.
+**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, an agent that helps you write a schedule, or one that adds a deck on another machine. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start, plus **add a deck**, which the TUI's form does not offer.
 
 ## Start an agent
 
@@ -56,15 +56,16 @@ The form stays disabled until a directory is chosen; **Dir** then shows it.
 | `Orch: <name>` | The orchestration of that name from the chosen project's `.dot-agent-deck.toml`: every role in it. The **Command** field is hidden (each role has its own command), and the button reads **Activate orchestration**. See [Orchestration](../orchestration.md). |
 | **schedule** | An agent that helps you write a schedule. See [Schedules](../scheduled-tasks.md). |
 | **dispatcher** | A dispatcher agent. See [Dispatcher Mode](../dispatcher-mode.md). |
+| **add a deck** | An agent that installs the deck on another machine and adds it to your Dashboard, asking you for what it needs. The Dashboard's **Add a deck** button starts the same agent with fewer steps, and from a terminal `dot-agent-deck remote setup` does. See [Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine). |
 
-If a project defines two orchestrations with the same name, both chips are shown disabled with a sentence asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing.
+If a project defines two orchestrations with the same name, both chips are shown disabled with a sentence asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing, and a daemon from a release before **add a deck** does not offer that chip.
 
 **Name** names the agent, or the orchestration run. It is pre-filled with the directory's name. For an orchestration, a name a live orchestration already uses on that daemon is refused, and if the directory already runs an orchestration on that daemon you are warned that the two share its role files and working tree.
 
 **Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). It is pre-filled from the chosen daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started from a New agent form on that daemon, in this app or in the TUI. Each daemon remembers its own, so it survives restarting the app or the daemon. A daemon from an older release that does not remember it is handled by the app: there the field is pre-filled with the command this app last started an agent with on that daemon since the app was opened. Left empty:
 
 - with **No mode**, it starts the daemon's default shell;
-- with **schedule** or **dispatcher**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
+- with **schedule**, **dispatcher** or **add a deck**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
 
 With [voice](voice-commands.md#setting-the-command) on, you can also say "set the command to" followed by the command. That only fills the field; the agent starts when you press **Create agent** or say "start it".
 
