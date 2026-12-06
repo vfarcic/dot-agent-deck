@@ -636,8 +636,8 @@ export function AgentTile({
    * `Ctrl+D` back into the terminal: the open pane's, from anywhere in that
    * pane, or with no pane open the one `Ctrl+D` last left. Not from a text
    * field or another terminal, whose keys they are, nor from a dialog over
-   * them, and only into a terminal that would take focus on opening (the
-   * Terminal tab, writable).
+   * them or a control beside the open pane, and only into a terminal that
+   * would take focus on opening (the Terminal tab, writable).
    */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -647,7 +647,11 @@ export function AgentTile({
       if (focused instanceof Element && focused.closest(".xterm, input, textarea, select, [contenteditable='true']")) return;
       const dialog = focused?.closest("[aria-modal='true']");
       if (overlay) {
-        if (dialog && !dialog.contains(tileNode)) return;
+        /* From inside this pane, or with nothing focused; not from another
+           dialog, nor from a control beside the pane that it leaves
+           reachable (voice's), which keeps its own keys. */
+        const inPane = dialog ? dialog.contains(tileNode) : !focused || focused === document.body;
+        if (!inPane) return;
       } else if (terminalLeft !== tileNode || dialog || document.querySelector(".agent-pane-overlay")) {
         return;
       }

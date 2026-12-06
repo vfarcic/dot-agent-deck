@@ -131,7 +131,7 @@ it("Ctrl+D leaves a tile's terminal and goes back to that one", () => {
   expect(focused.byAgent).toEqual({ 7: 1 });
 });
 
-/// Scenario: In the open pane, Ctrl+D moves the keyboard from the terminal to the pane itself, and Ctrl+D again puts it back; while another dialog has the keyboard, Ctrl+D is not the pane's.
+/// Scenario: In the open pane, Ctrl+D moves the keyboard from the terminal to the pane itself, and Ctrl+D again puts it back; while another dialog, or a control beside the pane, has the keyboard, Ctrl+D is not the pane's.
 it("Ctrl+D in the open pane switches between its terminal and the pane", () => {
   const { getByTestId, getByRole } = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile({ presentation: "overlay" })}</div>);
   expect(focused.count).toBe(1);
@@ -149,6 +149,15 @@ it("Ctrl+D in the open pane switches between its terminal and the pane", () => {
   document.body.append(dialog);
   button.focus();
   expect(ctrlD(button)).toBe(true);
+  expect(focused.count).toBe(2);
+
+  // A control beside the pane that the pane leaves reachable (voice's) keeps
+  // its Ctrl+D (PR #2686 review).
+  dialog.remove();
+  const peer = document.createElement("button");
+  document.body.append(peer);
+  peer.focus();
+  expect(ctrlD(peer)).toBe(true);
   expect(focused.count).toBe(2);
 });
 
