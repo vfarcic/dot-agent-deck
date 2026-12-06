@@ -238,6 +238,16 @@ any = []
 none = []
 regex = ['ctrl\s*[+-]\s*shift\s*[+-]\s*v']
 
+
+[[question]]
+id = "desktop-settings-03"
+page = "desktop/settings"
+question = "I want to set the dot-agent-deck desktop app's zoom by editing its settings file while the app is closed. Which table and key hold the zoom level?"
+all = ["level"]
+any = []
+none = []
+regex = ['\[zoom\]']
+
 [[question]]
 id = "license-01"
 page = "license"
@@ -666,6 +676,16 @@ id = "desktop-new-agent-02"
 page = "desktop/new-agent"
 question = "In the desktop New agent form, how do I start an orchestration from a project directory? Which Mode chip do I pick and which button do I press?"
 all = ["Orch:", "Activate orchestration"]
+any = []
+none = []
+regex = []
+
+
+[[question]]
+id = "desktop-new-agent-03"
+page = "desktop/new-agent"
+question = "Which daemon setting pre-fills the Command field of the dot-agent-deck desktop app's New agent form?"
+all = ["default_command"]
 any = []
 none = []
 regex = []

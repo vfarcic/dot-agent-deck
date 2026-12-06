@@ -166,21 +166,22 @@ fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// The prompt one question is asked with.
-pub fn prompt(question: &str) -> String {
+/// The prompt one question is asked with. `base_url` is the site origin the
+/// built `llms.txt` links on.
+pub fn prompt(question: &str, base_url: &str) -> String {
     format!(
         "You are helping a user of dot-agent-deck. The current directory holds the \
          dot-agent-deck documentation website and nothing else; it is your only source. \
-         Start from ./llms.txt. A link of the form https://agent-deck.devopstoolkit.ai/<path> \
-         is the local file ./<path>. Do not answer from memory.\n\n\
+         Start from ./llms.txt. A link of the form {base_url}/<path> is the local file \
+         ./<path>. Do not answer from memory.\n\n\
          Answer the question with the exact command, flag, setting, key, value or name the \
          user needs, then at most two sentences of explanation. If the documentation does not \
          answer it, reply NOT FOUND.\n\nQuestion: {question}"
     )
 }
 
-/// The `claude` argument list for one question.
-pub fn claude_args(model: &str, question: &str) -> Vec<String> {
+/// The `claude` argument list for one run, `prompt` last.
+pub fn claude_args(model: &str, prompt: &str) -> Vec<String> {
     [
         "-p",
         "--model",
@@ -201,7 +202,7 @@ pub fn claude_args(model: &str, question: &str) -> Vec<String> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .chain(std::iter::once(prompt(question)))
+    .chain(std::iter::once(prompt.to_string()))
     .collect()
 }
 
@@ -222,12 +223,12 @@ pub fn run_claude(
     home: &Path,
     auth: Auth,
     model: &str,
-    question: &str,
+    prompt: &str,
     timeout: Duration,
 ) -> Run {
     let started = Instant::now();
     let mut cmd = Command::new(claude);
-    cmd.args(claude_args(model, question))
+    cmd.args(claude_args(model, prompt))
         .current_dir(site)
         .env_clear()
         .env("HOME", home)
@@ -348,13 +349,15 @@ mod tests {
 
     #[test]
     fn the_agent_gets_read_only_tools_and_restricted_mode() {
-        let args = claude_args("haiku", "how?");
+        let args = claude_args("haiku", &prompt("how?", "https://deck.example"));
         let pos = |flag: &str| args.iter().position(|a| a == flag).unwrap();
         assert_eq!(args[pos("--model") + 1], "haiku");
         assert_eq!(args[pos("--tools") + 1], "Read,Glob,Grep");
         assert_eq!(args[pos("--allowedTools") + 1], "Read,Glob,Grep");
         assert!(args.contains(&"--restricted".to_string()));
         assert!(args.contains(&"--strict-mcp-config".to_string()));
-        assert!(args.last().unwrap().ends_with("Question: how?"));
+        let last = args.last().unwrap();
+        assert!(last.ends_with("Question: how?"), "{last}");
+        assert!(last.contains("https://deck.example/<path> is the local file ./<path>"));
     }
 }

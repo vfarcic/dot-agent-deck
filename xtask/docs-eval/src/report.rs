@@ -32,7 +32,8 @@ pub struct QuestionResult {
 /// The size of one published file, with tokens approximated as bytes / 4.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PageSize {
-    /// A page slug, or `llms.txt` / `llms-full.txt`.
+    /// A page slug, or an `llms` file (`llms.txt`, `llms-full.txt`,
+    /// `llms-<area>.txt`).
     pub name: String,
     pub bytes: u64,
     pub approx_tokens: u64,
@@ -75,11 +76,22 @@ pub struct Report {
     pub cost_usd: f64,
     pub errors: usize,
     pub per_page: Vec<PageScore>,
-    /// Every published page plus `llms.txt` and `llms-full.txt`, largest
+    /// Every published page plus every `llms` file, largest
     /// first, then the total of the pages alone.
     pub page_sizes: Vec<PageSize>,
     pub published_pages_bytes: u64,
     pub results: Vec<QuestionResult>,
+}
+
+/// What identifies a run: when it started, the model, and the docs it graded.
+#[derive(Debug, Clone)]
+pub struct RunInfo {
+    pub started: String,
+    pub model: String,
+    /// `git rev-parse HEAD` of the checkout the docs were built from.
+    pub commit: String,
+    /// Whether `docs/` had uncommitted changes.
+    pub docs_dirty: bool,
 }
 
 impl Report {
@@ -87,10 +99,7 @@ impl Report {
     /// manifest order the per-page table follows; pages with no result in
     /// this run are left out of it.
     pub fn new(
-        started: String,
-        model: String,
-        commit: String,
-        docs_dirty: bool,
+        info: RunInfo,
         mut results: Vec<QuestionResult>,
         page_order: &[String],
         mut page_sizes: Vec<PageSize>,
@@ -119,6 +128,12 @@ impl Report {
             .collect();
         per_page.extend(by_page.into_values());
         page_sizes.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
+        let RunInfo {
+            started,
+            model,
+            commit,
+            docs_dirty,
+        } = info;
         Self {
             started,
             model,
@@ -283,10 +298,12 @@ mod tests {
 
     fn report() -> Report {
         Report::new(
-            "2026-12-05T00:00:00Z".into(),
-            "haiku".into(),
-            "abc123".into(),
-            false,
+            RunInfo {
+                started: "2026-12-05T00:00:00Z".into(),
+                model: "haiku".into(),
+                commit: "abc123".into(),
+                docs_dirty: false,
+            },
             vec![
                 result("b-01", "b", true, 10, 100),
                 result("a-02", "a", false, 5, 50),

@@ -4,8 +4,10 @@
 //! It builds the branch's docs site in-process (the same build as
 //! `cargo xtask site`), then asks a cheap model (Claude Haiku by default) each
 //! question of the committed set in `xtask/docs-eval/questions.toml`, with
-//! only that built site in front of it: the model starts from `llms.txt` and
-//! reads whatever pages it chooses with `Read`, `Glob` and `Grep`. Each answer
+//! only the agent-facing half of that built site in front of it (the `llms`
+//! files and the Markdown pages, see [`agent_view`]): the model starts from
+//! `llms.txt` and reads whatever pages it chooses with `Read`, `Glob` and
+//! `Grep`. Each answer
 //! is graded mechanically against the question's expected tokens, and the run
 //! records the score, the files each answer read, the bytes its tools returned
 //! and the tokens it spent.
@@ -21,7 +23,7 @@ pub mod report;
 pub mod transcript;
 
 use agent::AuthChoice;
-use report::{PageSize, QuestionResult, Report};
+use report::{PageSize, QuestionResult, Report, RunInfo};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -183,7 +185,8 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         return Ok(());
     }
 
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let started = chrono::Utc::now();
+    let stamp = started.format("%Y%m%dT%H%M%SZ").to_string();
     let out = o
         .out
         .clone()
@@ -210,10 +213,12 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
 
-    // The site the model reads: built from this checkout's docs/.
+    // The site the model reads: built from this checkout's docs/, and only
+    // its agent-facing half (see `agent_view`).
     let config = xtask_site::SiteConfig::from_workspace(root);
     let site = xtask_site::build(&config)?;
-    xtask_site::write(&site, &site_dir)?;
+    write_agent_view(&site, &site_dir)?;
+    let base_url = config.base_url.as_str();
     let site_dir = site_dir.canonicalize().map_err(|e| e.to_string())?;
     let (page_sizes, published_bytes) = page_sizes(&site, &pages);
 
@@ -248,7 +253,7 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
                         home,
                         auth,
                         &o.model,
-                        &q.question,
+                        &agent::prompt(&q.question, base_url),
                         o.timeout,
                     );
                     let _ =
@@ -285,10 +290,12 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
     let results = std::mem::take(&mut *results.lock().expect("results lock"));
     let (commit, dirty) = git_state(root);
     let report = Report::new(
-        chrono::Utc::now().to_rfc3339(),
-        o.model.clone(),
-        commit,
-        dirty,
+        RunInfo {
+            started: started.to_rfc3339(),
+            model: o.model.clone(),
+            commit,
+            docs_dirty: dirty,
+        },
         results,
         &slugs,
         page_sizes,
@@ -331,8 +338,33 @@ pub fn grade_run(q: &questions::Question, run: &agent::Run, site_dir: &Path) -> 
     }
 }
 
-/// The size of every published page, `llms.txt` and `llms-full.txt` in the
-/// built site, and the total of the pages alone.
+/// Whether a built-site file is one the model gets: the `llms` files
+/// (`llms.txt`, `llms-full.txt` and the `llms-<area>.txt` bundles) and the
+/// Markdown pages under `docs/`. The HTML pages, the search index, the
+/// stylesheets, the images and the landing page are for people and browsers;
+/// an agent reads the Markdown, and giving it both would make a `Grep` find
+/// each answer twice.
+pub fn agent_view(path: &str) -> bool {
+    let llms = !path.contains('/') && path.starts_with("llms") && path.ends_with(".txt");
+    llms || (path.starts_with("docs/") && path.ends_with(".md"))
+}
+
+/// Write the files [`agent_view`] selects into `dir`, at their site paths.
+pub fn write_agent_view(site: &xtask_site::Site, dir: &Path) -> Result<(), String> {
+    for (path, bytes) in site.files.iter().filter(|(p, _)| agent_view(p)) {
+        let target = dir.join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&target, bytes)
+            .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    }
+    Ok(())
+}
+
+/// The size of every published page and every `llms` file in the built site,
+/// and the total of the pages alone.
 pub fn page_sizes(site: &xtask_site::Site, pages: &[published_docs::Page]) -> (Vec<PageSize>, u64) {
     let mut sizes = Vec::new();
     let mut total = 0;
@@ -344,9 +376,9 @@ pub fn page_sizes(site: &xtask_site::Site, pages: &[published_docs::Page]) -> (V
         total += bytes;
         sizes.push(PageSize::new(page.slug.clone(), bytes));
     }
-    for extra in ["llms.txt", "llms-full.txt"] {
-        if let Some(b) = site.files.get(extra) {
-            sizes.push(PageSize::new(extra, b.len() as u64));
+    for (path, b) in &site.files {
+        if agent_view(path) && !path.starts_with("docs/") {
+            sizes.push(PageSize::new(path.clone(), b.len() as u64));
         }
     }
     (sizes, total)
@@ -473,6 +505,80 @@ mod tests {
         assert!(parse_args(&args(&["--filter"])).is_err());
         assert!(parse_args(&args(&["--bogus"])).is_err());
         assert_eq!(parse_args(&args(&["--help"])).unwrap(), None);
+    }
+
+    #[test]
+    fn the_model_gets_the_llms_files_and_the_markdown_pages_only() {
+        for path in [
+            "llms.txt",
+            "llms-full.txt",
+            "llms-desktop.txt",
+            "docs/orchestration.md",
+            "docs/desktop/voice.md",
+        ] {
+            assert!(agent_view(path), "{path}");
+        }
+        for path in [
+            "index.html",
+            "docs/orchestration/index.html",
+            "docs/desktop/index.html",
+            "pagefind/pagefind.js",
+            "docs/images/x.png",
+            "docs-html/docs.css",
+            "robots.txt",
+            "sitemap.xml",
+            "_redirects",
+            "nested/llms.txt",
+        ] {
+            assert!(!agent_view(path), "{path}");
+        }
+    }
+
+    /// Built from a fixture docs tree, the agent view holds the Markdown page
+    /// and `llms.txt` and no HTML, and the size table names the page.
+    #[test]
+    fn the_agent_view_of_a_built_fixture_site_has_no_html() {
+        let tmp = tempfile::tempdir().unwrap();
+        let docs = tmp.path().join("docs");
+        // The site build copies `docs/img/` and refuses a tree without it.
+        std::fs::create_dir_all(docs.join("img")).unwrap();
+        std::fs::write(
+            docs.join("published.toml"),
+            "[[page]]\nslug = \"intro\"\ntitle = \"Intro\"\ndescription = \"The intro.\"\n",
+        )
+        .unwrap();
+        std::fs::write(docs.join("intro.md"), "# Intro\n\nRun `dot-agent-deck`.\n").unwrap();
+        let config = xtask_site::SiteConfig {
+            docs_dir: docs.clone(),
+            base_url: xtask_site::DEFAULT_BASE_URL.to_string(),
+        };
+        let site = xtask_site::build(&config).unwrap();
+        assert!(
+            site.files.keys().any(|p| p.ends_with(".html")),
+            "the fixture build should emit HTML for the filter to drop"
+        );
+        let out = tmp.path().join("view");
+        write_agent_view(&site, &out).unwrap();
+        assert!(out.join("llms.txt").is_file());
+        assert!(out.join("docs/intro.md").is_file());
+        let mut html = Vec::new();
+        let mut stack = vec![out.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "html") {
+                    html.push(path);
+                }
+            }
+        }
+        assert!(html.is_empty(), "{html:?}");
+        let pages = published_docs::read(&docs).unwrap();
+        let (sizes, total) = page_sizes(&site, &pages);
+        assert!(total > 0);
+        assert!(sizes.iter().any(|s| s.name == "intro" && s.bytes == total));
+        assert!(sizes.iter().any(|s| s.name == "llms.txt"));
     }
 
     #[test]

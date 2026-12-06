@@ -13,7 +13,7 @@ The eval reaches a real model on your own credential, so it follows lane 2 (CLAU
 
 - The `claude` CLI on `PATH`.
 - A credential: your Claude Code login (`~/.claude/.credentials.json` on Linux, the login Keychain on macOS) or `ANTHROPIC_API_KEY`. `--auth auto`, the default, uses the login and falls back to the key. The login's access token must stay valid for 30 more minutes; if it does not, run `claude` once so it refreshes, or pass `--auth api-key`.
-- About 10–20 minutes for the whole set at the default concurrency of 4. A Haiku run of the set costs well under a dollar at list price, and `results.json` records what the CLI reported.
+- A few minutes. On 2026-12-05 the 99-question set took about 4 minutes at `--concurrency 2` on Haiku, and the CLI reported $0.41 for it; `results.json` records the cost of each run. On a machine short of memory, keep `--concurrency` low: each question is its own `claude` process.
 
 ## Running it
 
@@ -39,7 +39,7 @@ cargo xtask docs-eval --list                   # print the selected questions; n
 ## What the model gets
 
 - **This checkout's docs, not production.** The site is built in-process by the same code as `cargo xtask site`, from `docs/published.toml`, into the work dir. So an uncommitted docs edit is what gets graded, and the run records whether `docs/` was dirty.
-- **Only the site.** Each question is one `claude -p` run with the site as its working directory, `--restricted` (file tools refuse paths outside the working directory), and `--tools Read,Glob,Grep`. The prompt tells it to start from `llms.txt` and that a `https://agent-deck.devopstoolkit.ai/<path>` link is the local file `./<path>`. Which pages it reads after that is its own choice, which is the thing being measured.
+- **Only the agent-facing half of the site.** The model's directory holds the `llms` files (`llms.txt`, `llms-full.txt` and the `llms-<area>.txt` bundles) and the Markdown pages under `docs/`, which is what an agent fetches. The HTML pages, the search index, the stylesheets, the images and the landing page are left out: they are for people, and with both forms present every `Grep` would find each answer twice. Each question is one `claude -p` run with that directory as its working directory, `--restricted` (file tools refuse paths outside the working directory; measured on 2026-12-05 with Claude Code 2.1.337, a `Read` of a file one level above was refused), and `--tools Read,Glob,Grep`. The prompt tells it to start from `llms.txt` and that a link on the site's origin (`https://deck.devopstoolkit.ai/<path>`, the build's base URL) is the local file `./<path>`. Which pages it reads after that is its own choice, which is the thing being measured.
 - **None of your Claude Code setup.** The run's HOME is an empty directory holding only an access-only copy of your login (no refresh token, so the run cannot rotate your login), and the environment is cleared apart from `PATH`, the locale and, with `--auth api-key`, the key. Your hooks (the deck's own among them), plugins, MCP servers, memory and `CLAUDE.md` are not in it. The work dir has to be outside the checkout because Claude Code reads `CLAUDE.md` files from the directories above its working directory, and this repository's would hand the model project knowledge the docs are supposed to supply.
 
 ## The question set
@@ -61,7 +61,7 @@ Two fast-tier tests in `xtask/docs-eval/src/lib.rs` read the checkout and guard 
 
 The run prints one line per question as it finishes (`PASS`/`FAIL`, files read, tokens, bytes) and a score line at the end. In `--out`:
 
-- `summary.md`: the score, token and byte totals, a score per page, every wrong answer with why it was graded wrong and what it read, and the size of every published page (bytes, and tokens approximated as bytes / 4) with `llms.txt` and `llms-full.txt`.
+- `summary.md`: the score, token and byte totals, a score per page, every wrong answer with why it was graded wrong and what it read, and the size of every published page (bytes, and tokens approximated as bytes / 4) with every `llms` file.
 - `results.json`: the same, plus per question the answer, the grade, every tool call, the files read, the bytes the tools returned, the token usage (`input`, `cache_creation_input`, `cache_read_input`, `output`) and the cost the CLI reported.
 - `transcripts/<id>.jsonl`: the raw `stream-json` transcript of each run, and `<id>.stderr` when there was any.
 
