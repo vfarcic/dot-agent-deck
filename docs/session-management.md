@@ -2,156 +2,118 @@
 
 DOT Deck (`dot-agent-deck`) shows each agent's status, such as **Working**, **Needs Input** or **Blocked**, in the **Status** column of the desktop app's Dashboard and on its card in the TUI, and keeps your agents running when you leave. To leave the TUI with agents running, press `Ctrl+c` in command mode and choose **Detach**; the next `dot-agent-deck` brings your workspace back, and `dot-agent-deck snapshot clear` makes it start empty instead.
 
-This page says what each status and card marker means in both clients, what a TUI card shows, how to check the machine a deck runs on, and how resuming and starting fresh work.
+This page covers what each status and card marker means in both clients, what a TUI card shows, how to check the machine a deck runs on, and how resuming and starting fresh work.
 
 ## Session Statuses
 
-The daemon sets each agent's status from the events its hooks report (see [Agent Hooks](agent-hooks.md)). The desktop app shows it in the **Status** column of the [Dashboard](desktop/dashboard.md); the TUI shows it on the agent's card; `dot-agent-deck daemon status` prints the daemon's name for it.
+Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The desktop app shows them in the [Dashboard](desktop/dashboard.md)'s **Status** column, the TUI on the agent's card, and `dot-agent-deck daemon status` by the daemon's name.
 
 | Desktop app | TUI card | `daemon status` | Meaning | What to do |
 |---|---|---|---|---|
 | thinking | **Thinking** | `Thinking` | The agent is reasoning before it acts. | Nothing. |
 | working | **Working** | `Working` | The agent is running a tool; the card shows which. | Nothing. |
 | compacting | **Compacting** | `Compacting` | The agent is compressing its context window. | Nothing. |
-| needs input | **Needs Input** | `WaitingForInput` | The agent is waiting for a permission answer, a choice from a menu, or other input. | Answer it in the pane. In the desktop app you can also [answer it by voice](desktop/voice-typing.md#answering-an-agents-question). In the TUI's command mode, `y` / `n` on the selected card types `y` or `n` into the pane: Codex takes that as approve / deny, while Claude Code and OpenCode ignore it. |
-| idle | **Idle** | `Idle` | The agent finished its turn and is waiting for a prompt. Work it left running from an earlier turn, or subagents it left running, are shown beside it; see [Work left running after a turn](#work-left-running-after-a-turn). | Give it the next prompt. |
-| waiting | **Waiting** | `Waiting` | The agent's turn ended while a command it started in that turn is still running, such as a build or a server it ran in the background. Its work is not finished, but nothing needs you. The `Background:` line under it says what is running; see [Work left running after a turn](#work-left-running-after-a-turn). | Nothing: it turns **Idle** when the command ends. You can still give it a prompt. |
-| error | **Error** | `Error` | The agent reported a failure, or a deck message could not be delivered. Provider failures include an API error or a model the account cannot use. | Read the pane and any `not delivered: …` notice. |
-| blocked | **Blocked** | `Blocked` | The agent's provider refused it because a usage limit or credit pool is exhausted. | Wait for the limit to reset, switch account or provider, or add credit. See [Blocked](#blocked). |
-| running | **No agent** | — | The pane is not running an agent the deck recognises (for example a plain shell), or the agent has not reported yet. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
+| needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane, or in the desktop app [by voice](desktop/voice-typing.md#answering-an-agents-question). In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
+| idle | **Idle** | `Idle` | The agent finished its turn and waits for a prompt. | Give it the next prompt. |
+| waiting | **Waiting** | `Waiting` | The turn ended while a command started in it still runs, such as a build or a server ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when the command ends. You can still prompt it. |
+| error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |
+| blocked | **Blocked** | `Blocked` | The agent's provider refused it because a usage limit or credit pool is exhausted. | Wait for the limit to reset, switch account or provider, or add credit ([Blocked](#blocked)). |
+| running | **No agent** | — | The pane runs no agent the deck recognises (such as a shell), or the agent has not reported yet. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
 
-A newer daemon can report a status this build does not know; both the desktop app and the TUI show it as **Idle**. That is how an older desktop app or TUI shows **Waiting**: as **Idle**, with the `Background:` line under it.
+A status a client does not know (one from a newer daemon) shows as **Idle**.
 
 ### Which agents report which status
-
-The first five statuses come from each agent's hooks, plugin or extension, and how finely an agent separates them depends on what it reports: Pi's extension, for example, reports **Thinking**, **Working** while a tool runs, **Idle**, and **Needs Input** while a dialog another Pi extension shows is waiting; Pi asks no permission prompts of its own. Error, Blocked and when Needs Input appears depend on the agent:
 
 | Status | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
 |---|---|---|---|---|---|---|
 | **Error** for a failed provider turn | Yes, 2.1.78 or newer | Yes, a few seconds after the failure | Yes | No | No | Yes, with `agy`'s message |
-| **Blocked** | Yes, 2.1.78 or newer | Yes | Yes, once OpenCode stops retrying (it shows **Thinking** while it retries) | No | No | No |
+| **Blocked** | Yes, 2.1.78 or newer | Yes | Yes, once OpenCode stops retrying (**Thinking** while it retries) | No | No | No |
 | A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No | No |
 | **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes | Yes, with what it asks |
 | **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified | Unverified |
-| The question and its options known to the deck, so it can be [answered by voice](desktop/voice-typing.md#which-questions-each-agent-can-answer-by-voice) | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface, not in `opencode mini` | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
+| The question and its options known, so it can be [answered by voice](desktop/voice-typing.md#which-questions-each-agent-can-answer-by-voice) | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
 
-- A Codex card follows Codex's hooks the way a Claude Code card does: **Idle** until you send a prompt, **Thinking** and **Working** (with the tool) during the turn, **Needs Input** while a permission prompt is on screen, and **Idle** again when the turn ends, in both clients. That needs the deck's Codex hooks to be trusted. When they are not (see [Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)), the card shows **Thinking** while Codex's screen is changing and **Idle** once it has been still for about three seconds, with no tool, no prompt and no **Needs Input**, so a turn waiting on a permission prompt reads **Idle**.
-- A Codex pane whose command runs `codex` directly reports its own status, in the desktop app and the TUI alike. When you run Codex through a launcher, script or alias, that launcher has to start Codex without its shared background server, or two panes can report as one: see [Troubleshooting → Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one).
-- For Claude Code, Error and Blocked need the `StopFailure` hook, which the deck installs only when `claude --version` reports 2.1.78 or newer. After upgrading Claude Code to 2.1.78 or newer, run `dot-agent-deck hooks install` (or restart the daemon) to add it.
-- For Claude Code, the question and its options need the `PermissionRequest` hook, which the deck installs only when `claude --version` reports 2.1.136 or newer. Older versions still show **Needs Input**, without the question. After upgrading, run `dot-agent-deck hooks install` (or restart the daemon) to add it.
-- An Antigravity card follows `agy`'s hook and `agy`'s own status report. It shows **Idle** once `agy`'s input box is up, **Thinking** while the model works, **Working** with the tool while one runs, **Needs Input** while `agy` waits for a permission, a sign-in or a folder-trust answer, **Error** when a turn fails, and **Idle** again when the turn ends or you interrupt it (the desktop app shows the same words). Next to **Needs Input** and **Error** the card shows `agy`'s own words, such as `Approve Bash: rm -f probe.txt` or `Sign in required`: in the desktop app on the agent's tile, in the TUI under `Dir:`.
-- An `agy` started from a shell inside a pane shows **Needs Input** and an interrupted turn from its first prompt on; before that prompt its card does not show a start-up question such as `Trust this folder?`. The deck reads no usage limit from `agy`, so an Antigravity card never shows **Blocked**; a turn that fails shows **Error** with `agy`'s message. See [Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli).
-- Pi's dialogs are known through behaviour Pi does not document, checked with Pi 0.87.1; a later Pi release may stop it working. Whether Devin reports its multiple-choice questions has not been checked.
-- On OpenCode 2, a form asked in `opencode mini`, or one with a question that appears only after another is answered, a hidden field or a field OpenCode fills in from elsewhere, shows **Needs Input** and is answered in OpenCode's pane; in `mini` the card says `answer this form in OpenCode: <the form's title>`. See [OpenCode 1.x and 2.x](agent-hooks.md#opencode-1x-and-2x).
-- OpenCode reaching Anthropic through an Anthropic "credit balance is too low" error does not turn the card Blocked; that error carries no marker the deck can read.
-- Where a subagent is told apart: when a subagent's permission prompt is settled — it is allowed and the call it asked about finishes, the subagent stops or fails without it being answered, or, for OpenCode, it is answered either way — the card goes back to Idle if the main agent's turn had ended, or to Thinking if it is still running. An OpenCode subagent's question is told apart the same way, and is settled when it is answered or dismissed, or when the subagent stops. While the main agent's own prompt or another subagent's is also waiting, the card stays on **Needs Input**, and another subagent finishing a tool call does not answer it.
+- **Claude Code**: Error and Blocked need the `StopFailure` hook (2.1.78 or newer), and the question and its options need the `PermissionRequest` hook (2.1.136 or newer; older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
+- **Codex** follows its hooks like Claude Code, once the deck's Codex hooks are trusted ([Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)); untrusted, the card shows only **Thinking** while the screen changes and **Idle** otherwise, so a waiting permission prompt reads **Idle**. Run Codex through a launcher only if it starts Codex without its shared background server ([Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one)).
+- **Antigravity** shows `agy`'s own words beside **Needs Input** and **Error**, such as `Approve Bash: rm -f probe.txt` or `Sign in required` (on the desktop tile, under `Dir:` in the TUI). It never shows **Blocked**. An `agy` started from a shell is read from its first prompt on ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
+- **OpenCode 2**: a form in `opencode mini`, or with conditional, hidden or prefilled fields, is answered in OpenCode's pane ([OpenCode 1.x and 2.x](agent-hooks.md#opencode-1x-and-2x)). An Anthropic "credit balance is too low" error reached through OpenCode does not turn the card Blocked.
+- **Pi**'s dialogs were checked with Pi 0.87.1 and may stop working in a later Pi release.
+- While the main agent's prompt or another subagent's also waits, the card stays on **Needs Input** until each is settled.
 
 ### When a question waits
 
-When an agent asks a question the deck knows about (a permission prompt, a menu or a form; see [Which agents report which status](#which-agents-report-which-status)), you can answer it from the deck for as long as it waits, whether that is a minute or the next morning: in the agent's pane, from the desktop app, or [by voice](desktop/voice-typing.md#answering-an-agents-question).
+You can answer a question the deck knows about (a permission prompt, a menu or a form) from the deck for as long as it waits: in the agent's pane, from the desktop app, or [by voice](desktop/voice-typing.md#answering-an-agents-question).
 
-While it waits, both clients show it and remind you once:
-
-- The TUI card ends its title with `QUESTION` and how long the question has waited, for example `QUESTION 12m`. A card too narrow for it shows the badge on a row of its own. The desktop app's tile shows the same badge.
-- Once a question has waited 10 minutes, the deck sends one notification for it, titled `Question waiting 10m`, naming the agent and its question. It does not repeat for that question, and a question answered sooner sends none.
+- The TUI card's title ends with `QUESTION` and its age, for example `QUESTION 12m`; the desktop tile shows the same badge.
+- After 10 minutes, the deck sends one notification, titled `Question waiting 10m`, naming the agent and its question.
 
 To change the wait, or turn the notification off:
 
-- **Desktop app:** **Settings → Notifications**, under "Notify when a question waits": 5, 10, 15, 30 or 60 minutes, or **Off**. It is stored in `desktop.toml` as `notify` under `[questions]`, in minutes, with `0` for off.
-- **TUI:** `dot-agent-deck config set notifications.question_after_minutes 30`; `0` turns it off. The TUI sends the notification to your terminal as an OSC 9 notification, which terminals such as iTerm2, WezTerm and Ghostty show as a system notification. A terminal that doesn't support it, or tmux unless it passes the sequence through, shows nothing, and the card's badge is then what tells you.
+- **Desktop app:** **Settings → Notifications**, "Notify when a question waits": 5, 10, 15, 30 or 60 minutes, or **Off** (`notify` under `[questions]` in `desktop.toml`, `0` for off).
+- **TUI:** `dot-agent-deck config set notifications.question_after_minutes 30`; `0` turns it off. It is an OSC 9 terminal notification, which iTerm2, WezTerm and Ghostty show; other terminals, and tmux unless it passes it through, show only the badge.
 
-Each client has its own setting and sends its own notification, so with both open you get one from each. Neither notifies for a question whose answer the deck is already delivering, and the desktop app does not notify for a daemon it cannot currently reach; if the system refuses a desktop notification, the app tries again. Restarting the desktop app or the TUI can send a still-waiting question's notification once more.
+Each client notifies on its own, so with both open you get two. Restarting a client can repeat a still-waiting question's notification.
 
 Limits:
 
-- **Claude Code:** the deck can answer a question for about 24 days of waiting, the longest Claude Code keeps the deck's hook running; after that, answer it in Claude Code's pane. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so Claude Code's hook gets the longer wait.
-- **Codex, OpenCode, Pi and Antigravity:** the deck sets no limit; it answers the question whenever you do.
-- **An `agy` started from a shell inside a pane:** its card shows the permission prompt, but the deck offers no answers for it, in either client or by voice; answer it in the pane. Start `agy` as the pane's command to answer from the deck.
-- **More than 64 questions waiting at once:** a question past that number still shows **Needs Input**, without the badge or the notification, and is answered in the agent's pane.
+- **Claude Code:** the deck can answer for about 24 days of waiting; after that, answer in the pane. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so the hook gets the longer wait.
+- **An `agy` started from a shell inside a pane:** answer in the pane; start `agy` as the pane's command to answer from the deck.
+- **More than 64 questions waiting at once:** the rest show **Needs Input** without the badge or notification.
 
 ### Work left running after a turn
 
-An agent can end its turn and leave something running: a command it started in the background (a dev server, a long build, a `sleep`), or a subagent that keeps working after the main agent has answered. A line under the card's status then says what is still running and for how long:
+An agent can end its turn leaving a background command (a dev server, a build) or a subagent running. A line under the card's status says what and for how long:
 
 ```
 Background: 2 commands, 1 subagent · 3h 12m
 ```
 
-- A kind with nothing running is left out (`Background: 1 subagent · 4m`), and the time is how long the oldest of them has been running.
-- The line goes away by itself when the last of them ends, and while the agent is in a turn (after you send it a prompt) it is not shown.
-- If the deck cannot tell how long something has been running, the line shows the counts without a time.
-- In the desktop app the line is in the agent's pane, under the agent's command and model, and on its tile on the Daemons screen. In the TUI it is on the card, under `Dir:`, in the same words. The Dashboard row shows the status only.
+The time is the oldest one's; it shows counts only when the time is unknown. The line goes when the last one ends, and is hidden during a turn. In the desktop app it is in the agent's pane and on its tile on the Daemons screen; in the TUI, on the card under `Dir:`.
 
-What the status reads depends on when the agent started the command:
+- **Waiting** shows when a command started in the turn that just ended still runs. It turns **Idle** when those commands end, or when the agent ends another turn (turns the agent starts by itself to report finished background work do not count). So a dev server reads **Waiting** until it exits or you send the agent any prompt.
+- **Idle** with the line shows when everything still running was started in an earlier turn, or only subagents run.
 
-- **Waiting**, when a command it started in the turn that just ended is still running. The agent has handed that work off and its result is still to come, so the card does not read **Idle** yet. It turns **Idle** when those commands end.
-- A turn the agent starts by itself to report finished background work is not a new turn here: Claude Code does this when one of its background commands or subagents finishes, and OpenCode when one of its background commands finishes. If the agent started three background commands and the first two finish, the turns that report them leave the card on **Waiting** while the third still runs.
-- **Idle**, when everything still running was started in an earlier turn, or only subagents are still running.
-
-So a command keeps a card on **Waiting** only until the agent's next turn ends, not counting those reporting turns. For example:
-
-- A dev server the agent started in the background reads **Waiting** until it exits or the agent finishes another turn. If you do not want that, ask the agent to stop the server, or send it any prompt.
-- If you send the agent a prompt while a command from its last turn is still running, and that turn ends with the command still running, the card reads **Idle** with the `Background:` line.
-
-While a card reads **Waiting**:
-
-- The agent can take a prompt or a message, as an **Idle** one can; sending one starts its next turn as usual.
-- In the TUI its status dot does not blink and the terminal bell does not ring, because its work is not finished. The dot starts blinking when it turns **Idle**, and the bell rings then if you have the idle bell on ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)). When a turn ends, the TUI waits about a second and a half before it blinks the dot or rings for **Idle**, in case the card turns **Waiting**. The stats bar counts it as `waiting`.
-- Closing the agent with `dot-agent-deck close` is refused as busy unless you add `--force`, as it is for any card with work still running. A close sent just as a turn ends waits a moment first, so a card about to turn **Waiting** is not closed as finished; an agent that keeps ending turns is refused as busy, saying so.
-- In the desktop app its mark is hollow, in the colour of **Working**, and the Dashboard's status filter offers **Waiting**.
-
-A command that has been running for hours is easy to spot this way. To stop it, open the agent's pane and ask the agent to stop it, or stop it yourself in the pane.
-
-What each agent reports:
+While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command, ask the agent or stop it in the pane.
 
 | | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
 |---|---|---|---|---|---|---|
-| Background commands | Yes | Yes | Yes | Yes | Yes | Yes |
+| Background commands, and **Waiting** | Yes | Yes | Yes | Yes | Yes | Yes |
 | Background subagents | Yes | Yes | Yes | No | No | No |
-| **Waiting** while a command it started in its last turn runs | Yes | Yes | Yes | Yes | Yes | Yes |
 
-- On Windows, background commands are not counted for any agent; subagents still are. So no card reads **Waiting** on Windows.
-- **Waiting** says only that the agent started the command in that turn and that it is still running, not that the agent will pick up its result by itself when it ends.
-- An OpenCode subagent counts while its session is working, and stops counting when that session finishes, fails or is deleted.
-- The deck's Pi extension and the Devin and Antigravity hooks do not report subagents, so a Pi, Devin or Antigravity card counts commands only.
-- Until an agent has reported a status of its own, a command it runs can still turn its card **Working**, and no `Background:` line appears.
-- When the desktop app or TUI and the daemon are on different releases, a card with work left running can read **Working** with no `Background:` line, or **Idle** with the line where a newer release would show **Waiting**. Put both on the same release to see **Waiting**.
+- On Windows, background commands are not counted, so no card reads **Waiting**.
+- **Waiting** does not mean the agent will pick up the command's result by itself.
+- With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it; put both on the same release.
 
 ### Blocked
 
-In the TUI, a line under `Dir:` says which limit was hit and, when the provider says, when it resets. In the desktop app, the reason is shown in the agent's pane. The status stays until the agent shows it is working again (a new prompt, a tool call or a permission prompt from the main agent) or its pane restarts. There is no timer: a spent credit pool does not reset by itself. A subagent hitting a limit does not turn the card Blocked.
+In the TUI, a line under `Dir:` names the limit and, when the provider says, when it resets; the desktop app shows the reason in the agent's pane. The status stays until the agent works again (a new prompt, a tool call or a permission prompt) or its pane restarts; a spent credit pool does not reset by itself. A subagent hitting a limit does not turn the card Blocked.
 
-When a worker in an [orchestration](orchestration.md) that still owes a `work-done` turns Blocked, the daemon sends its orchestrator a one-time report, so the orchestrator can reassign the task or notify you; see [Idle Workers & Notifications](idle-workers-and-notifications.md).
+When a worker in an [orchestration](orchestration.md) that still owes a `work-done` turns Blocked, its orchestrator gets a one-time report ([Idle Workers & Notifications](idle-workers-and-notifications.md)).
 
-If Blocked never appears for Claude Code or OpenCode, the hook or plugin that reports it may not be installed. The deck installs them when it starts, and again before it starts a Claude Code or OpenCode agent: OpenCode's plugin every time, Claude Code's hooks when they are missing or call a deleted copy of the deck. Claude Code's are written only once `~/.claude` exists, so if Claude Code had never run on this machine, restart the agent and its next start gets them. If Blocked still never appears, run `dot-agent-deck hooks refresh`, which says what it could not install, then restart the agent. On a remote host, run the same commands there.
+If Blocked never appears for Claude Code or OpenCode, the hook or plugin may be missing. Claude Code's are written only once `~/.claude` exists, so restart the agent after Claude Code's first run. Otherwise run `dot-agent-deck hooks refresh`, which says what it could not install, then restart the agent; on a remote host, run it there.
 
 ## Message delivery
 
-Both the desktop tile and TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` when the agent has received them and none remain pending. On a TUI card this line sits in the top border beside the status, or, where it would cut the agent's name short, in bold at the right end of the card's `Dir:` row. Narrow TUI cards shorten it to the count, `✉N`, or leave it out. A message that cannot be delivered shows **Error** (desktop **error**) and a `not delivered: …` notice. The desktop overview counts them under **ERROR**.
+The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line sits beside the status, or at the right end of the `Dir:` row; narrow cards shorten it to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
 
-The `Prmt:` line on a TUI card shows `✉ <subject>` for a deck message. Its `Sent by:` line is visible in the agent's pane in both clients. Delivery means receipt, not that the task has finished. See [Orchestration → Delivery](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) for agent support and the inbox commands.
+- A task reported as not delivered can still arrive, so check the agent's pane before posting it again.
+- A message Claude Code, OpenCode or Pi has kept for an hour without starting on it shows a one-time reminder with **Retry** and **Cancel**; the agent may still be working on it.
+- `✉ delivery uncertain` (the deck cannot tell whether the agent got it) and, for Pi, `✉ may not have reached the agent` offer **Retry** and **Cancel** (only **Cancel** once the deck has sent it as many times as it allows). Press `i` on the TUI card, or use the tile's buttons.
+- With Claude Code hooks older than the deck, a message behind a turn longer than about five minutes can be reported not delivered; after upgrading the deck, run `dot-agent-deck hooks install`.
 
-Long turns affect delivery in both clients:
-
-- OpenCode, Pi, and Claude Code with hooks from the same release as the deck can keep a message queued behind a busy turn without a not-delivered error during that wait, and do not receive another copy. With older Claude Code hooks, a message waiting behind a turn longer than about five minutes can be reported not delivered before it arrives. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` to update the hooks.
-- A task reported as not delivered can still arrive, so check the agent's pane before posting it again. If it arrives after all, the orchestrator may be told, and the desktop tile or TUI card may leave its delivery error state once no other delivery error remains.
-- A message Claude Code (with hooks from the deck's release), OpenCode or Pi has kept for an hour without starting on it shows a one-time reminder with **Retry** and **Cancel**; it is not an error, and the agent may still be working on it.
-
-When the deck cannot tell whether a Claude Code, OpenCode or Pi agent got a message, the card or tile says `✉ delivery uncertain`; when a Pi agent has stayed idle for a few minutes without starting on a message the deck handed it, it says `✉ may not have reached the agent`. Both offer **Retry** and **Cancel**, except that a message the deck has already sent as many times as it allows offers only **Cancel**; post it again if it is still needed. Press `i` on the TUI card, or use the tile's buttons. [Orchestration → Delivery](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) explains what each choice does.
+[Orchestration → Delivery](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui) covers agent support, the inbox commands and what each choice does.
 
 ## What a TUI card shows
 
-*This section is about the TUI. The desktop app's rows and columns are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
+*This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent type, the pane's display name (or the session id if it has none), `QUESTION` and its age while the agent waits on a question ([When a question waits](#when-a-question-waits)), and on the right an animated dot and the status. The inbox line (`✉2 queued`, `✉ delivered`) follows the status while the whole title still fits beside it; see [Message delivery](#message-delivery) for where it goes otherwise.
-- **`Dir:`**: the basename of the working directory, shortened with `…` when it does not fit.
-- **`Background:`**: commands and subagents the agent left running after its turn ended, and for how long; see [Work left running after a turn](#work-left-running-after-a-turn).
+- **Title row**: the card number, the agent type, the display name, `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot, the status and the [inbox line](#message-delivery).
+- **`Dir:`**: the working directory's basename.
+- **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).
 - **`Prmt:`**: the most recent prompt or prompts.
 - **Recent tool calls**: the last commands the agent ran.
-- **`Last:` and `Tools:`**: time since the agent's last activity and its total tool-call count, in the bottom-right border. Narrow cards shorten them to `2m · 14 tools`, then `2m · 14`, and the narrowest omit them.
-- **Pull request**: when the agent's branch has a pull request on GitHub, its number and glyphs for its state, its CI checks and its review, in the bottom-left border, for example `#1234 ⊙ ✓ ◉`. See [Pull request badge](#pull-request-badge) below.
-
-The deck picks a density from how many cards it has to fit and the space available:
+- **`Last:` and `Tools:`**: time since the last activity and the tool-call count, bottom right; narrow cards shorten them to `2m · 14`.
+- **Pull request**: bottom left, for example `#1234 ⊙ ✓ ◉` ([Pull request badge](#pull-request-badge)).
 
 | Density | Prompts shown | Recent tool calls shown |
 |---|---|---|
@@ -160,11 +122,11 @@ The deck picks a density from how many cards it has to fit and the space availab
 | Compact | 1 | 1 |
 | Minimal | none | none |
 
-Minimal is used only when there are more cards than fit at Compact. Each card is then three rows: the title row, `Dir:`, and the bottom border with `Last:` and `Tools:`, so every card stays on screen. On a Minimal card, a Blocked reason, a `Background:` line or `Orphaned — delegation unavailable` takes the `Dir:` row's place (for example `⚠ Usage limit reached · Background: 1 command · 4m`). When even Minimal cannot fit every card, the deck goes back to Compact cards and you scroll with the selection keys (`j`/`k` by default); the title row then shows how many cards are above or below the window.
+The deck picks the density that fits every card. A Minimal card is three rows (title, `Dir:`, bottom border), and a Blocked reason, a `Background:` line or `Orphaned — delegation unavailable` takes the `Dir:` row's place. When even Minimal cannot fit, the deck uses Compact cards and scrolls with the selection (`j`/`k`), the title row counting the cards above or below.
 
 ### Pull request badge
 
-When an agent works on a branch that has a pull request on GitHub, its card shows the pull request on the bottom border, on one line: the number, a glyph for the pull request's state, a glyph for its CI checks and a glyph for its review. The glyphs and their colours follow GitHub's.
+When an agent's branch has a pull request on GitHub, its card's bottom border shows the number and glyphs for its state, CI checks and review, in GitHub's colours.
 
 | Glyph | State |
 |---|---|
@@ -177,11 +139,9 @@ When an agent works on a branch that has a pull request on GitHub, its card show
 | Glyph | CI checks |
 |---|---|
 | `✓` (green) | All checks passed |
-| `✗` (red) | At least one check failed |
-| `●` (yellow) | Checks are still running, and none has failed |
+| `✗` (red) | At least one check failed, required or not |
+| `●` (yellow) | Checks still running, none failed |
 | `?` | A result this build does not know |
-
-The CI glyph is the pull request's overall result as GitHub's pull request list shows it, so a failing check that is not required for merging still shows `✗`.
 
 | Glyph | Review |
 |---|---|
@@ -190,54 +150,46 @@ The CI glyph is the pull request's overall result as GitHub's pull request list 
 | `◉` | Review required |
 | `?` | A review this build does not know |
 
-The review glyph is drawn on a filled cell in its colour (green, red or yellow), and the CI glyph is not, so you can tell an approval from passing CI though both are a check mark: in `#1234 ⊙ ✓ ✓` the first check is CI and the filled one is the approval.
+The review glyph sits on a filled cell in its colour, the CI glyph does not: in `#1234 ⊙ ✓ ✓` the filled one is the approval. A missing CI or review glyph means none yet. Narrow cards drop the review, then CI, then the state glyph, keeping the number.
 
-A pull request without CI checks shows no CI glyph, and one with no review yet shows no review glyph. On a narrow card the badge drops its glyphs, the review first, then CI, then the state, and keeps the number; the `Last:`/`Tools:` text shortens or goes first.
+An agent gets a badge when its directory is a git repository with a GitHub `origin`, on a branch other than the default, with a pull request; a merged or closed one counts only if the branch's latest commit is in it. Changes show within about a minute.
 
-The badge appears by itself: an agent gets one when its working directory is a git repository with a GitHub `origin`, it is on a branch other than the repository's default branch, and that branch has a pull request. A merged or closed pull request counts only when the branch's latest commit is one of its commits, so a new branch that reuses the name of an earlier, deleted branch does not show that branch's old pull request; it shows none until its own is opened. It follows the pull request, so a review, a CI result or a merge shows up on the card within about a minute.
-
-Press `o` on the selected card to open the pull request in your system browser (the `open_pull_request` key in [Keyboard Shortcuts](keyboard-shortcuts.md)); if no browser can be opened there, as in a TUI on a remote host, the status line shows the pull request's address so you can copy it. On a card with no badge, `o` says the agent has no pull request. If you expect a badge and there is none, see [Troubleshooting → An agent has a pull request but no badge](troubleshooting.md#an-agent-has-a-pull-request-but-no-badge).
-
-The desktop app shows the same pull request as a badge with icons on the agent's row and in its pane, and opens it inside the app when you click it; see [Desktop app → Dashboard → Pull requests](desktop/dashboard.md#pull-requests).
+Press `o` on the selected card to open the pull request in your browser (`open_pull_request` in [Keyboard Shortcuts](keyboard-shortcuts.md)); without a browser, as on a remote host, the status line shows its address. If a badge is missing, see [Troubleshooting → An agent has a pull request but no badge](troubleshooting.md#an-agent-has-a-pull-request-but-no-badge). The desktop app shows the badge on the agent's row and pane and opens it inside the app ([Desktop app → Dashboard → Pull requests](desktop/dashboard.md#pull-requests)).
 
 ### Diagnostic markers on a card
 
 | Marker | Where | Meaning | What to do |
 |---|---|---|---|
-| ` orphaned ` in the title, and `Orphaned — delegation unavailable` under `Dir:` | An orchestration role's card | The daemon that registered this pane's orchestration role was stopped or restarted while the agent kept running. The agent still works and reports status, but `dot-agent-deck delegate` from it is refused with `the daemon holds no orchestration role for pane …`. | Close the orchestration and start it again. See [Troubleshooting](troubleshooting-orchestration.md#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-). To avoid it, let `dot-agent-deck daemon stop` refuse rather than passing `--force` while an orchestration runs. |
-| ` history ` in the title | A session the deck shows but does not drive, such as a Codex session run under `dot-agent-deck wrap` in another terminal | The deck shows its status but cannot type into it. | Type into it in the terminal where it runs. |
-| ` view-only ` in the title | A session whose input channel this build does not recognise (for example, reported by a newer daemon) | The deck shows it but cannot deliver input to it. | Type into it where it runs, or upgrade this client. |
+| ` orphaned ` in the title, and `Orphaned — delegation unavailable` under `Dir:` | An orchestration role's card | The daemon that registered this pane's role was stopped or restarted while the agent kept running. `dot-agent-deck delegate` from it is refused with `the daemon holds no orchestration role for pane …`. | Close the orchestration and start it again ([Troubleshooting](troubleshooting-orchestration.md#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)). Avoid `daemon stop --force` while an orchestration runs. |
+| ` history ` in the title | A session the deck shows but does not drive, such as Codex under `dot-agent-deck wrap` in another terminal | The deck cannot type into it. | Type into it where it runs. |
+| ` view-only ` in the title | A session whose input channel this build does not recognise | The deck cannot deliver input to it. | Type into it where it runs, or upgrade this client. |
 
 ### Agents the deck did not start
 
-*This section is about the TUI. The desktop app lists the agents the daemon started, so an agent you start yourself has no card there.*
+*This section is about the TUI. The desktop app lists only the agents the daemon started.*
 
-An agent you start yourself, outside the deck, still gets a card when its hooks report to the deck. Antigravity is the exception: the deck's hook does nothing in an `agy` started outside the deck, so that `agy` gets no card. Such a card is removed when that agent's session ends. The deck keeps up to 256 of these cards at a time; beyond that, the one quiet the longest is removed, and comes back the next time that agent starts a session. An agent that kept running across a daemon restart counts as one of these cards in a TUI you open after the restart.
+An agent you start outside the deck gets a card when its hooks report to the deck (not Antigravity, whose hook does nothing outside the deck). The card goes when that session ends. Up to 256 such cards are kept; beyond that the one quiet longest is removed until that agent next starts a session.
 
 ## Check the machine a deck runs on
 
-Before you start more agents on a deck, you can check how much room its machine has left. Both clients show the same figures for the machine the deck's daemon runs on. For a remote deck that is the remote machine, not the one you are sitting at.
+Both clients show disk, load and memory for the machine the deck's daemon runs on (for a remote deck, the remote machine). The figures are the whole machine's, not per agent; for per-run CPU, memory and disk, run the collector ([CPU, memory and disk per run](telemetry-resources.md), Linux only).
 
-The figures are the whole machine's, not any one agent's: they include everything else running on it, so they cannot tell you which agent is using the CPU or the memory. Neither client shows figures per agent. To see each agent run's CPU time and memory, and each worktree's disk use, run the collector on that machine; it sends them to your telemetry backend, and runs on Linux only ([CPU, memory and disk per run](telemetry-resources.md)).
-
-- **Desktop app:** each daemon's section on the [Dashboard](desktop/dashboard.md) has a small **Host** button beside the daemon's name. Its colour tells you at a glance how that machine is doing (see below), so with several daemons shown you can compare every machine at once. Click it, or reach it with `Tab` and press `Enter`, to open the **Host of this deck** figures; their **X** button, `Esc` or a click elsewhere closes them. With voice on, "show host" or "show resource usage" opens them too, and "close" or "close host" closes them ([Voice Control](desktop/voice-commands.md#checking-a-daemons-machine)). The figures refresh at least every five seconds, and whenever the dashboard re-reads that daemon.
-- **TUI:** in command mode, press `m` or `Ctrl+m` (the `host_metrics` key, which you can remap in `keybindings.toml`; see [Keyboard Shortcuts](keyboard-shortcuts.md)). The **Host of this deck** overlay opens over the dashboard and shows the deck the TUI is attached to. Press `Esc`, `q` or `m` again to close it. While it is open, its figures refresh every couple of seconds.
-
-What it shows:
+- **Desktop app:** each daemon's section on the [Dashboard](desktop/dashboard.md) has a **Host** button, coloured by that machine's worst figure. Click it (or `Tab` to it and `Enter`) to open **Host of this deck**; **X**, `Esc` or a click elsewhere closes it. By voice, "show host" opens it and "close host" closes it ([Voice Control](desktop/voice-commands.md#checking-a-daemons-machine)). It refreshes at least every five seconds.
+- **TUI:** in command mode, press `m` or `Ctrl+m` (the `host_metrics` key in [Keyboard Shortcuts](keyboard-shortcuts.md)) for the **Host of this deck** overlay; `Esc`, `q` or `m` closes it.
 
 | Row | What it means |
 |---|---|
-| **Working root** | Free and total space on the disk holding the directory the deck's daemon was started in |
-| **Worktree parent** | Free and total space on the disk holding that directory's parent, where sibling worktrees (for example `../<repo>-dispatch-*`) are created |
-| **Temp root** | Free and total space on the disk holding the deck's test scratch directory |
-| **Load per core** | The machine's one-minute load average divided by its CPU cores, and the core count. Around `1.00` or more means the machine is fully busy. |
+| **Working root** | Free and total space on the disk holding the daemon's start directory |
+| **Worktree parent** | The same for that directory's parent, where sibling worktrees are created |
+| **Temp root** | The same for the deck's test scratch directory |
+| **Load per core** | One-minute load average divided by CPU cores, and the core count; `1.00` or more means fully busy |
 | **Memory used** / **Memory available** | The machine's memory in use and still available |
 
-A figure the machine cannot report reads `unknown`, never `0`.
+A figure the machine cannot report reads `unknown`. A daemon on Windows, or on a release without this feature, shows **Host metrics are not available from this deck**; upgrade it (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
 
 ### Warning and critical figures
 
-The deck judges each disk, its load and its available memory against its own machine's totals, and both clients colour the figure by the result: green when it is fine, yellow (amber in the desktop app) for a warning and red when it is critical. A warning or critical figure is also followed by the word `(warning)` or `(critical)`, so you do not need to tell the colours apart. In the desktop app the **Host** button takes the colour of the deck's worst figure and says it, for example **Host: critical**.
+Both clients colour each figure green, yellow (amber in the desktop app) for a warning, or red for critical, and add `(warning)` or `(critical)`. The desktop **Host** button says the worst, for example **Host: critical**.
 
 | Figure | Warning | Critical |
 |---|---|---|
@@ -245,9 +197,7 @@ The deck judges each disk, its load and its available memory against its own mac
 | Memory available | less than 20% of the machine's memory | less than 10% |
 | Load per core | above 0.8 | above 1.5 |
 
-A figure that reads `unknown` is never coloured. A deck whose daemon is from a release that does not judge its figures shows them uncoloured, and its desktop button stays neutral.
-
-You can change the limits for a deck in that deck's `config.toml`, on the machine its daemon runs on, under `[host_metrics]`. Each key is optional; a key you leave out keeps its default:
+Change the limits in the deck's `config.toml`, on the machine its daemon runs on, under `[host_metrics]`; each key is optional:
 
 ```toml
 [host_metrics]
@@ -259,54 +209,40 @@ load_per_core_warn = 0.8
 load_per_core_critical = 1.5
 ```
 
-Or set one from the command line, for example `dot-agent-deck config set host_metrics.disk_free_warn_percent 20`. Percentages are from 0 to 100, and loads are 0 or more. A value that is not valid is ignored and that one limit keeps its default, which the daemon's log notes. A critical limit that is less strict than its warning resets both limits of that pair to their defaults, which the log also notes; `config set` refuses a value that would do that and names the other limit to change first. Changes apply within a few seconds, with no restart.
-
-When a deck's daemon is from a release before this feature, or runs on Windows, the overlay and the desktop popover say **Host metrics are not available from this deck** instead of showing figures. Upgrade that daemon to see them (for a remote daemon in the desktop app, see [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
+Or, for example, `dot-agent-deck config set host_metrics.disk_free_warn_percent 20`. Percentages are 0 to 100, loads 0 or more. An invalid value keeps that limit's default, and a critical limit less strict than its warning resets both of the pair, which `config set` refuses. Changes apply within a few seconds.
 
 ## Resuming Sessions
 
-*This section is about the TUI. The desktop app keeps no workspace of its own: it shows the agents the daemon has, and closing it leaves them running.*
+*This section is about the TUI. The desktop app keeps no workspace of its own: it shows the daemon's agents, and closing it leaves them running.*
 
-To leave the TUI, press `Ctrl+c` in command mode (press `Ctrl+d` first if you are typing in a pane). The quit dialog opens, headed **Quit dot-agent-deck?**, with **Detach** selected. Move with `Up`/`Down`, press `Enter` to confirm, or `Esc` to cancel; each choice is also a button you can click:
+To leave the TUI, press `Ctrl+c` in command mode (`Ctrl+d` first if you are typing in a pane). The **Quit dot-agent-deck?** dialog offers ([Keyboard Shortcuts → Dialogs](keyboard-shortcuts.md#dialogs)):
 
 - **Detach** (the default): the TUI exits and the agents keep running in the daemon.
-- **Stop**: stops the agents and the daemon. The next time the daemon starts, it brings back the agents it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)), so the dialog lists each running agent under its choices, under `When the deck starts again after Stop:` with what becomes of it, such as `coder — back with its conversation, waiting for you`. While agents are running it asks once more first.
+- **Stop**: stops the agents and the daemon. The dialog lists what becomes of each agent when the deck starts again, such as `coder — back with its conversation, waiting for you` ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)), and asks once more while agents run.
 - **Cancel**: back to the dashboard.
 
-The keys are in [Keyboard Shortcuts → Dialogs](keyboard-shortcuts.md#dialogs).
+Every `dot-agent-deck` launch (and `dot-agent-deck connect <name>` for a [remote](remote-environments.md)) restores your workspace:
 
-Every `dot-agent-deck` launch (and `dot-agent-deck connect <name>` for a [remote](remote-environments.md)) restores your workspace automatically. What comes back depends on whether the agents are still running:
+- **Agents still running** (you detached, or the terminal closed): each card shows its live output and current status; an agent waiting for you shows **Needs Input** at once.
+- **Agents gone** (a reboot, or the daemon stopped): the deck recreates the panes, names, directories, commands and tabs and starts each command again, except agents the daemon already brought back. It restores the layout, not conversations; use the agent's resume option in its command, for example `claude --continue`. An agent listed in [Interrupted work](interrupted-work-restore.md) is left out, so it does not come back twice; restore it from that list (the **Restore** button in the desktop app, `I` then `s` in the TUI).
 
-- **They are still running** (you detached, or the terminal closed): the dashboard shows each agent with its live output and its current status, tool, tool count and recent prompts. An agent that was waiting for you shows **Needs Input** straight away.
-- **They are gone** (a reboot, a fresh machine, or the daemon stopped): the deck recreates the workspace (panes, names, directories, commands and tabs) and starts each command again, except the agents the daemon brought back on its own after it restarted ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)), which are already running. It restores the layout, not the agents' conversations; use the agent's own resume option in its command, for example `claude --continue`.
+With nothing to restore you get an empty dashboard; a pane whose directory no longer exists is skipped with a warning.
 
-  An agent that is listed in Interrupted work, to restore with its conversation ([Restore an Agent](interrupted-work-restore.md)) or to start over, is not started again here: its pane is left out, and you bring it back from the Interrupted work list (in the desktop app, the **Restore** button in the daemon's interrupted-work dialog; in the TUI, `I` and then `s`), so it does not come back twice. When the TUI cannot read that list as it starts, it leaves out the dashboard's agent panes, names each one, and starts the plain shells and orchestration tabs ([Interrupted Work → When something goes wrong](interrupted-work.md#when-something-goes-wrong)).
-
-If there is nothing to restore, you get an empty dashboard. A pane whose saved directory no longer exists is skipped with a warning.
-
-**Check:** after relaunching, the cards match what you left; `dot-agent-deck daemon status` lists the same agents.
+**Check:** after relaunching, the cards match what you left, and `dot-agent-deck daemon status` lists the same agents.
 
 ### You come back where you were
 
-The deck remembers which tab you were on and which pane was focused in each tab, including whether you were on the dashboard. When the agents are still running, reattaching puts you back on that tab and pane. A pane you closed in the meantime, or a role whose agent has finished, is not restored; that tab falls back to its start role. With nothing remembered (a first run), you land on the first orchestration tab if there is one, otherwise the dashboard.
-
-When the agents are gone and the panes are recreated, only the tab is restored, not the focused pane.
-
-The position is saved with the rest of the workspace, one per user account on the machine. If you run two TUIs at once, the one you close last decides what the next launch restores.
+When the agents are still running, reattaching returns you to the tab and focused pane you left (a closed pane falls back to the tab's start role). When the panes are recreated, only the tab is restored. On a first run you land on the first orchestration tab, or the dashboard. With two TUIs open, the one closed last decides.
 
 ### Your setup stays up to date
 
-The workspace is saved after every new agent, rename, tab change and agent change, and when you disconnect, so after an unexpected shutdown you come back to your latest setup.
-
-A rename made somewhere else counts too. While the TUI is connected to the deck, when you rename an agent in another TUI on the same deck, or in the desktop app (where renaming is on the Daemons screen, which is hidden unless the [`experimental` flag](desktop/index.md#features-behind-the-experimental-flag) is on; the desktop Dashboard has no rename), the TUI's card for that agent shows the new name straight away, whether or not you have opened that agent's terminal in the TUI, and when the TUI saves that agent's pane in its workspace, it saves it under the new name.
-
-Clearing a name, in the TUI or elsewhere, gives the card its default name back, and the pane is saved without the old name, so it does not come back at the next start. A rename made in the TUI shows in the desktop app within a few seconds. A deck from an earlier version does not tell the TUI about a rename made elsewhere. If the TUI loses its connection to the deck for a moment and an agent is renamed elsewhere during that moment, the TUI may keep showing, and saving, the old name until that agent is renamed again or you detach from the TUI and start it again.
+The workspace is saved after every new agent, rename, tab change and agent change, and when you disconnect, so after an unexpected shutdown you come back to your latest setup. A rename made in another TUI or in the desktop app shows on the TUI's card straight away and is saved; clearing a name restores the default.
 
 ### Orchestration tabs come back too
 
-Orchestration tabs return with the orchestrator and its prompt, the role panes in their original order, and the start-role cursor where you left it. When the agents are gone and the deck starts the roles again, it starts only the roles that had a pane when the workspace was last saved. A role whose pane you had closed comes back as an empty card with nothing running in it; to start it, have the orchestrator run [`dot-agent-deck pane spawn <role>`](orchestration-delegation.md#commands). A workspace saved by an earlier version of the deck starts every role. If the project's `.dot-agent-deck.toml` has changed since (the file is missing, the orchestration was renamed or a role was removed), that orchestration is not restored and nothing from it starts; when you quit the TUI, it prints a warning naming the orchestration. Open it again from the New Agent form.
+Orchestration tabs return with the orchestrator, its prompt, the role panes in order and the start-role cursor. When the deck starts the roles again, it starts only those that had a pane when the workspace was saved; a role whose pane you closed comes back as an empty card, which the orchestrator can start with [`dot-agent-deck pane spawn <role>`](orchestration-delegation.md#commands). If the project's `.dot-agent-deck.toml` is missing, or the orchestration was renamed or a role removed, it is not restored and nothing of it starts, and the TUI warns when you quit; open it again from the New Agent form.
 
-When the agents are gone and the deck starts an orchestration tab again, it first checks that you approved that orchestration as its file now reads. For each one you have not, it shows **Review project commands** after restoring the rest: `a` restores the tab, `Esc` leaves it out. Nothing of it starts until you approve it, and approving it starts only the roles that had a pane when the workspace was saved. One you leave out, or have not answered when you quit, stays in your saved workspace as it was saved and is offered again next time; `dot-agent-deck snapshot clear` drops it. See [Approving Project Commands](project-trust.md#restoring-a-saved-workspace).
+Before it starts an orchestration again, the deck checks that you approved it as its file now reads; otherwise it shows **Review project commands**: `a` restores the tab, `Esc` leaves it out and offers it again next time ([Approving Project Commands](project-trust.md#restoring-a-saved-workspace)).
 
 ### Starting Fresh
 
@@ -316,6 +252,6 @@ To start the next launch from an empty dashboard, clear the saved workspace:
 dot-agent-deck snapshot clear
 ```
 
-It prints ``Cleared the local saved-session snapshot. The next `dot-agent-deck` startup will begin from an empty dashboard.`` It does not stop running agents, and the next launch still shows any agents the daemon is running; close them first, or quit with **Stop**, for a truly empty dashboard.
+It prints ``Cleared the local saved-session snapshot. The next `dot-agent-deck` startup will begin from an empty dashboard.`` Running agents keep running and still show at the next launch; close them first, or quit with **Stop**, for a truly empty dashboard.
 
 The saved workspace is `~/.config/dot-agent-deck/session.toml` (`DOT_AGENT_DECK_SESSION` overrides the path). `dot-agent-deck remote remove <name>` does not clear it.

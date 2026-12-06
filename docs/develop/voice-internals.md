@@ -57,3 +57,14 @@ The daemon half is in [turn-replies.md](turn-replies.md). Desktop-side behaviour
 - **Devin** reports its turns the same way Claude Code does, so reading is expected to work for it, but it has not been checked with a running Devin.
 - **Coalescing.** When several turns of one agent end while the app is speaking, or while that agent's summary is still being written, only that agent's latest is kept; summaries of different agents never replace one another, and permission prompts and errors are never coalesced away.
 - **OpenAI text-to-speech retirement.** Earlier versions of the app asked OpenAI for `gpt-4o-mini-tts`; after OpenAI shuts that model down (6 January 2027) those versions fall back to the system voice under **Auto** and say nothing under **Provider**.
+
+## Moved in the second trim (issue #2664)
+
+Detail the user pages stated and no longer carry, because it describes mechanism rather than what the user does:
+
+- **Reading's agent limit.** When a daemon already reports 32 agents' turns, the app retries the agents past the limit for about two minutes, and again whenever an agent it reads on that daemon exits.
+- **Chat audio.** On the **Chat audio** read-aloud route, the app plays a sentence only when the server reports that it read it as written; otherwise **Auto** says it with the system voice and **Provider** says nothing. A sentence that may no longer be sent to the service, because **Reading** was turned off or the Commands service changed, is not said at all.
+- **OpenAI text-to-speech retirement.** While the Commands service is OpenAI's, a **Read-aloud model** set to `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd` or a dated version of one is treated as empty, and a **Speech endpoint** route with such a model (or an empty one) as **Auto**.
+- **Antigravity reading.** The summary comes from the transcript `agy` keeps under `~/.gemini/antigravity-cli/`; an `agy` that keeps it elsewhere gets no summary. A turn that goes on with a deck message is announced once it ends after that message.
+- **Retrying or cancelling deck messages by voice.** A message that has run out of attempts is left out of a retry. Closing the confirmation while it works, or choosing another daemon, stops it before the next message, and the app says how many it reached.
+- **Clearing the prompt in Claude Code.** Typing during a clear stops it, and a pending "send it" is cancelled rather than pressing Enter on a half-cleared prompt; once the prompt changed after a clear, Undo types nothing.
