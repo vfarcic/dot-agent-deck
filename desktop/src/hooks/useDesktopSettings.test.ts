@@ -429,7 +429,25 @@ describe("useDesktopSettings deck-list event", () => {
     return { value, fire, listeners, unsubscribe };
   }
 
-  /// Scenario: A deck is registered from a terminal while the window is still starting, and the backend announces the new deck list before the window's listener is registered, so that announcement reaches no one. The window takes its first settings read only once the listener is in place, so the new deck is shown without a restart (Greptile and Qodo, PR #2676).
+  /// Scenario: The window starts while the deck-list listener is still being registered and its first settings read answers at once. Registering never finishes, yet the settings still load: the window shows the file's deck list and path rather than waiting on live updates (auditor review R18, PR #2676).
+  it("desktop/add-deck/006: settings load while the deck-list listener never finishes registering", async () => {
+    const onDisk = { ...withNewDeck(), revision: 1 };
+    const getSettings = vi.fn(async () => ({ settings: structuredClone(onDisk), path: "/tmp/desktop.toml" }));
+    const value = {
+      ...runtime(vi.fn(async (settings: DesktopSettingsDto) => settings)),
+      getSettings,
+      // Never settles, as a Tauri `listen` that never answers.
+      subscribeDeckList: vi.fn(() => new Promise<() => void>(() => undefined)),
+    } as unknown as DeckRuntimeState;
+    const hook = renderHook(() => useDesktopSettings(value));
+
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.path).toBe("/tmp/desktop.toml");
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: A deck is registered from a terminal while the window is still starting, and the backend announces the new deck list before the window's listener is registered, so that announcement reaches no one. The window's first read, taken at once, predates the deck; once the listener is in place the window reads its settings again, so the new deck is shown without a restart (Greptile and Qodo, PR #2676).
   it("desktop/add-deck/006: a deck-list change announced before the listener registered is still shown", async () => {
     const before = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 };
     const after = { ...withNewDeck(), revision: 3 };
@@ -446,16 +464,36 @@ describe("useDesktopSettings deck-list event", () => {
       })),
     } as unknown as DeckRuntimeState;
     const hook = renderHook(() => useDesktopSettings(value));
-    await act(async () => { await Promise.resolve(); });
+    // The first read does not wait for the listener.
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.settings.endpoints).toBeUndefined();
 
     // The poll publishes while the listener is not registered yet: the event
     // goes to no listener and is never sent again.
     onDisk = after;
     await act(async () => { register(); });
-    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
-    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    await waitFor(() => expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]));
     expect(listeners).toHaveLength(1);
-    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(getSettings).toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: The listener registers and the window sends its second settings read; meanwhile a deck-list event carrying a newer deck list arrives. That second read answers late with an older document, and the window keeps the newer deck list rather than going back.
+  it("desktop/add-deck/006: a late older reconciliation read cannot hide a newer deck-list event", async () => {
+    const reads: ((snapshot: { settings: DesktopSettingsDto; path: string }) => void)[] = [];
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { reads.push(resolve); }));
+    const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(reads).toHaveLength(2));
+
+    await act(async () => { reads[0]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.loaded).toBe(true);
+    await act(async () => { fire({ ...withNewDeck(), revision: 3 }); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+
+    await act(async () => { reads[1]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 2 }, path: "/tmp/desktop.toml" }); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(hook.result.current.settings.revision).toBe(3);
   });
 
   /// Scenario: The app is open when a deck is registered from a terminal; the event arrives and the new deck is in the settings document the window shows, with no restart.
@@ -531,11 +569,15 @@ describe("useDesktopSettings deck-list event", () => {
 
   /// Scenario: The initial settings read captured a document without the new deck. A newer deck-list event arrives before that read resolves; the late initial reply must not hide the new deck, and loading still completes with the file path.
   it("desktop/add-deck/006: a stale initial reply cannot hide a newer deck-list event", async () => {
-    let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
-    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
+    // Two reads: the first, sent at once, and the one sent once the listener
+    // registered. Each settles with the same snapshot.
+    const loads: ((snapshot: { settings: DesktopSettingsDto; path: string }) => void)[] = [];
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { loads.push(resolve); }));
+    const resolveLoad = (snapshot: { settings: DesktopSettingsDto; path: string }) => { for (const resolve of loads) resolve(snapshot); };
     const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
     const hook = renderHook(() => useDesktopSettings(value));
     await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(loads).toHaveLength(2));
 
     // Issue #2663's contract: the initial read was stamped before the event's.
     await act(async () => { fire({ ...withNewDeck(), revision: 2 }); });
@@ -548,12 +590,16 @@ describe("useDesktopSettings deck-list event", () => {
 
   /// Scenario: The user picks Dark before the first settings read answers. The backend saves it, merging a deck and a zoom choice already on disk, but that reply is slow; the first read, taken after the write, answers first and is not shown because the user already edited. The save's reply must still be shown, so the merged deck and zoom appear and Dark stays.
   it("desktop/add-deck/006: an undisplayed newer initial load does not hide the save's merged reply", async () => {
-    let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
-    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
+    // Two reads: the first, sent at once, and the one sent once the listener
+    // registered. Each settles with the same snapshot.
+    const loads: ((snapshot: { settings: DesktopSettingsDto; path: string }) => void)[] = [];
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { loads.push(resolve); }));
+    const resolveLoad = (snapshot: { settings: DesktopSettingsDto; path: string }) => { for (const resolve of loads) resolve(snapshot); };
     const { pending, saveSettings } = deferredSaves();
     const { value, listeners } = withDeckList(saveSettings, getSettings as unknown as DeckRuntimeState["getSettings"]);
     const hook = renderHook(() => useDesktopSettings(value));
     await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(loads).toHaveLength(2));
 
     // Edited before the first read answers: the screen holds the optimistic
     // document, built from the seeded defaults.
@@ -577,12 +623,16 @@ describe("useDesktopSettings deck-list event", () => {
 
   /// Scenario: As above, but the save is refused as partial because the deck list changed outside the app; the refusal's disk document, stamped before the undisplayed first read, is still shown along with the refusal.
   it("desktop/add-deck/006: an undisplayed newer initial load does not hide a partial save's disk document", async () => {
-    let resolveLoad!: (snapshot: { settings: DesktopSettingsDto; path: string }) => void;
-    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { resolveLoad = resolve; }));
+    // Two reads: the first, sent at once, and the one sent once the listener
+    // registered. Each settles with the same snapshot.
+    const loads: ((snapshot: { settings: DesktopSettingsDto; path: string }) => void)[] = [];
+    const getSettings = vi.fn(() => new Promise<{ settings: DesktopSettingsDto; path: string }>((resolve) => { loads.push(resolve); }));
+    const resolveLoad = (snapshot: { settings: DesktopSettingsDto; path: string }) => { for (const resolve of loads) resolve(snapshot); };
     const { pending, saveSettings } = deferredSaves();
     const { value, listeners } = withDeckList(saveSettings, getSettings as unknown as DeckRuntimeState["getSettings"]);
     const hook = renderHook(() => useDesktopSettings(value));
     await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(loads).toHaveLength(2));
 
     await act(async () => { hook.result.current.save(withMode("dark")); });
     await waitFor(() => expect(pending).toHaveLength(1));

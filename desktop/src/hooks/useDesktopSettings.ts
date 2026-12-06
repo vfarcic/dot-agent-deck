@@ -208,37 +208,34 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   //
   // The backend sends each change once, so a change announced while the
   // listener was not registered yet reached no one (Greptile and Qodo, PR
-  // #2676). So the listener is registered FIRST and the first read is taken
-  // only after that: a change announced before the read is in the read, and
-  // one announced after it reaches the listener. Without a subscription the
-  // read goes ahead at once, and if registering fails it goes ahead anyway.
+  // #2676). So the settings are read twice: once straight away, so that loading
+  // never waits on registering an optional live update (auditor review R18 —
+  // the Tauri `listen` behind it has no deadline), and once more when the
+  // listener is in place, so a change announced before that point is in the
+  // second read and one announced after it reaches the listener. Without a
+  // subscription, or if registering fails or never finishes, the first read
+  // stands on its own.
+  //
+  // Each answer is adopted through the same guards as before: the revision
+  // watermark (`takeNewer`), the edit gate and the accepted-save counter. A
+  // read answered after a LATER-sent read already answered is dropped whole:
+  // it describes the file no later than the one already handled, which
+  // matters for documents without a revision, which the watermark cannot
+  // order.
   useEffect(() => {
     let cancelled = false;
     let stop: (() => void) | undefined;
-    const listening: Promise<unknown> = subscribeDeckList
-      ? subscribeDeckList((disk) => {
-        if (cancelled) return;
-        const ticket = newest.current;
-        queue.current = queue.current.then(() => {
-          if (cancelled || newest.current !== ticket || isOlderSettings(disk, revision.current)) return;
-          takeNewer(disk, true);
-          setRead(true);
-        });
-      })
-        .then((unsubscribe) => {
-          if (cancelled) unsubscribe();
-          else stop = unsubscribe;
-        })
-        .catch(() => undefined)
-      : Promise.resolve();
-    void listening.then(() => {
-      if (cancelled) return;
+    let sent = 0;
+    let answered = 0;
+    const load = () => {
+      const order = ++sent;
       // Taken when the read is sent, as it always was: a save accepted before
       // this point is already in the file the read sees.
       const generation = accepted.current;
-      return getSettings()
+      void getSettings()
         .then((snapshot) => {
-          if (cancelled) return;
+          if (cancelled || order < answered) return;
+          answered = order;
           // The path is always worth taking; the document is not, if the user has
           // already moved on from it.
           setPath(snapshot.path);
@@ -268,7 +265,28 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
         // from a real one — which is exactly why `read` below is NOT set here.
         .catch(() => undefined)
         .finally(() => { if (!cancelled) setLoaded(true); });
-    });
+    };
+    load();
+    if (subscribeDeckList) {
+      subscribeDeckList((disk) => {
+        if (cancelled) return;
+        const ticket = newest.current;
+        queue.current = queue.current.then(() => {
+          if (cancelled || newest.current !== ticket || isOlderSettings(disk, revision.current)) return;
+          takeNewer(disk, true);
+          setRead(true);
+        });
+      })
+        .then((unsubscribe) => {
+          if (cancelled) {
+            unsubscribe();
+            return;
+          }
+          stop = unsubscribe;
+          load();
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
       stop?.();
