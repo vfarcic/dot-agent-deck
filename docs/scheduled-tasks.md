@@ -8,12 +8,12 @@ Schedules run inside the deck's daemon, not inside the desktop app or the TUI. E
 
 Which client can do what:
 
-| What | TUI | Desktop app | CLI |
+| What | Desktop app | TUI | CLI |
 |---|---|---|---|
-| Create a schedule with a guided authoring agent | yes: the Schedules manager, or the **schedule** mode in the New Agent form | yes: the **schedule** chip in **New agent** | — |
+| Create a schedule with a guided authoring agent | yes: the **schedule** chip in **New agent** | yes: the Schedules manager, or the **schedule** mode in the New Agent form | — |
 | Create or change a schedule directly | — | — | `dot-agent-deck schedule add` / `update` |
-| List, pause, resume, run now, delete | yes: the Schedules manager | no schedule manager | `dot-agent-deck schedule …` |
-| See the agents a run starts | yes, as cards and tabs | yes, on the Dashboard | `dot-agent-deck daemon status` |
+| List, pause, resume, run now, delete | no schedule manager | yes: the Schedules manager | `dot-agent-deck schedule …` |
+| See the agents a run starts | yes, on the Dashboard | yes, as cards and tabs | `dot-agent-deck daemon status` |
 
 The Schedules manager exists only in the TUI. In the desktop app, a schedule's runs appear on the Dashboard like agents you started yourself, but the schedules themselves are not listed there.
 
@@ -53,11 +53,11 @@ The authoring agent runs the command in the form's **Command** field, which is p
 
 It saves the schedule by running `schedule add` (or `schedule update` when editing) by the deck's full path, such as `/home/you/.local/bin/dot-agent-deck schedule add …`, so the schedule reaches this deck whatever the agent's own `PATH` holds. If you let the agent run commands through a permission rule, write the rule against the path shown in its pane: a Claude Code allow rule such as `Bash(dot-agent-deck schedule:*)` does not match it.
 
+**Desktop app.** Open **New agent**, choose the daemon and a directory, and pick the **schedule** chip under **Mode**. The schedule is written on the machine of the daemon you chose. See [New Agent](desktop/new-agent.md).
+
 **TUI, from the Schedules manager.** Press `s` on the dashboard (`S` also works, and the key can be remapped as `open_scheduled_tasks`; see [Keyboard Shortcuts](keyboard-shortcuts.md)), or click **[Schedules s]**. Press `a` (**[Add a]**), pick a directory (it becomes the schedule's default working directory), confirm the **New Schedule** form's **Dir** and **Command** fields, and the authoring agent starts in that directory. `Esc` or **[Cancel]** returns to the manager.
 
 **TUI, from the New Agent form.** Press `Ctrl+n`, choose a directory, and cycle the **Mode** field past your project's orchestrations to **schedule** (shown with the hint `authoring (one-off)`).
-
-**Desktop app.** Open **New agent**, choose the daemon and a directory, and pick the **schedule** chip under **Mode**. The schedule is written on the machine of the daemon you chose. See [New Agent](desktop/new-agent.md).
 
 Check the result the same way as for the CLI: `dot-agent-deck schedule list` on that machine, or the TUI's Schedules manager.
 
@@ -136,16 +136,16 @@ If a `shape` cannot be satisfied when the run comes due (the named orchestration
 - **`new_tab_per_fire = false` (default):** a run sends its prompt into the tab the previous run opened, if that tab's agent is still the one the schedule started. The agent receives the prompt in the same session, so it still has the previous run's conversation. If that tab was closed, its agent exited, or the daemon restarted since, the run opens a new tab.
 - **`new_tab_per_fire = true`:** every run opens a new tab, so you keep one tab per run.
 
-An orchestration a run starts is named after the orchestration and its working directory, for example `team · my-repo`. The TUI shows that name on the run's tab, and the desktop app as the title of the run's group on the Dashboard. If another run of the same orchestration is still running in that directory, started by this schedule or another one, the new run gets the next free number instead (`team · my-repo · 2`, then `· 3`), so you can tell the runs apart in both clients. The run is never skipped because of its name.
+An orchestration a run starts is named after the orchestration and its working directory, for example `team · my-repo`. The desktop app shows that name as the title of the run's group on the Dashboard, and the TUI on the run's tab. If another run of the same orchestration is still running in that directory, started by this schedule or another one, the new run gets the next free number instead (`team · my-repo · 2`, then `· 3`), so you can tell the runs apart in both clients. The run is never skipped because of its name.
 
-A run's prompt waits in the agent's inbox, including when the schedule reuses a tab. The desktop tile and TUI card show `✉N queued`, then `✉ delivered` after receipt, or `not delivered: …` with **Error** (desktop **error**) if delivery fails. Native delivery leaves your input box alone. When the doorbell is needed, it waits for an idle agent and a clear input box; it does not force submission after a timeout. See [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app).
+A run's prompt waits in the agent's inbox, including when the schedule reuses a tab. The desktop tile and TUI card show `✉N queued`, then `✉ delivered` after receipt, or `not delivered: …` with **Error** (desktop **error**) if delivery fails. Native delivery leaves your input box alone. When the doorbell is needed, it waits for an idle agent and a clear input box; it does not force submission after a timeout. See [Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui).
 
 
 ## Work through a repository's open issues
 
 To have agents pick up a repository's open GitHub issues, let an agent do the picking: it reads the issues and starts each piece of work as a separate unit with [`dot-agent-deck dispatch`](dispatcher-mode.md). Each unit gets its own git worktree next to the clone, starts as one agent or as a whole [orchestration](orchestration.md), and reports back to the agent that started it when it finishes. There are two ways to set that up.
 
-**Ask a dispatcher.** Start a [dispatcher](dispatcher-mode.md#start-a-dispatcher-pane) in a clone of the repository: the **dispatcher** Mode in the TUI's New Agent form, or the **dispatcher** chip in the desktop app's **New agent**. It already knows how to dispatch. Tell it what you want, for example *"check this repository's open issues labelled agent-eligible every hour, and dispatch each one nobody is working on yet as a separate unit, at most three at a time"*. Its units appear on your deck as they start, and their reports arrive in its conversation.
+**Ask a dispatcher.** Start a [dispatcher](dispatcher-mode.md#start-a-dispatcher-pane) in a clone of the repository: the **dispatcher** chip in the desktop app's **New agent**, or the **dispatcher** Mode in the TUI's New Agent form. It already knows how to dispatch. Tell it what you want, for example *"check this repository's open issues labelled agent-eligible every hour, and dispatch each one nobody is working on yet as a separate unit, at most three at a time"*. Its units appear on your deck as they start, and their reports arrive in its conversation.
 
 **Schedule it.** For checks on a timetable that do not depend on a conversation you keep open, create an ordinary schedule whose working directory is a clone of the repository and whose prompt tells its agent to check the issues and dispatch the work:
 

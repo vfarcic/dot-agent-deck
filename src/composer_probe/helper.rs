@@ -297,8 +297,9 @@ fn lexically_under(path: &Path, dir: &Path) -> bool {
 }
 
 /// Whether the last of `args` has `kind`'s export shape (core §2.3): Claude
-/// Code's, a file under `<TMPDIR>/claude-<uid>/` (`/tmp` when `TMPDIR` is
-/// unset or empty); Codex's, `<CODEX_HOME>/editor/.tmp*.md` (`~/.codex` when
+/// Code's, a file under `<TMPDIR>/claude-<uid>/` or, as Claude Code 2.1.337
+/// writes it, `<TMPDIR>/claude-host-<uid>/` (`/tmp` when `TMPDIR` is unset or
+/// empty), and no other `claude-*` directory; Codex's, `<CODEX_HOME>/editor/.tmp*.md` (`~/.codex` when
 /// `CODEX_HOME` is unset or empty). Compared as text: this chooses between
 /// the user's editor and a tool's, and authorises nothing. A learned
 /// generation has no shape.
@@ -315,7 +316,9 @@ pub fn export_shaped(
     match kind {
         Kind::Agent(ProbeAgent::Claude) => {
             let tmp = set("TMPDIR").unwrap_or_else(|| PathBuf::from("/tmp"));
-            lexically_under(last, &tmp.join(format!("claude-{uid}")))
+            [format!("claude-{uid}"), format!("claude-host-{uid}")]
+                .iter()
+                .any(|dir| lexically_under(last, &tmp.join(dir)))
         }
         Kind::Agent(ProbeAgent::Codex) => {
             let Some(home) = set("CODEX_HOME").or_else(|| set("HOME").map(|h| h.join(".codex")))

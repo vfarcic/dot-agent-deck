@@ -107,7 +107,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   /**
    * A daemon being added, held until it is storable (PRD #741, Greptile P2 on
    * #1035) — by {@link useNewDaemon}, the same state and confirmation the
-   * dashboard's Add a daemon dialog uses (PRD #2274).
+   * dashboard's Add a daemon dialog used (PRD #2274, replaced by Add a deck in issue #2663).
    *
    * A draft is not in the document, so it cannot be named by
    * `section.selection` either — {@link shown} is what the panel focuses
@@ -182,16 +182,19 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
     ? renameEdit.value
     : storedName;
   const verdict = selected && !draft && nameCheck?.id === selected.id && nameCheck.name === renameValue ? nameCheck.refusal : undefined;
-  const nameRefusal = (selected && renameRefusal?.id === selected.id ? renameRefusal.message : undefined) ?? verdict ?? undefined;
+  // Whether the refused rename's own Daemon name field is on screen to carry
+  // its sentence.
+  const refusalBesideField = Boolean(renameRefusal && renameDeck && selected && !draft && selected.id === renameRefusal.id);
+  const nameRefusal = (refusalBesideField ? renameRefusal?.message : undefined) ?? verdict ?? undefined;
   /**
-   * A rename refused because its deck left the deck list (removed in a
-   * terminal meanwhile): the window now shows the list without that row, so
-   * the sentence cannot sit beside its field and is said above the form
-   * instead, until another deck is chosen or added.
+   * A rename refusal whose deck's field is not on screen: the deck left the
+   * deck list (removed in a terminal meanwhile), or it is still listed but no
+   * longer selected — a failed selection that a deck list from disk replaced
+   * while the rename was queued behind it (auditor review R25). The sentence
+   * cannot sit beside its field, so it is said above the form instead, until
+   * the user chooses or adds a deck, edits a name or renames again.
    */
-  const goneRefusal = renameRefusal && !rows.some((row) => row.id === renameRefusal.id)
-    ? renameRefusal.message
-    : undefined;
+  const detachedRefusal = renameRefusal && !refusalBesideField ? renameRefusal.message : undefined;
 
   /*
     Check a stored daemon's new name with the library as it is typed, so a
@@ -334,7 +337,10 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // The discovered socket path is written back HERE rather than in Rust,
       // so the document has one writer: `useDesktopSettings` already serialises
       // this side's read-modify-write. Only when the row still lacks one — a
-      // probe never overwrites a path the user typed.
+      // probe never overwrites a path the user typed. The report carries a
+      // socket only when a daemon answered the handshake at it (issue #2663,
+      // decided in Rust by the rule `remote test` records by), so a computed
+      // path nothing listens on is never saved.
       //
       // Read off `latest`, never off the `settings`/`section` this call closed
       // over: the probe has been running for seconds and the user may have
@@ -432,7 +438,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
         </div>
       </div>
 
-      <Problem text={goneRefusal} />
+      <Problem text={detachedRefusal} />
 
       {fleetSelected && (
         <p className="settings-hint" data-testid="deck-fleet-note">

@@ -1449,6 +1449,28 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
   });
 
   /**
+   * Scenario: choose `add a deck` on Mode with the Name untouched. The Name
+   * reads `add a deck`, as the Add a deck button and `remote setup` name
+   * that agent; going back to No mode restores the
+   * folder's name, and starting from `add a deck` sends that name in the
+   * directory chosen.
+   */
+  it("desktop/add-deck/008: names an add-a-deck agent as the other doors do", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: optionsOf({ authoringKinds: ["schedule", "dispatcher", "add-deck"] }) });
+    renderDialog(runtime);
+    await reachForm();
+    fireEvent.click(await screen.findByTestId("new-agent-mode-add-deck"));
+    expect(screen.getByTestId("new-agent-name")).toHaveValue("add a deck");
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    expect(screen.getByTestId("new-agent-name")).toHaveValue("leaf");
+    fireEvent.click(screen.getByTestId("new-agent-mode-add-deck"));
+
+    fireEvent.click(screen.getByTestId("new-agent-start"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/home/dev/beta/leaf", displayName: "add a deck", authoringKind: "add-deck" }));
+  });
+
+  /**
    * Scenario: on a daemon whose host configures `default_command`, clear the
    * prefilled Command, move to dispatcher with the Right arrow and start. The
    * blank Command resolves to the configured command, trimmed; a typed

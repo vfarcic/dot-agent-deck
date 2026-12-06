@@ -1,6 +1,6 @@
 # Agent messaging
 
-Maintainer reference for the per-agent inbox and wake integrations. User behavior and setup belong in [Orchestration](../orchestration-delivery.md#delivery-in-the-tui-and-desktop-app). The core is `src/inbox.rs`; `src/inbox_hub.rs` owns connections, rendering and notifications; `src/inbox_cli.rs`, `src/inbox_prompt.rs` and `src/doorbell.rs` connect it to agents. Both clients consume the daemon's inbox summaries and broadcasts.
+Maintainer reference for the per-agent inbox and wake integrations. User behavior and setup belong in [Orchestration](../orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui). The core is `src/inbox.rs`; `src/inbox_hub.rs` owns connections, rendering and notifications; `src/inbox_cli.rs`, `src/inbox_prompt.rs` and `src/doorbell.rs` connect it to agents. Both clients consume the daemon's inbox summaries and broadcasts.
 
 ## Inbox model
 
@@ -458,6 +458,6 @@ Preserve your other plugin entries, then restart OpenCode. The installer prints 
 
 ##### A lost task is re-sent into the same worker
 
-The deck knows where each message stands for every agent, so it sends one again only as described in [Delivery in the TUI and desktop app](../orchestration-delivery.md#delivery-in-the-tui-and-desktop-app), marked as a possible repeat. A message that an older `dot-agent-deck`'s hooks or `inbox fetch` took and never acknowledged becomes available again after the deck's wait instead; its id stays the same so an agent can recognise a repeat. The deck stops retrying after the delivery limit and shows `not delivered`; a delegated task that remains unacknowledged also produces a notice for its orchestrator. Restarting an agent does not move an already bound message to the replacement: delegate the task again when needed.
+The deck knows where each message stands for every agent, so it sends one again only as described in [Delivery in the desktop app and the TUI](../orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui), marked as a possible repeat. A message that an older `dot-agent-deck`'s hooks or `inbox fetch` took and never acknowledged becomes available again after the deck's wait instead; its id stays the same so an agent can recognise a repeat. The deck stops retrying after the delivery limit and shows `not delivered`; a delegated task that remains unacknowledged also produces a notice for its orchestrator. Restarting an agent does not move an already bound message to the replacement: delegate the task again when needed.
 
 In both clients, replacing an earlier task with a new delegation or restarting the worker stops delivery notices for the superseded task. A worker's report names its task, so it completes that task and no other: a late report of a task that was replaced is refused, and a newer task stays queued and watched until it is reported or delivered. A worker that takes its task directly from its file reports it the same way, by the id its task file names.

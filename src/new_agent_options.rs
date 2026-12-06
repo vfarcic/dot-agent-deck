@@ -170,6 +170,18 @@ pub struct NewAgentOptions {
     /// by [`compose`], which leaves it `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_command: Option<String>,
+    /// Issue #2663: the [`Self::agents`] ids (`claude`, `codex`, …) installed
+    /// on the daemon's host, in registry order, by the test each agent's hook
+    /// install guards on ([`crate::agent_registry::installed_here`]). The
+    /// desktop's **Add a deck** picks its agent from these when the deck has
+    /// no [`Self::default_command`].
+    ///
+    /// **An additive optional field**, omitted when empty: an older client
+    /// ignores it, and a daemon predating it omits it, which a newer client
+    /// reads as "none detected" — the answer that still offers a typed
+    /// command. No capability and no `PROTOCOL_VERSION` move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installed_agents: Vec<String>,
 }
 
 /// One agent in [`NewAgentOptions::agents`].
@@ -178,7 +190,8 @@ pub struct AgentOption {
     /// The registry entry's first `detect_basenames` value (`claude`,
     /// `opencode`, …) — a stable key, where the display name is prose.
     pub id: String,
-    /// `AgentSpec.label`.
+    /// `AgentSpec.display_name`: the agent's name as prose (`Claude Code`),
+    /// not the compact card label (`ClaudeCode`) — issue #2663.
     pub display_name: String,
     /// `AgentSpec.default_command`: the command the form's Agent picker writes
     /// into Command when this agent is chosen.
@@ -211,7 +224,18 @@ pub fn compose(config: &DashboardConfig) -> NewAgentOptions {
             .map(|kind| kind.as_str().to_string())
             .collect(),
         last_command: None,
+        installed_agents: installed_agents(),
     }
+}
+
+/// The ids of [`registry_agents`] whose agent is installed here
+/// ([`crate::agent_registry::installed_here`]), in registry order.
+pub fn installed_agents() -> Vec<String> {
+    crate::agent_registry::ALL
+        .iter()
+        .filter(|spec| crate::agent_registry::installed_here(&spec.agent_type))
+        .filter_map(|spec| spec.detect_basenames.first().map(|id| (*id).to_string()))
+        .collect()
 }
 
 /// The configured default directory, if it is one a listing would accept —
@@ -254,7 +278,7 @@ pub fn registry_agents() -> Vec<AgentOption> {
         .filter_map(|spec| {
             Some(AgentOption {
                 id: (*spec.detect_basenames.first()?).to_string(),
-                display_name: spec.label.to_string(),
+                display_name: spec.display_name.to_string(),
                 default_command: spec.default_command.map(str::to_string),
             })
         })
@@ -498,12 +522,28 @@ mod tests {
         assert_eq!(agents.len(), crate::agent_registry::ALL.len());
         for (agent, spec) in agents.iter().zip(crate::agent_registry::ALL) {
             assert_eq!(agent.id, spec.detect_basenames[0]);
-            assert_eq!(agent.display_name, spec.label);
+            assert_eq!(agent.display_name, spec.display_name);
             assert_eq!(agent.default_command.as_deref(), spec.default_command);
         }
         assert_eq!(
             agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
             vec!["claude", "opencode", "pi", "codex", "devin", "agy"]
+        );
+        // Issue #2663: a client prints these on buttons, so they are the
+        // products' names as written, not the compact card labels.
+        assert_eq!(
+            agents
+                .iter()
+                .map(|a| a.display_name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Claude Code",
+                "OpenCode",
+                "Pi",
+                "Codex",
+                "Devin",
+                "Antigravity"
+            ]
         );
     }
 
@@ -522,7 +562,7 @@ mod tests {
     fn every_authoring_kind_is_offered() {
         assert_eq!(
             compose(&config_with("claude")).authoring_kinds,
-            ["schedule", "dispatcher"],
+            ["schedule", "dispatcher", "add-deck"],
             "PRD #1223 M7: the daemon lists every kind it can compose"
         );
     }
@@ -533,13 +573,13 @@ mod tests {
         assert!(json.get("default_command").is_none());
         assert_eq!(
             json["authoring_kinds"],
-            serde_json::json!(["schedule", "dispatcher"])
+            serde_json::json!(["schedule", "dispatcher", "add-deck"])
         );
         assert_eq!(
             json["agents"][0],
             serde_json::json!({
                 "id": "claude",
-                "display_name": crate::agent_registry::CLAUDE_CODE.label,
+                "display_name": "Claude Code",
                 "default_command": "claude",
             })
         );

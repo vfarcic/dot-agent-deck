@@ -2434,7 +2434,7 @@ fn upsert_trust_record(state: &mut toml_edit::Table, key: &str, hash: &str) {
 /// `orchestrator_ext::pi_present_for_env`. A non-executable file named `codex`
 /// does not count (it could never run), so a machine without Codex is a cheap
 /// no-op.
-fn codex_present_on_path() -> bool {
+pub(crate) fn codex_present_on_path() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };

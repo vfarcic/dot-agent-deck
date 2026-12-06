@@ -57,7 +57,7 @@ What you can do by voice, by screen:
 On the **Dashboard** you can:
 
 - open Settings, or New agent;
-- [add a daemon](daemons.md#watch-a-daemon-on-another-machine), such as "add a deck", which opens the Add a daemon form;
+- [add a deck on another machine](daemons.md#add-a-deck-on-another-machine), such as "add a deck", which does what the Dashboard's **Add a deck** button does, or "add a deck using codex", which starts that installed agent without the picker;
 - switch which daemon the app shows, such as "switch daemon to build", or show them all with "select all daemons";
 - open an agent's pane by asking for it and naming it the way you think of it ("open tester", "show me the tester"), or its card ("show the coder's card") ([Naming an agent](voice-commands.md#naming-an-agent));
 - show only the agents that need you, in the Table or the Cards view ("only the ones that need me"; [Needs you only](voice-commands.md#filtering-the-dashboard));

@@ -179,7 +179,7 @@ Saying it sends nothing by itself: the app answers `Confirm generating a config 
 
 ## Retrying or cancelling a deck message
 
-When an agent's tile on the Daemons screen lists a deck message with **Retry** and **Cancel** ([Delivery in the TUI and desktop app](../orchestration-delivery.md#delivery-in-the-tui-and-desktop-app)), you can choose by voice too, from the Daemons screen. Name the agent the message was sent to:
+When an agent's tile on the Daemons screen lists a deck message with **Retry** and **Cancel** ([Delivery in the desktop app and the TUI](../orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)), you can choose by voice too, from the Daemons screen. Name the agent the message was sent to:
 
 - **"retry the message to the tester"** or **"resend the tester's deck message"** opens a confirmation listing the messages it would send again, each by who sent it and its subject. A message that has run out of attempts is left out, because it can only be cancelled.
 - **"cancel the message to the tester"** or **"drop the messages to the coder"** opens a confirmation listing the messages it would stop delivering. Say "message": a bare "cancel" or "never mind" closes what is on top and cancels no message.

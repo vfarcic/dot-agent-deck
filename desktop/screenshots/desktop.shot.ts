@@ -9,7 +9,7 @@ import { desktopScenario } from "./support";
  */
 
 /** Load a fixture state and open the agent dashboard through its rail control. */
-async function overview(page: Page, state: "docs" | "docs-fleet" | "docs-pr" | "docs-generate" | "docs-restart" | "empty", query = ""): Promise<void> {
+async function overview(page: Page, state: "docs" | "docs-fleet" | "docs-added" | "docs-pr" | "docs-generate" | "docs-restart" | "empty", query = ""): Promise<void> {
   await page.goto(`/?fixture=1&state=${state}${query}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
@@ -1066,17 +1066,103 @@ desktopScenario("settings-daemons", async (page) => {
   await expect(page.getByLabel("Daemon name")).toHaveValue("build");
 });
 
-// PRD #2274 — desktop-only: the TUI attaches to one daemon at a time. The
-// empty Dashboard of a fresh install, with only this machine configured, and
-// the Add a daemon dialog its empty-agents note opens, filled in.
-desktopScenario("add-daemon", async (page) => {
-  await overview(page, "empty");
-  await page.getByTestId("overview-first-run-add-daemon").click();
-  const dialog = page.getByRole("dialog", { name: "Add a daemon" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Host", { exact: true }).fill("build-box");
-  await dialog.getByLabel("User", { exact: true }).fill("dev");
-  await expect(dialog.getByTestId("add-daemon-save")).toBeEnabled();
+// Issue #2663 — desktop-only: the TUI attaches to one daemon at a time, so a
+// Dashboard of several daemons exists only here. Add a deck sits at the foot
+// of the Dashboard, below the last daemon.
+desktopScenario("add-deck", async (page) => {
+  await overview(page, "docs-fleet");
+  const button = page.getByTestId("overview-add-deck");
+  await button.scrollIntoViewIfNeeded();
+  await expect(button).toBeInViewport();
+});
+
+// Issue #2663 — Add a deck with three agents installed on this machine and no
+// default command, so it asks which; Codex was the last choice and is
+// pre-selected, and nothing starts until Start is pressed.
+desktopScenario("add-deck-picker", async (page) => {
+  await page.addInitScript(() => window.localStorage.setItem("dot-agent-deck.add-deck.agent", "codex"));
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+});
+
+// Issue #2663 — Add a deck with only Codex installed and no default command:
+// pressing it starts Codex at once, with no picker. The fixture daemon answers
+// the start at once, so what the user sees is the dialog gone and the briefed
+// `add a deck` agent on this machine's daemon.
+desktopScenario("add-deck-single", async (page) => {
+  await overview(page, "docs", "&installed=codex");
+  await page.getByTestId("overview-add-deck").click();
+  await expect(page.getByRole("dialog", { name: "Add a deck" })).toHaveCount(0);
+  await expect(page.locator(".overview-row")).toHaveCount(5);
+  const started = page.locator(".overview-row").filter({ hasText: "add a deck" });
+  await expect(started).toBeVisible();
+  await started.scrollIntoViewIfNeeded();
+});
+
+// Issue #2663 — Add a deck when no supported agent is installed: the
+// explanation, the Install an agent link and the manual `remote add` route,
+// with Other… offered and nothing chosen.
+desktopScenario("add-deck-none", async (page) => {
+  await overview(page, "docs", "&installed=");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-none")).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "Install an agent" })).toBeVisible();
+  await expect(dialog.getByTestId("add-deck-other")).toHaveAttribute("aria-pressed", "false");
+  await expect(dialog.getByTestId("add-deck-command")).toHaveCount(0);
+});
+
+// Issue #2663 — Other… with a typed launcher, beside the installed agents.
+desktopScenario("add-deck-other", async (page) => {
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await dialog.getByTestId("add-deck-other").click();
+  await dialog.getByTestId("add-deck-command").fill("devbox run claude");
+  await expect(dialog.getByTestId("add-deck-other")).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByTestId("add-deck-agent-claude")).toHaveText("Claude Code");
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+});
+
+// Issue #2663 — what Add a deck leaves behind: the deck the agent registered
+// with `remote add staging dev@staging.example --service`, which reaches the
+// app's deck list as `remotes.toml` changes. These are those settings.
+const ADDED_DECK_SETTINGS = {
+  version: 1,
+  appearance: { mode: "dark" },
+  zoom: { level: 1 },
+  endpoints: {
+    remote: [{ host: "staging.example", user: "dev", id: "deck0000000000bb", name: "staging", port: 22, socket: "/run/user/1000/dot-agent-deck/attach.sock" }],
+    selection: "all",
+  },
+};
+
+desktopScenario("add-deck-added-settings", async (page) => {
+  await page.addInitScript((settings) => {
+    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify(settings));
+  }, ADDED_DECK_SETTINGS);
+  await page.goto("/?fixture=1&state=docs-added");
+  await page.getByTestId("open-settings").click();
+  await page.getByTestId("settings-section-decks").click();
+  await expect(page.getByTestId("settings-panel-decks")).toBeVisible();
+  const choice = page.getByTestId("deck-choice-deck0000000000bb");
+  await expect(choice).toContainText("staging");
+  await choice.click();
+  await expect(page.getByLabel("Daemon name")).toHaveValue("staging");
+});
+
+desktopScenario("add-deck-added", async (page) => {
+  await page.addInitScript((settings) => {
+    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify(settings));
+  }, ADDED_DECK_SETTINGS);
+  await overview(page, "docs-added");
+  const staging = page.getByTestId("daemon-group").filter({ has: page.getByTestId("daemon-identity").getByText("staging", { exact: true }) });
+  await expect(staging).toBeVisible();
+  await expect(page.locator(".overview-row").filter({ hasText: "add a deck" })).toBeVisible();
+  await staging.scrollIntoViewIfNeeded();
 });
 
 // PRD #1487 — Upgrade on a remote daemon older than the app, stopped at the

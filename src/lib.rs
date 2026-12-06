@@ -224,6 +224,8 @@ pub mod release_scanner;
 pub mod remote;
 pub mod remote_daemon;
 pub mod remote_doctor;
+pub mod remote_setup;
+pub mod remote_test;
 pub mod remote_tunnel;
 pub mod repo_identity;
 pub mod report_recovery;

@@ -654,7 +654,7 @@ export interface NewAgentOption {
  * `schedule` and `dispatcher` Mode options, spelled as the wire spells them. A closed set: the crate refuses any other value rather
  * than starting a plain agent with no seed.
  */
-export type AuthoringKind = "schedule" | "dispatcher";
+export type AuthoringKind = "schedule" | "dispatcher" | "add-deck";
 
 /**
  * What the New agent form needs to know about one deck (PRD #1223 M4).
@@ -680,6 +680,12 @@ export type NewAgentOptions =
     agents: NewAgentOption[];
     authoringKinds: string[];
     lastCommand?: string;
+    /**
+     * Issue #2663: the `agents` ids installed on the deck's host, which the
+     * Dashboard's Add a deck picks its agent from. Empty or absent when the
+     * deck detected none or predates the field.
+     */
+    installedAgents?: string[];
   }
   | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
 
@@ -2522,6 +2528,13 @@ export interface DeckRuntimeState {
    */
   antigravityNoticeStart?: (command: string | undefined) => Promise<import("./lib/antigravityNotice").NoticeStart>;
   antigravityNoticeChoose?: (choice: import("./lib/antigravityNotice").NoticeChoice) => Promise<string | undefined>;
+  /**
+   * Issue #2663 — open the installation docs in the user's browser, for Add a
+   * deck's "no supported agent" note. Resolves the sentence to show when the
+   * browser did not open. Optional: a runtime without it leaves the link to
+   * the webview.
+   */
+  openInstallDocs?: () => Promise<string | undefined>;
   /** The desktop app's own settings, and where they live (PRD #803). */
   getSettings: () => Promise<import("./lib/bridge").DesktopSettingsSnapshotDto>;
   /**
@@ -2532,6 +2545,14 @@ export interface DeckRuntimeState {
     settings: import("./lib/bridge").DesktopSettingsDto,
     base?: import("./lib/bridge").DesktopSettingsDto,
   ) => Promise<import("./lib/bridge").DesktopSettingsDto>;
+  /**
+   * Issue #2663 — the settings document each time the deck list changes
+   * outside this app, already in force on the backend. Optional: a runtime
+   * without it shows the deck list it loaded and saved.
+   */
+  subscribeDeckList?: (
+    listener: (settings: import("./lib/bridge").DesktopSettingsDto) => void,
+  ) => Promise<() => void>;
   /**
    * Test one deck end to end and resolve with a named state (PRD #741 M10).
    *

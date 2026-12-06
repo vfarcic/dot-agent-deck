@@ -636,6 +636,29 @@ fn settings_path() -> PathBuf {
         .join("settings.json")
 }
 
+/// Issue #2663: whether Claude Code is installed here, by the test
+/// [`auto_install`] guards its install with ([`claude_presence_at`]): its
+/// configuration directory exists. One that cannot be inspected reads as
+/// absent, which writes nothing there either.
+pub(crate) fn claude_present() -> bool {
+    matches!(
+        claude_presence_at(&settings_path()),
+        crate::agent_registry::Presence::Present
+    )
+}
+
+/// Issue #2663 review E: whether the configuration directory of the Claude
+/// Code settings file `settings` exists, read without writing anything. A path
+/// with no parent is [`Presence::Absent`](crate::agent_registry::Presence).
+/// The install ([`try_auto_install_to_gated`]) and the Add a deck picker
+/// ([`claude_present`]) both ask it.
+pub(crate) fn claude_presence_at(settings: &Path) -> crate::agent_registry::Presence {
+    match settings.parent() {
+        Some(dir) => crate::agent_registry::dir_presence(dir),
+        None => crate::agent_registry::Presence::Absent,
+    }
+}
+
 /// Serializes the whole read-modify-write of `settings.json` across concurrent
 /// in-process callers — two panes launching Claude Code at once, each running
 /// [`auto_install`]. Combined with [`write_atomic`]'s temp-file+`rename`
@@ -1724,13 +1747,10 @@ fn try_auto_install_to_gated(
     // Only a directory confirmed missing means Claude Code is not installed:
     // one that cannot be inspected is a failure to report (PRD #1666 part 3),
     // and nothing is written either way.
-    let Some(dir) = path.parent() else {
-        return Ok(None);
-    };
-    match dir.try_exists() {
-        Ok(true) => {}
-        Ok(false) => return Ok(None),
-        Err(e) => return Err(format!("could not inspect {}: {e}", dir.display())),
+    match claude_presence_at(path) {
+        crate::agent_registry::Presence::Present => {}
+        crate::agent_registry::Presence::Absent => return Ok(None),
+        crate::agent_registry::Presence::Uninspectable(e) => return Err(e),
     }
 
     // PRD #381 M6: no durable path means no write at all — not a bare
@@ -3116,5 +3136,47 @@ mod tests {
         )));
         assert!(!settings_have_waiter("not json"));
         assert!(!settings_have_waiter("{}"));
+    }
+
+    /// Issue #2663 review E: [`claude_presence_at`] tells a configuration
+    /// directory that exists from one confirmed missing and from one that
+    /// cannot be inspected, and the install refuses the last with the same
+    /// `could not inspect <dir>: <error>` text it always gave.
+    #[cfg(unix)]
+    #[test]
+    fn claude_presence_at_tells_present_absent_and_uninspectable_apart() {
+        use crate::agent_registry::Presence;
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let claude = root.path().join(".claude");
+        let settings = claude.join("settings.json");
+        assert_eq!(claude_presence_at(&settings), Presence::Absent);
+        assert_eq!(claude_presence_at(Path::new("/")), Presence::Absent);
+        std::fs::create_dir(&claude).expect("mkdir .claude");
+        assert_eq!(claude_presence_at(&settings), Presence::Present);
+
+        // A parent without search permission makes `.claude` uninspectable.
+        let locked = root.path().join("locked");
+        let hidden = locked.join(".claude");
+        std::fs::create_dir_all(&hidden).expect("mkdir locked/.claude");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let hidden_settings = hidden.join("settings.json");
+        let presence = claude_presence_at(&hidden_settings);
+        let install = try_auto_install_to_gated(
+            &hidden_settings,
+            || panic!("an uninspectable directory must not reach the binary resolve"),
+            || ClaudeHookGates::stop_failure_only(false),
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if presence == Presence::Present {
+            // Running with CAP_DAC_OVERRIDE (root): permissions cannot hide it.
+            return;
+        }
+        let Presence::Uninspectable(why) = presence else {
+            panic!("expected Uninspectable, got {presence:?}");
+        };
+        let prefix = format!("could not inspect {}: ", hidden.display());
+        assert!(why.starts_with(&prefix), "{why}");
+        assert_eq!(install.err().as_deref(), Some(why.as_str()));
     }
 }
