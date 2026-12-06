@@ -7,7 +7,7 @@
 The eval reaches a real model on your own credential, so it follows lane 2 (CLAUDE.md rule 5): no workflow runs it and no credential for it is registered on the repository. Running it less often in CI would not change that a credential on a public repository's runner is a vulnerability. Run it yourself:
 
 - before and after a change that trims, splits or moves published pages, and compare the two;
-- before a release: issue #2664 decided that `tag-release` will run it, with `--require-score` set from the current baseline so a drop fails the step; until that skill step exists, run it by hand.
+- before a release: `tag-release` runs the full set with `--require-score 100`, so a drop from the current baseline stops the release (issue #2664).
 
 ## What it needs
 
