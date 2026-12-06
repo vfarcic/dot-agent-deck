@@ -1893,6 +1893,7 @@ fn restore_023_legacy_mode_daemon_agent_becomes_dashboard_card() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("start legacy-mode agent over attach socket");
     assert!(
@@ -1964,6 +1965,7 @@ fn tokenless_orchestration_start(cwd: &str) -> AttachRequest {
         authoring_kind: None,
         client_seeded_kind: None,
         remember_command: false,
+        from_snapshot: false,
     }
 }
 

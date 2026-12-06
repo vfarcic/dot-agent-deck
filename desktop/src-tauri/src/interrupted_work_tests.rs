@@ -515,9 +515,7 @@ async fn a_restore_is_sent_as_chosen_with_no_pane_claim() {
     }
 }
 
-/// A start-over names the one attempt, with no pane claim, and is withheld
-/// from another daemon process than the one named; a refusal comes back as
-/// the daemon worded it.
+/// Scenario: A person starts over one interrupted attempt through the desktop bridge. Another daemon process is sent nothing; the named process's refusal or successful start comes back to the desktop unchanged.
 #[tokio::test]
 async fn a_start_over_is_sent_to_the_named_process_only() {
     let (_dir, socket) = scratch();
@@ -567,4 +565,48 @@ async fn a_start_over_is_sent_to_the_named_process_only() {
         ),
         "{seen:?}"
     );
+
+    let (_dir, socket) = scratch();
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let server = tokio::spawn(daemon(listener, restoring(), INSTANCE, |_| {
+        let mut response = AttachResponse::ok();
+        response.interrupted_start_over = Some(StartOverOutcome {
+            started: Some(restored_agent()),
+            ..StartOverOutcome::default()
+        });
+        response
+    }));
+    let client = DaemonClient::new(socket);
+    let answer = start_over(&client, INSTANCE, "w-1", "run/7", false)
+        .await
+        .expect("a person's start-over is answered");
+    let InterruptedWorkReply::Answered { instance, answer } = answer else {
+        panic!("expected a successful start-over, got {answer:?}");
+    };
+    assert_eq!(instance, INSTANCE);
+    assert_eq!(answer.started, Some(restored_agent()));
+    assert_eq!(answer.refused, None);
+    drop(client);
+    server.await.unwrap();
+}
+
+/// Scenario: A person chooses Send saved task through the desktop bridge for the daemon process that offered it. A successful answer reaches the desktop without a refusal sentence.
+#[tokio::test]
+async fn a_person_can_send_the_saved_task_through_the_desktop_bridge() {
+    let (_dir, socket) = scratch();
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let server = tokio::spawn(daemon(
+        listener,
+        vec![
+            CAP_HELLO_FOLLOW_ON,
+            CAP_INTERRUPTED_WORK,
+            dot_agent_deck::daemon_protocol::CAP_SEND_SAVED_TASK,
+        ],
+        INSTANCE,
+        |_| AttachResponse::ok(),
+    ));
+    let client = DaemonClient::new(socket);
+    assert_eq!(send_saved_task(&client, INSTANCE, "41").await, Ok(None));
+    drop(client);
+    server.await.unwrap();
 }

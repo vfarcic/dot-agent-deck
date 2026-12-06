@@ -11,8 +11,25 @@ export interface ConfirmChoice {
   keepWorktree: boolean;
 }
 
-/** A confirmation's act. Most ignore the choice; a close that can keep its worktree reads it. */
-export type ConfirmAction = (choice: ConfirmChoice) => Promise<void>;
+/**
+ * PRD #1790 review R10 — what an act the daemon refused shows in place of the
+ * question, as the TUI's Stop dialog does: a title, the refusal, one line per
+ * thing that holds it up, and how to proceed anyway. The dialog then offers
+ * only OK, and nothing was done.
+ */
+export interface ConfirmRefusal {
+  title: string;
+  summary: string;
+  lines: readonly string[];
+  hint: string;
+}
+
+/**
+ * A confirmation's act. Most ignore the choice; a close that can keep its
+ * worktree reads it. One that resolves to a {@link ConfirmRefusal} keeps the
+ * dialog open to show it; any other outcome closes the dialog.
+ */
+export type ConfirmAction = (choice: ConfirmChoice) => Promise<void | ConfirmRefusal>;
 
 /**
  * One irreversible-enough act, described in the terms the user needs to decide.
@@ -66,6 +83,9 @@ export function ConfirmDialog({ state, onClose }: { state: ConfirmState; onClose
   const [preview, setPreview] = useState<{ state: ConfirmState; report: WorktreeCloseReport | null }>();
   /* The box's answer, for the confirmation it was given on: a newer one starts unticked. */
   const [keepChecked, setKeepChecked] = useState<{ state: ConfirmState; checked: boolean }>();
+  /* The refusal an act of this confirmation came back with; a newer confirmation shows its own question. */
+  const [refused, setRefused] = useState<{ state: ConfirmState; refusal: ConfirmRefusal }>();
+  const refusal = refused?.state === state ? refused.refusal : undefined;
   const report = preview?.state === state ? preview.report : null;
   const kept = report?.kept ?? null;
   const keepPath = state.keepWorktree ? report?.keepWorktree ?? null : null;
@@ -102,12 +122,25 @@ export function ConfirmDialog({ state, onClose }: { state: ConfirmState; onClose
   const run = (which: "confirm" | "alternative", action: ConfirmAction) => {
     setBusy(which);
     const asked = state;
-    void action({ keepWorktree }).finally(() => { if (shown.current === asked) onClose(); });
+    void action({ keepWorktree }).then(
+      (outcome) => {
+        if (shown.current !== asked) return;
+        if (outcome) {
+          setRefused({ state: asked, refusal: outcome });
+          setBusy(undefined);
+        } else onClose();
+      },
+      (cause: unknown) => {
+        if (shown.current === asked) onClose();
+        throw cause;
+      },
+    );
   };
   const confirm = () => run("confirm", state.action);
   const alternative = state.alternative;
   /* Issue #2436: with two closes, the one the dialog leads with is filled and the other outlined. */
   const leads = (which: "confirm" | "alternative") => alternative !== undefined && (which === "alternative") === Boolean(alternative.primary);
   const tone = state.neutral ? "primary" : "danger";
+  if (refusal) return <div ref={placed} className="dialog-backdrop" role="presentation" onMouseDown={onClose}><section ref={ref} tabIndex={-1} className="confirm-dialog confirm-refusal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" data-testid="confirm-refusal" onMouseDown={(event) => event.stopPropagation()}><div className="danger-icon"><CircleStop size={20} /></div><h2 id="confirm-title">{refusal.title}</h2><p className="confirm-refusal-summary">{refusal.summary}</p>{refusal.lines.length > 0 && <ul className="confirm-refusal-lines">{refusal.lines.map((line, index) => <li key={`${index}:${line}`}>{line}</li>)}</ul>}<p className="confirm-refusal-hint">{refusal.hint}</p><div><button className="button primary" onClick={onClose}>OK</button></div></section></div>;
   return <div ref={placed} className="dialog-backdrop" role="presentation" onMouseDown={onClose}><section ref={ref} tabIndex={-1} className={`confirm-dialog confirm-question${kept ? " has-worktree-preview" : ""}`} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" onMouseDown={(event) => event.stopPropagation()}>{!state.neutral && <div className="danger-icon"><CircleStop size={20} /></div>}<h2 id="confirm-title">{state.title}</h2><p>{state.body}</p>{kept && <p className="worktree-close-preview"><KeptWorktreeText kept={kept} /></p>}{keepPath && <label className="keep-worktree-option" title={`Keeps ${sanitizeText(keepPath)}`}><input type="checkbox" checked={keepWorktree} disabled={Boolean(busy)} onChange={(event) => setKeepChecked({ state, checked: event.target.checked })} /> Keep the worktree</label>}<div><button className="button secondary" onClick={onClose}>{state.cancelLabel ?? "Cancel"}</button><button className={`button ${tone}${leads("confirm") ? " leads" : ""}`} disabled={Boolean(busy) || checking} onClick={confirm}>{busy === "confirm" ? state.busyLabel : checking ? "Checking worktree…" : state.label}</button>{alternative && <button className={`button ${tone}${leads("alternative") ? " leads" : ""}`} disabled={Boolean(busy) || checking} onClick={() => run("alternative", alternative.action)}>{busy === "alternative" ? state.busyLabel : alternative.label}</button>}</div></section></div>;
 }

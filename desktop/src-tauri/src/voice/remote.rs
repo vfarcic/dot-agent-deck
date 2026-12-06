@@ -851,6 +851,7 @@ mod tests {
                 "next_interrupted_reports",
                 "previous_interrupted_reports",
                 "restore_interrupted",
+                "send_saved_task",
                 "switch_deck",
                 "voice_off",
                 "list_commands",

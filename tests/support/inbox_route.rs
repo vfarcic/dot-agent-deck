@@ -141,6 +141,12 @@ while True:
     ))
 }
 
+/// Whether `pid` is a process of this user that has not been reaped.
+fn running(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
 pub fn observe(endpoint: &impl Endpoint, agent: &str) -> Pane {
     let records = common::agent_records_on(endpoint.attach_socket());
     let record = records
@@ -153,11 +159,25 @@ pub fn observe(endpoint: &impl Endpoint, agent: &str) -> Pane {
     // Match the doorbell fixture: startup gets the harness's load-scaled
     // child boot ceiling, independently of message-behavior waits.
     let boot_budget = common::child_boot_budget();
+    // Agent ids start at 1 again in each daemon, so a stand-in started in the
+    // same directory after a restart rewrites the file of one the old daemon
+    // ran. Wait for a running process's pid, and keep the value read here: the
+    // new stand-in empties the file before it writes its own.
+    let pid = std::cell::Cell::new(None);
     assert!(
-        common::wait_until(boot_budget, || std::fs::read_to_string(&pid_path)
-            .is_ok_and(|s| s.parse::<u32>().is_ok())),
+        common::wait_until(boot_budget, || {
+            pid.set(
+                std::fs::read_to_string(&pid_path)
+                    .ok()
+                    .and_then(|text| text.parse::<u32>().ok())
+                    .filter(|pid| running(*pid)),
+            );
+            pid.get().is_some()
+        }),
         "stand-in must start within {boot_budget:?}: {agent}"
     );
+    // Read after the pid: the stand-in's shell writes its capability before it
+    // runs the stand-in, over the file an earlier agent of this id left.
     let token = tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(common::recorded_hook_capability(cwd, agent))
@@ -166,7 +186,7 @@ pub fn observe(endpoint: &impl Endpoint, agent: &str) -> Pane {
         id: record.pane_id_env.clone().expect("pane identity"),
         agent: agent.into(),
         token,
-        pid: std::fs::read_to_string(pid_path).unwrap().parse().unwrap(),
+        pid: pid.get().expect("the wait read the stand-in's pid"),
         capture: base.with_extension("bytes"),
         attach_socket: endpoint.attach_socket().into(),
     }

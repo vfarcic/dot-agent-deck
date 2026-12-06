@@ -654,7 +654,7 @@ Note what is **absent** from that template and deliberately so: the gate list fr
 
 ### Immediately before each dispatch
 
-**Check the disk first, as [`dispatch-base`](../dispatch-base/SKILL.md#before-each-dispatch-check-the-disk) says**: a PRD unit's build is among the heaviest a queue starts.
+**Check the disk and the memory first, as [`dispatch-base`](../dispatch-base/SKILL.md#before-each-dispatch-check-the-disk) says**: a PRD unit's build is among the heaviest a queue starts.
 
 Re-check **immediately before each dispatch**, not once for the batch, give up the claim on a PRD that is then not dispatched, and handle a refused `dispatch`, exactly as [`/issue-queue`'s "Immediately before each dispatch"](../issue-queue/SKILL.md#immediately-before-each-dispatch) says. PRDs move: a document can land, a first PR can open, another account can claim one. Read that section's steps 3a–3c as this skill's steps 4a–4c.
 

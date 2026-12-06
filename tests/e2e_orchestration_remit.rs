@@ -1368,6 +1368,7 @@ fn orchestration_remit_011_a_tab_without_its_own_context_rearms_without_a_task_a
                 authoring_kind: None,
                 client_seeded_kind: None,
                 remember_command: false,
+                from_snapshot: false,
             })
             .expect("start a role over the daemon socket");
         assert!(

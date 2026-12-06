@@ -191,7 +191,7 @@ fn launcher_option_takes_arg(launcher: &str, opt: &str) -> bool {
 /// options containing `c` counts; a LONG option like `--rcfile` (which merely
 /// happens to contain the letter `c`) is deliberately NOT command mode, so a
 /// startup-file path is never mistaken for a `-c` script.
-fn is_shell_command_flag(arg: &str) -> bool {
+pub(crate) fn is_shell_command_flag(arg: &str) -> bool {
     match arg.strip_prefix('-') {
         Some(rest) if !rest.is_empty() && !rest.starts_with('-') => {
             rest.chars().all(|c| c.is_ascii_alphabetic()) && rest.contains('c')
@@ -1002,6 +1002,16 @@ pub const CLEAR_SESSION_START_METADATA_KEY: &str = "session_start_source";
 /// was caused by the user running `/clear`".
 pub const CLEAR_SESSION_START_METADATA_VALUE: &str = "clear";
 
+/// PRD #1790 PR C: `AgentEvent.metadata` key marking a Claude Code
+/// `SessionEnd` that ended a conversation the same process goes on from —
+/// Claude Code's `reason: "clear"` — so the daemon does not read it as the
+/// agent's exit ([`crate::launch_mark::LaunchBoundary`]). Carries
+/// [`CLEAR_SESSION_START_METADATA_VALUE`] and nothing else, on `SessionEnd`
+/// only; every other `reason` stays dropped. Additive, like
+/// [`CLEAR_SESSION_START_METADATA_KEY`]: an older hook CLI omits it and the
+/// daemon reads the end as an exit.
+pub const CLEAR_SESSION_END_METADATA_KEY: &str = "session_end_reason";
+
 /// PRD #1666 part 3, round 5-wake (plan rev 2 §6): on the wrapper's final
 /// event, its Idle or Error at its child's exit, how the wrapped command
 /// ended: its exit code (`"0"`, `"2"`), `"signal:<n>"` for a signal, or
@@ -1761,6 +1771,10 @@ impl AgentEvent {
             || self
                 .metadata
                 .contains_key(crate::inbox_display::CARD_INBOX_METADATA_KEY)
+            // PRD #1790 PR C: likewise its restore warning.
+            || self
+                .metadata
+                .contains_key(crate::launch_mark::RESTORE_WARNING_METADATA_KEY)
             || self
                 .metadata
                 .contains_key(QUESTION_ANSWERED_BY_DECK_METADATA_KEY)
@@ -1818,6 +1832,33 @@ pub struct PresentedToken {
 /// ([`crate::hook_binary::stamp_hook_line`]): `deck_build` and `deck_exe`, which
 /// an older daemon ignores for the same reason.
 pub fn agent_event_line(event: &AgentEvent, token: Option<&str>) -> serde_json::Result<String> {
+    serde_json::to_string(&agent_event_value(event, token)?)
+}
+
+/// [`agent_event_line`] for a line the agent's own hook sends, from inside the
+/// agent's process tree: it also says whether that agent's launch came
+/// through the deck's launch shim ([`crate::launch_mark::stamp_hook_line`],
+/// PRD #1790 PR C). Not for a line the deck's own wrapper sends, which runs
+/// outside the agent the shim started.
+pub fn agent_hook_event_line(
+    event: &AgentEvent,
+    token: Option<&str>,
+) -> serde_json::Result<String> {
+    let mut value = agent_event_value(event, token)?;
+    // A test standing in for an older hook binary sends no stamp of either
+    // kind, as that binary would not.
+    if let serde_json::Value::Object(map) = &mut value
+        && !crate::inbox_oneshot::stands_in_for_pre_inbox_hooks()
+    {
+        crate::launch_mark::stamp_hook_line(map, &event.agent_type);
+    }
+    serde_json::to_string(&value)
+}
+
+fn agent_event_value(
+    event: &AgentEvent,
+    token: Option<&str>,
+) -> serde_json::Result<serde_json::Value> {
     let mut value = serde_json::to_value(event)?;
     if let serde_json::Value::Object(map) = &mut value {
         if let Some(token) = token {
@@ -1832,7 +1873,7 @@ pub fn agent_event_line(event: &AgentEvent, token: Option<&str>) -> serde_json::
             crate::hook_binary::stamp_hook_line(map);
         }
     }
-    serde_json::to_string(&value)
+    Ok(value)
 }
 
 /// Envelope for messages sent to the daemon over the Unix socket.
@@ -3415,6 +3456,16 @@ pub enum BroadcastMsg {
     /// tag as [`Self::Unknown`] and the stream survives.
     #[serde(rename = "role_ended")]
     RoleEnded(crate::ended_role::EndedRole),
+    /// PRD #1790 PR C: the daemon decided, from an agent's first report,
+    /// whether its launch came through the deck's launcher — so whether it
+    /// will come back after a restart ([`crate::launch_mark`]). The same value
+    /// rides that agent's record ([`crate::agent_pty::AgentRecord::restore_warning`])
+    /// for a client that lists it later.
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it reads the
+    /// tag as [`Self::Unknown`] and the stream survives.
+    #[serde(rename = "restore_warning")]
+    RestoreWarning(crate::launch_mark::RestoreWarningNotice),
     /// A `kind` tag this build has never heard of (issue #801 item 3, applied
     /// by PRD #741 M8).
     ///

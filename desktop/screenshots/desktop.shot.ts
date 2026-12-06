@@ -617,6 +617,218 @@ desktopScenario("interrupted-work", async (page) => {
   await expect(dialog.getByTestId("interrupted-other-agents")).toHaveText("Other agents");
 });
 
+// PRD #1790 — the daemon brought the `docs` agents back on its own after a
+// restart (`interrupted=auto-docs`): the two Claude Code agents and the Codex
+// with their conversations, the Devin unit started over, its saved task held. The corner notice says so, as the TUI's footer does.
+desktopScenario("auto-restore-notice", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-docs");
+  const toast = page.getByTestId("restart-toast");
+  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: Plan / architecture, Desktop implementation, Contract review.");
+  await expect(toast).toContainText("Started over without their conversations: User-path verification.");
+  await expect(page.locator(".overview-row")).toHaveCount(4);
+});
+
+// PRD #1790 PR C — an agent started by its full path, on the dashboard: its
+// row says a restart will not bring it back (`launcher=bypassed`).
+desktopScenario("launcher-warning", async (page) => {
+  await overview(page, "docs", "&launcher=bypassed");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  const warning = page.getByTestId("overview-restore-warning");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText("Won't come back after a restart: it was started outside the deck's launcher.");
+  await expect(page.locator(".overview-row").filter({ has: warning })).toContainText("Contract review");
+});
+
+// PRD #1790 PR C — the same agent opened from its row: its pane's header
+// carries the warning its row gives.
+desktopScenario("launcher-warning-pane", async (page) => {
+  await useDomTerminal(page);
+  await overview(page, "docs", "&launcher=bypassed");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  await page.getByRole("row", { name: "Open Contract review agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  const warning = pane.locator('[data-testid^="restore-warning-"]');
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText("Won't come back after a restart: it was started outside the deck's launcher.");
+  await expect(pane.getByRole("button", { name: "Close agent", exact: true })).toBeVisible();
+});
+
+// PRD #1790 — the deck stopped unexpectedly soon after it brought agents
+// back, so this start brought none back (`interrupted=auto-held`).
+desktopScenario("auto-restore-held", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-held");
+  await expect(page.getByTestId("restart-toast")).toContainText("The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back.");
+  await expect(page.locator(".overview-row")).toHaveCount(0);
+});
+
+// PRD #1790 decision D4 — the started-over unit's row offers Send saved task.
+desktopScenario("send-saved-task", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-docs");
+  await page.getByRole("button", { name: "Dismiss restart notice" }).click();
+  await expect(page.getByTestId("restart-toast")).toHaveCount(0);
+  const send = page.getByTestId("overview-send-saved-task");
+  await expect(send).toHaveCount(1);
+  await expect(send).toBeEnabled();
+  await expect(page.locator(".overview-row").filter({ has: send })).toContainText("User-path verification");
+});
+
+// PRD #1790 decision D4 — the same row after Send saved task was pressed.
+desktopScenario("send-saved-task-sent", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-docs");
+  await page.getByRole("button", { name: "Dismiss restart notice" }).click();
+  await expect(page.getByTestId("restart-toast")).toHaveCount(0);
+  const send = page.getByTestId("overview-send-saved-task");
+  await send.click();
+  await expect(page.getByTestId("overview-saved-task").getByRole("status")).toHaveText("Saved task sent.");
+  await expect(send).toBeDisabled();
+});
+
+// PRD #1790 — before a restart, the deck says what becomes of each agent:
+// the Upgrade dialog's restart question on the `upgrade` fixture with the
+// forecast on (`forecast=1`).
+desktopScenario("restart-forecast", async (page) => {
+  await page.goto("/?fixture=1&state=upgrade&forecast=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  const buildBox = page.getByTestId("daemon-group").filter({ has: page.getByTestId("daemon-identity").getByText("dev@build-box", { exact: true }) });
+  await buildBox.getByTestId("daemon-upgrade").click();
+  await page.getByTestId("upgrade-start").click();
+  await expect(page.getByTestId("upgrade-decision")).toBeVisible();
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("back with its conversation, waiting for you");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.");
+});
+
+// PRD #1790 PR C — the same restart question for an agent started by its
+// full path: it will not come back, for the reason its tile gives.
+desktopScenario("restart-forecast-launcher", async (page) => {
+  await page.goto("/?fixture=1&state=upgrade&forecast=1&launcher=bypassed");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  const buildBox = page.getByTestId("daemon-group").filter({ has: page.getByTestId("daemon-identity").getByText("dev@build-box", { exact: true }) });
+  await buildBox.getByTestId("daemon-upgrade").click();
+  await page.getByTestId("upgrade-start").click();
+  await expect(page.getByTestId("upgrade-decision")).toBeVisible();
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("Plan / architecture (in /home/dev/code/dot-agent-deck) — back with its conversation, waiting for you");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("Contract review (in /home/dev/code/scratch) — will not come back. It was started outside the deck's launcher.");
+});
+
+// PRD #1790 PR C — the step before `restart-forecast-launcher`'s question:
+// the same deck's dashboard, Contract review's row carrying its launcher
+// warning and dev@build-box's Upgrade button not yet pressed.
+async function launcherUpgradeDeck(page: Page): Promise<Locator> {
+  await page.goto("/?fixture=1&state=upgrade&forecast=1&launcher=bypassed");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  return page.getByTestId("daemon-group").filter({ has: page.getByTestId("daemon-identity").getByText("dev@build-box", { exact: true }) });
+}
+
+desktopScenario("restart-forecast-launcher-upgrade-button", async (page) => {
+  const buildBox = await launcherUpgradeDeck(page);
+  const warning = buildBox.getByTestId("overview-restore-warning");
+  await expect(warning).toHaveText("Won't come back after a restart: it was started outside the deck's launcher.");
+  await expect(buildBox.locator(".overview-row").filter({ has: page.getByTestId("overview-restore-warning") })).toContainText("Contract review");
+  await expect(buildBox.getByTestId("daemon-upgrade")).toBeVisible();
+  await expect(buildBox.getByTestId("daemon-upgrade")).toBeEnabled();
+  await expect(page.getByTestId("upgrade-dialog")).toHaveCount(0);
+});
+
+// PRD #1790 PR C — Upgrade pressed: the dialog's first step, before Upgrade
+// in it starts the install that ends at the restart question.
+desktopScenario("restart-forecast-launcher-upgrade-confirm", async (page) => {
+  const buildBox = await launcherUpgradeDeck(page);
+  await buildBox.getByTestId("daemon-upgrade").click();
+  const dialog = page.getByTestId("upgrade-dialog");
+  await expect(dialog).toHaveAttribute("data-phase", "confirm");
+  await expect(dialog.getByTestId("upgrade-confirm-body")).toContainText("you are shown each one and asked before anything is stopped");
+  await expect(dialog.getByTestId("upgrade-start")).toBeEnabled();
+  await expect(dialog.getByTestId("upgrade-cancel")).toBeVisible();
+});
+
+/**
+ * A live remote deck with Tauri's IPC mocked, whose daemon refuses Stop daemon
+ * with the agents in `heldBy`, then Stop daemon pressed and confirmed: the
+ * `Stop refused` dialog, returned once its heading is drawn. The rejection is
+ * the object `DesktopActionError::StopRefused` serialises to. The fixture
+ * preview offers no Stop daemon, which is why these are live.
+ */
+async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy: string[]): Promise<Locator> {
+  const deck = "deck-0000000000001790";
+  const summary = `daemon has ${heldBy.length} managed agent(s) running; pass --force to terminate them`;
+  const snapshot = {
+    connection: {
+      status: "connected", deckKind: "remote", deckId: deck, socketPath: "deploy@build-box",
+      clientProtocolVersion: 10, serverProtocolVersion: 10, clientBuildVersion: "0.51.0", daemonBuildVersion: "0.51.0",
+      daemonDetected: true, runningAgentCount: agents.length,
+    },
+    agents: agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, toolCount: 0, rows: 32, cols: 120, incarnation: `refusal-${agent.id}`, tab: { kind: "dashboard" } })),
+    protocolVersion: 10, source: "daemon", fleet: [deck],
+  };
+  const refusal = { message: [summary, ...heldBy, "To stop anyway, run: dot-agent-deck daemon stop --force"].join("\n"), summary, stopHeldBy: heldBy };
+  await page.addInitScript(([initial, refused]) => {
+    const callbacks = new Map<number, (event: unknown) => void>();
+    let next = 0;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+      transformCallback: (callback: (event: unknown) => void) => { const id = ++next; callbacks.set(id, callback); return id; },
+      unregisterCallback: (id: number) => callbacks.delete(id),
+      invoke: async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === "plugin:event|listen") return args.handler;
+        if (command === "plugin:event|unlisten") return;
+        if (command === "desktop_bootstrap" || command === "desktop_get_snapshot") return initial;
+        if (command === "desktop_features") return {};
+        if (command === "desktop_get_settings") {
+          const mode = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          return { settings: { version: 1, appearance: { mode }, zoom: { level: 1 } } };
+        }
+        if (command === "desktop_set_zoom") return args.level;
+        if (command === "desktop_run_action" && (args.action as { type?: string } | undefined)?.type === "stop_daemon") throw refused;
+        return { ok: true };
+      },
+    } });
+    Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
+      value: { unregisterListener: (_event: string, id: number) => callbacks.delete(id) },
+    });
+  }, [snapshot, refusal] as const);
+  await page.goto("/?live=1");
+  const card = page.locator(`[data-testid="daemon-group"][data-daemon-id="${deck}"]`);
+  await expect(card).toHaveAttribute("data-deck-connected", "yes");
+  await card.getByTestId("daemon-stop").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Stop daemon" }).click();
+  const refused = page.getByTestId("confirm-refusal");
+  await expect(refused.getByRole("heading")).toHaveText("Stop refused");
+  return refused;
+}
+
+// PRD #1790 review R10 — Stop daemon refused, in the TUI's words, with two
+// agents that hold it up.
+desktopScenario("stop-refusal", async (page) => {
+  const refused = await refusedStop(page, [
+    { id: "7", displayName: "reviewer", agentType: "devin", status: "idle" },
+    { id: "8", displayName: "scratch-shell", agentType: "shell", status: "idle" },
+  ], [
+    "reviewer — starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.",
+    "scratch-shell — will not come back. The pane ran a shell, not an agent, so there is no conversation to restore.",
+  ]);
+  await expect(refused.getByRole("listitem")).toHaveCount(2);
+  await expect(refused).toContainText("dot-agent-deck daemon stop --force");
+});
+
+// PRD #1790 PR C — the same refusal for the TUI `stop-refusal-launcher` deck:
+// Plan / architecture, started by its name, comes back with its conversation
+// and holds nothing up; Contract review, started by its full path, will not
+// come back, for the reason its row gives.
+desktopScenario("stop-refusal-launcher", async (page) => {
+  const refused = await refusedStop(page, [
+    { id: "1", displayName: "Plan / architecture", agentType: "claude_code", status: "idle" },
+    { id: "2", displayName: "Contract review", agentType: "claude_code", status: "idle", restoreWarning: "it was started outside the deck's launcher." },
+  ], [
+    "Contract review — will not come back. It was started outside the deck's launcher.",
+  ]);
+  await expect(refused.getByRole("listitem")).toHaveCount(1);
+  await expect(refused.getByRole("listitem")).toHaveText("Contract review — will not come back. It was started outside the deck's launcher.");
+  await expect(refused).toContainText("dot-agent-deck daemon stop --force");
+});
+
 /** Select the fixture project's directory in the shared New agent form. */
 async function projectInNewAgent(page: Page, query = ""): Promise<void> {
   await page.goto(`/?fixture=1&state=docs${query}`);
@@ -786,7 +998,7 @@ desktopScenario("role-commands-review", async (page) => {
 // it shows at (`?star=1`), over the empty dashboard.
 desktopScenario("star-prompt", async (page) => {
   await page.goto("/?fixture=1&state=empty&star=1");
-  const dialog = page.getByRole("alertdialog", { name: "Enjoying dot-agent-deck?" });
+  const dialog = page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
 });

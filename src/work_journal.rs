@@ -511,6 +511,15 @@ pub enum CloseHow {
     /// [`CloseHow::Dismissed`] is, once the new agent started, and read by an
     /// older daemon the same way.
     StartedOver,
+    /// PR #2646 audit N2: not a close. It withdraws the work's latest
+    /// [`CloseHow::StartedOver`]: Send saved task writes that close before it
+    /// posts a started-over unit's saved task, so a restart cannot send the
+    /// task twice, and this line after a post that failed, so the unit is
+    /// listed again once no agent holds its task. An older daemon cannot
+    /// decode this value and skips the line as unparsable (it does not stop
+    /// launch-record pruning, nor make its list incomplete); after a
+    /// downgrade it reads the unit as closed, so lists it no more.
+    Reopened,
 }
 
 /// PRD #1790 stage 3: how an [`Event::AttemptRestored`] brought an attempt
@@ -572,6 +581,10 @@ pub enum ShimOutcome {
     SessionIdInvalid,
     /// Refused: the program has no resume by id.
     AgentCannotResume,
+    /// PRD #1790 review R1: refused, and the program not run: the
+    /// daemon's own automatic restore asked, and the arguments the agent is
+    /// really started with give it a task or run it without a person.
+    CommandPrompt,
     /// Refused, with a reason the deck could not read.
     Refused,
     /// An outcome of a newer daemon's.
@@ -715,6 +728,12 @@ pub enum Event {
         /// before it was recorded. Additive under `v:1`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// PRD #1790: the daemon brought the agent back on its own after its
+        /// start ([`crate::auto_restore`]), not a person. Additive under
+        /// `v:1`; absent (false) from a person's restore and from every line
+        /// written before it existed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto: bool,
     },
     /// PRD #1790 stage 3: a resume of `attempt` was tried and did not take,
     /// so the agent it started was stopped before anything was sent to it.
@@ -1649,6 +1668,29 @@ pub fn read_journal(state_dir: &Path) -> io::Result<JournalRead> {
     read_journal_with(state_dir, Budgets::default().read)
 }
 
+/// PRD #1790: [`WorkJournal::run_is_live`] for a reader that holds no
+/// journal of its own (the CLI's restart forecast): whether run `run`'s
+/// lock in the journal under `state_dir` is held. A lock that cannot be
+/// judged counts as live; a run with no lock file, or no journal, is not.
+pub fn run_is_live_in(state_dir: &Path, run: &str) -> bool {
+    if !valid_component(run) {
+        return true;
+    }
+    let Ok(anchor) = TrustedDir::anchor(state_dir) else {
+        return true;
+    };
+    let dir = match anchor.child(DIR_NAME, false) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match dir.open_regular(lock_name(run)) {
+        Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
 /// [`read_journal`] within `budget`.
 pub fn read_journal_with(state_dir: &Path, budget: Budget) -> io::Result<JournalRead> {
     let anchor = TrustedDir::anchor(state_dir)?;
@@ -1858,6 +1900,8 @@ struct Writer {
     rotate_sync_fault: Option<Arc<AtomicU64>>,
     #[cfg(test)]
     rotate_remove_fault: Option<Arc<AtomicU64>>,
+    #[cfg(test)]
+    write_fault: Option<Arc<AtomicU64>>,
     /// Session events queued under the quota ([`Store::queued_sessions`]).
     queued_sessions: Arc<AtomicUsize>,
     /// Released when the writer ends, after everything is written.
@@ -1912,6 +1956,14 @@ impl Writer {
     fn write(&mut self, event: Event, ts_ms: u64) -> Result<u64, RecordError> {
         if self.broken {
             return Err(RecordError::Broken);
+        }
+        #[cfg(test)]
+        if let Some(faults) = &self.write_fault
+            && faults
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            return Err(RecordError::Io(io::Error::other("injected write failure")));
         }
         let line = Line {
             v: SCHEMA_VERSION,
@@ -2135,6 +2187,9 @@ pub(crate) struct TestHooks {
     /// While above zero, each removal of a new segment whose directory sync
     /// failed fails too and takes one off.
     pub(crate) rotate_remove_fault: Option<Arc<AtomicU64>>,
+    /// While above zero, each event the writer is given fails to be written,
+    /// as a full disk fails it, and takes one off.
+    pub(crate) write_fault: Option<Arc<AtomicU64>>,
     /// Holds each recovery attempt, with the lock not yet taken, until it is
     /// opened.
     pub(crate) recovery_gate: Option<Arc<WriterGate>>,
@@ -2154,6 +2209,7 @@ impl std::fmt::Debug for TestHooks {
             .field("chunk_probe_fault", &self.chunk_probe_fault)
             .field("rotate_sync_fault", &self.rotate_sync_fault)
             .field("rotate_remove_fault", &self.rotate_remove_fault)
+            .field("write_fault", &self.write_fault)
             .field("recovery_gate", &self.recovery_gate.is_some())
             .field("skipped_pending", &self.skipped_pending)
             .finish()
@@ -2402,6 +2458,8 @@ impl WorkJournal {
             rotate_sync_fault: options.hooks.rotate_sync_fault.clone(),
             #[cfg(test)]
             rotate_remove_fault: options.hooks.rotate_remove_fault.clone(),
+            #[cfg(test)]
+            write_fault: options.hooks.write_fault.clone(),
             queued_sessions: Arc::clone(&queued_sessions),
             _lock: lock,
             _done: done,
@@ -3670,6 +3728,14 @@ impl<'a> Index<'a> {
                     self.works[w as usize].parent = Some(p);
                 }
             }
+            // PR #2646 audit N2: a reopened work is kept as an unclosed one
+            // is, even when a close of another kind came before it, and
+            // however many `started_over` closes did (re-check B1: the list
+            // withdraws every one of them); a later close closes it again.
+            Event::Closed {
+                how: CloseHow::Reopened,
+                ..
+            } => self.works[w as usize].closed = false,
             Event::Closed { .. } => self.works[w as usize].closed = true,
             Event::AttemptStarted { attempt, .. } => {
                 if self.live.contains(&line.run) {

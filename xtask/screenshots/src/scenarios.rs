@@ -428,6 +428,66 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "auto-restore-notice",
+        description: "The daemon brought its agents back on its own after a restart: the notice in the TUI's footer row and the desktop's corner says which came back with their conversations and which started over (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "launcher-warning",
+        description: "An agent started by its full path rather than its name: its TUI card and its desktop dashboard row say it won't come back after a restart because it was started outside the deck's launcher, beside an agent started by its name with no warning (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "launcher-warning-pane",
+        description: "The same agent, started by its full path, opened from its dashboard row in the desktop app: its pane's header says it won't come back after a restart because it was started outside the deck's launcher (PRD #1790). Desktop only: the TUI shows the card beside its open pane, in `launcher-warning`.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "auto-restore-held",
+        description: "The deck stopped unexpectedly soon after it last brought agents back, so this start brought none back: the notice saying so, in both clients (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "send-saved-task",
+        description: "A dispatched unit the restart started over, its saved task not yet sent: the TUI's notice telling you to press T on its selected card, and the desktop row's Send saved task button (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "send-saved-task-sent",
+        description: "The same unit after Send saved task: `Saved task sent.` in the TUI's status line and on the desktop row, whose button is then disabled (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast",
+        description: "What becomes of each agent after a restart, before it happens: the TUI's quit dialog under Stop, and the desktop's Upgrade restart question (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast-launcher",
+        description: "An agent started by its full path in the restart forecast: the TUI's quit dialog under Stop and the desktop's Upgrade restart question say it will not come back because it was started outside the deck's launcher, beside an agent started by its name that comes back with its conversation (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast-launcher-upgrade-button",
+        description: "Where the desktop's restart question starts: the dashboard with an agent started by its full path on dev@build-box, its row's launcher warning and that daemon's Upgrade button, before it is pressed (PRD #1790). Desktop only: the TUI asks on quit, under Stop.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "restart-forecast-launcher-upgrade-confirm",
+        description: "Upgrade pressed on that daemon: the dialog's first step, saying what Upgrade installs and that each running agent is shown before anything is stopped, with Cancel and Upgrade; pressing Upgrade leads to `restart-forecast-launcher` (PRD #1790). Desktop only.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "stop-refusal-launcher",
+        description: "Stop refused because an agent started by its full path would not come back: the TUI's Stop and the desktop's Stop daemon show the `Stop refused` dialog with that agent's line, that it was started outside the deck's launcher, and `dot-agent-deck daemon stop --force` (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "stop-refusal",
+        description: "Stop refused because an agent would start over or not come back: the same `Stop refused` dialog in the TUI's Stop and the desktop's Stop daemon, with the daemon's reason, each agent's line and `dot-agent-deck daemon stop --force` (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "project-trust",
         description: "Review project commands for the orchestration `team`, changed since it was approved: `coder` changed, `tester` new, `reviewer` removed — opened from New Agent in both clients (PRD #1885).",
         clients: &[Client::Tui, Client::Desktop],
@@ -469,7 +529,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "star-prompt",
-        description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying dot-agent-deck? dialog over an empty dashboard (PRD #2174).",
+        description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying DOT Deck? dialog over an empty dashboard (PRD #2174).",
         clients: &[Client::Tui, Client::Desktop],
     },
 ];

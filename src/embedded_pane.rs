@@ -82,6 +82,9 @@ pub struct HydratedPane {
     /// ungated controller. Not the event stream's, which may not be open yet
     /// when hydration seeds the card (PR #1817 review 4347247784).
     pub incarnation: Incarnation,
+    /// PRD #1790 PR C: why this agent will not come back after a restart, as
+    /// its record says ([`crate::agent_pty::AgentRecord::restore_warning`]).
+    pub restore_warning: Option<String>,
 }
 
 /// Commands the per-pane I/O task drains from `input_rx`. `Input` carries
@@ -1996,6 +1999,8 @@ impl EmbeddedPaneController {
         // Issue #1496: the authoring kind of a form start the TUI seeds
         // itself, recorded by the daemon on the agent.
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+        // PRD #1790 review R7: a replay of the saved workspace.
+        from_snapshot: bool,
     ) -> Result<String, PaneError> {
         // Tag the spawned process so daemon-spawned agents see
         // DOT_AGENT_DECK_PANE_ID and can emit hook events back to this
@@ -2066,6 +2071,8 @@ impl EmbeddedPaneController {
                             .start_client_seeded_form_agent(opts, authoring_kind)
                             .await
                             .map(|form| form.agent_id)?
+                    } else if from_snapshot {
+                        client_for_calls.start_agent_from_snapshot(opts).await?
                     } else {
                         client_for_calls.start_agent(opts).await?
                     };
@@ -2572,6 +2579,7 @@ impl EmbeddedPaneController {
                     .as_deref()
                     .map(std::path::PathBuf::from),
                 incarnation: attached_on,
+                restore_warning: record.restore_warning.clone(),
             });
         }
         hydrated
@@ -2965,6 +2973,72 @@ impl EmbeddedPaneController {
             .block_on(async move { client.send_shutdown().await })
             .map_err(|e| PaneError::CommandFailed(format!("send_shutdown: {e}")))
     }
+
+    /// PRD #1790 review R10: the **Stop** option's stop, with the guard
+    /// `dot-agent-deck daemon stop` and the desktop's Stop run. A daemon that
+    /// answers [`crate::daemon_protocol::CAP_STOP_DAEMON`] is asked to stop
+    /// without `--force`, and refuses while an agent it runs would not come
+    /// back after the restart ([`GuardedStop::Refused`]), which leaves the
+    /// daemon and every agent running. A daemon that answered the question
+    /// and does not have that capability, an older one, is sent the unguarded
+    /// [`Self::shutdown_daemon`] frame, as before. One that did not answer it
+    /// is sent nothing ([`GuardedStop::Unchecked`], review N5): whether the
+    /// stop is safe is not known.
+    ///
+    /// PR #2646 audit A7: the question and the stop go to one daemon
+    /// ([`crate::daemon_client::DaemonClient::stop_daemon_checked`]): the
+    /// answer is never one a daemon this one replaced gave, so a newer
+    /// daemon that took its place is never sent the unguarded frame.
+    pub fn stop_daemon_guarded(&self) -> Result<GuardedStop, PaneError> {
+        let client = self.client.clone();
+        self.runtime.block_on(async move {
+            match client.stop_daemon_checked(false, true).await {
+                // No daemon was there to ask, so the stop failed.
+                Ok(crate::daemon_stop::CheckedStop::Wire(
+                    crate::daemon_stop::WireStopOutcome::NoDaemonRunning,
+                )) => Err(PaneError::CommandFailed(
+                    "stop-daemon: no daemon was running".into(),
+                )),
+                Ok(_) => Ok(GuardedStop::Stopped),
+                Err(crate::daemon_stop::StopError::Unchecked(reason)) => {
+                    Ok(GuardedStop::Unchecked(reason))
+                }
+                Err(crate::daemon_stop::StopError::Refused(refusal)) => {
+                    // The names the daemon knows its agents by, so the
+                    // refusal names what holds the stop up.
+                    let names = client
+                        .list_agents()
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|record| Some((record.id, record.display_name?)))
+                        .collect();
+                    Ok(GuardedStop::Refused {
+                        refusal: *refusal,
+                        names,
+                    })
+                }
+                Err(e) => Err(PaneError::CommandFailed(format!("stop-daemon: {e}"))),
+            }
+        })
+    }
+}
+
+/// PRD #1790 review R10: what [`EmbeddedPaneController::stop_daemon_guarded`]
+/// did.
+#[derive(Debug)]
+pub enum GuardedStop {
+    /// The daemon stopped, or was not running.
+    Stopped,
+    /// The daemon refused and still runs, with every agent.
+    Refused {
+        refusal: crate::daemon_protocol::StopDaemonRefusal,
+        /// The daemon's name for each agent it listed, by agent id.
+        names: HashMap<String, String>,
+    },
+    /// Review N5: the daemon did not say whether it guards its stop, so it
+    /// was not asked to stop; why.
+    Unchecked(String),
 }
 
 /// Bounded wait for an in-flight daemon resize call. Two seconds is far
@@ -4869,7 +4943,7 @@ fn process_agent_output_chunk(
         // about the AGENT's output — and a rebuild has just thrown away every
         // line THIS parser retained, for reasons that are the deck's own
         // (`vt100` 0.16.2 panicking on a wide character in a short pane). Left
-        // counting, the very next scroll would explain Agent Deck's own history
+        // counting, the very next scroll would explain DOT Deck's own history
         // loss as a property of the agent. The counter measures the current
         // parser epoch, so it restarts with the parser.
         bytes_since_spawn.store(0, Ordering::Relaxed);
@@ -5273,6 +5347,7 @@ impl PaneController for EmbeddedPaneController {
             opts.seed,
             opts.remember_command,
             opts.authoring_kind,
+            opts.from_snapshot,
         );
         result.map(|id| (id, resolved))
     }
@@ -6233,7 +6308,7 @@ mod tests {
         // arm the cannot-scroll notice. Its trigger is "at least
         // SCROLL_NOTICE_MIN_SCREENFULS screenfuls fed, and zero retained lines"
         // — and a rebuild leaves a pane with zero retained lines for reasons
-        // that are Agent Deck's own, not the agent's. Without the reset the
+        // that are DOT Deck's own, not the agent's. Without the reset the
         // discarded parser's bytes would still be sitting in the counter and the
         // next scroll would explain the deck's own history loss as a property of
         // the agent.
@@ -8521,6 +8596,68 @@ mod keep_close_deadline_tests {
     use crate::daemon_protocol::{
         AttachResponse, KIND_REQ, PROTOCOL_VERSION, read_frame, write_resp,
     };
+
+    /// PRD #1790 review N5: Stop against a daemon that fails the capability
+    /// query sends no stop of any kind; one that answers it without the
+    /// guarded stop, an older daemon, gets the old shutdown frame.
+    #[test]
+    fn a_failed_capability_query_stops_nothing() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        for answers in [false, true] {
+            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+            let path = dir.path().join("stop.sock");
+            let listener = {
+                let _runtime = runtime.enter();
+                tokio::net::UnixListener::bind(&path).expect("bind the fake daemon")
+            };
+            let frames = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&frames);
+            let server = runtime.spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let log = Arc::clone(&log);
+                    tokio::spawn(async move {
+                        while let Ok(Some((kind, payload))) = read_frame(&mut stream).await {
+                            let hello = kind == KIND_REQ
+                                && serde_json::from_slice::<serde_json::Value>(&payload)
+                                    .is_ok_and(|request| request["op"] == "hello");
+                            if !hello {
+                                log.lock().unwrap().push(kind);
+                                return;
+                            }
+                            let reply = if answers {
+                                AttachResponse::hello(PROTOCOL_VERSION)
+                            } else {
+                                AttachResponse::err("not now")
+                            };
+                            if write_resp(&mut stream, &reply).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            let stopped = controller.stop_daemon_guarded();
+            if answers {
+                assert_eq!(
+                    *frames.lock().unwrap(),
+                    vec![crate::daemon_protocol::KIND_SHUTDOWN],
+                    "an older daemon keeps the shutdown frame: {stopped:?}"
+                );
+            } else {
+                assert!(
+                    matches!(stopped, Ok(GuardedStop::Unchecked(_))),
+                    "{stopped:?}"
+                );
+                assert!(frames.lock().unwrap().is_empty(), "nothing was sent");
+            }
+            server.abort();
+        }
+    }
 
     /// A daemon whose pane slot `pane` is held by `agent-2`, and whose every
     /// `stop-agent` is recorded (id, keep) and then never answered.

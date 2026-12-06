@@ -1,6 +1,6 @@
 ---
 name: docs-screenshots-review
-description: 'Check that a change to the user-facing docs covers both clients (the TUI and the desktop app) unless the feature exists in only one, keep screenshots out of the agent-facing docs pages, and keep the landing page''s and the installation page''s screenshots current. Use whenever you create, edit, move or delete any file under docs/ that is NOT under docs/develop/ (the pages published to agent-deck.devopstoolkit.ai), or the home page (site/landing/), in any task, including when the docs edit is a side effect of a code change, a changelog-driven update or a one-line fix. Also use when a user-visible UI change (TUI or desktop app) makes a screenshot on the landing page or in docs/installation.md stale. Invoke it before you report the docs change as done. Screenshots of a change for its pull request are pr-create''s, not this skill''s.'
+description: 'Check that a change to the user-facing docs covers both clients (the TUI and the desktop app) unless the feature exists in only one, keep screenshots out of the agent-facing docs pages, and keep the landing page''s and the installation page''s screenshots current. Use whenever you create, edit, move or delete any file under docs/ that is NOT under docs/develop/ (the pages published to deck.devopstoolkit.ai), or the home page (site/landing/), in any task, including when the docs edit is a side effect of a code change, a changelog-driven update or a one-line fix. Also use when a user-visible UI change (TUI or desktop app) makes a screenshot on the landing page or in docs/installation.md stale. Invoke it before you report the docs change as done. Screenshots of a change for its pull request are pr-create''s, not this skill''s.'
 user-invocable: true
 ---
 
@@ -45,9 +45,21 @@ Regenerate only the images those pages use: `--scenario` and `--client` narrow t
 
 Then build the site, `cargo xtask site <a-new-directory>`, which fails on a broken image or link.
 
+## 2a. Call the product DOT Deck
+
+CLAUDE.md rule 24 is the naming rule; check the page or the landing page against it. The first mention on the page reads "DOT Deck (`dot-agent-deck`)", later prose says "DOT Deck", and commands, file names, the config file, environment variables and the repository stay `dot-agent-deck`. "Agent Deck" on its own is another project's name: find it with
+
+```bash
+grep -niE 'agent[[:space:]]+deck' <the files you changed> \
+  | sed -E 's#/Volumes/Agent Deck##g; s#Agent Deck(\.app|_)##g' \
+  | grep -iE 'agent[[:space:]]+deck'
+```
+
+and rewrite every hit. The `sed` removes only the allowed names, not the whole line, so a bare name on the same line as `Agent Deck.app` is still reported, and `-i` catches any capitalisation. It reads one line at a time, so a name broken across two lines escapes it: read the diff too. What the `sed` lets through is the desktop app's bundle (`Agent Deck.app`), the volume its disk image mounts and the release's file names, which keep that name until the maintainer decides how to migrate it; text that points the user at one of them names it exactly. The landing page's own test (`xtask/site/tests/landing_page_metadata.rs`) fails on the bare name there, so this grep matters most for `docs/`.
+
 ## 3. Report
 
-Say in your report which of the two pages' images you regenerated, or that the change alters none of them.
+Say in your report which of the two pages' images you regenerated, or that the change alters none of them, and whether the naming check found anything.
 
 ## Why a skill and not a hook
 

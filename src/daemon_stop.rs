@@ -3,6 +3,10 @@
 //! Documented, non-`kill -9` way to recycle the local daemon. Three
 //! load-bearing properties:
 //!
+//! An unforced stop of a daemon that advertises the guarded wire `StopDaemon`
+//! uses that instead (PRD #1790 review F3, [`stop_over_local_wire`]); what
+//! follows is the pid path, for `--force` and for an older daemon.
+//!
 //! 1. **PID discovery via `peer_pid()`** ([`crate::platform::peercred::peer_pid`])
 //!    — `SO_PEERCRED` / `LOCAL_PEERPID` on the connected attach socket.
 //!    No protocol surface required, so this works against *any* daemon
@@ -13,8 +17,8 @@
 //!    over a forwarded socket it would name the tunnel rather than the daemon.
 //! 2. **Agent-liveness check via existing `ListAgents`** — predates
 //!    every change in this PRD, so a stale daemon answers normally.
-//!    Refuse without `--force` when ≥1 agent is alive (data-loss
-//!    guard). Issue #770 added a SECOND guard on the same reply: refuse
+//!    Refuse without `--force` when an alive agent would not come back
+//!    with its conversation (data-loss guard, PRD #1790 decision D5). Issue #770 added a SECOND guard on the same reply: refuse
 //!    when the daemon holds live orchestration ROLE registrations, which
 //!    are in-memory-only state a stop destroys for good. Both ride
 //!    `ListAgents`, so an older daemon that cannot report roles still
@@ -38,7 +42,9 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::agent_pty::{AgentPtyRegistry, AgentRecord};
-use crate::build_version_handshake::{HandshakeError, TerminateOutcome, terminate_daemon_graceful};
+use crate::build_version_handshake::{
+    HandshakeError, TerminateOutcome, poll_daemon_gone, terminate_daemon_graceful,
+};
 use crate::daemon_client::{LocalEndpoint, issue_command};
 use crate::daemon_protocol::{
     AttachRequest, CAP_STOP_DAEMON, StopDaemonRefusal, StopRefusalReason,
@@ -77,7 +83,18 @@ pub enum StopError {
     /// `ListAgents` round-trip failed (transport or daemon-level error).
     ListAgents(String),
     /// Daemon is hosting `ids` and `--force` was not passed.
-    LiveAgents { ids: Vec<String> },
+    ///
+    /// PR #2646 review (Qodo): `ids` are the daemon's raw agent ids, never
+    /// display strings, so a client's forecast still finds each agent by id;
+    /// [`named_agents`] names them only where they are shown.
+    LiveAgents {
+        ids: Vec<String>,
+        /// The name of each agent the daemon's listing named, by id.
+        names: std::collections::HashMap<String, String>,
+        /// The daemon's own restart forecast for each of `ids`, in order,
+        /// where its refusal carried one ([`StopDaemonRefusal::forecast`]).
+        forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
+    },
     /// Issue #770: the daemon holds live orchestration ROLE registrations and
     /// `--force` was not passed. Distinct from [`Self::LiveAgents`] and checked
     /// first, because the consequence is different in kind: the agents guard is
@@ -103,7 +120,9 @@ pub enum StopError {
     /// arriving already rendered. Folding them would mean re-deriving a message
     /// the daemon already sent, and a remote client cannot check the daemon's
     /// reasoning anyway — it has no view of the pane list except this reply.
-    Refused(StopDaemonRefusal),
+    /// Boxed: the refusal carries both renderings and every agent's
+    /// forecast, which would make every `Result<_, StopError>` that large.
+    Refused(Box<StopDaemonRefusal>),
     /// Issue #1049, wire path only: the daemon answered `ok = false` with no
     /// structured refusal. Either a genuine unrelated error, or — the case worth
     /// naming — a daemon predating [`AttachRequest::StopDaemon`], whose serde
@@ -131,6 +150,11 @@ pub enum StopError {
     /// forever and the confirmation budget below would never be reached
     /// (Greptile P1 on PR #1113).
     WireTimedOut,
+    /// PRD #1790 review F3: the daemon did not answer whether it guards its own
+    /// stop, so an unforced stop sent it nothing; why. The pid path is not
+    /// taken instead: only a daemon that answered and does not advertise
+    /// [`CAP_STOP_DAEMON`] is known to be older.
+    Unchecked(String),
 }
 
 /// Does `capabilities`, as advertised on a `Hello` reply, include the wire stop?
@@ -151,7 +175,7 @@ impl std::fmt::Display for StopError {
             Self::ConnectFailed(e) => write!(f, "failed to connect to daemon: {e}"),
             Self::PeerPid(e) => write!(f, "failed to read daemon's peer PID: {e}"),
             Self::ListAgents(msg) => write!(f, "list-agents failed: {msg}"),
-            Self::LiveAgents { ids } => {
+            Self::LiveAgents { ids, .. } => {
                 write!(
                     f,
                     "daemon has {n} managed agent(s) running; pass --force to terminate them",
@@ -183,6 +207,8 @@ impl std::fmt::Display for StopError {
                 "daemon accepted the connection but did not answer stop-daemon within {}s;                  whether it saw the request is unknown — retrying is safe",
                 WIRE_STOP_REQUEST_TIMEOUT.as_secs()
             ),
+            // The reason is logged where the query failed.
+            Self::Unchecked(_) => write!(f, "{STOP_UNCHECKED} {STOP_ANYWAY_HINT}"),
         }
     }
 }
@@ -193,7 +219,15 @@ impl std::error::Error for StopError {}
 /// `cmd_daemon_stop`, `cmd_daemon_restart`, and the integration test
 /// suite (`tests/daemon_stop.rs`).
 ///
-/// Step-by-step:
+/// **An unforced stop asks the daemon first** (PRD #1790 review F3) whether it
+/// advertises [`CAP_STOP_DAEMON`]. One that does is sent the guarded
+/// `StopDaemon { force: false }`, so it refuses or stops under its own
+/// admission freeze ([`stop_over_local_wire`]). One that answered without it is
+/// older and takes the pid path below. One that did not answer is stopped by
+/// neither: [`StopError::Unchecked`]. A forced stop asks nothing and takes the
+/// pid path, whose escalation the wire has no counterpart for.
+///
+/// The pid path, step by step:
 /// 1. `connect`. `ECONNREFUSED` / `ENOENT` fold into
 ///    [`StopOutcome::NoDaemonRunning`] — covers both "socket file
 ///    missing" (ENOENT) and "stale socket inode after a crash"
@@ -206,7 +240,7 @@ impl std::error::Error for StopError {}
 ///    [`crate::platform::proc::pin_process`] on that pid, while the
 ///    authenticated connection is still open, so nothing else can
 ///    acquire the pid before the escalation in step 4 names it.
-/// 3. Send `ListAgents`. Two refusals come off that one reply, and
+/// 3. Unforced, send `ListAgents`. Two refusals come off that one reply, and
 ///    neither signals anything — the user must resolve it or pass
 ///    `--force` consciously:
 ///    - Issue #770: the daemon reports ≥1 live orchestration ROLE →
@@ -224,33 +258,28 @@ pub async fn run_daemon_stop(
     endpoint: &LocalEndpoint,
     force: bool,
 ) -> Result<StopOutcome, StopError> {
-    let attach_path = endpoint.path();
-    let stream = match IpcStream::connect(attach_path).await {
-        Ok(s) => s,
-        Err(e)
-            if e.kind() == io::ErrorKind::ConnectionRefused
-                || e.kind() == io::ErrorKind::NotFound =>
-        {
-            // ENOENT — socket file is gone; the daemon never started
-            // or its cleanup unlinked the inode.
-            // ECONNREFUSED — stale socket inode after a crash / kill
-            // -9 / host reboot.
-            // Both are "no daemon" per the PRD's recovery contract;
-            // idempotent exit 0. A subsequent `daemon serve`
-            // (lazy-spawn or explicit) will unlink and rebind via the
-            // existing probe-remove-bind path under flock.
-            debug!(
-                target: "daemon_stop",
-                path = %attach_path.display(),
-                err = %e,
-                "no daemon running (connect failed)"
-            );
-            return Ok(StopOutcome::NoDaemonRunning);
+    let asked = if force {
+        None
+    } else {
+        match ask_stop_guard(endpoint).await? {
+            StopGuard::NoDaemon => return Ok(StopOutcome::NoDaemonRunning),
+            StopGuard::Guarded { pid } => return stop_over_local_wire(endpoint, pid).await,
+            StopGuard::Older { pid } => Some(pid),
         }
-        Err(e) => return Err(StopError::ConnectFailed(e)),
+    };
+    let attach_path = endpoint.path();
+    let Some(stream) = connect_daemon(attach_path).await? else {
+        return Ok(StopOutcome::NoDaemonRunning);
     };
 
     let pid = peer_pid(&stream).map_err(StopError::PeerPid)?;
+    // What was learned about an older daemon says nothing about the one that
+    // answers now.
+    if asked.is_some_and(|asked| asked != pid) {
+        return Err(unchecked(
+            "another daemon took over while the stop was being decided".into(),
+        ));
+    }
 
     // PRD #163 review (Greptile P1): from here on the daemon is identified only by
     // this number, and the pipe/socket that authenticated it is about to be
@@ -279,40 +308,26 @@ pub async fn run_daemon_stop(
         Err(e) => return Err(StopError::KillFailed(e)),
     };
 
-    let (mut rd, mut wr) = stream.into_split();
-    let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents)
-        .await
-        .map_err(|e| StopError::ListAgents(e.to_string()))?;
-    if !resp.ok {
-        return Err(StopError::ListAgents(resp.error.unwrap_or_default()));
-    }
-    // Prefer the typed agent_records (carries pane_id_env, display_name,
-    // etc.) but fall back to the legacy `agents` array of ids for
-    // forward-compat with daemons that don't emit agent_records.
-    let agent_ids: Vec<String> = resp
-        .agent_records
-        .map(|rs| rs.into_iter().map(|r| r.id).collect::<Vec<_>>())
-        .or(resp.agents)
-        .unwrap_or_default();
-    // Issue #770. Absent (`None`) is a daemon that predates the field, NOT a
-    // daemon with no roles — `unwrap_or_default()` collapses the two on purpose,
-    // because the only safe reading of "cannot answer" here is the pre-#770
-    // behaviour: skip this guard and let the agent guard below decide.
-    let orchestration_roles = resp.orchestration_roles.unwrap_or_default();
-    drop(rd);
-    drop(wr);
-
-    debug!(
-        target: "daemon_stop",
-        pid,
-        agent_count = agent_ids.len(),
-        orchestration_role_count = orchestration_roles.len(),
-        force,
-        "daemon_stop: probed daemon, deciding policy"
-    );
-
-    if let Some(refusal) = stop_refusal(&orchestration_roles, &agent_ids, force) {
-        return Err(refusal);
+    if force {
+        // Nothing to decide, and a daemon that answers nothing must still be
+        // stoppable this way: it is what `STOP_UNCHECKED` points at.
+        drop(stream);
+    } else {
+        let (mut rd, mut wr) = stream.into_split();
+        let listed = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents)
+            .await
+            .map_err(|e| StopError::ListAgents(e.to_string()))?;
+        drop(rd);
+        drop(wr);
+        let mut listing = Listing::of(listed)?;
+        debug!(
+            target: "daemon_stop",
+            pid,
+            agent_count = listing.agent_ids.len(),
+            orchestration_role_count = listing.roles.len(),
+            "daemon_stop: probed daemon, deciding policy"
+        );
+        decide_stop(endpoint, &mut listing).await?;
     }
 
     let force_window = if force {
@@ -337,6 +352,300 @@ pub async fn run_daemon_stop(
         // them into KillFailed for forward-compat if that ever changes.
         Err(other) => Err(StopError::KillFailed(io::Error::other(other.to_string()))),
     }
+}
+
+/// Connect to the daemon at `path`, `None` when none is there.
+async fn connect_daemon(path: &std::path::Path) -> Result<Option<IpcStream>, StopError> {
+    match IpcStream::connect(path).await {
+        Ok(stream) => Ok(Some(stream)),
+        // ENOENT — socket file is gone; the daemon never started
+        // or its cleanup unlinked the inode.
+        // ECONNREFUSED — stale socket inode after a crash / kill
+        // -9 / host reboot.
+        // Both are "no daemon" per the PRD's recovery contract;
+        // idempotent exit 0. A subsequent `daemon serve`
+        // (lazy-spawn or explicit) will unlink and rebind via the
+        // existing probe-remove-bind path under flock.
+        Err(e)
+            if e.kind() == io::ErrorKind::ConnectionRefused
+                || e.kind() == io::ErrorKind::NotFound =>
+        {
+            debug!(
+                target: "daemon_stop",
+                path = %path.display(),
+                err = %e,
+                "no daemon running (connect failed)"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(StopError::ConnectFailed(e)),
+    }
+}
+
+/// What an unforced stop learned from the daemon before it decides how to stop
+/// it ([`run_daemon_stop`]).
+enum StopGuard {
+    /// It advertises [`CAP_STOP_DAEMON`], this process.
+    Guarded { pid: u32 },
+    /// It answered and does not: an older daemon, this process.
+    Older { pid: u32 },
+    /// None is running.
+    NoDaemon,
+}
+
+/// [`StopError::Unchecked`], with `reason` in the log.
+fn unchecked(reason: String) -> StopError {
+    warn!(target: "daemon_stop", %reason, "stop not sent: whether it is safe is not known");
+    StopError::Unchecked(reason)
+}
+
+/// Ask the daemon at `endpoint` whether it guards its own stop. A reply that
+/// does not come within [`WIRE_STOP_REQUEST_TIMEOUT`], or is not a good one, is
+/// [`StopError::Unchecked`]: the daemon's `Hello` handler does not refuse one,
+/// so a failed one does not show an older daemon.
+async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError> {
+    let Some(stream) = connect_daemon(endpoint.path()).await? else {
+        return Ok(StopGuard::NoDaemon);
+    };
+    let pid = peer_pid(&stream).map_err(StopError::PeerPid)?;
+    let (mut rd, mut wr) = stream.into_split();
+    let hello = AttachRequest::Hello {
+        client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+        client_build_version: None,
+        follow_on: false,
+    };
+    let resp = tokio::time::timeout(
+        WIRE_STOP_REQUEST_TIMEOUT,
+        issue_command(&mut rd, &mut wr, &hello),
+    )
+    .await
+    .map_err(|_| unchecked("the daemon did not answer the capability query".into()))?
+    .map_err(|e| unchecked(e.to_string()))?;
+    if !resp.ok {
+        return Err(unchecked(resp.error.unwrap_or_default()));
+    }
+    Ok(if supports_wire_stop(resp.capabilities.as_deref()) {
+        StopGuard::Guarded { pid }
+    } else {
+        StopGuard::Older { pid }
+    })
+}
+
+/// PRD #1790 review F3: an unforced stop of a local daemon that guards its own
+/// stop: `StopDaemon { force: false }`, then the pid path's own poll for the
+/// daemon to go. The daemon decides and stops in one step; one of this build
+/// holds new agents off meanwhile (review N6). A refusal is answered as
+/// the pid path's, its agents named where the daemon knows their names.
+/// `probed` is the process that said it guards its stop; another one that
+/// answers now is sent nothing.
+async fn stop_over_local_wire(
+    endpoint: &LocalEndpoint,
+    probed: u32,
+) -> Result<StopOutcome, StopError> {
+    let Some(stream) = connect_daemon(endpoint.path()).await? else {
+        return Ok(StopOutcome::NoDaemonRunning);
+    };
+    let pid = peer_pid(&stream).map_err(StopError::PeerPid)?;
+    if pid != probed {
+        return Err(unchecked(
+            "another daemon took over while the stop was being decided".into(),
+        ));
+    }
+    match request_wire_stop(stream, false, WIRE_STOP_REQUEST_TIMEOUT).await {
+        Ok(()) => {}
+        Err(StopError::Refused(refusal)) => return Err(local_refusal(endpoint, *refusal).await),
+        Err(e) => return Err(e),
+    }
+    if poll_daemon_gone(endpoint.path(), STOP_GRACE_TIMEOUT).await {
+        Ok(StopOutcome::Stopped { pid })
+    } else {
+        Err(StopError::TimedOut { pid })
+    }
+}
+
+/// A local daemon's own refusal as the CLI shows it. A reason this build does
+/// not know stays the daemon's.
+async fn local_refusal(endpoint: &LocalEndpoint, refusal: StopDaemonRefusal) -> StopError {
+    match refusal.reason {
+        StopRefusalReason::LiveOrchestrations => StopError::LiveOrchestrations {
+            roles: refusal.roles,
+        },
+        StopRefusalReason::LiveAgents => StopError::LiveAgents {
+            names: list_agents(endpoint)
+                .await
+                .map(|listing| listing.names)
+                .unwrap_or_default(),
+            ids: refusal.agent_ids,
+            forecast: refusal.forecast,
+        },
+        StopRefusalReason::Unknown => StopError::Refused(Box::new(refusal)),
+    }
+}
+
+/// One `ListAgents`, for the names in a refusal; `None` when it does not
+/// answer in time.
+async fn list_agents(endpoint: &LocalEndpoint) -> Option<Listing> {
+    let stream = connect_daemon(endpoint.path()).await.ok()??;
+    let (mut rd, mut wr) = stream.into_split();
+    let listed = tokio::time::timeout(
+        WIRE_STOP_PROBE_TIMEOUT,
+        issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    Listing::of(listed).ok()
+}
+
+/// What a daemon's `ListAgents` reply says a stop would take down.
+struct Listing {
+    agent_ids: Vec<String>,
+    /// The name of each agent that has one, by id.
+    names: std::collections::HashMap<String, String>,
+    roles: Vec<OrchestrationRoleRecord>,
+}
+
+impl Listing {
+    fn of(resp: crate::daemon_protocol::AttachResponse) -> Result<Self, StopError> {
+        if !resp.ok {
+            return Err(StopError::ListAgents(resp.error.unwrap_or_default()));
+        }
+        let names = resp
+            .agent_records
+            .iter()
+            .flatten()
+            .filter_map(|r| Some((r.id.clone(), r.display_name.clone()?)))
+            .collect();
+        // Prefer the typed agent_records (carries pane_id_env, display_name,
+        // etc.) but fall back to the legacy `agents` array of ids for
+        // forward-compat with daemons that don't emit agent_records.
+        let agent_ids = resp
+            .agent_records
+            .map(|rs| rs.into_iter().map(|r| r.id).collect::<Vec<_>>())
+            .or(resp.agents)
+            .unwrap_or_default();
+        // Issue #770. Absent (`None`) is a daemon that predates the field, NOT a
+        // daemon with no roles — `unwrap_or_default()` collapses the two on purpose,
+        // because the only safe reading of "cannot answer" here is the pre-#770
+        // behaviour: skip this guard and let the agent guard below decide.
+        let roles = resp.orchestration_roles.unwrap_or_default();
+        Ok(Self {
+            agent_ids,
+            names,
+            roles,
+        })
+    }
+}
+
+/// `ids` as a refusal names them: each id, with the agent's name after it when
+/// `names` holds one. For display only: a refusal keeps the raw ids
+/// ([`StopError::LiveAgents`]).
+pub fn named_agents(
+    ids: &[String],
+    names: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    ids.iter()
+        .map(|id| match names.get(id) {
+            Some(name) => format!(
+                "{id} ({})",
+                crate::untrusted_text::escape_control_and_bidi(name)
+            ),
+            None => id.clone(),
+        })
+        .collect()
+}
+
+/// How often [`decide_stop`] lists the agents again before it gives up on an
+/// unforced stop of a daemon whose agents keep changing.
+const STOP_RELISTS: usize = 3;
+
+/// Refuse an unforced stop that would lose something, or answer once the
+/// agents listed after the decision are the ones it was made for.
+///
+/// PRD #1790 reviews N6 and F3: for a daemon older than the guarded stop only.
+/// It has no admission freeze this process could take, and the stop is a
+/// signal, so an agent that starts while the forecast reads the journal is
+/// caught by listing again instead. One that starts between the last listing
+/// and the signal is not.
+async fn decide_stop(endpoint: &LocalEndpoint, listing: &mut Listing) -> Result<(), StopError> {
+    for _ in 0..STOP_RELISTS {
+        // PRD #1790 decision D5: an agent that comes back with its
+        // conversation after the restart is not lost by the stop, so only the
+        // others hold it up. Judged by this build, which is what starts next,
+        // over the local state directory.
+        // PR #2646 review (Qodo): the forecast that decided it travels with
+        // the refusal, by raw agent id, so a client shows each agent's reason.
+        let (holding, forecast) = if listing.agent_ids.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let state_dir = crate::config::state_dir();
+            let ids = listing.agent_ids.clone();
+            tokio::task::spawn_blocking(move || {
+                holding_with_forecast(
+                    crate::auto_restore::local_forecast(&state_dir)
+                        .ok()
+                        .as_ref(),
+                    &ids,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| (listing.agent_ids.clone(), Vec::new()))
+        };
+        if let Some(mut refusal) = stop_refusal(&listing.roles, &holding, false) {
+            if let StopError::LiveAgents {
+                names,
+                forecast: said,
+                ..
+            } = &mut refusal
+            {
+                *names = listing.names.clone();
+                *said = forecast;
+            }
+            return Err(refusal);
+        }
+        // Gone meanwhile: nothing left to lose, and the stop says so.
+        let Ok(stream) = IpcStream::connect(endpoint.path()).await else {
+            return Ok(());
+        };
+        let (mut rd, mut wr) = stream.into_split();
+        let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents)
+            .await
+            .map_err(|e| StopError::ListAgents(e.to_string()))?;
+        let again = Listing::of(resp)?;
+        let same = {
+            let ids = |l: &Listing| -> std::collections::BTreeSet<String> {
+                l.agent_ids.iter().cloned().collect()
+            };
+            // Fewer agents, or the same ones, were decided about already.
+            ids(&again).is_subset(&ids(listing)) && again.roles.len() <= listing.roles.len()
+        };
+        *listing = again;
+        if same {
+            return Ok(());
+        }
+    }
+    Err(StopError::ListAgents(
+        "its agents kept changing while the stop was being decided; try again".into(),
+    ))
+}
+
+/// The agents of `ids` that hold an unforced stop up, by the local forecast
+/// (`None`: it could not be read, and every agent holds it up), each with what
+/// that forecast says would become of it, in the same order.
+fn holding_with_forecast(
+    local: Option<&crate::auto_restore::LocalForecast>,
+    ids: &[String],
+) -> (Vec<String>, Vec<Option<crate::interrupted_work::ComesBack>>) {
+    let holding = crate::auto_restore::not_coming_back_in(local, ids);
+    let forecast = holding
+        .iter()
+        .map(|id| {
+            local
+                .and_then(|f| f.agents.iter().find(|a| a.id == *id))
+                .map(|a| a.comes_back)
+        })
+        .collect();
+    (holding, forecast)
 }
 
 /// The data-loss policy, as a pure decision over what the daemon just reported.
@@ -370,6 +679,8 @@ pub fn stop_refusal(
     if !agent_ids.is_empty() {
         return Some(StopError::LiveAgents {
             ids: agent_ids.to_vec(),
+            names: std::collections::HashMap::new(),
+            forecast: Vec::new(),
         });
     }
     None
@@ -736,7 +1047,7 @@ pub fn wire_stop_refusal(
             StopRefusalReason::LiveOrchestrations,
             format_live_orchestrations_refusal(roles),
         ),
-        StopError::LiveAgents { ids } => (
+        StopError::LiveAgents { ids, .. } => (
             StopRefusalReason::LiveAgents,
             format_live_agents_refusal(ids),
         ),
@@ -753,7 +1064,133 @@ pub fn wire_stop_refusal(
         agent_ids: agent_ids.to_vec(),
         message,
         summary,
+        forecast: Vec::new(),
     })
+}
+
+/// PRD #1790 review R10: the title both clients give a refused Stop — the
+/// TUI's Stop dialog and the desktop's Stop daemon dialog (CLAUDE.md rule 22).
+/// `desktop/src/lib/stopDaemon.ts` copies it, pinned by `stopDaemon.test.ts`.
+pub const STOP_REFUSED_TITLE: &str = "Stop refused";
+
+/// PRD #1790 review R10: how both clients say to stop anyway. Neither offers an
+/// in-app force: the way past the refusal is the CLI's `--force`, which is the
+/// same command whichever client refused. `desktop/src/lib/stopDaemon.ts`
+/// copies it, pinned by `stopDaemon.test.ts`.
+pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon stop --force";
+
+/// PRD #1790 reviews N5 and F3: what a stop says when the daemon did not answer
+/// whether stopping is safe; [`STOP_ANYWAY_HINT`] follows it.
+pub const STOP_UNCHECKED: &str =
+    "The deck could not check whether a stop is safe, so it stopped nothing.";
+
+/// PRD #1790 review R10: a refused stop as a client shows it — the TUI's Stop
+/// dialog and the desktop's Stop daemon dialog build it here, so the two show
+/// the same lines for the same refusal (CLAUDE.md rule 22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopRefusalView {
+    /// The daemon's one-line refusal, word for word what `dot-agent-deck
+    /// daemon stop` is told.
+    pub summary: String,
+    /// One forecast line per agent that holds the stop up, by its name where
+    /// the client knows it.
+    pub agents: Vec<String>,
+}
+
+impl StopRefusalView {
+    /// The view of `refusal`, naming each agent from the client's `forecast`
+    /// (this build's words for whether it comes back, with the reason where it
+    /// has one), else from the daemon's `names` by agent id, else by its id.
+    /// What would become of an agent is the client's forecast where it names
+    /// the agent, else the daemon's own ([`StopDaemonRefusal::forecast`]), else
+    /// "will not come back".
+    pub fn from_parts(
+        refusal: &StopDaemonRefusal,
+        forecast: Option<&crate::auto_restore::LocalForecast>,
+        names: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        let none = crate::interrupted_work::ComesBack {
+            kind: crate::interrupted_work::ComesBackKind::None,
+            reason: None,
+        };
+        let agents = refusal
+            .agent_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let known = forecast.and_then(|f| f.agents.iter().find(|a| a.id == *id));
+                let label = known
+                    .and_then(|a| a.label.clone())
+                    .or_else(|| names.get(id).cloned())
+                    .unwrap_or_else(|| id.clone());
+                let comes_back = known
+                    .map(|a| a.comes_back)
+                    .or_else(|| refusal.forecast.get(index).copied().flatten())
+                    .filter(|c| c.kind != crate::interrupted_work::ComesBackKind::Conversation)
+                    .unwrap_or(none);
+                crate::interrupted_work::forecast_line(
+                    &crate::untrusted_text::escape_control_and_bidi(&label),
+                    Some(&comes_back),
+                )
+            })
+            .collect();
+        Self {
+            summary: crate::untrusted_text::escape_control_and_bidi(&refusal.summary),
+            agents,
+        }
+    }
+
+    /// The view of a stop's error when it is a refusal — the daemon's own
+    /// ([`StopError::Refused`]) or the one `daemon stop`'s pid path reaches for
+    /// an older daemon ([`StopError::LiveAgents`],
+    /// [`StopError::LiveOrchestrations`]) — and `None` for every other error,
+    /// which is a failure to say as it is rather than a refusal.
+    pub fn from_error(
+        error: &StopError,
+        forecast: Option<&crate::auto_restore::LocalForecast>,
+        names: &std::collections::HashMap<String, String>,
+    ) -> Option<Self> {
+        let mut names = names.clone();
+        let refusal = match error {
+            StopError::Refused(refusal) => (**refusal).clone(),
+            StopError::LiveAgents {
+                ids,
+                names: listed,
+                forecast,
+            } => {
+                for (id, name) in listed {
+                    names.entry(id.clone()).or_insert_with(|| name.clone());
+                }
+                StopDaemonRefusal {
+                    reason: StopRefusalReason::LiveAgents,
+                    roles: Vec::new(),
+                    agent_ids: ids.clone(),
+                    message: format_live_agents_refusal(&named_agents(ids, &names)),
+                    summary: error.to_string(),
+                    forecast: forecast.clone(),
+                }
+            }
+            StopError::LiveOrchestrations { roles } => StopDaemonRefusal {
+                reason: StopRefusalReason::LiveOrchestrations,
+                roles: roles.clone(),
+                agent_ids: Vec::new(),
+                message: format_live_orchestrations_refusal(roles),
+                summary: error.to_string(),
+                forecast: Vec::new(),
+            },
+            _ => return None,
+        };
+        Some(Self::from_parts(&refusal, forecast, &names))
+    }
+
+    /// Every line the refusal is shown with, in order: the summary, each
+    /// agent's line, and [`STOP_ANYWAY_HINT`].
+    pub fn lines(&self) -> Vec<String> {
+        std::iter::once(self.summary.clone())
+            .chain(self.agents.iter().cloned())
+            .chain(std::iter::once(STOP_ANYWAY_HINT.to_string()))
+            .collect()
+    }
 }
 
 /// How long to wait for a wire-stopped daemon to actually stop answering.
@@ -876,53 +1313,11 @@ pub async fn run_daemon_stop_over_wire_with(
     request_timeout: Duration,
     confirm_timeout: Duration,
 ) -> Result<WireStopOutcome, StopError> {
-    let stream = match IpcStream::connect(address).await {
-        Ok(s) => s,
-        Err(e)
-            if e.kind() == io::ErrorKind::ConnectionRefused
-                || e.kind() == io::ErrorKind::NotFound =>
-        {
-            // Same idempotent reading as `run_daemon_stop`'s connect arm.
-            debug!(
-                target: "daemon_stop",
-                path = %address.display(),
-                err = %e,
-                "no daemon answering (connect failed)"
-            );
-            return Ok(WireStopOutcome::NoDaemonRunning);
-        }
-        Err(e) => return Err(StopError::ConnectFailed(e)),
+    let Some(stream) = connect_daemon(address).await? else {
+        return Ok(WireStopOutcome::NoDaemonRunning);
     };
 
-    let (mut rd, mut wr) = stream.into_split();
-    // Bounded: `issue_command` has no timeout of its own, and over a forwarded
-    // socket a stalled upstream yields a connection that is open and silent
-    // forever. See `StopError::WireTimedOut`.
-    let resp = match tokio::time::timeout(
-        request_timeout,
-        issue_command(&mut rd, &mut wr, &AttachRequest::StopDaemon { force }),
-    )
-    .await
-    {
-        Ok(Ok(resp)) => resp,
-        Ok(Err(e)) => return Err(StopError::WireRejected(e.to_string())),
-        Err(_) => return Err(StopError::WireTimedOut),
-    };
-    drop(rd);
-    drop(wr);
-
-    if !resp.ok {
-        // The structured refusal when the daemon sent one; otherwise whatever it
-        // said, which for a daemon predating the verb is serde's `unknown
-        // variant` — see `StopError::WireRejected`.
-        return Err(match resp.stop_refusal {
-            Some(refusal) => StopError::Refused(refusal),
-            None => StopError::WireRejected(
-                resp.error
-                    .unwrap_or_else(|| "stop-daemon failed with no reason given".into()),
-            ),
-        });
-    }
+    request_wire_stop(stream, force, request_timeout).await?;
 
     debug!(
         target: "daemon_stop",
@@ -935,6 +1330,221 @@ pub async fn run_daemon_stop_over_wire_with(
     } else {
         Ok(WireStopOutcome::AcceptedNotConfirmed)
     }
+}
+
+/// PR #2646 audit A7: what [`stop_daemon_checked`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedStop {
+    /// The daemon guards its own stop and was asked to stop with
+    /// `StopDaemon` ([`WireStopOutcome`]), or no daemon was there.
+    Wire(WireStopOutcome),
+    /// The daemon does not guard its stop, and was sent the unguarded
+    /// shutdown frame, as `legacy` asked.
+    Shutdown,
+    /// The daemon does not guard its stop, and nothing was sent.
+    Unguarded,
+}
+
+/// PR #2646 audit A7: stop the daemon at `address` after asking it whether
+/// it guards its own stop, with the question and the stop sent to that one
+/// daemon: on the connection its `Hello` was answered on, when it serves a
+/// follow-on request ([`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`]).
+/// A daemon that serves none takes one request per connection, so nothing
+/// but the kernel's peer pid ties a new connection to the process that
+/// answered (PR #2646 audit N4): only at a local address (`presence`), where
+/// a second connection's own `Hello` must name the process the first did
+/// and the connection that carries the stop must have the same peer as both.
+/// A remote one is sent nothing ([`StopError::Unchecked`]): over a forwarded
+/// socket the peer is the local `ssh` process, which says nothing of the
+/// daemon behind it ([`crate::platform::peercred`]).
+/// A daemon that guards its stop gets `StopDaemon { force }`; one that does
+/// not gets the unguarded shutdown frame when `legacy` asks for it, and
+/// nothing otherwise ([`CheckedStop::Unguarded`]). A daemon that does not
+/// answer the question is sent nothing ([`StopError::Unchecked`]).
+///
+/// `expected`, when given, is the daemon process the caller means
+/// ([`crate::daemon_client::Incarnation`]): a daemon whose `Hello` names
+/// another one, or none, is sent nothing, whichever connection asked it.
+pub async fn stop_daemon_checked(
+    address: &std::path::Path,
+    presence: crate::platform::ipc::EndpointPresence,
+    force: bool,
+    legacy: bool,
+    expected: Option<&crate::daemon_client::Incarnation>,
+) -> Result<CheckedStop, StopError> {
+    stop_daemon_checked_with(
+        address,
+        presence,
+        force,
+        legacy,
+        expected,
+        WIRE_STOP_REQUEST_TIMEOUT,
+        WIRE_STOP_CONFIRM_TIMEOUT,
+    )
+    .await
+}
+
+/// [`stop_daemon_checked`] with its two budgets spelled out.
+pub async fn stop_daemon_checked_with(
+    address: &std::path::Path,
+    presence: crate::platform::ipc::EndpointPresence,
+    force: bool,
+    legacy: bool,
+    expected: Option<&crate::daemon_client::Incarnation>,
+    request_timeout: Duration,
+    confirm_timeout: Duration,
+) -> Result<CheckedStop, StopError> {
+    let Some(stream) = connect_daemon(address).await? else {
+        return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
+    };
+    let probed = peer_pid(&stream).ok();
+    let (mut rd, mut wr) = stream.into_split();
+    let resp = ask_hello(&mut rd, &mut wr, request_timeout).await?;
+    let named = crate::daemon_client::Incarnation::of_hello(&resp);
+    if let Some(expected) = expected
+        && !expected.same_process(&named)
+    {
+        return Err(unchecked(TOOK_OVER.into()));
+    }
+    let capabilities = resp.capabilities.as_deref();
+    let guarded = supports_wire_stop(capabilities);
+    if !guarded && !legacy {
+        return Ok(CheckedStop::Unguarded);
+    }
+    let follow_on = capabilities.is_some_and(|caps| {
+        caps.iter()
+            .any(|c| c == crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
+    });
+    if !follow_on {
+        // An older daemon closed this connection after its reply: the next
+        // one must reach the process that answered, which only a local peer
+        // pid can say (audit N4).
+        drop((rd, wr));
+        if presence == crate::platform::ipc::EndpointPresence::Elsewhere {
+            return Err(unchecked(
+                "the remote daemon serves one request per connection, so the one that answered could not be told from one that replaced it".into(),
+            ));
+        }
+        let Some(probed) = probed else {
+            return Err(unchecked(TOOK_OVER.into()));
+        };
+        // Its own `Hello` first: it must name the process the first did.
+        let Some(stream) = connect_to(address, probed).await? else {
+            return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
+        };
+        let (mut again_rd, mut again_wr) = stream.into_split();
+        let again = crate::daemon_client::Incarnation::of_hello(
+            &ask_hello(&mut again_rd, &mut again_wr, request_timeout).await?,
+        );
+        if again.as_deref() != named.as_deref()
+            || expected.is_some_and(|expected| !expected.same_process(&again))
+        {
+            return Err(unchecked(TOOK_OVER.into()));
+        }
+        drop((again_rd, again_wr));
+        let Some(stream) = connect_to(address, probed).await? else {
+            return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
+        };
+        (rd, wr) = stream.into_split();
+    }
+    if !guarded {
+        return crate::daemon_client::shutdown_over(&mut rd, &mut wr)
+            .await
+            .map(|()| CheckedStop::Shutdown)
+            .map_err(|e| StopError::WireRejected(e.to_string()));
+    }
+    request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await?;
+    drop((rd, wr));
+    Ok(CheckedStop::Wire(
+        if poll_daemon_gone_over_wire(address, confirm_timeout).await {
+            WireStopOutcome::Stopped
+        } else {
+            WireStopOutcome::AcceptedNotConfirmed
+        },
+    ))
+}
+
+/// Why a stop was not sent to a daemon that may not be the one asked.
+const TOOK_OVER: &str = "another daemon took over while the stop was being decided";
+
+/// Ask `Hello` (with `follow_on`) on a connection already split; a reply
+/// that does not come, or is not a good one, is [`StopError::Unchecked`].
+async fn ask_hello<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+    request_timeout: Duration,
+) -> Result<crate::daemon_protocol::AttachResponse, StopError> {
+    let hello = AttachRequest::Hello {
+        client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+        client_build_version: None,
+        follow_on: true,
+    };
+    let resp = tokio::time::timeout(request_timeout, issue_command(rd, wr, &hello))
+        .await
+        .map_err(|_| unchecked("the daemon did not answer the capability query".into()))?
+        .map_err(|e| unchecked(e.to_string()))?;
+    if !resp.ok {
+        return Err(unchecked(resp.error.unwrap_or_default()));
+    }
+    Ok(resp)
+}
+
+/// A new connection to `address` whose peer is process `pid`: `None` when
+/// no daemon is there, [`StopError::Unchecked`] when another process is.
+async fn connect_to(address: &std::path::Path, pid: u32) -> Result<Option<IpcStream>, StopError> {
+    let Some(stream) = connect_daemon(address).await? else {
+        return Ok(None);
+    };
+    match peer_pid(&stream).ok() {
+        Some(now) if now == pid => Ok(Some(stream)),
+        _ => Err(unchecked(TOOK_OVER.into())),
+    }
+}
+
+/// Send `StopDaemon` on `stream`; `Ok` once the daemon accepted it.
+async fn request_wire_stop(
+    stream: IpcStream,
+    force: bool,
+    request_timeout: Duration,
+) -> Result<(), StopError> {
+    let (mut rd, mut wr) = stream.into_split();
+    request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await
+}
+
+/// [`request_wire_stop`] on a connection already split.
+async fn request_wire_stop_on<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+    force: bool,
+    request_timeout: Duration,
+) -> Result<(), StopError> {
+    // Bounded: `issue_command` has no timeout of its own, and over a forwarded
+    // socket a stalled upstream yields a connection that is open and silent
+    // forever. See `StopError::WireTimedOut`.
+    let resp = match tokio::time::timeout(
+        request_timeout,
+        issue_command(rd, wr, &AttachRequest::StopDaemon { force }),
+    )
+    .await
+    {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => return Err(StopError::WireRejected(e.to_string())),
+        Err(_) => return Err(StopError::WireTimedOut),
+    };
+
+    if !resp.ok {
+        // The structured refusal when the daemon sent one; otherwise whatever it
+        // said, which for a daemon predating the verb is serde's `unknown
+        // variant` — see `StopError::WireRejected`.
+        return Err(match resp.stop_refusal {
+            Some(refusal) => StopError::Refused(Box::new(refusal)),
+            None => StopError::WireRejected(
+                resp.error
+                    .unwrap_or_else(|| "stop-daemon failed with no reason given".into()),
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// What one confirmation probe established.
@@ -1045,6 +1655,8 @@ mod tests {
         // run_daemon_stop_cli's eprintln; keep this in sync.
         let err = StopError::LiveAgents {
             ids: vec!["a".into(), "b".into()],
+            names: Default::default(),
+            forecast: Vec::new(),
         };
         let msg = err.to_string();
         assert!(
@@ -1075,6 +1687,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: id.to_string(),
             pane_id_env: pane.map(str::to_string),
             display_name: label.map(str::to_string),
@@ -1361,6 +1974,77 @@ mod tests {
     /// Issue #1049: the wire refusal is the CLI refusal, not a second opinion.
     /// If these ever diverge, a deck is safe to stop from one path and not the
     /// other — the single worst outcome for a guard that exists to be trusted.
+    /// Scenario (PRD #1790 review R10): a refusal whose agents the client has
+    /// no forecast for says what would become of each from the daemon's own
+    /// forecast, reason included; an agent the daemon could not tell about
+    /// reads "will not come back"; and the lines end with the CLI's way to
+    /// stop anyway, which is how both clients show it.
+    #[test]
+    fn a_refusal_view_names_each_agent_with_the_daemons_forecast() {
+        use crate::interrupted_work::{
+            ComesBack, FORECAST_NONE, FORECAST_START_OVER, RestoreReason, restore_reason_sentence,
+        };
+        let refusal = StopDaemonRefusal {
+            reason: StopRefusalReason::LiveAgents,
+            roles: Vec::new(),
+            agent_ids: vec!["3".into(), "4".into(), "5".into()],
+            message: "daemon has 3 managed agent(s) running:\n".into(),
+            summary: "daemon has 3 managed agent(s) running; pass --force to terminate them".into(),
+            forecast: vec![
+                Some(ComesBack::start_over(RestoreReason::AgentCannotResume)),
+                None,
+                Some(ComesBack::conversation()),
+            ],
+        };
+        let names = std::collections::HashMap::from([("3".to_string(), "coder".to_string())]);
+        let view = StopRefusalView::from_parts(&refusal, None, &names);
+        assert_eq!(
+            view.lines(),
+            vec![
+                refusal.summary.clone(),
+                format!(
+                    "coder — {FORECAST_START_OVER}. {}",
+                    restore_reason_sentence(RestoreReason::AgentCannotResume)
+                ),
+                format!("4 — {FORECAST_NONE}"),
+                format!("5 — {FORECAST_NONE}"),
+                STOP_ANYWAY_HINT.to_string(),
+            ]
+        );
+    }
+
+    /// Scenario (PRD #1790 review R10): an older daemon's refusal, reached by
+    /// the pid path, is shown the same way — its sentence, its agents, the
+    /// CLI's way to stop anyway — and an error that is not a refusal is not
+    /// turned into one.
+    #[test]
+    fn a_pid_path_refusal_is_shown_as_a_refusal_and_nothing_else_is() {
+        let names = std::collections::HashMap::new();
+        let error = StopError::LiveAgents {
+            ids: vec!["9".into()],
+            names: Default::default(),
+            forecast: Vec::new(),
+        };
+        let view = StopRefusalView::from_error(&error, None, &names).expect("a refusal");
+        assert_eq!(view.summary, error.to_string());
+        assert_eq!(
+            view.agents,
+            vec![format!("9 — {}", crate::interrupted_work::FORECAST_NONE)]
+        );
+        assert_eq!(
+            view.lines().last().map(String::as_str),
+            Some(STOP_ANYWAY_HINT)
+        );
+        let roles = StopError::LiveOrchestrations {
+            roles: vec![role("sched-1", "orchestrator", true)],
+        };
+        let view = StopRefusalView::from_error(&roles, None, &names).expect("a refusal");
+        assert!(view.agents.is_empty());
+        assert!(
+            StopRefusalView::from_error(&StopError::TimedOut { pid: 1 }, None, &names).is_none()
+        );
+    }
+
     #[test]
     fn wire_stop_refusal_agrees_with_the_cli_refusal() {
         let roles = vec![role("sched-issue-work-1-r0", "orchestrator", true)];
@@ -1490,5 +2174,573 @@ mod tests {
             msg.contains("12345"),
             "TimedOut message must include the daemon PID, got: {msg:?}"
         );
+    }
+}
+
+/// PRD #1790 review F3: which way an unforced local stop goes. The daemon is
+/// scripted in this process, and the pid path would signal it, so every case
+/// ends in a refusal or a wire stop: a regression to the pid path takes the
+/// test process down.
+#[cfg(all(test, unix))]
+mod local_stop_tests {
+    use super::*;
+    use crate::daemon_protocol::{
+        AttachResponse, KIND_REQ, PROTOCOL_VERSION, read_frame, write_resp,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct Daemon {
+        _dir: tempfile::TempDir,
+        endpoint: LocalEndpoint,
+        asked: Arc<Mutex<Vec<String>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    /// Serve `reply(op)` per request, hanging up where it is `None`, until a
+    /// `stop-daemon` is accepted, when the daemon goes away.
+    fn daemon(reply: impl Fn(&str) -> Option<AttachResponse> + Send + 'static) -> Daemon {
+        let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+        let path = dir.path().join("stop.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("bind the scripted daemon");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await else {
+                    continue;
+                };
+                let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                let op = request["op"].as_str().unwrap_or_default().to_string();
+                log.lock().unwrap().push(op.clone());
+                let Some(answer) = reply(&op) else { continue };
+                let stops = op == "stop-daemon" && answer.ok;
+                let _ = write_resp(&mut stream, &answer).await;
+                if stops {
+                    return;
+                }
+            }
+        });
+        Daemon {
+            endpoint: LocalEndpoint::at(path),
+            _dir: dir,
+            asked,
+            server,
+        }
+    }
+
+    fn hello(guarded: bool) -> AttachResponse {
+        let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+        hello.capabilities = guarded.then(|| vec![CAP_STOP_DAEMON.to_string()]);
+        hello
+    }
+
+    fn roles() -> Vec<OrchestrationRoleRecord> {
+        vec![OrchestrationRoleRecord {
+            pane_id: "p".into(),
+            role: "coder".into(),
+            orchestration: "work".into(),
+            is_orchestrator: false,
+        }]
+    }
+
+    fn refusing(refusal: Option<StopDaemonRefusal>) -> AttachResponse {
+        let mut resp = AttachResponse::err("refused");
+        resp.stop_refusal = refusal;
+        resp
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_guards_its_stop_is_stopped_over_the_wire() {
+        let daemon = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(AttachResponse::ok()),
+            _ => None,
+        });
+        let stopped = run_daemon_restart(&daemon.endpoint, false).await;
+        assert!(
+            matches!(stopped, Ok(StopOutcome::Stopped { pid }) if pid == std::process::id()),
+            "{stopped:?}"
+        );
+        assert_eq!(*daemon.asked.lock().unwrap(), ["hello", "stop-daemon"]);
+    }
+
+    /// PR #2646 review Q6: the daemon that answers after the capability query
+    /// is not the one that was asked, so it is sent nothing.
+    #[tokio::test]
+    async fn a_daemon_that_took_over_after_the_probe_is_not_stopped() {
+        let daemon = daemon(|op| match op {
+            "stop-daemon" => Some(AttachResponse::ok()),
+            _ => None,
+        });
+        let probed = std::process::id() + 1;
+        let stopped = stop_over_local_wire(&daemon.endpoint, probed).await;
+        assert!(
+            matches!(stopped, Err(StopError::Unchecked(_))),
+            "{stopped:?}"
+        );
+        assert!(daemon.asked.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// Scenario (PR #2646 review, Qodo): a guarded daemon refuses a stop
+    /// with its own forecast for an agent it names; the refusal the CLI path
+    /// returns keeps the agent's raw id, so the Stop refusal both clients
+    /// show gives that agent's name and the reason it would not come back.
+    #[tokio::test]
+    async fn a_guarded_daemons_refusal_keeps_each_agents_forecast() {
+        use crate::interrupted_work::{
+            ComesBack, FORECAST_START_OVER, RestoreReason, restore_reason_sentence,
+        };
+        let held = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(refusing(wire_stop_refusal(&[], &["7".into()], false).map(
+                |mut refusal| {
+                    refusal.forecast = vec![Some(ComesBack::start_over(
+                        RestoreReason::AgentCannotResume,
+                    ))];
+                    refusal
+                },
+            ))),
+            "list-agents" => {
+                let record = serde_json::from_value(serde_json::json!({
+                    "id": "7", "display_name": "coder",
+                }))
+                .unwrap();
+                Some(AttachResponse::agent_records(vec![record]))
+            }
+            _ => None,
+        });
+        let error = run_daemon_stop(&held.endpoint, false)
+            .await
+            .expect_err("refused");
+        let view =
+            StopRefusalView::from_error(&error, None, &Default::default()).expect("a refusal");
+        assert_eq!(
+            view.agents,
+            vec![format!(
+                "coder — {FORECAST_START_OVER}. {}",
+                restore_reason_sentence(RestoreReason::AgentCannotResume)
+            )]
+        );
+    }
+
+    /// Scenario (PR #2646 review, Qodo): an older daemon's pid path refuses
+    /// because the local forecast says an agent would start over; the
+    /// refusal keeps that agent's raw id and the forecast that decided it,
+    /// so the Stop refusal shows its name and its reason, and a client's own
+    /// forecast still finds it by id.
+    #[test]
+    fn a_pid_path_refusal_keeps_each_agents_forecast() {
+        use crate::auto_restore::{LocalForecast, LocalForecastAgent};
+        use crate::interrupted_work::{
+            ComesBack, FORECAST_START_OVER, RestoreReason, restore_reason_sentence,
+        };
+        let local = LocalForecast {
+            enabled: true,
+            agents: vec![
+                LocalForecastAgent {
+                    id: "7".into(),
+                    label: None,
+                    comes_back: ComesBack::start_over(RestoreReason::AgentCannotResume),
+                },
+                LocalForecastAgent {
+                    id: "8".into(),
+                    label: None,
+                    comes_back: ComesBack::conversation(),
+                },
+            ],
+        };
+        let (holding, forecast) =
+            holding_with_forecast(Some(&local), &["7".to_string(), "8".to_string()]);
+        assert_eq!(holding, ["7"]);
+        let mut error = stop_refusal(&[], &holding, false).expect("refused");
+        if let StopError::LiveAgents {
+            names,
+            forecast: said,
+            ..
+        } = &mut error
+        {
+            *names = std::collections::HashMap::from([("7".to_string(), "coder".to_string())]);
+            *said = forecast;
+        }
+        let expected = vec![format!(
+            "coder — {FORECAST_START_OVER}. {}",
+            restore_reason_sentence(RestoreReason::AgentCannotResume)
+        )];
+        // The desktop's view: no forecast of its own, the refusal's.
+        let view =
+            StopRefusalView::from_error(&error, None, &Default::default()).expect("a refusal");
+        assert_eq!(view.agents, expected);
+        // A client with its own forecast finds the agent by its raw id.
+        let view = StopRefusalView::from_error(&error, Some(&local), &Default::default())
+            .expect("a refusal");
+        assert_eq!(view.agents, expected);
+        // The CLI still names the agent.
+        if let StopError::LiveAgents { ids, names, .. } = &error {
+            assert_eq!(named_agents(ids, names), ["7 (coder)"]);
+        }
+        // An unreadable forecast holds every agent, with nothing to say.
+        let (holding, forecast) = holding_with_forecast(None, &["7".to_string()]);
+        assert_eq!((holding, forecast), (vec!["7".to_string()], vec![None]));
+    }
+
+    #[tokio::test]
+    async fn a_guarded_daemons_refusal_reads_as_the_clis_own() {
+        let held = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(refusing(wire_stop_refusal(&[], &["7".into()], false))),
+            "list-agents" => {
+                let record = serde_json::from_value(serde_json::json!({
+                    "id": "7", "display_name": "coder",
+                }))
+                .unwrap();
+                Some(AttachResponse::agent_records(vec![record]))
+            }
+            _ => None,
+        });
+        match run_daemon_stop(&held.endpoint, false).await {
+            Err(StopError::LiveAgents { ids, names, .. }) => {
+                assert_eq!(ids, ["7"]);
+                assert_eq!(named_agents(&ids, &names), ["7 (coder)"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let unnamed = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(refusing(wire_stop_refusal(&[], &["7".into()], false))),
+            _ => None,
+        });
+        match run_daemon_stop(&unnamed.endpoint, false).await {
+            Err(StopError::LiveAgents { ids, names, .. }) => {
+                assert_eq!(named_agents(&ids, &names), ["7"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let orchestrating = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(refusing(wire_stop_refusal(&roles(), &[], false))),
+            _ => None,
+        });
+        match run_daemon_stop(&orchestrating.endpoint, false).await {
+            Err(StopError::LiveOrchestrations { roles: held }) => assert_eq!(held, roles()),
+            other => panic!("{other:?}"),
+        }
+        let restarting = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(refusing(None)),
+            _ => None,
+        });
+        let refused = run_daemon_stop(&restarting.endpoint, false).await;
+        assert!(
+            matches!(refused, Err(StopError::WireRejected(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_daemon_that_answered_without_the_guard_takes_the_pid_path() {
+        let older = daemon(|op| match op {
+            "hello" => Some(hello(false)),
+            "list-agents" => {
+                let mut listed = AttachResponse::agent_records(Vec::new());
+                listed.orchestration_roles = Some(roles());
+                Some(listed)
+            }
+            _ => None,
+        });
+        let refused = run_daemon_stop(&older.endpoint, false).await;
+        assert!(
+            matches!(refused, Err(StopError::LiveOrchestrations { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(*older.asked.lock().unwrap(), ["hello", "list-agents"]);
+        for answers in [false, true] {
+            let silent = daemon(move |op| match op {
+                "hello" if answers => Some(AttachResponse::err("not now")),
+                _ => None,
+            });
+            let refused = run_daemon_restart(&silent.endpoint, false).await;
+            let Err(error @ StopError::Unchecked(_)) = &refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(
+                error.to_string(),
+                format!("{STOP_UNCHECKED} {STOP_ANYWAY_HINT}")
+            );
+            assert_eq!(*silent.asked.lock().unwrap(), ["hello"], "nothing was sent");
+        }
+    }
+}
+
+/// PR #2646 audit A7: the checked stop asks a daemon whether it guards its
+/// stop and stops it over one connection. The daemon is scripted in this
+/// process and records each frame with the connection it arrived on.
+#[cfg(all(test, unix))]
+mod checked_stop_tests {
+    use super::*;
+    use crate::daemon_client::Incarnation;
+    use crate::daemon_protocol::{
+        AttachResponse, CAP_HELLO_FOLLOW_ON, KIND_REQ, KIND_SHUTDOWN, KIND_SHUTDOWN_ACK,
+        PROTOCOL_VERSION, read_frame, write_frame, write_resp,
+    };
+    use crate::platform::ipc::EndpointPresence;
+    use std::sync::{Arc, Mutex};
+
+    struct Daemon {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        /// `(connection, what arrived)`: a request's op, or `shutdown`.
+        frames: Arc<Mutex<Vec<(usize, String)>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    /// A daemon whose `Hello` advertises `capabilities` and names `instance`,
+    /// serving one more frame on the connection when it advertises the
+    /// follow-on, and going away once it accepted a stop.
+    fn daemon(capabilities: Vec<&'static str>, instance: Option<&'static str>) -> Daemon {
+        daemon_naming(capabilities, vec![instance])
+    }
+
+    /// [`daemon`], whose `Hello` on its `n`th connection names
+    /// `instances[n - 1]`, or the last of them past their end: one that
+    /// another daemon replaced at the same address, in the same process.
+    fn daemon_naming(
+        capabilities: Vec<&'static str>,
+        instances: Vec<Option<&'static str>>,
+    ) -> Daemon {
+        let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+        let path = dir.path().join("checked.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("bind the scripted daemon");
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&frames);
+        let follow_on = capabilities.contains(&CAP_HELLO_FOLLOW_ON);
+        let server = tokio::spawn(async move {
+            let mut connection = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                connection += 1;
+                let mut served = 0;
+                while let Ok(Some((kind, payload))) = read_frame(&mut stream).await {
+                    served += 1;
+                    if kind == KIND_SHUTDOWN {
+                        log.lock().unwrap().push((connection, "shutdown".into()));
+                        let _ = write_frame(&mut stream, KIND_SHUTDOWN_ACK, &[]).await;
+                        return;
+                    }
+                    assert_eq!(kind, KIND_REQ);
+                    let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                    let op = request["op"].as_str().unwrap_or_default().to_string();
+                    log.lock().unwrap().push((connection, op.clone()));
+                    let answer = match op.as_str() {
+                        "hello" => {
+                            let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+                            hello.capabilities =
+                                Some(capabilities.iter().map(|c| c.to_string()).collect());
+                            hello.instance_id = instances
+                                [(connection - 1).min(instances.len() - 1)]
+                            .map(str::to_string);
+                            hello
+                        }
+                        _ => AttachResponse::ok(),
+                    };
+                    let _ = write_resp(&mut stream, &answer).await;
+                    if op == "stop-daemon" {
+                        return;
+                    }
+                    if !(op == "hello" && follow_on && served == 1) {
+                        break;
+                    }
+                }
+            }
+        });
+        Daemon {
+            _dir: dir,
+            path,
+            frames,
+            server,
+        }
+    }
+
+    async fn stop(
+        daemon: &Daemon,
+        legacy: bool,
+        expected: Option<&Incarnation>,
+    ) -> Result<CheckedStop, StopError> {
+        stop_at(daemon, EndpointPresence::LocalInode, legacy, expected).await
+    }
+
+    async fn stop_at(
+        daemon: &Daemon,
+        presence: EndpointPresence,
+        legacy: bool,
+        expected: Option<&Incarnation>,
+    ) -> Result<CheckedStop, StopError> {
+        stop_daemon_checked_with(
+            &daemon.path,
+            presence,
+            false,
+            legacy,
+            expected,
+            Duration::from_secs(5),
+            Duration::from_millis(300),
+        )
+        .await
+    }
+
+    fn frames(daemon: &Daemon) -> Vec<(usize, String)> {
+        daemon.frames.lock().unwrap().clone()
+    }
+
+    /// Scenario: the daemon answering now guards its stop (whatever an
+    /// earlier answer said): it is asked to stop with the guarded verb on the
+    /// connection it answered on, and is never sent the unguarded frame.
+    #[tokio::test]
+    async fn a_daemon_that_guards_its_stop_gets_the_verb_on_the_same_connection() {
+        let guarded = daemon(vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON], Some("new"));
+        let stopped = stop(&guarded, true, None).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
+        assert_eq!(
+            frames(&guarded),
+            [(1, "hello".to_string()), (1, "stop-daemon".to_string())]
+        );
+    }
+
+    /// Scenario: the daemon answering now does not guard its stop (whatever
+    /// an earlier answer said): the desktop's stop sends it nothing, and the
+    /// TUI's sends the unguarded frame on the connection it answered on.
+    #[tokio::test]
+    async fn a_daemon_without_the_guard_gets_nothing_or_the_frame_on_the_same_connection() {
+        let older = daemon(vec![CAP_HELLO_FOLLOW_ON], Some("old"));
+        assert!(matches!(
+            stop(&older, false, None).await,
+            Ok(CheckedStop::Unguarded)
+        ));
+        assert_eq!(frames(&older), [(1, "hello".to_string())]);
+        let older = daemon(vec![CAP_HELLO_FOLLOW_ON], Some("old"));
+        let stopped = stop(&older, true, None).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Shutdown)), "{stopped:?}");
+        assert_eq!(
+            frames(&older),
+            [(1, "hello".to_string()), (1, "shutdown".to_string())]
+        );
+    }
+
+    /// Scenario: a local daemon that serves no follow-on, naming its process
+    /// or not, is asked again on a second connection and stopped on a third,
+    /// each with the peer that answered first.
+    #[tokio::test]
+    async fn a_daemon_without_the_follow_on_is_stopped_from_the_same_process() {
+        for instance in [None, Some("same")] {
+            let guarded = daemon(vec![CAP_STOP_DAEMON], instance);
+            let stopped = stop(&guarded, true, None).await;
+            assert!(
+                matches!(stopped, Ok(CheckedStop::Wire(_))),
+                "{instance:?}: {stopped:?}"
+            );
+            assert_eq!(
+                frames(&guarded),
+                [
+                    (1, "hello".to_string()),
+                    (2, "hello".to_string()),
+                    (3, "stop-daemon".to_string())
+                ],
+                "{instance:?}"
+            );
+        }
+        let expected = Incarnation::from(Some("same".to_string()));
+        let guarded = daemon(vec![CAP_STOP_DAEMON], Some("same"));
+        let stopped = stop(&guarded, true, Some(&expected)).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
+    }
+
+    /// Scenario: PR #2646 audit N4. A daemon that serves no follow-on is
+    /// replaced, at the same address and behind the same peer, by one whose
+    /// `Hello` names another process: it is sent nothing, whether the first
+    /// named a process or none, and whether or not the caller named one.
+    #[tokio::test]
+    async fn a_replaced_daemon_naming_another_process_is_sent_nothing() {
+        let expected = Incarnation::from(Some("first".to_string()));
+        for (instances, expected) in [
+            (vec![Some("first"), Some("second")], None),
+            (vec![Some("first"), Some("second")], Some(&expected)),
+            (vec![None, Some("second")], None),
+            (vec![Some("first"), None], None),
+        ] {
+            for legacy in [false, true] {
+                let replaced = daemon_naming(vec![CAP_STOP_DAEMON], instances.clone());
+                let stopped = stop(&replaced, legacy, expected).await;
+                assert!(
+                    matches!(stopped, Err(StopError::Unchecked(_))),
+                    "{instances:?} {expected:?}: {stopped:?}"
+                );
+                assert_eq!(
+                    frames(&replaced),
+                    [(1, "hello".to_string()), (2, "hello".to_string())],
+                    "{instances:?} {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: PR #2646 audit N4. Over a forwarded socket the peer is the
+    /// local `ssh`, so a remote daemon that serves no follow-on, naming its
+    /// process or not, is sent nothing, guarded or not; one that serves the
+    /// follow-on is still stopped on the connection that answered.
+    #[tokio::test]
+    async fn a_remote_daemon_without_the_follow_on_is_sent_nothing() {
+        for capabilities in [vec![CAP_STOP_DAEMON], Vec::new()] {
+            for instance in [None, Some("remote")] {
+                let remote = daemon(capabilities.clone(), instance);
+                let stopped = stop_at(&remote, EndpointPresence::Elsewhere, true, None).await;
+                assert!(
+                    matches!(stopped, Err(StopError::Unchecked(_))),
+                    "{capabilities:?} {instance:?}: {stopped:?}"
+                );
+                assert_eq!(frames(&remote), [(1, "hello".to_string())]);
+            }
+        }
+        let remote = daemon(vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON], None);
+        let stopped = stop_at(&remote, EndpointPresence::Elsewhere, true, None).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
+        assert_eq!(
+            frames(&remote),
+            [(1, "hello".to_string()), (1, "stop-daemon".to_string())]
+        );
+    }
+
+    /// Scenario: a daemon that names another process than the one the caller
+    /// means, or none, is sent nothing, in both capability directions.
+    #[tokio::test]
+    async fn a_daemon_that_replaced_the_expected_one_is_sent_nothing() {
+        let expected = Incarnation::from(Some("probed".to_string()));
+        for capabilities in [
+            vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON],
+            vec![CAP_HELLO_FOLLOW_ON],
+        ] {
+            for instance in [Some("replacement"), None] {
+                let other = daemon(capabilities.clone(), instance);
+                let stopped = stop(&other, true, Some(&expected)).await;
+                assert!(
+                    matches!(stopped, Err(StopError::Unchecked(_))),
+                    "{capabilities:?} {instance:?}: {stopped:?}"
+                );
+                assert_eq!(frames(&other), [(1, "hello".to_string())]);
+            }
+        }
+        let same = daemon(vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON], Some("probed"));
+        assert!(matches!(
+            stop(&same, true, Some(&expected)).await,
+            Ok(CheckedStop::Wire(_))
+        ));
     }
 }

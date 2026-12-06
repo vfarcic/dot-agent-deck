@@ -752,6 +752,7 @@ pub mod test_support {
             tab: DesktopTab::Dashboard,
             pull_request: None,
             project_config_exists: None,
+            restore_warning: None,
             incarnation: Default::default(),
         }
     }

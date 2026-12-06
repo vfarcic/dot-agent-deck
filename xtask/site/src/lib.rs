@@ -6,10 +6,14 @@
 //!
 //! - `docs/<slug>.md` — each manifest page's Markdown, byte for byte, at a
 //!   stable URL (`/docs/<slug>.md`).
+//! - `docs/<route>/index.html` — each manifest page rendered to HTML from that
+//!   same Markdown, served at `/docs/<route>/` ([`html`], issue #2664), with
+//!   `docs.css`, `docs.js` and the static search index `docs-search.json`.
 //! - `llms.txt` — an index of every page (title, URL, description) in the
 //!   llms.txt format, which also points at the version-matched
 //!   `dot-agent-deck docs [topic]` subcommand.
-//! - `llms-full.txt` — every page concatenated in manifest order.
+//! - `llms-full.txt` — every page concatenated in manifest order, and
+//!   `llms-<area>.txt`, the same pages in a few bundles by area ([`bundles`]).
 //! - `img/…` — the whole image directory (`docs/img`, a symlink to
 //!   `site/static/img`, the one target it may have outside `docs/`), at the
 //!   `/img/` paths Docusaurus served it at, so root-absolute `/img/x.png`
@@ -22,12 +26,15 @@
 //!   `site/landing/` template, whose docs links come from the manifest, and
 //!   its stylesheet.
 //! - `sitemap.xml` ([`sitemap_xml`]): the landing page and every published
-//!   page's URL, on the `--base-url`; and `robots.txt` ([`robots_txt`]), which
-//!   allows everything and names the sitemap's absolute URL.
+//!   page's HTML URL, on the `--base-url`, each with its last commit's date
+//!   when [`run`] could read it from git ([`git_lastmod`]); and `robots.txt`
+//!   ([`robots_txt`]), which allows everything and names the sitemap's
+//!   absolute URL.
 //! - `_redirects` and `_headers`, which Netlify reads from the published
-//!   directory: every URL the Docusaurus site served redirects to its Markdown
-//!   successor ([`redirects`]), and `.md`, `llms`, `robots.txt` and
-//!   `sitemap.xml` get a readable `Content-Type`.
+//!   directory: every path on an old domain redirects to the same path on the
+//!   base URL ([`alias_domain_redirects`]), the Docusaurus URLs that no longer
+//!   have a page of their own redirect to a successor ([`redirects`]), and `.md`, `llms`, `robots.txt`
+//!   and `sitemap.xml` get a readable `Content-Type`.
 //! - separately from the published tree, the same redirects as an nginx
 //!   `include` ([`nginx_redirects`]), written only when `--nginx-redirects` asks
 //!   for it, because a file nginx serves from its root would publish its own
@@ -49,18 +56,44 @@
 #[path = "../../../src/published_docs.rs"]
 pub mod published_docs;
 
+pub mod bundles;
+pub mod html;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use published_docs::{Page, UNPUBLISHED_DIR};
 
-/// The site's public origin. Page URLs in `llms.txt` / `llms-full.txt` are
-/// built from it.
-pub const DEFAULT_BASE_URL: &str = "https://agent-deck.devopstoolkit.ai";
+/// The site's public origin: the one setting every absolute URL the build
+/// writes comes from (canonical links, Open Graph URLs, `sitemap.xml`,
+/// `robots.txt`, the `llms` files and the landing page's `{{base-url}}`).
+/// `--base-url` overrides it for one build.
+pub const DEFAULT_BASE_URL: &str = "https://deck.devopstoolkit.ai";
+
+/// Origins that serve the same site by a path-preserving permanent redirect
+/// to [`DEFAULT_BASE_URL`] (the maintainer's decision on issue #2664:
+/// `agent-deck.devopstoolkit.ai` was the site's domain until then). An
+/// absolute link to one of them is a link into this site: the link check
+/// resolves it like one on the base URL, and the HTML pages rewrite it to the
+/// page it names.
+pub const ALIAS_BASE_URLS: &[&str] = &["https://agent-deck.devopstoolkit.ai"];
+
+/// `target` with the site's origin, or one of its [`ALIAS_BASE_URLS`],
+/// removed when it starts with one followed by `/`, `#` or nothing; `None`
+/// for any other target.
+pub(crate) fn strip_site_origin<'a>(target: &'a str, base_url: &str) -> Option<&'a str> {
+    std::iter::once(base_url)
+        .chain(ALIAS_BASE_URLS.iter().copied())
+        .find_map(|origin| {
+            target
+                .strip_prefix(origin)
+                .filter(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('#'))
+        })
+}
 
 /// The one-paragraph summary at the top of both `llms` files.
-const SUMMARY: &str = "dot-agent-deck is a dashboard for running several AI coding agents in \
+pub(crate) const SUMMARY: &str = "DOT Deck (`dot-agent-deck`) is a dashboard for running several AI coding agents in \
 parallel, in a terminal UI (the `dot-agent-deck` binary) or a desktop app. A background daemon \
 owns the agents, so both clients show and control the same ones.";
 
@@ -193,8 +226,24 @@ impl Site {
     }
 }
 
-/// Generate the whole site in memory.
+/// The date of each published file's last commit, `YYYY-MM-DD`, for the
+/// sitemap's `<lastmod>` and the pages' "Last updated". Empty when git could
+/// not say ([`git_lastmod`]), and a URL with no date gets no `<lastmod>`.
+#[derive(Debug, Clone, Default)]
+pub struct Lastmod {
+    /// By page slug.
+    pub pages: BTreeMap<String, String>,
+    /// The landing page's: the later of its template's and stylesheet's.
+    pub landing: Option<String>,
+}
+
+/// Generate the whole site in memory, with no `<lastmod>` dates.
 pub fn build(config: &SiteConfig) -> Result<Site, String> {
+    build_dated(config, &Lastmod::default())
+}
+
+/// Generate the whole site in memory, dating its pages from `lastmod`.
+pub fn build_dated(config: &SiteConfig, lastmod: &Lastmod) -> Result<Site, String> {
     let pages = published_docs::read(&config.docs_dir).map_err(|e| e.to_string())?;
     let mut site = Site::default();
     let mut bodies = Vec::with_capacity(pages.len());
@@ -240,6 +289,7 @@ pub fn build(config: &SiteConfig) -> Result<Site, String> {
 
     let images = published_docs::image_dir(&config.docs_dir).map_err(|e| e.to_string())?;
     copy_tree(&images, "img", &mut site)?;
+    html_pages(config, &pages, &bodies, lastmod, &mut site)?;
     site.insert(
         "llms.txt".to_string(),
         llms_txt(config, &pages).into_bytes(),
@@ -248,10 +298,16 @@ pub fn build(config: &SiteConfig) -> Result<Site, String> {
         "llms-full.txt".to_string(),
         llms_full_txt(config, &pages, &bodies).into_bytes(),
     )?;
+    for (area, members) in bundles::grouped(&pages, &bodies) {
+        site.insert(
+            bundles::bundle_file(area),
+            bundles::bundle_txt(config, area, &members).into_bytes(),
+        )?;
+    }
     let table = redirects(&pages);
     site.insert(
         "_redirects".to_string(),
-        netlify_redirects(&table).into_bytes(),
+        netlify_redirects(&config.base_url, &table).into_bytes(),
     )?;
     site.insert("_headers".to_string(), netlify_headers(&pages).into_bytes())?;
     site.nginx_redirects = nginx_redirects(&table);
@@ -266,22 +322,60 @@ pub fn build(config: &SiteConfig) -> Result<Site, String> {
     let landing = site.files.contains_key("index.html");
     site.insert(
         "sitemap.xml".to_string(),
-        sitemap_xml(config, &pages, landing).into_bytes(),
+        sitemap_xml(config, &pages, landing, lastmod).into_bytes(),
     )?;
     site.insert("robots.txt".to_string(), robots_txt(config).into_bytes())?;
     check_links(&site, &config.base_url)?;
     Ok(site)
 }
 
+/// Each page's HTML, the stylesheet and script they share, and the search
+/// index ([`html`]). Runs after the image tree is copied, so a page links the
+/// favicon and logo only when the site publishes them.
+fn html_pages(
+    config: &SiteConfig,
+    pages: &[Page],
+    bodies: &[String],
+    lastmod: &Lastmod,
+    site: &mut Site,
+) -> Result<(), String> {
+    let ctx = html::Context {
+        pages,
+        base_url: &config.base_url,
+        lastmod: &lastmod.pages,
+        favicon: site.files.contains_key("img/favicon.ico"),
+        logo: site.files.contains_key("img/logo.svg"),
+        landing: config.landing_dir().join("index.html").is_file(),
+    };
+    let mut sections = Vec::with_capacity(pages.len());
+    for (page, body) in pages.iter().zip(bodies) {
+        let rendered = html::render_markdown(pages, page, body, &config.base_url);
+        site.insert(
+            html::html_file(page),
+            html::page_html(&ctx, page, &rendered.content).into_bytes(),
+        )?;
+        sections.push(rendered.sections);
+    }
+    site.insert(html::CSS_PATH.to_string(), html::CSS.as_bytes().to_vec())?;
+    site.insert(html::JS_PATH.to_string(), html::JS.as_bytes().to_vec())?;
+    site.insert(
+        html::SEARCH_INDEX_PATH.to_string(),
+        html::search_index(pages, &sections).into_bytes(),
+    )?;
+    Ok(())
+}
+
 /// The landing page and its stylesheet (PRD #1419, Decisions 1 and 2).
 ///
 /// `index.html` is rendered from `<landing_dir>/index.html`, a template with
-/// two placeholders: `{{doc:<slug>}}` (optionally `{{doc:<slug>#<anchor>}}`)
+/// three placeholders: `{{doc:<slug>}}` (optionally `{{doc:<slug>#<anchor>}}`)
 /// becomes that page's URL, and fails the build unless `<slug>` is in the
 /// manifest and `<anchor>` names one of its headings; `{{docs-index}}` becomes
-/// one `<li>` per published page, in manifest order. So every docs link on the
-/// page is a plain `<a href>` in the served HTML, and cannot point at a page
-/// that is not published. `landing.css` is copied as is. Everything returned
+/// one `<li>` per published page, in manifest order; and `{{base-url}}` becomes
+/// [`SiteConfig::base_url`], so the canonical link, the link-preview tags, the
+/// JSON-LD and the agent prompt name the origin the site is built for. So every
+/// docs link on the page is a plain `<a href>` in the served HTML, and cannot
+/// point at a page that is not published. `landing.css` is copied as is. Everything returned
 /// goes through [`Site::insert`], so the `docs/develop/` guard applies.
 pub fn landing_page(
     config: &SiteConfig,
@@ -296,7 +390,8 @@ pub fn landing_page(
         std::fs::read_to_string(dir.join(name))
             .map_err(|e| format!("cannot read {}: {e}", dir.join(name).display()))
     };
-    let html = render_landing(&read("index.html")?, pages, anchors)?;
+    let html = render_landing(&read("index.html")?, pages, anchors)?
+        .replace("{{base-url}}", &config.base_url);
     Ok(vec![
         ("index.html".to_string(), html.into_bytes()),
         ("landing.css".to_string(), read("landing.css")?.into_bytes()),
@@ -318,6 +413,12 @@ pub fn render_landing(
             .find("}}")
             .ok_or_else(|| "landing page: unterminated `{{` placeholder".to_string())?;
         let placeholder = &after[..end];
+        if placeholder == "base-url" {
+            // Filled in by `landing_page`, which knows the base URL.
+            out.push_str("{{base-url}}");
+            rest = &after[end + 2..];
+            continue;
+        }
         if placeholder == "docs-index" {
             for page in pages {
                 out.push_str(&format!(
@@ -368,20 +469,37 @@ fn page_path(page: &Page) -> String {
 }
 
 /// `sitemap.xml`: the landing page (when the site has one) and every published
-/// page, as absolute URLs on `base_url`, in manifest order. Nothing else is
-/// listed: `llms.txt` and the images are reached from the pages, and the
-/// redirects' legacy URLs are not pages.
-pub fn sitemap_xml(config: &SiteConfig, pages: &[Page], landing: bool) -> String {
+/// page's HTML URL, the canonical one, as absolute URLs on `base_url`, in
+/// manifest order, each with a `<lastmod>` when `lastmod` has its date.
+/// Nothing else is listed: the Markdown, `llms.txt` and the images are reached
+/// from the pages, and the redirects' legacy URLs are not pages.
+pub fn sitemap_xml(
+    config: &SiteConfig,
+    pages: &[Page],
+    landing: bool,
+    lastmod: &Lastmod,
+) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
     let urls = landing
-        .then(|| format!("{}/", config.base_url))
+        .then(|| (format!("{}/", config.base_url), lastmod.landing.as_ref()))
         .into_iter()
-        .chain(pages.iter().map(|page| config.page_url(page)));
-    for url in urls {
-        out.push_str(&format!("  <url><loc>{}</loc></url>\n", html_escape(&url)));
+        .chain(pages.iter().map(|page| {
+            (
+                format!("{}{}", config.base_url, html::html_url_path(page)),
+                lastmod.pages.get(&page.slug),
+            )
+        }));
+    for (url, date) in urls {
+        let date = date
+            .map(|d| format!("<lastmod>{}</lastmod>", html_escape(d)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  <url><loc>{}</loc>{date}</url>\n",
+            html_escape(&url)
+        ));
     }
     out.push_str("</urlset>\n");
     out
@@ -396,7 +514,7 @@ pub fn robots_txt(config: &SiteConfig) -> String {
     )
 }
 
-fn html_escape(text: &str) -> String {
+pub(crate) fn html_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -410,35 +528,33 @@ pub struct Redirect {
     pub to: String,
 }
 
-/// Every URL form the Docusaurus site served, redirected to its successor.
+/// The Docusaurus URLs that no longer have a page of their own, redirected to
+/// a successor.
 ///
-/// Generated from the manifest, not written by hand: each page's route is its
-/// slug, or the directory for an `<dir>/index` page (Docusaurus served
-/// `desktop/index.md` at `/docs/desktop/`), and each route is redirected in its
-/// slashless, trailing-slash and `/index.html` forms. [`RETIRED_PAGES`] adds
-/// the same three forms for a page that no longer exists, and `/docs` plus
-/// `/docs/` go to [`DOCS_INDEX`].
+/// A published page needs no redirect: Docusaurus served each page at its
+/// route (the slug, or the directory of a `<dir>/index` page), and the page's
+/// HTML is now `docs/<route>/index.html`, which both targets serve at all
+/// three of the route's forms — `/docs/<route>/` and `/docs/<route>/index.html`
+/// as files, and the slashless `/docs/<route>` by their own trailing-slash
+/// handling. No rule is written for that last form on purpose: Netlify matches
+/// a rule's `from` with and without its trailing slash, so a rule from
+/// `/docs/<route>` to `/docs/<route>/` would loop. [`RETIRED_PAGES`] get all
+/// three forms, to their successor's HTML URL, and `/docs` plus `/docs/` go to
+/// [`DOCS_INDEX`].
 pub fn redirects(pages: &[Page]) -> Vec<Redirect> {
     let mut out = Vec::new();
-    let mut push_route = |route: &str, to: String| {
-        for from in [
-            format!("/docs/{route}"),
-            format!("/docs/{route}/"),
-            format!("/docs/{route}/index.html"),
-        ] {
-            out.push(Redirect {
-                from,
-                to: to.clone(),
-            });
-        }
-    };
-    for page in pages {
-        let route = page.slug.strip_suffix("/index").unwrap_or(&page.slug);
-        push_route(route, page_path(page));
-    }
     for (route, successor) in RETIRED_PAGES {
         if let Some(page) = pages.iter().find(|p| p.slug == *successor) {
-            push_route(route, page_path(page));
+            for from in [
+                format!("/docs/{route}"),
+                format!("/docs/{route}/"),
+                format!("/docs/{route}/index.html"),
+            ] {
+                out.push(Redirect {
+                    from,
+                    to: html::html_url_path(page),
+                });
+            }
         }
     }
     for from in ["/docs", "/docs/"] {
@@ -450,11 +566,46 @@ pub fn redirects(pages: &[Page]) -> Vec<Redirect> {
     out
 }
 
-/// The redirects in Netlify's `_redirects` format. `301!` forces each one, so
-/// a file Netlify might otherwise find at the old path never shadows it.
-pub fn netlify_redirects(table: &[Redirect]) -> String {
+/// The domain-level rules that send every path on an [`ALIAS_BASE_URLS`]
+/// origin to the same path on `base_url`, one per scheme, in Netlify's
+/// `_redirects` syntax. Netlify serves a domain alias as a second copy of the
+/// site and redirects only a `www` alias by itself, so without these an old
+/// link answers `200` on the old domain instead of moving to the new one. An
+/// alias that is `base_url` itself (a build for the old origin) gets none,
+/// which would loop.
+pub fn alias_domain_redirects(base_url: &str) -> Vec<String> {
+    let base = base_url.trim_end_matches('/');
+    let host = |url: &str| {
+        url.split_once("://")
+            .map_or(url, |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let mut out = Vec::new();
+    for alias in ALIAS_BASE_URLS {
+        let alias_host = host(alias);
+        if alias_host == host(base) {
+            continue;
+        }
+        for scheme in ["https", "http"] {
+            out.push(format!("{scheme}://{alias_host}/* {base}/:splat 301!"));
+        }
+    }
+    out
+}
+
+/// The redirects in Netlify's `_redirects` format: first the
+/// [`alias_domain_redirects`], since Netlify applies the first rule that
+/// matches and a path rule above them would answer an old-domain request on
+/// the old domain, then `table`. `301!` forces each one, so a file Netlify
+/// might otherwise find at the old path never shadows it.
+pub fn netlify_redirects(base_url: &str, table: &[Redirect]) -> String {
     let mut out =
         String::from("# Generated by `cargo xtask site` from docs/published.toml. Do not edit.\n");
+    for line in alias_domain_redirects(base_url) {
+        out.push_str(&line);
+        out.push('\n');
+    }
     for r in table {
         out.push_str(&format!("{} {} 301!\n", r.from, r.to));
     }
@@ -487,7 +638,15 @@ pub fn netlify_headers(pages: &[Page]) -> String {
             page_path(page)
         ));
     }
-    for path in ["/llms.txt", "/llms-full.txt", "/robots.txt"] {
+    let bodies = vec![String::new(); pages.len()];
+    let bundle_paths = bundles::grouped(pages, &bodies)
+        .into_iter()
+        .map(|(area, _)| format!("/{}", bundles::bundle_file(area)));
+    let text_paths = ["/llms.txt", "/llms-full.txt", "/robots.txt"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(bundle_paths);
+    for path in text_paths {
         out.push_str(&format!("{path}\n  Content-Type: {LLMS_CONTENT_TYPE}\n"));
     }
     out.push_str(&format!(
@@ -568,11 +727,10 @@ fn check_target(
     target: &str,
 ) -> Result<(), String> {
     let develop = format!("docs/{UNPUBLISHED_DIR}/");
-    let local = match target.strip_prefix(base_url) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with('#') => {
-            if rest.is_empty() { "/" } else { rest }
-        }
-        _ => target,
+    let local = match strip_site_origin(target, base_url) {
+        Some("") => "/",
+        Some(rest) => rest,
+        None => target,
     };
     if local.contains("://") || local.starts_with("mailto:") || local.starts_with("data:") {
         if local.contains(&format!("/{develop}")) {
@@ -591,7 +749,7 @@ fn check_target(
         // An in-page anchor. Markdown heading anchors are `cli/docs/005`'s; an
         // HTML page's must name an element on it.
         if kind == LinkSource::Html {
-            let id = fragment.unwrap_or("");
+            let id = percent_decode(fragment.unwrap_or(""));
             if !id.is_empty() && !text.contains(&format!("id=\"{id}\"")) {
                 return Err(format!("{source}: `{target}` names no element on the page"));
             }
@@ -618,7 +776,43 @@ fn check_target(
             "{source}: `{target}` resolves to `/{resolved}`, which the site does not publish"
         ));
     }
+    // From an HTML page to another one, a `#fragment` must name an element
+    // there: the HTML pages' links to each other's headings are rewritten by
+    // the generator, so this is what checks that rewrite.
+    if kind == LinkSource::Html
+        && resolved.ends_with(".html")
+        && let Some(id) = fragment.map(percent_decode).filter(|id| !id.is_empty())
+        && !site
+            .text(&resolved)
+            .is_some_and(|linked| linked.contains(&format!("id=\"{id}\"")))
+    {
+        return Err(format!(
+            "{source}: `{target}` names no element on `/{resolved}`"
+        ));
+    }
     Ok(())
+}
+
+/// `%XX` escapes decoded, as a browser does before matching a fragment to an
+/// `id`. A malformed escape is kept as written.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(byte) = text
+                .get(i + 1..i + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Every `](target)` in Markdown outside code fences — links and images alike.
@@ -807,15 +1001,7 @@ pub fn heading_anchors(body: &str) -> BTreeSet<String> {
             continue;
         }
         let text = line[hashes..].trim().trim_end_matches('#').trim();
-        let base: String = text
-            .to_lowercase()
-            .chars()
-            .filter_map(|c| match c {
-                ' ' => Some('-'),
-                c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
-                _ => None,
-            })
-            .collect();
+        let base = anchor_base(text);
         let count = seen.entry(base.clone()).or_insert(0);
         let anchor = if *count == 0 {
             base.clone()
@@ -826,6 +1012,19 @@ pub fn heading_anchors(body: &str) -> BTreeSet<String> {
         anchors.insert(anchor);
     }
     anchors
+}
+
+/// A heading's text as its anchor, before a repeat's `-N` suffix: lowercased,
+/// punctuation other than `-` and `_` dropped, spaces as `-`.
+pub(crate) fn anchor_base(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `llms.txt`: the llms.txt-convention index of every published page.
@@ -850,6 +1049,9 @@ pub fn llms_txt(config: &SiteConfig, pages: &[Page]) -> String {
         "Every page in one file: [llms-full.txt]({}/llms-full.txt)\n\n",
         config.base_url
     ));
+    out.push_str("The same pages in smaller files, one per area:\n\n");
+    out.push_str(&bundles::llms_txt_lines(config, pages));
+    out.push('\n');
     let by_goal: Vec<String> = START_BY_GOAL
         .iter()
         .filter_map(|(goal, slug)| {
@@ -982,7 +1184,11 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let result = build(&config).and_then(|site| {
+    let lastmod = git_lastmod(&config).unwrap_or_else(|e| {
+        eprintln!("xtask site: no <lastmod> in sitemap.xml: {e}");
+        Lastmod::default()
+    });
+    let result = build_dated(&config, &lastmod).and_then(|site| {
         let count = write(&site, &out_dir)?;
         if let Some(nginx) = &nginx {
             std::fs::write(nginx, &site.nginx_redirects)
@@ -1000,6 +1206,102 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Read each published page's, and the landing page's, last commit date from
+/// git, for [`build_dated`]. Refuses a shallow clone, where every file's last
+/// commit would read as the newest one; the docs-publish workflow checks out
+/// the whole history for this.
+pub fn git_lastmod(config: &SiteConfig) -> Result<Lastmod, String> {
+    let git = |dir: &Path, args: &[&str]| -> Result<String, String> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "core.quotePath=false"])
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "`git {}` failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        String::from_utf8(output.stdout).map_err(|_| "git printed non-UTF-8".to_string())
+    };
+    let docs = &config.docs_dir;
+    if git(docs, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
+        return Err("the checkout is shallow, so git cannot date each page".to_string());
+    }
+    let toplevel = PathBuf::from(git(docs, &["rev-parse", "--show-toplevel"])?.trim())
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve the repository root: {e}"))?;
+    let relative = |path: &Path| -> Option<String> {
+        let canonical = path.canonicalize().ok()?;
+        let rel = canonical.strip_prefix(&toplevel).ok()?;
+        rel.to_str().map(|s| s.replace('\\', "/"))
+    };
+    let pages = published_docs::read(docs).map_err(|e| e.to_string())?;
+    // Repository-relative path → the slug it dates, or `None` for the landing.
+    let mut wanted: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for page in &pages {
+        let source = published_docs::page_source(docs, page).map_err(|e| e.to_string())?;
+        if let Some(rel) = relative(&source) {
+            wanted.insert(rel, Some(page.slug.clone()));
+        }
+    }
+    for name in ["index.html", "landing.css"] {
+        if let Some(rel) = relative(&config.landing_dir().join(name)) {
+            wanted.insert(rel, None);
+        }
+    }
+    let mut args = vec![
+        "log",
+        "--format=%x01%cs",
+        "--name-only",
+        "--no-renames",
+        "--",
+    ];
+    args.extend(wanted.keys().map(String::as_str));
+    let log = git(&toplevel, &args)?;
+    let dates = last_commit_dates(&log);
+    let mut lastmod = Lastmod::default();
+    for (path, slug) in &wanted {
+        let Some(date) = dates.get(path) else {
+            continue;
+        };
+        match slug {
+            Some(slug) => {
+                lastmod.pages.insert(slug.clone(), date.clone());
+            }
+            None => {
+                if lastmod.landing.as_ref().is_none_or(|d| d < date) {
+                    lastmod.landing = Some(date.clone());
+                }
+            }
+        }
+    }
+    Ok(lastmod)
+}
+
+/// The newest date each path appears under in `git log --format=%x01%cs
+/// --name-only` output, which lists the newest commit first.
+pub fn last_commit_dates(log: &str) -> BTreeMap<String, String> {
+    let mut dates = BTreeMap::new();
+    let mut current: Option<&str> = None;
+    for line in log.lines() {
+        if let Some(date) = line.strip_prefix('\u{1}') {
+            current = Some(date.trim());
+        } else if let Some(date) = current
+            && !line.trim().is_empty()
+        {
+            dates
+                .entry(line.trim().to_string())
+                .or_insert_with(|| date.to_string());
+        }
+    }
+    dates
 }
 
 /// The text of the first `# ` heading, skipping front matter and code fences.
@@ -1157,7 +1459,7 @@ fn relative_images(config: &SiteConfig, page: &Page, body: &str) -> Result<Vec<S
 
 /// Lexically join `rel` onto `base` (both relative), resolving `.` and `..`.
 /// `None` if the result escapes `base`'s root or is empty.
-fn normalize(base: &Path, rel: &str) -> Option<String> {
+pub(crate) fn normalize(base: &Path, rel: &str) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for component in base.join(rel).components() {
         match component {

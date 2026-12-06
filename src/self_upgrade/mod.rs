@@ -773,7 +773,7 @@ pub enum UpgradeError {
         "The downloaded binary reports {actual} instead of dot-agent-deck {expected}. Nothing was changed."
     )]
     VersionMismatch { expected: String, actual: String },
-    #[error("The new Agent Deck app failed a check, so nothing was changed: {0}")]
+    #[error("The new DOT Deck app failed a check, so nothing was changed: {0}")]
     AppCheckFailed(String),
     #[error("`{command}` failed: {detail}")]
     CommandFailed { command: String, detail: String },

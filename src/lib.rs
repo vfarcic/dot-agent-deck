@@ -21,6 +21,7 @@ pub mod agent_notice;
 pub mod agent_pty;
 pub mod agent_registry;
 pub mod agent_restore;
+pub mod auto_restore;
 // PRD #211: the Antigravity CLI's hook installer.
 pub mod antigravity_hooks_manage;
 // PRD #211: the Antigravity experimental notice's words, shared by both clients.
@@ -170,6 +171,7 @@ pub mod jsonc_edit;
 pub mod keybindings;
 // Issue #1540: the deck's last New-agent-form command, owned by the daemon.
 pub mod last_command;
+pub mod launch_mark;
 pub mod launch_records;
 pub mod lifetime_tag;
 pub mod lock_rank;
@@ -225,6 +227,7 @@ pub mod remote_doctor;
 pub mod remote_tunnel;
 pub mod repo_identity;
 pub mod report_recovery;
+pub mod request_origin;
 // Issue #2492: a restore confirmed from the agent's own conversation store.
 pub(crate) mod resume_witness;
 pub mod retained_store;

@@ -728,6 +728,53 @@ const docsAgents: AgentSession[] = [
   crowdedAgent({ id: "4", displayName: "User-path verification", role: "Open code", cli: "opencode", status: "needs_input", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.verify, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: "Walk the checkout path and report failures.", tab: { kind: "dashboard" } }),
 ];
 
+/** Whether the page was opened with `name=value` in its URL. */
+function sceneParam(name: string, value: string): boolean {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get(name) === value;
+}
+
+/**
+ * PRD #1790 — the `docs` agents just after the deck brought them back on its
+ * own (`interrupted=auto-docs`), each idle and up a minute: the Claude Code
+ * and Codex agents in their conversations, and the unit started over, a Devin
+ * because the deck cannot resume one.
+ */
+function autoRestoredDocsAgents(): AgentSession[] {
+  return docsAgents.map((agent) => {
+    const cli = agent.displayName === "User-path verification" ? "devin" : agent.cli;
+    return {
+      ...agent,
+      cli,
+      ...(cli === "devin" ? { role: "Devin" } : {}),
+      ...fixtureAgentIdentity(cli, "idle"),
+      status: "idle",
+      activeTool: undefined,
+      activeToolDetail: undefined,
+      spawnedAtMs: Date.now() - 60_000,
+    };
+  });
+}
+
+/**
+ * PRD #1790 PR C — two of the `docs` agents as the `launcher-warning` scene
+ * runs them (`launcher=bypassed`): Plan / architecture started by its name,
+ * and Contract review started by its full path, which its daemon saw, so a
+ * restart would not bring it back. The TUI image runs the same two.
+ */
+function launcherBypassedDocsAgents(): AgentSession[] {
+  return docsAgents
+    .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
+    .map((agent) => ({
+      ...agent,
+      /* Both idle at their prompts, as the TUI image's stand-ins are. */
+      ...fixtureAgentIdentity(agent.cli, "idle"),
+      status: "idle" as const,
+      activeTool: undefined,
+      activeToolDetail: undefined,
+      ...(agent.displayName === "Contract review" ? { restoreWarning: "it was started outside the deck's launcher." } : {}),
+    }));
+}
+
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
 export function fleetViewScene(): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
@@ -1480,6 +1527,27 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  * agents running (Upgrade asks before stopping them), and the refused remote
  * deck above.
  */
+/**
+ * PRD #1790 — the remote deck's agents in the forecast scene (`forecast=1`):
+ * a Claude Code, which comes back with its conversation, and a Devin, which
+ * the deck can only start over.
+ */
+function forecastRemoteAgents(): AgentSession[] {
+  const standalone = { tab: { kind: "dashboard" as const }, inOrchestration: false, isStartRole: false };
+  // PRD #1790 PR C (`launcher=bypassed`): the second agent a Claude Code
+  // started by its full path, which its tile warns will not come back.
+  if (sceneParam("launcher", "bypassed")) {
+    return [
+      { ...remoteAgents[0], ...standalone, displayName: "Plan / architecture", role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
+      { ...remoteAgents[2], ...standalone, displayName: "Contract review", role: "Claude code", cli: "claude", status: "idle", ...fixtureAgentIdentity("claude", "idle"), restoreWarning: "it was started outside the deck's launcher." },
+    ];
+  }
+  return [
+    { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
+    { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Devin", cli: "devin", status: "idle", ...fixtureAgentIdentity("devin", "idle") },
+  ];
+}
+
 function upgradeFleet(): DeckSnapshot[] {
   return [
     fleetDeck(
@@ -1494,7 +1562,7 @@ function upgradeFleet(): DeckSnapshot[] {
     fleetDeck(
       FIXTURE_REMOTE_DAEMON_ID,
       { status: "connected", deckId: FIXTURE_REMOTE_DAEMON_ID, socketPath: FIXTURE_REMOTE_DAEMON_ID, message: "Daemon responding", deckKind: "remote", localOnlyReason: "Replace daemon acts on a process on this machine.", upgradeOffer: FIXTURE_OLDER },
-      remoteAgents,
+      sceneParam("forecast", "1") ? forecastRemoteAgents() : remoteAgents,
       "/home/dev/code/dot-agent-deck",
     ),
     upgradeIncompatibleDeck(),
@@ -1634,7 +1702,14 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
     : state === "docs" && fleetViewScene()
       ? fleetViewAgents()
-      : docsAgents;
+      : state === "docs" && sceneParam("launcher", "bypassed")
+        ? launcherBypassedDocsAgents()
+      : state === "docs" && sceneParam("interrupted", "auto-docs")
+        ? autoRestoredDocsAgents()
+        /* Held: the deck brought none of them back. */
+        : state === "docs" && sceneParam("interrupted", "auto-held")
+          ? []
+          : docsAgents;
   const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.
@@ -2744,11 +2819,11 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
   const mode = new URLSearchParams(search).get("selfupgrade");
   if (mode !== "1" && mode !== "cli") return undefined;
   const latest = FIXTURE_SELF_LATEST_VERSION;
-  const appHeadline = `Agent Deck (desktop app) is up to date (v${latest}).`;
+  const appHeadline = `DOT Deck (desktop app) is up to date (v${latest}).`;
   const app: SelfUpgradePlan = mode === "cli"
-    ? { copy: "app", label: "Agent Deck (desktop app)", headline: appHeadline, current: latest, latest, action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [line(appHeadline)] }
-    : fixtureSelfPlan("app", "Agent Deck (desktop app)", "swap-app", [
-      `Agent Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-alpha-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. Agent Deck then restarts to run v${latest}.`,
+    ? { copy: "app", label: "DOT Deck (desktop app)", headline: appHeadline, current: latest, latest, action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [line(appHeadline)] }
+    : fixtureSelfPlan("app", "DOT Deck (desktop app)", "swap-app", [
+      `DOT Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-alpha-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v${latest}.`,
       "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.",
     ]);
   const cli = fixtureSelfPlan("cli", "dot-agent-deck CLI", "brew-upgrade", [
@@ -2763,7 +2838,7 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
       ok: true,
       installed: true,
       relaunch: true,
-      lines: [`Replaced /Applications/Agent Deck.app with v${latest}. Quit and reopen Agent Deck to run it.`, "Build provenance verified with `gh attestation verify`."].map(line),
+      lines: [`Replaced /Applications/Agent Deck.app with v${latest}. Quit and reopen DOT Deck to run it.`, "Build provenance verified with `gh attestation verify`."].map(line),
     },
     cli: { copy: "cli", ok: true, installed: true, relaunch: false, lines: [line(`\`brew upgrade dot-agent-deck\` finished; it now reports v${latest}.`)] },
   };

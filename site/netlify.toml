@@ -1,4 +1,8 @@
-# Netlify configuration for the docs site (agent-deck.devopstoolkit.ai).
+# Netlify configuration for the docs site (deck.devopstoolkit.ai, the
+# primary domain in the Netlify UI). The old agent-deck.devopstoolkit.ai is a
+# domain alias, which Netlify would serve as a second copy of the site: the
+# generated `_redirects` opens with a domain-level rule per scheme that sends
+# it to the same path on the new domain.
 #
 # The site is generated in GitHub Actions by `cargo xtask site
 # site/build/public ...` and uploaded with `netlify deploy --no-build
@@ -6,11 +10,13 @@
 # itself. `publish` only documents where that output lives.
 #
 # The redirects and the content types live in the output, not here: `cargo
-# xtask site` writes `_redirects` (every URL the Docusaurus site served, to its
-# Markdown successor) and `_headers` (`text/markdown; charset=utf-8` for each
-# published `.md` page, `text/plain; charset=utf-8` for llms.txt,
-# llms-full.txt and robots.txt, `application/xml; charset=utf-8` for
-# sitemap.xml), all generated from docs/published.toml so the page list is
+# xtask site` writes `_redirects` (the Docusaurus URLs that no longer have a
+# page of their own, to a successor; every published page is served as HTML
+# from docs/<route>/index.html at the URL Docusaurus used) and `_headers`
+# (`text/markdown; charset=utf-8` for each published `.md` page,
+# `text/plain; charset=utf-8` for llms.txt, llms-full.txt, the
+# llms-<area>.txt bundles and robots.txt, `application/xml; charset=utf-8`
+# for sitemap.xml), all generated from docs/published.toml so the page list is
 # never restated by hand. site/nginx-default.conf does the same for the image.
 #
 # No SPA fallback, as with nginx (`try_files $uri $uri/ =404`), so an unknown

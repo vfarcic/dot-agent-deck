@@ -1861,6 +1861,23 @@ describe("AgentOverview", () => {
   });
 
   /**
+   * Scenario: an agent whose daemon saw it start outside the deck's launcher
+   * shows the TUI card's restore-warning sentence on its overview row, and an
+   * agent without one shows nothing new (PRD #1790 PR C).
+   */
+  it("shows the restore warning on an agent's row in the TUI's words, and nothing without one (PRD #1790)", () => {
+    const snapshot = createFixtureSnapshot("connected");
+    const [warned, plain] = snapshot.agents;
+    expect(plain).toBeDefined();
+    const agents = [{ ...warned, restoreWarning: "it was started outside the deck's launcher." }, { ...plain, restoreWarning: undefined }];
+    render(<AgentOverview runtime={runtime({ snapshot: { ...snapshot, agents } })} onNavigate={vi.fn()} />);
+
+    const warning = within(screen.getByTestId(`overview-agent-${agentDomKey(warned)}`)).getByTestId("overview-restore-warning");
+    expect(warning).toHaveTextContent("Won't come back after a restart: it was started outside the deck's launcher.");
+    expect(within(screen.getByTestId(`overview-agent-${agentDomKey(plain)}`)).queryByTestId("overview-restore-warning")).toBeNull();
+  });
+
+  /**
    * Scenario: click the badge on an overview row. The pull request opens in
    * the in-app browser for that agent on its own deck, and the agent's pane
    * does not also open; without an in-app browser the badge is plain text.
@@ -2735,7 +2752,7 @@ describe("DeckShell", () => {
    */
   it("shows the project mark at the top of the rail on both the deck and the overview", () => {
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} />);
-    const markIn = () => within(screen.getByRole("complementary", { name: "Primary navigation" })).getByRole("img", { name: "Agent Deck" });
+    const markIn = () => within(screen.getByRole("complementary", { name: "Primary navigation" })).getByRole("img", { name: "DOT Deck" });
 
     expect(markIn()).toHaveAttribute("src", logoUrl);
     expect(screen.queryByText("AD")).not.toBeInTheDocument();

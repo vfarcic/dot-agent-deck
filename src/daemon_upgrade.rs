@@ -326,11 +326,16 @@ pub fn describe_stop_set(set: &RestartStopSet) -> String {
             if let Some(cwd) = &agent.cwd {
                 place.push(format!("in {}", display_line(cwd, REMOTE_PATH_MAX_BYTES)));
             }
-            if place.is_empty() {
-                text.push_str(&format!("    {label}\n"));
+            let label = if place.is_empty() {
+                label
             } else {
-                text.push_str(&format!("    {label} ({})\n", place.join(", ")));
-            }
+                format!("{label} ({})", place.join(", "))
+            };
+            // PRD #1790: what the restart does to it, when that is known.
+            text.push_str(&format!(
+                "    {}\n",
+                crate::interrupted_work::forecast_line(&label, agent.comes_back.as_ref())
+            ));
         }
     }
     if !set.roles.is_empty() {
@@ -508,6 +513,12 @@ pub trait DaemonPort {
     /// It asks no one: such a daemon cannot hold new starts while a question
     /// is open, so it is restarted only when idle.
     fn legacy_restart(&self) -> Option<UpgradeOutcome> {
+        None
+    }
+    /// PRD #1790 (§7.3): what a restart onto the installed build does to each
+    /// running agent, as that build forecasts it (`daemon forecast --json`),
+    /// or `None` when it cannot say. The default says nothing.
+    fn forecast(&self) -> Option<crate::auto_restore::LocalForecast> {
         None
     }
 }
@@ -745,6 +756,8 @@ fn run_upgrade(
 
     let mut confirm: Option<RestartStopSet> = None;
     let mut stopped = None;
+    // PRD #1790: the installed build's forecast, read once when needed.
+    let mut forecast: Option<Option<crate::auto_restore::LocalForecast>> = None;
     // Why the last request's answer was never read, when it was not.
     let mut reply_lost: Option<String> = None;
     let mut round = 0;
@@ -785,7 +798,23 @@ fn run_upgrade(
                 stopped = Some(stopping);
                 break;
             }
-            Ok(GatedQuery::Answered(RestartDaemonReply::NeedsConfirmation { at_stake, stale })) => {
+            Ok(GatedQuery::Answered(RestartDaemonReply::NeedsConfirmation {
+                mut at_stake,
+                stale,
+            })) => {
+                // PRD #1790 (§7.3, review R11 / audit A5): the installed
+                // build restores after the restart, so its forecast, read
+                // again whenever the daemon's stop set moved, says what
+                // becomes of each agent, ahead of the running daemon's own.
+                // The prompt shows it; it authorizes nothing (decision D11,
+                // reversed: a restart with live work always needs a person).
+                if forecast.is_none() || stale {
+                    forecast = Some(daemon.forecast());
+                }
+                crate::auto_restore::prefer_installed(
+                    &mut at_stake.agents,
+                    forecast.as_ref().and_then(Option::as_ref),
+                );
                 // A question whose answer could not be sent is not asked.
                 if round + 1 == MAX_CONFIRM_ROUNDS {
                     return not_restarted(NotRestartedReason::StaleConfirmation { at_stake });
@@ -795,6 +824,9 @@ fn run_upgrade(
                     RestartChoice::KeepCurrent => {
                         return not_restarted(NotRestartedReason::KeptByUser { at_stake });
                     }
+                    // PRD #1790 decision D11 (reversed 2026-12-02): an
+                    // upgrade always needs a person. With no one to ask, live
+                    // work is kept whatever the forecast says of it.
                     RestartChoice::NoOneToAsk => {
                         return not_restarted(NotRestartedReason::NoOneToAsk { at_stake });
                     }
@@ -1398,6 +1430,10 @@ impl<E: SshExecutor> DaemonPort for SshDaemonPort<E> {
         remote_probe_answer(self, SshDaemonPort::probe(self))
     }
 
+    fn forecast(&self) -> Option<crate::auto_restore::LocalForecast> {
+        SshDaemonPort::forecast(self)
+    }
+
     fn probe_within(&self, budget: Duration) -> Result<Option<AttachResponse>, PortError> {
         remote_probe_answer(self, SshDaemonPort::probe_within(self, budget))
     }
@@ -1547,6 +1583,11 @@ impl DaemonPort for WireDaemonPort {
         DaemonPort::probe_within(self, LOCAL_PROBE_TIMEOUT)
     }
 
+    /// This build is the installed one, over the local state directory.
+    fn forecast(&self) -> Option<crate::auto_restore::LocalForecast> {
+        crate::auto_restore::local_forecast(&crate::config::state_dir()).ok()
+    }
+
     fn probe_within(&self, budget: Duration) -> Result<Option<AttachResponse>, PortError> {
         let bound = LOCAL_PROBE_TIMEOUT.min(budget);
         self.handle
@@ -1607,11 +1648,12 @@ impl WireDaemonPort {
     /// cover what the stop would actually take down: an agent started while
     /// the question was open would be stopped unnamed. So no one is asked.
     /// The unforced [`run_daemon_stop`](crate::daemon_stop::run_daemon_stop)
-    /// lists the daemon's agents and orchestration roles itself immediately
-    /// before it signals, and refuses if there are any; that refusal becomes
+    /// has a daemon that advertises the guarded stop decide for itself, and
+    /// otherwise lists the daemon's agents and orchestration roles immediately
+    /// before it signals; either refusal becomes
     /// [`NotRestartedReason::OlderDaemonBusy`], naming them.
     ///
-    /// **Residual window:** between that listing and the signal (one local
+    /// **Residual window:** where it signals, between that listing and the signal (one local
     /// round trip, then the signal) an agent can still be started by another
     /// client or a schedule, and it is stopped with the daemon. An older
     /// daemon has no way to freeze new starts, so this narrows the window
@@ -1762,6 +1804,7 @@ mod tests {
         spawned: Cell<usize>,
         spawn_result: Result<(), String>,
         legacy: Option<UpgradeOutcome>,
+        forecast: Option<crate::auto_restore::LocalForecast>,
     }
 
     impl FakePort {
@@ -1774,6 +1817,7 @@ mod tests {
                 spawned: Cell::new(0),
                 spawn_result: Ok(()),
                 legacy: None,
+                forecast: None,
             }
         }
     }
@@ -1803,6 +1847,9 @@ mod tests {
         }
         fn legacy_restart(&self) -> Option<UpgradeOutcome> {
             self.legacy.clone()
+        }
+        fn forecast(&self) -> Option<crate::auto_restore::LocalForecast> {
+            self.forecast.clone()
         }
     }
 
@@ -1838,6 +1885,7 @@ mod tests {
                 label: agent.into(),
                 pane_id: Some(format!("pane-{agent}")),
                 cwd: Some("/work".into()),
+                comes_back: None,
             }],
             roles: vec![OrchestrationRoleRecord {
                 pane_id: format!("pane-{agent}"),
@@ -2133,6 +2181,63 @@ mod tests {
         assert!(!outcome.is_failure());
     }
 
+    /// PRD #1790 decision D11, reversed by the maintainer on 2026-12-02: an
+    /// upgrade always needs a person. With no one to ask, the restart is
+    /// refused even when the stop set holds no role and the installed
+    /// build's forecast is read, switched on, and says every agent comes back
+    /// with its conversation. The forecast still reaches the stop set the
+    /// refusal names, for the prompt's wording.
+    #[test]
+    fn no_one_to_ask_refuses_even_when_the_installed_forecast_brings_every_agent_back() {
+        use crate::auto_restore::{LocalForecast, LocalForecastAgent};
+        use crate::interrupted_work::ComesBack;
+        let mut agents_only = live("a");
+        agents_only.roles.clear();
+        let mut second = agents_only.agents[0].clone();
+        second.id = "id-b".into();
+        second.label = "b".into();
+        agents_only.agents.push(second);
+        let mut port = FakePort::new(
+            vec![Ok(Some(hello("0.1.0", "b")))],
+            vec![needs(agents_only.clone(), false)],
+        );
+        port.forecast = Some(LocalForecast {
+            enabled: true,
+            agents: agents_only
+                .agents
+                .iter()
+                .map(|agent| LocalForecastAgent {
+                    id: agent.id.clone(),
+                    label: None,
+                    comes_back: ComesBack::conversation(),
+                })
+                .collect(),
+        });
+        let (outcome, _) = run(
+            &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin),
+            &port,
+            &NoDecider,
+            &remote_plan(),
+        );
+        let mut named = agents_only;
+        for agent in &mut named.agents {
+            agent.comes_back = Some(ComesBack::conversation());
+        }
+        assert_eq!(
+            outcome,
+            UpgradeOutcome::InstalledNotRestarted {
+                from_version: Some("0.1.0".into()),
+                installed_version: "0.2.0".into(),
+                reason: NotRestartedReason::NoOneToAsk { at_stake: named },
+            }
+        );
+        // Asked once, never confirmed: nothing was stopped.
+        let requests = port.requests.borrow();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].confirm.is_none());
+        assert_eq!(port.spawned.get(), 0);
+    }
+
     #[test]
     fn keep_current_is_kept_by_user() {
         let port = FakePort::new(
@@ -2392,6 +2497,7 @@ mod tests {
                                 input_held: None,
                                 input_discarded: None,
                                 project_config_exists: None,
+                                restore_warning: None,
                                 id: "a1".into(),
                                 pane_id_env: Some("7".into()),
                                 display_name: Some("coder".into()),

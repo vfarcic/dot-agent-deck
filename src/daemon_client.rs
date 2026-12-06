@@ -1026,6 +1026,8 @@ struct StartKind {
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// The caller delivers this kind's seed itself; the daemon records it.
     client_seeded_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #1790 review R7: the start replays a saved workspace.
+    from_snapshot: bool,
 }
 
 impl StartKind {
@@ -1033,6 +1035,7 @@ impl StartKind {
         Self {
             authoring_kind: Some(kind),
             client_seeded_kind: None,
+            from_snapshot: false,
         }
     }
 }
@@ -2266,6 +2269,7 @@ impl DaemonClient {
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,
+                    restore_warning: None,
                     id,
                     pane_id_env: None,
                     display_name: None,
@@ -2346,6 +2350,22 @@ impl DaemonClient {
             .await
     }
 
+    /// PRD #1790 review R7: [`Self::start_agent`] for a start that replays a
+    /// saved workspace (the TUI's daemon-empty restore), marked
+    /// `from_snapshot` so a daemon that already brought the same agent back
+    /// on its own refuses it rather than starting a second one. An older
+    /// daemon drops the mark and starts it as before.
+    pub async fn start_agent_from_snapshot(
+        &self,
+        opts: StartAgentOptions,
+    ) -> Result<String, ClientError> {
+        let kind = StartKind {
+            from_snapshot: true,
+            ..StartKind::default()
+        };
+        self.send_start_agent(opts, kind, false).await
+    }
+
     /// Issue #1540 — [`Self::start_agent`] for a start submitted from a **New
     /// agent form** (the TUI's `Ctrl+n`, the desktop's New agent dialog). Use
     /// it for exactly those starts and nothing else: an orchestration role, a
@@ -2402,6 +2422,7 @@ impl DaemonClient {
                 StartKind {
                     authoring_kind: None,
                     client_seeded_kind: kind,
+                    from_snapshot: false,
                 },
                 keeper == LastCommandKeeper::Daemon,
             )
@@ -2757,6 +2778,7 @@ impl DaemonClient {
         let StartKind {
             authoring_kind,
             client_seeded_kind,
+            from_snapshot,
         } = kind;
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
@@ -2772,6 +2794,7 @@ impl DaemonClient {
             authoring_kind,
             client_seeded_kind,
             remember_command,
+            from_snapshot,
         };
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
@@ -4370,6 +4393,51 @@ impl DaemonClient {
         }
     }
 
+    /// PRD #1790 decision D4: send agent `agent` the saved task the automatic
+    /// restore held when it started it over
+    /// ([`AttachRequest::SendSavedTask`]), bound to daemon process
+    /// `pinned_instance`, the one whose list or card offered it (review R6):
+    /// another process is sent nothing and answers
+    /// [`PinnedQuery::OtherInstance`], and the request names the process so
+    /// the daemon refuses it too. Withheld, answering
+    /// [`PinnedQuery::Unsupported`], from a daemon that does not advertise
+    /// [`crate::daemon_protocol::CAP_SEND_SAVED_TASK`]. `Answered(Ok(()))`
+    /// when it was sent; `Answered(Err(sentence))` when the daemon refused.
+    pub async fn send_saved_task(
+        &self,
+        agent: &str,
+        caller: Option<crate::daemon_protocol::CallerClaim>,
+        pinned_instance: &str,
+    ) -> Result<PinnedQuery<Result<(), String>>, ClientError> {
+        let request = AttachRequest::SendSavedTask {
+            agent: agent.to_string(),
+            caller,
+            instance: Some(pinned_instance.to_string()),
+        };
+        let (response, instance) = match self
+            .interrupted_work_needing(
+                &request,
+                Some(pinned_instance),
+                Some(crate::daemon_protocol::CAP_SEND_SAVED_TASK),
+            )
+            .await?
+        {
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
+            InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
+        };
+        let value = if response.ok {
+            Ok(())
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| crate::interrupted_work::SAVED_TASK_FAILED.to_string()))
+        };
+        Ok(PinnedQuery::Answered { value, instance })
+    }
+
     /// PRD #1589 — send [`AttachRequest::CloseAgents`] and return the daemon's
     /// report. Refusals are in the report, not an error.
     ///
@@ -5594,46 +5662,7 @@ impl DaemonClient {
         // exception: the TUI's daemon Stop sends it, and so does the desktop's
         // local Stop daemon on Windows (`run_daemon_stop`).
         let (mut rd, mut wr) = self.connect().await?;
-        write_frame(&mut wr, KIND_SHUTDOWN, &[]).await?;
-        // Bound the wait at 1s — the daemon writes the ack BEFORE
-        // beginning teardown (so the wire ordering is honest even when
-        // the registry drain takes the full 3-second SIGTERM grace),
-        // so a daemon that recognised the frame should respond in
-        // sub-millisecond. 1s is comfortable headroom for unusual
-        // scheduler stalls.
-        let read_result =
-            tokio::time::timeout(std::time::Duration::from_secs(1), read_frame(&mut rd)).await;
-        match read_result {
-            Ok(Ok(Some((kind, _payload)))) if kind == KIND_SHUTDOWN_ACK => Ok(()),
-            // PRD #1487 (audit A1): a daemon that has committed to a restart
-            // refuses the stop with an error reply instead of acknowledging
-            // it, because it cannot stop instead. Report what it said.
-            Ok(Ok(Some((kind, payload)))) if kind == KIND_RESP => {
-                match serde_json::from_slice::<AttachResponse>(&payload) {
-                    Ok(resp) if !resp.ok => Err(ClientError::Server(
-                        resp.error
-                            .unwrap_or_else(|| "the daemon refused the stop".to_string()),
-                    )),
-                    _ => Err(ClientError::Server(format!(
-                        "expected KIND_SHUTDOWN_ACK (0x{KIND_SHUTDOWN_ACK:02x}), got a reply the \
-                         stop cannot be read from"
-                    ))),
-                }
-            }
-            Ok(Ok(Some((kind, _)))) => Err(ClientError::Server(format!(
-                "expected KIND_SHUTDOWN_ACK (0x{:02x}), got kind 0x{:02x} — daemon may predate PROTOCOL_VERSION 2",
-                KIND_SHUTDOWN_ACK, kind
-            ))),
-            Ok(Ok(None)) => Err(ClientError::Server(
-                "daemon closed connection without acknowledging KIND_SHUTDOWN — possibly a binary predating PROTOCOL_VERSION 2"
-                    .to_string(),
-            )),
-            Ok(Err(e)) => Err(ClientError::Io(e)),
-            Err(_) => Err(ClientError::Server(
-                "timed out waiting for KIND_SHUTDOWN_ACK after 1 second — daemon is unresponsive"
-                    .to_string(),
-            )),
-        }
+        shutdown_over(&mut rd, &mut wr).await
     }
 
     /// PRD #1487: ask the daemon to restart — onto the build installed at its
@@ -5803,11 +5832,45 @@ impl DaemonClient {
     /// poll, is [`crate::daemon_stop::run_daemon_stop_over_wire`], so a caller
     /// holding a `DaemonClient` and a caller holding only an address take the
     /// same path.
+    ///
+    /// PR #2646 audit A7: the daemon is asked whether it guards its stop, and
+    /// sent the stop, over one connection
+    /// ([`crate::daemon_stop::stop_daemon_checked`]), so the daemon that
+    /// stops is the one that answered, and the process this handle is bound
+    /// to ([`Self::bound_to`]) when it is bound. One that does not offer the
+    /// verb is sent nothing.
     pub async fn stop_daemon(
         &self,
         force: bool,
     ) -> Result<crate::daemon_stop::WireStopOutcome, crate::daemon_stop::StopError> {
-        crate::daemon_stop::run_daemon_stop_over_wire(&self.socket_path, force).await
+        match self.stop_daemon_checked(force, false).await? {
+            crate::daemon_stop::CheckedStop::Wire(outcome) => Ok(outcome),
+            crate::daemon_stop::CheckedStop::Shutdown
+            | crate::daemon_stop::CheckedStop::Unguarded => {
+                Err(crate::daemon_stop::StopError::WireRejected(
+                    "the daemon does not offer stop-daemon".into(),
+                ))
+            }
+        }
+    }
+
+    /// PR #2646 audit A7: [`crate::daemon_stop::stop_daemon_checked`] on this
+    /// handle's endpoint, checked against the process it is bound to.
+    /// `legacy` sends a daemon that does not guard its stop the unguarded
+    /// shutdown frame, on the connection that daemon said so on.
+    pub async fn stop_daemon_checked(
+        &self,
+        force: bool,
+        legacy: bool,
+    ) -> Result<crate::daemon_stop::CheckedStop, crate::daemon_stop::StopError> {
+        crate::daemon_stop::stop_daemon_checked(
+            &self.socket_path,
+            self.presence,
+            force,
+            legacy,
+            self.binding(),
+        )
+        .await
     }
 
     /// Open an attach-stream connection. Returns once the daemon has
@@ -6199,6 +6262,57 @@ impl AttachConnection {
             },
             peer,
         )
+    }
+}
+
+/// PRD #92: send the header-only `KIND_SHUTDOWN` frame on a connection and
+/// wait, at most one second, for the daemon's acknowledgement. Shared by
+/// [`DaemonClient::send_shutdown`] and the checked stop (PR #2646 audit A7,
+/// [`crate::daemon_stop::stop_daemon_checked`]), which sends it to the daemon
+/// that answered its question.
+pub(crate) async fn shutdown_over<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+) -> Result<(), ClientError> {
+    write_frame(wr, KIND_SHUTDOWN, &[]).await?;
+
+    // Bound the wait at 1s — the daemon writes the ack BEFORE
+    // beginning teardown (so the wire ordering is honest even when
+    // the registry drain takes the full 3-second SIGTERM grace),
+    // so a daemon that recognised the frame should respond in
+    // sub-millisecond. 1s is comfortable headroom for unusual
+    // scheduler stalls.
+    let read_result = tokio::time::timeout(std::time::Duration::from_secs(1), read_frame(rd)).await;
+    match read_result {
+        Ok(Ok(Some((kind, _payload)))) if kind == KIND_SHUTDOWN_ACK => Ok(()),
+        // PRD #1487 (audit A1): a daemon that has committed to a restart
+        // refuses the stop with an error reply instead of acknowledging
+        // it, because it cannot stop instead. Report what it said.
+        Ok(Ok(Some((kind, payload)))) if kind == KIND_RESP => {
+            match serde_json::from_slice::<AttachResponse>(&payload) {
+                Ok(resp) if !resp.ok => Err(ClientError::Server(
+                    resp.error
+                        .unwrap_or_else(|| "the daemon refused the stop".to_string()),
+                )),
+                _ => Err(ClientError::Server(format!(
+                    "expected KIND_SHUTDOWN_ACK (0x{KIND_SHUTDOWN_ACK:02x}), got a reply the \
+                     stop cannot be read from"
+                ))),
+            }
+        }
+        Ok(Ok(Some((kind, _)))) => Err(ClientError::Server(format!(
+            "expected KIND_SHUTDOWN_ACK (0x{:02x}), got kind 0x{:02x} — daemon may predate PROTOCOL_VERSION 2",
+            KIND_SHUTDOWN_ACK, kind
+        ))),
+        Ok(Ok(None)) => Err(ClientError::Server(
+            "daemon closed connection without acknowledging KIND_SHUTDOWN — possibly a binary predating PROTOCOL_VERSION 2"
+                .to_string(),
+        )),
+        Ok(Err(e)) => Err(ClientError::Io(e)),
+        Err(_) => Err(ClientError::Server(
+            "timed out waiting for KIND_SHUTDOWN_ACK after 1 second — daemon is unresponsive"
+                .to_string(),
+        )),
     }
 }
 
@@ -10636,6 +10750,7 @@ start = true
                 authoring_kind: Some(AuthoringKind::Schedule),
                 client_seeded_kind: Some(AuthoringKind::Schedule),
                 remember_command: false,
+                from_snapshot: false,
             },
         )
         .await
@@ -11700,6 +11815,7 @@ start = true
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "9".into(),
             pane_id_env: None,
             display_name: Some(format!("de\x1bplo\u{202e}yer\0 {}", "\u{3bc}".repeat(400))),
@@ -11768,6 +11884,7 @@ start = true
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "7".into(),
             pane_id_env: None,
             display_name: None,
@@ -11795,6 +11912,7 @@ start = true
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "8".into(),
             pane_id_env: None,
             display_name: None,

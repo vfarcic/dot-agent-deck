@@ -281,6 +281,10 @@ pub(crate) struct StopAgentDto {
     pub pane_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// PRD #1790: what the restart does to this agent, as the daemon (or the
+    /// installed build) forecast it; absent when nothing said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comes_back: Option<dot_agent_deck::interrupted_work::ComesBack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -299,6 +303,7 @@ impl From<&RestartAgent> for StopAgentDto {
             label: safe_message(&agent.label),
             pane_id: agent.pane_id.as_deref().map(safe_message),
             cwd: agent.cwd.as_deref().map(safe_message),
+            comes_back: agent.comes_back,
         }
     }
 }
@@ -624,6 +629,7 @@ mod tests {
                 label: "coder".into(),
                 pane_id: Some("3".into()),
                 cwd: Some("/work/app".into()),
+                comes_back: None,
             }],
             roles: vec![OrchestrationRoleRecord {
                 pane_id: "3".into(),
@@ -632,6 +638,22 @@ mod tests {
                 is_orchestrator: false,
             }],
         }
+    }
+
+    /// Scenario: the daemon forecasts that an agent started outside the deck's launcher will not come back (PRD #1790 PR C); the stop set the restart question shows hands the webview that forecast as it is, `outside-launcher` included, for the frontend to word.
+    #[test]
+    fn the_outside_launcher_forecast_reaches_the_webview() {
+        use dot_agent_deck::interrupted_work::{ComesBack, ComesBackKind, RestoreReason};
+        let mut set = stop_set();
+        set.agents[0].comes_back = Some(ComesBack {
+            kind: ComesBackKind::None,
+            reason: Some(RestoreReason::OutsideLauncher),
+        });
+        let dto = StopAgentDto::from(&set.agents[0]);
+        assert_eq!(
+            serde_json::to_value(&dto).unwrap()["comesBack"],
+            serde_json::json!({"kind": "none", "reason": "outside-launcher"})
+        );
     }
 
     /// A decider whose emitted questions are answered by `answer` on another

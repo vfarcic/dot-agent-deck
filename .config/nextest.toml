@@ -989,5 +989,5 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # left covers the harness's own bounds and teardown. Both daemon lifetimes
 # have a 900-second cap, beyond this 840-second bound.
 [[profile.default.overrides]]
-filter = 'test(/^journal_restore_(01[67]|048|07[23]|081)_/)'
+filter = 'test(/^journal_restore_(01[67]|048|07[23]|081|114|137)_/)'
 slow-timeout = { period = "60s", terminate-after = 14 }

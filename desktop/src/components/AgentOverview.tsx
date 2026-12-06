@@ -2,7 +2,7 @@ import { Children, cloneElement, createContext, isValidElement, useCallback, use
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, SquareTerminal, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
-import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult } from "../types";
+import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
@@ -21,7 +21,7 @@ import { DashboardCounters } from "./DashboardCounters";
 import { chooseHostDeck } from "../lib/hostMetrics";
 import { CONNECT_ANYWAY_BODY, disconnectedDetails, incompatibleRemedy, startDaemonConfirmCopy } from "../lib/connectionRemedy";
 import { StartDaemonError } from "../lib/actionError";
-import { stopDaemonConfirmCopy, stopDaemonOffer } from "../lib/stopDaemon";
+import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "../lib/stopDaemon";
 import { NewAgentDialog, NO_DIALOG_FOR_DECK, NO_DIALOG_TO_DISCARD, NO_DIRECTORY_BROWSER, NO_NEW_AGENT_DIALOG, NO_NEW_AGENT_FORM, type NewAgentRuntime } from "./NewAgentDialog";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import { DeckSelector } from "./DeckSelector";
@@ -33,12 +33,13 @@ import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/p
 import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
 import { numberKey, type VoiceNumberedEntryDto, type VoiceNumberedSectionDto } from "../lib/voiceNumbers";
 import { agentSpokenName, orchestrationTitle } from "../lib/agentNames";
+import { restoreWarningText } from "../lib/restoreWarning";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
 import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
-import { sameIncarnation } from "../lib/agentKey";
-import { AGENT_GONE_AFTER_RESTART } from "../lib/agentIdentity";
+import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
+import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
@@ -87,6 +88,10 @@ export type OverviewAgent = Pick<
   | "incarnation" | "paneId"
   /* PRD #2119 — Generate config reads Update config when the daemon says the project already has one. */
   | "projectConfigExists"
+  /* PRD #1790 decision D4 — the row's Send saved task. */
+  | "savedTaskHeld"
+  /* PRD #1790 PR C — the row says the agent will not come back after a restart. */
+  | "restoreWarning"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -141,6 +146,8 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(incarnation ? { incarnation } : {}),
     ...(paneId ? { paneId } : {}),
     ...(projectConfigExists !== undefined ? { projectConfigExists } : {}),
+    ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
+    ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -785,6 +792,22 @@ interface OverviewStopControls {
 }
 
 const StopControlsContext = createContext<OverviewStopControls | undefined>(undefined);
+
+/**
+ * PRD #1790 decision D4 — Send saved task on a row: which agents hold a saved
+ * task (by deck and agent id), which were sent, each row's last sentence, and
+ * the voice context its button dispatches through.
+ */
+interface SavedTaskControls {
+  /** The press's target when the row holds a saved task: its deck, agent id and daemon process (review R5/R6). */
+  target: (agent: SavedTaskRow) => SavedTaskTarget | undefined;
+  /** The row's progress, kept by deck, agent and process, also once the daemon no longer holds the task; `undefined` before its button was pressed. */
+  state: (agent: SavedTaskRow) => { pending: boolean; sent: boolean; message?: string } | undefined;
+  voice: Pick<VoiceActionContext, "sendSavedTask" | "reportRefused">;
+}
+/** What a row says of its agent that Send saved task reads. */
+type SavedTaskRow = Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld" | "incarnation">;
+const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
 
 /**
  * PR #1451 round 3, change 3 — the number each row shows while voice is on,
@@ -1550,6 +1573,70 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const interrupted = runtime.interruptedWork;
   const interruptedControls = useRef<InterruptedDialogControls | undefined>(undefined);
   /*
+    PRD #1790 decision D4 — Send saved task. An agent holds a saved task when
+    its session says so, or when its daemon's automatic restore started it
+    over and has not sent the task yet. One press sends it once; the row then
+    says so and its button is disabled, as the TUI's status line does.
+  */
+  /* Review R5/R6: by deck and agent id, the daemon process whose list holds the task. */
+  const autoHeld = useMemo(() => {
+    const held = new Map<string, string>();
+    for (const [deckId, deck] of Object.entries(interrupted?.decks ?? {})) {
+      const auto = deck.list?.auto_restore;
+      if (auto === undefined || auto.process !== deck.instance) continue;
+      for (const outcome of auto.outcomes ?? []) {
+        if (outcome.saved_task_held && outcome.successor_agent) held.set(deckAgentKey(deckId, outcome.successor_agent), auto.process);
+      }
+    }
+    return held;
+  }, [interrupted?.decks]);
+  const [savedTasks, setSavedTasks] = useState<Readonly<Record<string, { pending: boolean; sent: boolean; message?: string }>>>({}); // voice-registry-exempt: each row's Send saved task progress, reporting what the press did
+  /* The row's own target: never its agent id alone (review R5/R6). A row of another process than the one that listed the task holds none. */
+  const savedTaskTarget = useCallback((agent: SavedTaskRow): SavedTaskTarget | undefined => {
+    const listed = autoHeld.get(deckAgentKey(agent.daemonId, agent.id));
+    if (listed !== undefined && (agent.incarnation === undefined || agent.incarnation === listed)) return { deckId: agent.daemonId, agentId: agent.id, incarnation: listed };
+    if (agent.savedTaskHeld === true) return { deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation };
+    return undefined;
+  }, [autoHeld]);
+  const sendSavedTask = useCallback((pressed?: SavedTaskTarget): string | undefined | Promise<string | undefined> => {
+    const send = runtime.sendSavedTask;
+    if (!send) return SAVED_TASK_NONE;
+    const holding = runtime.fleet.flatMap((deck) => deck.agents).map(savedTaskTarget).filter((one): one is SavedTaskTarget => one !== undefined && !savedTasks[boundAgentKey(one)]?.sent);
+    /* Review N8: an unnamed spoken command arrives with an empty agent id and no process, which names no agent. */
+    const named = pressed !== undefined && pressed.agentId === "" && pressed.incarnation === undefined ? undefined : pressed;
+    const target = named ?? (holding.length === 1 ? holding[0] : undefined);
+    if (target === undefined) return holding.length > 1 ? SAVED_TASK_SEVERAL : SAVED_TASK_NONE;
+    const key = boundAgentKey(target);
+    if (savedTasks[key]?.pending || savedTasks[key]?.sent) return SAVED_TASK_NONE;
+    setSavedTasks((held) => ({ ...held, [key]: { pending: true, sent: false } }));
+    return send(target).then((refused) => {
+      setSavedTasks((held) => ({ ...held, [key]: refused === undefined ? { pending: false, sent: true, message: SAVED_TASK_SENT } : { pending: false, sent: false, message: refused } }));
+      return refused;
+    }, () => {
+      setSavedTasks((held) => ({ ...held, [key]: { pending: false, sent: false, message: SAVED_TASK_FAILED } }));
+      return SAVED_TASK_FAILED;
+    });
+  }, [runtime.fleet, runtime.sendSavedTask, savedTaskTarget, savedTasks]);
+  const savedTaskControls = useMemo<SavedTaskControls>(() => ({
+    target: savedTaskTarget,
+    state: (agent) => {
+      const target = savedTaskTarget(agent);
+      if (target) return savedTasks[boundAgentKey(target)];
+      /* Sent (or tried) before the list stopped holding it: the press's own record, for a row of the same process. */
+      const prefix = `${deckAgentKey(agent.daemonId, agent.id)}\0`;
+      const pressed = Object.keys(savedTasks).find((key) => key.startsWith(prefix) && (agent.incarnation === undefined || key.slice(prefix.length) === agent.incarnation));
+      return pressed === undefined ? undefined : savedTasks[pressed];
+    },
+    /* The row says what its own press came to, so only a refusal the press was answered with at once is reported elsewhere (PR #2646 review Q4). */
+    voice: {
+      sendSavedTask: (target) => {
+        const refused = sendSavedTask(target);
+        return refused instanceof Promise ? undefined : refused;
+      },
+      reportRefused: setDaemonNotice,
+    },
+  }), [savedTaskTarget, savedTasks, sendSavedTask]);
+  /*
     Final reviewer 2 — `I`, the restart notice's Show and "show interrupted
     work" never decide from a list held from before: with one daemon to ask,
     its dialog opens and asks it again, as the TUI's `I` does, even when its
@@ -1754,6 +1841,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
          the open dialog's reclaim and dismissals, while the runtime offers
          it; withheld while the New agent dialog is open over the dashboard. */
       ...(interrupted && !newAgent ? { showInterruptedWork, hideInterruptedWork, interruptedDialog } : {}),
+      /* PRD #1790 decision D4 — Send saved task, while the runtime offers it. */
+      ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask } : {}),
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
       ...(cards.shown ? cards.voice : {}),
@@ -1857,6 +1946,25 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [agentPaneOpen, decks, hideInterruptedWork, interrupted, newAgent, showInterruptedWork]);
+  /*
+    PRD #1790 decision D4 (CLAUDE.md rule 22) — `T`, the TUI's Send saved task
+    key. The TUI sends the selected card's; the dashboard has no selected row,
+    so the key sends the one task that is waiting, and with several says so.
+    With none it does nothing. It stands down where `I` does.
+  */
+  useLayoutEffect(() => {
+    if (!runtime.sendSavedTask || agentPaneOpen || newAgent) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "T" || event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true'], .xterm-helper-textarea")) return;
+      if (modalOpen() || !runtime.fleet.some((deck) => deck.agents.some((agent) => savedTaskTarget(agent) !== undefined))) return;
+      event.preventDefault();
+      VOICE_ACTIONS.sendSavedTask.run({ sendSavedTask, reportRefused: setDaemonNotice });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [agentPaneOpen, newAgent, runtime.fleet, runtime.sendSavedTask, savedTaskTarget, sendSavedTask]);
   /**
    * PRD #1105 M5 — the overview's entry point into an agent's pane.
    *
@@ -2191,7 +2299,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (!check || !selfUpgrade.api || (!cliPlan && !(daemon && appFirst(check)))) return daemon ? { onUpgrade: () => setUpgrade(daemon), upgradeTitle: daemonTitle } : {};
     const copies = { check, api: selfUpgrade.api };
     const withApp = appFirst(check);
-    const targets = [withApp ? "Agent Deck" : undefined, cliPlan ? "the CLI" : undefined, daemon ? "the daemon" : undefined].filter((target): target is string => Boolean(target));
+    const targets = [withApp ? "DOT Deck" : undefined, cliPlan ? "the CLI" : undefined, daemon ? "the daemon" : undefined].filter((target): target is string => Boolean(target));
     const targetLabel = targets.length === 3 ? `${targets[0]}, ${targets[1]} and ${targets[2]}` : targets.join(" and ");
     return {
       onUpgrade: () => setLocalUpgrade({ daemon, copies }),
@@ -2430,8 +2538,11 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           // when it stopped waiting, whose card may still read connected.
           const result = await runtime.runAction({ type: "stop_daemon", deckId });
           if (stop === latestDaemonStop.current) setDaemonNotice(`${deckName(target)}: ${result.message ?? "Daemon stopped."}`);
-        } catch {
-          // The runtime files the refusal under its global error.
+        } catch (cause) {
+          // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's
+          // Stop shows it. The runtime files any other failure under its
+          // global error.
+          return stopRefusalFrom(cause);
         }
       },
     });
@@ -2725,7 +2836,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       )}
     </div>
   );
-  return <OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider>;
+  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
 }
 
 /** One deck of the fleet, as {@link AgentOverview} prepares it for rendering. */
@@ -3708,6 +3819,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   */
   const name = displayIdentity(agent.displayName, DISPLAY_LIMITS.name, unnamedAgentLabel(agent));
   const shownLease = shownWriteLease(agent.writeLease);
+  const restoreWarningRow = restoreWarningText(agent.restoreWarning);
   /*
     PRD #1105 M5 — the only thing this milestone adds to a card, and the limit
     is deliberate: #745's commitment is that these rows stay terminal-free, so
@@ -3732,6 +3844,10 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const openAgent = useContext(OpenAgentContext);
   const stopControls = useContext(StopControlsContext);
   const openPullRequest = useContext(OpenPullRequest);
+  const savedTask = useContext(SavedTaskContext);
+  /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
+  const savedTaskTarget = savedTask?.target(agent);
+  const savedTaskState = savedTask ? (savedTask.state(agent) ?? (savedTaskTarget ? { pending: false, sent: false } : undefined)) : undefined;
   // ONE instant for the whole screen, ticked by `useOverviewClock` so these two
   // cells keep counting between daemon events. Passed down rather than read
   // here so every row on a repaint is relative to the same moment rather than
@@ -3799,6 +3915,29 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               rest of the row.
             */}
             {rowCard?.entry.needs_you && <span className="overview-needs-you" data-testid="overview-needs-you" title={needsYouSentence(rowCard.entry)}>Needs you</span>}
+            {/*
+              PRD #1790 PR C — the TUI card's restore-warning row, in its words:
+              the deck saw this agent start outside its launcher. Display only,
+              so it opens the agent like the rest of the row.
+            */}
+            {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
+            {/*
+              PRD #1790 decision D4 — the deck started this unit over after a
+              restart and holds its saved task: Send saved task posts it once,
+              through the action registry its voice command uses too.
+            */}
+            {savedTask && savedTaskState && (
+              <span className="overview-saved-task" data-testid="overview-saved-task" title={SAVED_TASK_HELD}>
+                <button
+                  type="button"
+                  className="button secondary compact"
+                  data-testid="overview-send-saved-task"
+                  disabled={savedTaskState.pending || savedTaskState.sent || savedTaskTarget === undefined}
+                  onClick={() => VOICE_ACTIONS.sendSavedTask.run(savedTask.voice, savedTaskTarget)}
+                >{SEND_SAVED_TASK}</button>
+                {savedTaskState.message && <span role="status">{savedTaskState.message}</span>}
+              </span>
+            )}
             {(stopControls || (rowCard && rowCards)) && (
               <span className="overview-row-actions">
                 {/*

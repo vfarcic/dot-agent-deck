@@ -65,7 +65,7 @@ impl Drop for SavedAgentFlag {
     }
 }
 
-/// Scenario: On a fresh TUI startup with no hydrated panes, a saved pane matching a resumable agent's recorded directory and exact command is left for the restore question instead of starting blank, with the experimental flag pinned off. Changing either match field, or having only a Start-over verdict keeps the ordinary saved-pane start, and an unrelated launch record cannot suppress it.
+/// Scenario: On a fresh TUI startup a saved pane matching an older daemon's resumable launch is left for the restore question; changed commands and folders still start normally. With automatic restore advertised, a launch claimed by the plan is deferred even after its item disappeared or it offers Start over, so the saved workspace cannot duplicate it.
 #[spec("journal/restore/018")]
 #[test]
 fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
@@ -101,6 +101,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         pid: Some(u32::MAX),
         pid_start: Some(1),
         launch_nonce: None,
+        outside_launcher: false,
     };
     let mut interrupted: InterruptedList = serde_json::from_value(json!({
         "items":[{
@@ -178,15 +179,40 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         !should_defer_saved_agent_restore(&saved, &interrupted, &[unrelated]),
         "a same-command launch must belong to the listed resume attempt"
     );
-    let mut wrong_work = launch;
+    let mut wrong_work = launch.clone();
     wrong_work.work = WorkId::parse("w-abcdefgh-0000000000000019").unwrap();
     assert!(
         !should_defer_saved_agent_restore(&saved, &interrupted, &[wrong_work]),
         "matching an attempt under the wrong work must not hide a saved pane"
     );
+    let planned: InterruptedList = serde_json::from_value(json!({
+        "items":[], "incomplete":false, "omitted":0,
+        "auto_restore":{"process":"saved-startup-daemon", "phase":"running",
+            "claimed":[attempt], "outcomes":[]}
+    }))
+    .unwrap();
+    assert!(
+        should_defer_saved_agent_restore(&saved, &planned, std::slice::from_ref(&launch)),
+        "a claimed launch must defer snapshot startup even without a listed Resume verdict"
+    );
+    for changed in [
+        SavedPane {
+            dir: format!("{dir}-other"),
+            ..saved.clone()
+        },
+        SavedPane {
+            command: format!("{command} --verbose"),
+            ..saved.clone()
+        },
+    ] {
+        assert!(
+            !should_defer_saved_agent_restore(&changed, &planned, std::slice::from_ref(&launch)),
+            "unclaimed saved panes still start: {changed:?}"
+        );
+    }
 }
 
-/// Scenario: On a daemon-empty TUI startup, the interrupted work list the saved-workspace restore asks for does not answer within its bound, fails, or answers while the launch records cannot be read. No saved pane is deferred and each case names its reason, so every saved pane starts fresh as before; a daemon that does not list interrupted work, or offers no resume, defers nothing without a reason, and a readable answer offering a resume defers by it.
+/// Scenario: At startup an unreadable interrupted list defers no saved pane and says why, leaving a capable daemon's duplicate-spawn guard as the backstop. A readable automatic plan with a claimed launch loads launch records even if its interrupted items have already disappeared; an older daemon keeps its Resume-only behavior.
 #[spec("journal/restore/045")]
 #[test]
 fn journal_restore_045_an_unread_interrupted_list_defers_no_saved_pane() {
@@ -246,4 +272,17 @@ fn journal_restore_045_an_unread_interrupted_list_defers_no_saved_pane() {
         })
         .expect("a readable answer offering a resume");
     assert_eq!(deferral, Some((resumable, Vec::new())));
+    let planned: InterruptedList = serde_json::from_value(json!({
+        "items":[], "incomplete":false, "omitted":0,
+        "auto_restore":{"process":"saved-startup-daemon", "phase":"running",
+            "claimed":["restore-saved/45"], "outcomes":[]}
+    }))
+    .unwrap();
+    let deferred =
+        saved_restore_deferral_from(Some(Ok(GatedQuery::Answered(planned))), || Ok(Vec::new()))
+            .expect("a readable plan can defer claimed saved panes");
+    assert!(
+        deferred.is_some(),
+        "a claimed automatic plan must survive an empty interrupted list"
+    );
 }

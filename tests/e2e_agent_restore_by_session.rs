@@ -103,6 +103,8 @@ struct Decks {
 fn daemon(state: &Path, path: &str) -> common::DaemonProc {
     inbox::daemon_unbound(&[
         ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
+        // The test restores by hand.
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
         ("PATH", path),
     ])
 }

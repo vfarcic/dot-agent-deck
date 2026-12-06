@@ -1100,8 +1100,9 @@ fn listing_options(response: &AttachResponse) -> bool {
 /// #1073). `wire_stop` is whether the deck's `Hello` advertised
 /// `AttachRequest::StopDaemon`.
 ///
-/// The local deck is always stoppable: `stop_daemon_action` falls back to the
-/// pid stop, which reaches a daemon of any version. A remote deck has only the
+/// The local deck is always offered the stop: `stop_daemon_action` falls back
+/// to `run_daemon_stop`, whose pid stop reaches a daemon older than the verb.
+/// A remote deck has only the
 /// wire verb — the pid stop over a forwarded socket would signal the local
 /// `ssh` client (PRD #741 M2) — so one that predates it cannot be stopped from
 /// here. The sentence says what to do instead and leaves the verb's name out,
@@ -1840,6 +1841,7 @@ pub(crate) async fn snapshot_with(
             all_decks: crate::dto::all_decks_applied(),
             host_metrics: None,
             ended_roles: Vec::new(),
+            snapshot_seq: crate::dto::next_snapshot_seq(),
         };
     }
 
@@ -1847,6 +1849,8 @@ pub(crate) async fn snapshot_with(
         if view.needs_fetch(tokio::time::Instant::now()).is_none() {
             let records = view.records();
             let host = held_host_metrics(view);
+            // The watcher's view is kept current by the stream, so it is read
+            // now.
             return connected_snapshot(
                 connection,
                 records,
@@ -1854,6 +1858,7 @@ pub(crate) async fn snapshot_with(
                 host,
                 view.incarnation().cloned(),
                 view.ended_roles().to_vec(),
+                crate::dto::next_snapshot_seq(),
             );
         }
         // PRD #1258 M4: the host sample rides the same refreshes the list does —
@@ -1863,8 +1868,8 @@ pub(crate) async fn snapshot_with(
         // at `HOST_METRICS_REPLY_TIMEOUT` (2 s), so it can lengthen a refresh by
         // at most that much, and only when the deck's sample is slower than its
         // agent list.
-        let (listing, host) = tokio::join!(
-            bounded_reply("ListAgents", daemon.client.list_agents_detailed()),
+        let ((listing, seq), host) = tokio::join!(
+            listed_with_seq(&daemon.client),
             fetch_host_metrics(&daemon.client),
         );
         return match listing {
@@ -1880,6 +1885,7 @@ pub(crate) async fn snapshot_with(
                     host,
                     view.incarnation().cloned(),
                     view.ended_roles().to_vec(),
+                    seq,
                 )
             }
             Err(error) => {
@@ -1895,8 +1901,8 @@ pub(crate) async fn snapshot_with(
     // PRD #742 M14: bounded, like the handshake above it. This is the call that
     // produces a deck's FIRST snapshot, so a peer that stalls here is a deck the
     // webview never hears from rather than a request that is merely slow.
-    let (listing, host) = tokio::join!(
-        bounded_reply("ListAgents", daemon.client.list_agents_detailed()),
+    let ((listing, seq), host) = tokio::join!(
+        listed_with_seq(&daemon.client),
         fetch_host_metrics(&daemon.client),
     );
     match listing {
@@ -1907,6 +1913,7 @@ pub(crate) async fn snapshot_with(
             host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
             listing.incarnation,
             listing.ended_roles,
+            seq,
         ),
         Err(error) => {
             // The held link just failed to carry a request. Whatever is at the
@@ -1918,6 +1925,19 @@ pub(crate) async fn snapshot_with(
             disconnected_with_reason(endpoint, links, error).await
         }
     }
+}
+
+/// PRD #1790 PR C (journal/restore/213, 214): the deck's agent list, with the
+/// [`crate::dto::next_snapshot_seq`] drawn the moment its reply arrived —
+/// before the host-metrics answer it is joined with, which can take longer.
+async fn listed_with_seq(
+    client: &DaemonClient,
+) -> (
+    Result<dot_agent_deck::daemon_client::AgentListing, String>,
+    u64,
+) {
+    let listing = bounded_reply("ListAgents", client.list_agents_detailed()).await;
+    (listing, crate::dto::next_snapshot_seq())
 }
 
 /// The disconnected snapshot for `endpoint`, carrying why it is not connected
@@ -1995,9 +2015,11 @@ fn connected_snapshot(
     host_metrics: Option<HostMetricsReportDto>,
     incarnation: Option<dot_agent_deck::daemon_client::Incarnation>,
     ended_roles: Vec<dot_agent_deck::ended_role::EndedRole>,
+    snapshot_seq: u64,
 ) -> DesktopSnapshot {
     let incarnation = incarnation.unwrap_or_default();
     DesktopSnapshot {
+        snapshot_seq,
         ended_roles: ended_roles.into_iter().map(Into::into).collect(),
         connection: DesktopConnection {
             running_agent_count: Some(records.len()),
@@ -3186,6 +3208,7 @@ mod tests {
         response.running_agents = Some(RunningAgentsSummary {
             count: 2,
             names: vec!["coder".into(), "tester".into()],
+            forecast: Vec::new(),
         });
         let info = classify_handshake(
             &response,
@@ -3234,6 +3257,7 @@ mod tests {
         response.running_agents = Some(RunningAgentsSummary {
             count: 9,
             names: vec!["coder".into()],
+            forecast: Vec::new(),
         });
         let info = classify_handshake(
             &response,
@@ -3844,6 +3868,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: id.into(),
             pane_id_env: Some(pane_id.into()),
             display_name: None,
@@ -4591,6 +4616,7 @@ mod tests {
         stale_hello.running_agents = Some(RunningAgentsSummary {
             count: 7,
             names: vec!["ghost".into(); 7],
+            forecast: Vec::new(),
         });
         let listing = AttachResponse::agent_records(vec![
             listed_agent("agent-a", "pane-a"),
@@ -5072,6 +5098,7 @@ mod tests {
         busy.running_agents = Some(RunningAgentsSummary {
             count: 2,
             names: vec!["a".into(), "b".into()],
+            forecast: Vec::new(),
         });
         let mut drained = busy.clone();
         drained.running_agents = Some(RunningAgentsSummary::default());
@@ -6555,19 +6582,35 @@ mod tests {
 
         let unknown = unknown.expect_err("a deck this app does not observe is refused");
         assert!(
-            unknown.contains("not one this app is observing"),
-            "{unknown}"
+            unknown.message().contains("not one this app is observing"),
+            "{unknown:?}"
         );
         assert_eq!(handshakes_for_unknown, 0, "no deck was contacted for it");
 
+        // PRD #1790 review R10: the refusal is the TUI's, line for line — the
+        // daemon's summary, the agent that holds it up, and the CLI's way to
+        // stop anyway (CLAUDE.md rule 22).
         let busy = busy.expect_err("a deck running an agent refuses the stop");
+        let crate::dto::DesktopActionError::StopRefused(refused) = &busy else {
+            panic!("a refusal arrives as data: {busy:?}");
+        };
         assert!(
-            busy.contains("1 agent is still running"),
-            "the app's own sentence: {busy}"
+            refused.summary.contains("1 managed agent(s) running"),
+            "the daemon's own summary: {refused:?}"
+        );
+        assert_eq!(
+            refused.stop_held_by,
+            vec![format!(
+                "{remote_agent} — {}",
+                dot_agent_deck::interrupted_work::FORECAST_NONE
+            )],
+            "the agent that holds the stop up, by the daemon's name for it"
         );
         assert!(
-            !busy.contains("--force"),
-            "no CLI advice in the app: {busy}"
+            refused
+                .message
+                .ends_with(dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT),
+            "the CLI's way to stop anyway: {refused:?}"
         );
         assert_eq!(
             remote_after_refusal,
@@ -6590,6 +6633,59 @@ mod tests {
             "the selected local deck is still answering"
         );
         assert_eq!(on_local, vec![(local_agent, None)], "and keeps its agent");
+    }
+
+    /// Scenario (PRD #1790 review F3): Stop daemon on the local deck, whose
+    /// daemon fails the capability query. It is sent nothing but the question,
+    /// and the action says the stop could not be checked and how to stop
+    /// anyway, as the TUI's Stop does. A regression to the pid stop takes this
+    /// test process down: the scripted daemon is in it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_stop_that_cannot_be_checked_stops_nothing() {
+        use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (dir, socket) = scratch_socket("1790-stop-unchecked");
+        let listener = crate::test_listener::bind_owner_only(&socket).expect("bind the deck");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server = {
+            let sent = Arc::clone(&sent);
+            tokio::spawn(async move {
+                while let Ok(mut stream) = listener.accept().await {
+                    let Ok(Some((kind, payload))) = read_frame(&mut stream).await else {
+                        continue;
+                    };
+                    let request: serde_json::Value =
+                        serde_json::from_slice(&payload).unwrap_or_default();
+                    sent.lock().unwrap().push((kind, request["op"].clone()));
+                    let reply = serde_json::to_vec(&AttachResponse::err("not now")).unwrap();
+                    let _ = write_frame(&mut stream, KIND_RESP, &reply).await;
+                }
+            })
+        };
+        let _local_deck = crate::local_deck::test_override::point_local_deck_at(&socket);
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        let state = crate::terminal::DesktopState::default();
+        let deck = deck_wire_id(&Endpoint::Local(LocalEndpoint::at(&socket)));
+        let stopped = crate::stop_daemon_action(&state, &deck, false).await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            stopped.expect_err("the stop is refused").message(),
+            format!(
+                "{} {}",
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED,
+                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+            )
+        );
+        let sent = sent.lock().unwrap();
+        assert!(!sent.is_empty(), "the daemon was asked");
+        assert!(
+            sent.iter()
+                .all(|(kind, op)| *kind == KIND_REQ && op == "hello"),
+            "and sent nothing else: {sent:?}"
+        );
     }
 
     /// Scenario (issue #1073): which decks say Stop daemon cannot act on them.
@@ -6622,10 +6718,10 @@ mod tests {
         );
     }
 
-    /// Scenario (issue #1073): the wire stop's outcomes in the app's words. A
-    /// stop the daemon accepted but was not seen to finish is never reported as
-    /// stopped, and a refusal names what is running without the CLI's
-    /// `--force` advice.
+    /// Scenario (issue #1073, PRD #1790 review R10): the wire stop's outcomes
+    /// in the app's words. A stop the daemon accepted but was not seen to
+    /// finish is never reported as stopped, and a refusal reads as the TUI's:
+    /// the daemon's summary, one line per agent, and the CLI's `--force`.
     #[test]
     fn the_wire_stop_reports_what_it_saw() {
         use dot_agent_deck::daemon_protocol::{StopDaemonRefusal, StopRefusalReason};
@@ -6638,25 +6734,35 @@ mod tests {
         assert!(!pending.contains("stopped"), "{pending}");
         assert!(pending.contains("still shutting down"), "{pending}");
         let refusal = |reason, agent_ids: Vec<&str>| {
-            StopError::Refused(StopDaemonRefusal {
+            StopError::Refused(Box::new(StopDaemonRefusal {
                 reason,
                 roles: Vec::new(),
                 agent_ids: agent_ids.into_iter().map(str::to_string).collect(),
                 message: "pass --force".into(),
                 summary: "pass --force".into(),
-            })
+                forecast: Vec::new(),
+            }))
         };
         let agents =
             crate::wire_stop_message(Err(refusal(StopRefusalReason::LiveAgents, vec!["1", "2"])))
                 .unwrap_err();
-        assert!(agents.contains("2 agents are still running"), "{agents}");
-        assert!(!agents.contains("--force"), "{agents}");
+        let none = dot_agent_deck::interrupted_work::FORECAST_NONE;
+        assert_eq!(
+            agents,
+            format!(
+                "pass --force\n1 — {none}\n2 — {none}\n{}",
+                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+            )
+        );
         let roles = crate::wire_stop_message(Err(refusal(
             StopRefusalReason::LiveOrchestrations,
             vec!["1"],
         )))
         .unwrap_err();
-        assert!(roles.contains("Close the orchestration first"), "{roles}");
+        assert!(
+            roles.ends_with(dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT),
+            "{roles}"
+        );
     }
 
     /// Scenario: two real daemons — the local deck and a remote row routed to

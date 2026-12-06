@@ -160,6 +160,24 @@ pub struct DesktopSnapshot {
     /// them, and on every path that issued no `ListAgents`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ended_roles: Vec<DesktopEndedRole>,
+    /// PRD #1790 PR C (journal/restore/213, 214): this snapshot's place among
+    /// every snapshot this app builds, taken when its agent list was read
+    /// ([`next_snapshot_seq`]). A refresh can wait on a host-metrics answer
+    /// after reading its list, so snapshots reach the webview out of the order
+    /// they were read in; the webview folds none older than the newest it has
+    /// folded for the deck, so a late one cannot put back records, a badge or a
+    /// warning a newer one replaced.
+    pub snapshot_seq: u64,
+}
+
+/// PRD #1790 PR C: the counter [`DesktopSnapshot::snapshot_seq`] is drawn from.
+static SNAPSHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next [`DesktopSnapshot::snapshot_seq`], one more than any drawn before
+/// in this app. Drawn at the moment the snapshot's state was read: when its
+/// `ListAgents` reply arrived, or when it was built from state already held.
+pub(crate) fn next_snapshot_seq() -> u64 {
+    SNAPSHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 
 /// Issue #1965: one orchestration role whose agent exited, as the overview
@@ -947,6 +965,13 @@ pub struct DesktopAgent {
     /// then keeps the Generate wording. Copied through; never computed here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_config_exists: Option<bool>,
+    /// PRD #1790 PR C: why this running agent will not come back after a
+    /// restart, the reason alone ([`AgentRecord::restore_warning`]), made safe
+    /// to show. The tile puts the same lead in front of it as the TUI card
+    /// does. Absent when the daemon did not say so, and from a daemon
+    /// predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_warning: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -1672,6 +1697,36 @@ pub struct WorktreeCloseReport {
 pub enum DesktopActionError {
     Message(String),
     LaunchCleanup(DesktopLaunchCleanupFailure),
+    /// PRD #1790 review R10: a refused Stop daemon, as the lines the TUI's
+    /// Stop dialog shows for the same refusal (CLAUDE.md rule 22).
+    StopRefused(DesktopStopRefusal),
+}
+
+/// A refused Stop daemon — see [`DesktopActionError::StopRefused`]. Built from
+/// [`dot_agent_deck::daemon_stop::StopRefusalView`], the TUI's view of the same
+/// refusal; the dialog's title and its "to stop anyway" line are the webview's
+/// copies of `STOP_REFUSED_TITLE` and `STOP_ANYWAY_HINT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopStopRefusal {
+    /// Every line of the refusal on one string, for a reader with one line to
+    /// spend.
+    pub message: String,
+    /// The daemon's refusal, word for word.
+    pub summary: String,
+    /// One line per agent that holds the stop up: its name and what would
+    /// become of it, possibly empty. The key the webview tells this rejection by.
+    pub stop_held_by: Vec<String>,
+}
+
+impl From<&dot_agent_deck::daemon_stop::StopRefusalView> for DesktopStopRefusal {
+    fn from(view: &dot_agent_deck::daemon_stop::StopRefusalView) -> Self {
+        Self {
+            message: view.lines().join("\n"),
+            summary: view.summary.clone(),
+            stop_held_by: view.agents.clone(),
+        }
+    }
 }
 
 /// What `desktop_set_settings` rejects with (issue #1350's review).
@@ -1735,6 +1790,7 @@ impl DesktopActionError {
         match self {
             Self::Message(message) => message,
             Self::LaunchCleanup(failure) => &failure.message,
+            Self::StopRefused(refusal) => &refusal.message,
         }
     }
 
@@ -2739,6 +2795,13 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         answer_settlements,
         pull_request,
         project_config_exists: record.project_config_exists,
+        // PRD #1790 PR C (journal/restore/138, 166): none while an agent the
+        // deck cannot resume reports in the pane, as the TUI's card.
+        restore_warning: dot_agent_deck::launch_mark::card_warning(
+            live.and_then(|snapshot| snapshot.reporting_agent_type.as_ref()),
+            record.restore_warning.as_deref(),
+        )
+        .and_then(dot_agent_deck::launch_mark::display_reason),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -4366,6 +4429,7 @@ pub(crate) fn disconnected_snapshot(
         // Nothing answered, so nothing was asked.
         host_metrics: None,
         ended_roles: Vec::new(),
+        snapshot_seq: next_snapshot_seq(),
     }
 }
 
@@ -5380,6 +5444,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "agent-7".into(),
             pane_id_env: Some("pane-7".into()),
             display_name: Some("builder".into()),
@@ -5391,6 +5456,7 @@ mod tests {
             rows: 32,
             cols: 120,
             live: Some(SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,
@@ -6881,6 +6947,30 @@ mod tests {
                 "unconfirmedStops": ["reviewer", "planner"],
             }),
             "each role name goes through safe_message"
+        );
+    }
+
+    /// Scenario (PRD #1790 review R10): a refused Stop daemon rejects with
+    /// the refusal as data — the daemon's summary and one line per agent —
+    /// beside every line on one string, which ends with the CLI's way to stop
+    /// anyway, as the TUI shows it.
+    #[test]
+    fn a_stop_refusal_rejects_with_its_lines_as_data() {
+        let view = dot_agent_deck::daemon_stop::StopRefusalView {
+            summary: "daemon has 1 managed agent(s) running; pass --force to terminate them".into(),
+            agents: vec!["coder — will not come back".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(DesktopActionError::StopRefused((&view).into())).unwrap(),
+            serde_json::json!({
+                "message": format!(
+                    "{}\ncoder — will not come back\n{}",
+                    view.summary,
+                    dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+                ),
+                "summary": view.summary,
+                "stopHeldBy": ["coder — will not come back"],
+            })
         );
     }
 

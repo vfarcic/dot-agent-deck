@@ -2314,6 +2314,27 @@ async fn interrupted_work_start_over(
     crate::interrupted_work::start_over(&daemon.client, &instance_id, &id, &agent, dry_run).await
 }
 
+/// PRD #1790 decision D4: send agent `agent_id` on deck `deck_id` the saved
+/// task the deck held when its automatic restore started the agent over.
+/// `instance_id` is the daemon process whose row offered it (review R6): a
+/// process that replaced it is sent nothing. Answers `None` once it was
+/// sent, or the sentence saying why it was not. Sent with no pane claim: a
+/// person's request.
+#[tauri::command]
+async fn send_saved_task(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    instance_id: String,
+    agent_id: String,
+) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::interrupted_work::send_saved_task(&daemon.client, &instance_id, &agent_id).await
+}
+
 /// PRD #2374: invoke action `action_id` of the card of agent `agent_id` in
 /// `pane_id` on deck `deck_id`. `instance_id` is the daemon process that
 /// listed the card and `action_token` the version of the action the user was
@@ -6597,10 +6618,13 @@ async fn worktree_close_preview_on(
 ///   deck advertises it. The daemon runs the #770 refusal itself and stops
 ///   itself, so nothing here reads a pid or sends a signal — which is why it
 ///   is the only path that reaches a remote deck.
-/// - **The pid stop** ([`run_daemon_stop`]) for a local deck that predates the
-///   verb or does not answer the handshake, and for a forced stop of a local
-///   deck: escalating past a graceful stop needs a signal, which a caller on the
-///   wire does not have.
+/// - **[`run_daemon_stop`]** for a local deck whose handshake or capability
+///   query did not say it has the verb. It asks the daemon itself (PRD #1790
+///   review F3): the wire verb when the daemon advertises it, the pid stop for
+///   one that answered without it, "no daemon was running" when none is there,
+///   and a refusal when the daemon did not answer. A forced stop of a local
+///   deck is its pid stop too: escalating past a graceful stop needs a signal,
+///   which a caller on the wire does not have.
 /// - **A refusal** for a remote deck without the verb. The pid path takes a
 ///   `LocalEndpoint`, and over a forwarded socket its peer-credential lookup
 ///   would name the local `ssh` client (PRD #741 M2), so there is nothing safe
@@ -6612,7 +6636,7 @@ pub(crate) async fn stop_daemon_action(
     state: &DesktopState,
     deck_id: &str,
     force: bool,
-) -> Result<(crate::dto::DeckScope, String), String> {
+) -> Result<(crate::dto::DeckScope, String), DesktopActionError> {
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let endpoint = scope.endpoint().clone();
     let local = endpoint.as_local();
@@ -6629,18 +6653,39 @@ pub(crate) async fn stop_daemon_action(
                     });
                 supported.then_some(daemon)
             }
-            // A local deck that does not answer is the pid path's to report —
-            // "no daemon was running" is its idempotent answer.
+            // A local deck that does not answer is `run_daemon_stop`'s to
+            // report: no daemon was running, or a stop it could not check.
             Err(_) if local.is_some() => None,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         },
     };
     let message = match (wire, local) {
-        (Some(daemon), _) => wire_stop_message(daemon.client.stop_daemon(force).await)?,
-        (None, Some(local)) => pid_stop_message(run_daemon_stop(local, force).await)?,
+        (Some(daemon), _) => match daemon.client.stop_daemon(force).await {
+            // PRD #1790 review R10: the daemon's names for its agents, so the
+            // refusal names what holds the stop up, as the TUI's does.
+            Err(error @ StopError::Refused(_)) => {
+                let names = daemon
+                    .client
+                    .list_agents()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|record| Some((record.id, record.display_name?)))
+                    .collect();
+                return Err(stop_refusal_error(&error, &names));
+            }
+            outcome => wire_stop_message(outcome)?,
+        },
+        (None, Some(local)) => match run_daemon_stop(local, force).await {
+            Err(error) => {
+                return Err(stop_refusal_error(&error, &HashMap::new()));
+            }
+            outcome => pid_stop_message(outcome)?,
+        },
         (None, None) => {
             return Err(crate::daemon_bridge::stop_daemon_reason(&endpoint, false)
-                .unwrap_or_else(|| "This daemon cannot be stopped from this app.".into()));
+                .unwrap_or_else(|| "This daemon cannot be stopped from this app.".into())
+                .into());
         }
     };
     // PRD #741 M4(a): the daemon this link was established against is going
@@ -6658,7 +6703,7 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::NoDaemonRunning) => Ok("No daemon was running.".into()),
         Ok(StopOutcome::Stopped { pid }) => Ok(format!("Daemon stopped gracefully (pid {pid}).")),
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
-        Err(error) => Err(stop_refusal_message(&error)),
+        Err(error) => Err(stop_refusal_text(&error)),
     }
 }
 
@@ -6678,39 +6723,33 @@ pub(crate) fn wire_stop_message(
             "The daemon accepted the stop and is still shutting down; its agents are being closed."
                 .into(),
         ),
-        Err(error) => Err(stop_refusal_message(&error)),
+        Err(error) => Err(stop_refusal_text(&error)),
     }
 }
 
-/// A refused stop in the app's words, from either path.
+/// A failed stop as the app rejects with it, from either path.
 ///
-/// The daemon's own refusal ends in "pass --force", which is the CLI's way out
-/// and not one this app offers, so the two guards are worded here; every other
-/// error is the daemon's or the transport's own sentence.
-fn stop_refusal_message(error: &StopError) -> String {
-    use dot_agent_deck::daemon_protocol::StopRefusalReason;
-    let agents = |count: usize| {
-        format!(
-            "The daemon was not stopped: {count} agent{} still running on it. Close {} first, then stop the daemon.",
-            if count == 1 { " is" } else { "s are" },
-            if count == 1 { "it" } else { "them" },
-        )
-    };
-    let roles = |count: usize| {
-        format!(
-            "The daemon was not stopped: it runs orchestration roles ({count}) that would be left unable to delegate. Close the orchestration first, then stop the daemon."
-        )
-    };
-    match error {
-        StopError::LiveAgents { ids } => agents(ids.len()),
-        StopError::LiveOrchestrations { roles: held } => roles(held.len()),
-        StopError::Refused(refusal) => match refusal.reason {
-            StopRefusalReason::LiveOrchestrations => roles(refusal.roles.len()),
-            StopRefusalReason::LiveAgents => agents(refusal.agent_ids.len()),
-            StopRefusalReason::Unknown => safe_message(refusal.summary.clone()),
-        },
-        other => safe_message(other.to_string()),
+/// PRD #1790 review R10: a refusal is the TUI's Stop refusal, line for line
+/// ([`dot_agent_deck::daemon_stop::StopRefusalView`]): the daemon's own
+/// summary, one line per agent that holds the stop up with what would become of
+/// it, and the CLI's `--force` as the way to stop anyway (CLAUDE.md rule 22).
+/// The agents are named from the daemon's `names`, and what would become of
+/// each is the daemon's own forecast in its refusal: the desktop reads no
+/// state directory of its own (linkage-check rule 12). Every other error is the
+/// daemon's or the transport's own sentence.
+fn stop_refusal_error(error: &StopError, names: &HashMap<String, String>) -> DesktopActionError {
+    match dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, names) {
+        Some(view) => DesktopActionError::StopRefused((&view).into()),
+        None => safe_message(error.to_string()).into(),
     }
+}
+
+/// A failed stop as one string: a refusal's lines, as [`stop_refusal_error`]
+/// shows them, or the error's own sentence.
+fn stop_refusal_text(error: &StopError) -> String {
+    dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, &HashMap::new())
+        .map(|view| view.lines().join("\n"))
+        .unwrap_or_else(|| safe_message(error.to_string()))
 }
 
 /// Stop one agent on the selected deck, and tear down **that deck's** terminal
@@ -8792,6 +8831,7 @@ pub fn run() {
             interrupted_work_dismiss,
             interrupted_work_restore,
             interrupted_work_start_over,
+            send_saved_task,
             desktop_new_agent_options,
             desktop_bootstrap,
             desktop_reconnect_deck,

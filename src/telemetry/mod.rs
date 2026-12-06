@@ -91,8 +91,10 @@ use std::sync::Arc;
 /// ([`shim`]) running this binary, subscribe the tracker to `event_tx`, and
 /// hand `registry` the handle so the agents it spawns get runs. With telemetry
 /// off the returned handle does nothing, nothing is subscribed, and
-/// `registry` is left alone; the shim is still written (PRD #1790 stage 3),
-/// but goes on no ordinary spawn's `PATH`.
+/// `registry` is left alone. On Unix the shim is written either way (PRD
+/// #1790 stage 3), and once it is installed [`prepare_spawn`] puts its
+/// directory first on an ordinary spawn's `PATH` either way (PR C), with the
+/// pass-through switch set when the spawn has no run.
 ///
 /// Installs no signal handler: when the daemon's teardown begins is told by
 /// the daemon itself ([`teardown_began`]).
@@ -181,8 +183,10 @@ fn start_from(
     exporter::remove_leftover_usage_files(&config_dir);
     let mut telemetry = Telemetry::start_in(env, config_dir.clone());
     // PRD #1790 stage 3: the shim is written whether or not telemetry is on,
-    // since a restore resumes an agent through it; an ordinary spawn's `PATH`
-    // gains its directory only with telemetry on.
+    // since a restore resumes an agent through it. PR C: once installed, an
+    // ordinary spawn's `PATH` gains its directory either way (`prepare_spawn`,
+    // from `shim::installed_dir`), for the launch mark; only with telemetry on
+    // does the handle hold the directory as well (`set_shim_dir`).
     #[cfg(unix)]
     if let Some(deck) = deck {
         match shim::install(&config_dir, deck) {
@@ -264,7 +268,49 @@ pub fn prepare_spawn(
             String::new(),
         ));
     }
+    // PRD #1790 PR C: the shim goes first on this spawn's `PATH` whatever
+    // telemetry says, so a launch by the agent's name passes it and leaves
+    // the mark a restore depends on; without a run it adds nothing.
+    opts.env.push((
+        crate::launch_mark::SHIM_PASSTHROUGH_ENV.to_string(),
+        if run.is_some() { "" } else { "1" }.to_string(),
+    ));
+    #[cfg(unix)]
+    if run.is_none()
+        && let Some(path) = shim_first_on_path(
+            &opts.env,
+            std::env::var("PATH").ok().as_deref(),
+            shim::installed_dir().as_deref(),
+        )
+    {
+        opts.env.push(("PATH".to_string(), path));
+    }
     run
+}
+
+/// PRD #1790 PR C: the `PATH` a spawn whose environment overlay is `env`, of
+/// a daemon whose own `PATH` is `daemon_path`, gets with the installed shim
+/// directory `shim_dir` first; `None` when there is no shim, no `PATH`, or
+/// the shim is already first (a restore spawn puts it there itself).
+#[cfg(unix)]
+fn shim_first_on_path(
+    env: &[(String, String)],
+    daemon_path: Option<&str>,
+    shim_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    let shim = shim_dir?.to_str()?;
+    let path = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.as_str())
+        .or(daemon_path)?;
+    if path == shim || path.starts_with(&format!("{shim}:")) {
+        return None;
+    }
+    // An empty `PATH` is the current directory, and stays so after the
+    // shim: `<shim>:` ends in an empty entry.
+    Some(format!("{shim}:{path}"))
 }
 
 fn prepare_run_for_spawn(
@@ -1011,10 +1057,10 @@ mod tests {
         start_from(&exporting_env(), missing, None, &event_tx, &registry);
     }
 
-    /// Scenario: Start the daemon with telemetry off and on and inspect its launch shims and an ordinary Codex spawn's PATH. Shims are installed in both cases, while an ordinary spawn receives the shim PATH only when telemetry is on.
+    /// Scenario: Start the daemon with telemetry off and on and inspect its launch shims and an ordinary Codex spawn's PATH. Shims are installed in both cases and an ordinary spawn gets the shim first on its PATH in both (PRD #1790 PR C), told to add nothing only when telemetry is off.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_shim_is_always_written_but_used_for_ordinary_spawns_only_when_telemetry_is_on() {
+    async fn the_shim_is_always_written_and_first_on_every_ordinary_spawns_path() {
         let mut on = exporting_env();
         on.insert("PATH".into(), "/usr/bin".into());
         let off: config::EnvMap = [("PATH".to_string(), "/usr/bin".to_string())].into();
@@ -1043,14 +1089,27 @@ mod tests {
             };
             let run = prepare_spawn(registry.telemetry(), Some("p1"), "a1", &mut opts, None);
             assert_eq!(run.is_some(), enabled);
-            let path = opts
-                .env
-                .iter()
-                .find(|(k, _)| k == "PATH")
-                .map(|(_, v)| v.clone());
+            let last = |key: &str| {
+                opts.env
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let daemon_path = if enabled {
+                "/usr/bin".to_string()
+            } else {
+                std::env::var("PATH").unwrap()
+            };
             assert_eq!(
-                path,
-                enabled.then(|| format!("{}:/usr/bin", shim.display())),
+                last("PATH"),
+                Some(format!("{}:{daemon_path}", shim.display())),
+                "telemetry enabled={enabled}"
+            );
+            assert_eq!(
+                last(crate::launch_mark::SHIM_PASSTHROUGH_ENV).as_deref(),
+                Some(if enabled { "" } else { "1" }),
+                "the shim adds nothing only without a run"
             );
             telemetry
                 .shutdown(std::time::Duration::from_millis(100))
@@ -1155,8 +1214,24 @@ mod tests {
             accounting::usage_file::USAGE_FILE_ENV.to_string(),
             String::new(),
         );
+        // PRD #1790 PR C: with no run the spawn also carries the shim's
+        // pass-through switch and, on Unix with the shim installed, a `PATH`
+        // with the shim first; neither is an id, so they are read apart.
+        let ids = |env: &[(String, String)]| -> Vec<(String, String)> {
+            assert!(
+                env.contains(&(
+                    crate::launch_mark::SHIM_PASSTHROUGH_ENV.to_string(),
+                    "1".to_string()
+                )),
+                "{env:?}"
+            );
+            env.iter()
+                .filter(|(k, _)| k != crate::launch_mark::SHIM_PASSTHROUGH_ENV && k != "PATH")
+                .cloned()
+                .collect()
+        };
         assert_eq!(
-            opts.env,
+            ids(&opts.env),
             [
                 (shim::RUN_ID_ENV.to_string(), String::new()),
                 usage_file.clone()
@@ -1168,7 +1243,7 @@ mod tests {
             ..Default::default()
         };
         assert!(prepare_spawn(registry.telemetry(), Some("p1"), "a1", &mut opts, None).is_none());
-        assert_eq!(opts.env, [own[0].clone(), usage_file]);
+        assert_eq!(ids(&opts.env), [own[0].clone(), usage_file]);
         telemetry
             .shutdown(std::time::Duration::from_millis(100))
             .await;

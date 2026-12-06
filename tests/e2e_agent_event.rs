@@ -139,6 +139,7 @@ fn agent_event_003_headless_pi_status_no_hook_no_settings_mutation() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("StartAgent over the attach socket");
     assert!(

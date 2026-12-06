@@ -782,6 +782,7 @@ mod tests {
                     label: format!("agent-{i}"),
                     pane_id: Some(format!("pane-{i}")),
                     cwd: None,
+                    comes_back: None,
                 })
                 .collect(),
             roles: Vec::new(),

@@ -392,6 +392,7 @@ async fn sigterm_003_signal_shutdown_names_the_agents_and_roles_it_destroys() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .await

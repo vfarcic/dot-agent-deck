@@ -111,6 +111,7 @@ fn remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts() {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .expect("start interactive Haiku on the old daemon");

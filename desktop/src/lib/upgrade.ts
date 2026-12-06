@@ -1,3 +1,4 @@
+import { forecastLine, type ComesBackKind } from "./agentIdentity";
 /**
  * PRD #1487 M5 — the desktop's half of upgrading a daemon: the shapes the
  * desktop crate sends, whether to offer the action, and what the user reads.
@@ -24,6 +25,8 @@ interface UpgradeStopAgent {
   label: string;
   paneId?: string;
   cwd?: string;
+  /** PRD #1790 — what the restart does to this agent; absent when nothing said. */
+  comesBack?: { kind: ComesBackKind; reason?: string };
 }
 
 /** One orchestration role a restart would stop (or stopped). */
@@ -173,7 +176,9 @@ export function stageLabel(stage: UpgradeStage, kind: UpgradeKind): string {
 export function stopSetLines(set: UpgradeStopSet): string[] {
   const agents = set.agents.map((agent) => {
     const place = [agent.paneId ? `pane ${agent.paneId}` : undefined, agent.cwd ? `in ${agent.cwd}` : undefined].filter(Boolean);
-    return place.length ? `Agent ${agent.label} (${place.join(", ")})` : `Agent ${agent.label}`;
+    const line = place.length ? `Agent ${agent.label} (${place.join(", ")})` : `Agent ${agent.label}`;
+    /* PRD #1790 — what the restart does to it, in the TUI's words. */
+    return forecastLine(line, agent.comesBack);
   });
   const roles = set.roles.map((role) => `Role ${role.role} of ${role.orchestration}, pane ${role.paneId}${role.isOrchestrator ? " (the orchestrator)" : ""}`);
   return [...agents, ...roles];

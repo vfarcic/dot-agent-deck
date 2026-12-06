@@ -30,16 +30,14 @@
 //! unfitted list, never from what a reply carried.
 //!
 //! **Who may act.** Listing and showing are open to every caller. Reclaim and
-//! dismiss are refused when the request carries a pane claim
-//! ([`CallerClaim`]): that is how an agent in a deck pane identifies itself
-//! (the CLI sends one whenever its shell carries a pane's identity, as
-//! `close` does), and stage 2 leaves these actions to the person (decision
-//! D4). The claim is refused whether or not it would attest, since no agent
-//! is allowed either way. **This is a guard for a cooperative agent, not an
-//! authentication boundary**, as `close`'s is (`src/close_agents.rs`): the
-//! claim is optional, so a same-uid process that drops its pane identity, or
-//! sends the request without the field, is treated as the person
-//! (`docs/develop/hook-provenance.md` has the trust boundary).
+//! dismiss are left to the person (decision D4), so they are refused when the
+//! caller decides `from_agent`: the request carries a pane claim
+//! ([`crate::daemon_protocol::CallerClaim`], which the CLI sends whenever its shell carries a pane's
+//! identity, as `close` does, refused whether or not it would attest), or the
+//! process that sent it runs in one of this daemon's panes or cannot be placed
+//! (PRD #1790, decision 2026-12-03; `crate::request_origin`, which also says
+//! what that check is not). The wire handler decides it, as it does for
+//! Restore, Start over and Send saved task.
 //!
 //! **Reclaim** removes the item's worktree and keeps its branch. It reuses
 //! [`crate::worktree::remove_worktree_outcome_guarded`] with
@@ -136,7 +134,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_pty::AgentPtyRegistry;
-use crate::daemon_protocol::CallerClaim;
 use crate::interrupted_work::{
     CloseSets, DismissOutcome, DismissedItem, GIT_FACTS_RESERVE, GitFacts, InterruptedItem,
     InterruptedList, InterruptedShow, ItemKind, MAX_REPLY_BYTES, MAX_SHOWN_REPORT_BYTES,
@@ -277,6 +274,10 @@ async fn list_with(
     })
     .await?
     .map_err(|e| format!("the deck could not read its work journal: {e}"))?;
+    // PRD #1790: what this daemon's automatic restore did, for the
+    // after-restart notice and the TUI's saved workspace.
+    registry.auto_restore().drop_exited_offers(registry);
+    list.auto_restore = registry.auto_restore().status();
     let reserve = if git { GIT_FACTS_RESERVE } else { 0 };
     fit_list(&mut list, MAX_REPLY_BYTES, reserve);
     if git {
@@ -739,9 +740,9 @@ pub async fn reclaim(
     registry: &Arc<AgentPtyRegistry>,
     id: String,
     dry_run: bool,
-    caller: Option<&CallerClaim>,
+    from_agent: bool,
 ) -> ReclaimOutcome {
-    reclaim_within(registry, id, dry_run, caller, RECLAIM_TIMEOUT).await
+    reclaim_within(registry, id, dry_run, from_agent, RECLAIM_TIMEOUT).await
 }
 
 /// [`reclaim`], answering after at most `bound` of removal.
@@ -749,10 +750,10 @@ async fn reclaim_within(
     registry: &Arc<AgentPtyRegistry>,
     id: String,
     dry_run: bool,
-    caller: Option<&CallerClaim>,
+    from_agent: bool,
     bound: Duration,
 ) -> ReclaimOutcome {
-    reclaim_with(registry, id, dry_run, caller, bound, RECLAIM_LOCK_WAIT).await
+    reclaim_with(registry, id, dry_run, from_agent, bound, RECLAIM_LOCK_WAIT).await
 }
 
 /// [`reclaim_within`], waiting at most `lock_wait` for the repository's
@@ -761,12 +762,12 @@ async fn reclaim_with(
     registry: &Arc<AgentPtyRegistry>,
     id: String,
     dry_run: bool,
-    caller: Option<&CallerClaim>,
+    from_agent: bool,
     bound: Duration,
     lock_wait: Duration,
 ) -> ReclaimOutcome {
-    // Any claim, well formed or not: see the module's "Who may act".
-    if caller.is_some() {
+    // See the module's "Who may act".
+    if from_agent {
         return ReclaimOutcome::refused(None, dry_run, RefusalReason::AgentCaller);
     }
     let prepared = match blocking(registry, move |journal, retained| {
@@ -963,14 +964,14 @@ pub async fn dismiss(
     registry: &AgentPtyRegistry,
     ids: Vec<String>,
     all: bool,
-    caller: Option<&CallerClaim>,
+    from_agent: bool,
 ) -> DismissOutcome {
     let refused = |reason| DismissOutcome {
         refusal: Some(crate::interrupted_work::Refusal::new(reason)),
         ..DismissOutcome::default()
     };
-    // Any claim, well formed or not: see the module's "Who may act".
-    if caller.is_some() {
+    // See the module's "Who may act".
+    if from_agent {
         return refused(RefusalReason::AgentCaller);
     }
     if all == !ids.is_empty() {

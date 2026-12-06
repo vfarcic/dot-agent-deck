@@ -330,6 +330,19 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // project, opens no file, names no FORBIDDEN_SYMBOL or project-state
     // literal, and contains no `std::env::current_dir` — all zero for it.
     "interrupted_work",
+    // PRD #1790 PR C, argued rather than added quietly. The desktop's
+    // production code names ONE item here, `display_reason`: the bound and
+    // scrub the TUI's card applies to the record's `restore_warning` before
+    // showing it, so a buggy, older or hostile daemon's reason reaches both
+    // clients as the same one clean line (CLAUDE.md rule 22) and the desktop
+    // keeps no second copy of the bound. The module's other items — the
+    // launch shim's mark, the hook's evidence and the daemon's per-launch
+    // decision — are not something the desktop calls. Checked against this
+    // rule's lines: it resolves no project, reads no project state file (only
+    // the deck's own environment variables, in the hook's and the shim's
+    // halves), names no FORBIDDEN_SYMBOL or project-state literal, and
+    // contains no `std::env::current_dir` — all zero for it.
+    "launch_mark",
     // Issue #1635, argued rather than added quietly, with `self_upgrade`
     // below. The desktop names ONE item here, `capture_login_shell_path`: a
     // GUI app's own `PATH` usually lacks the user's shell setup, so finding the

@@ -72,6 +72,42 @@ emit_block() {
   done
 }
 
+# Run a command with its STDOUT as the value of the variable named <var> and
+# its STDERR kept apart in `CAPTURE_ERR`; returns the command's own status. Use
+# it for every `gh` call whose output is parsed, and use `CAPTURE_ERR` only for
+# the message when the command fails.
+#
+# WHY NOT `$(gh … 2>&1)`: stderr is not quiet on success. gh 2.105.0 prints a
+# multi-line "hint: … use `gh event listen` instead of polling" on stderr after
+# `gh pr view`, `gh api` and `gh pr checks` whenever it detects an agent in the
+# environment (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AI_AGENT), and no variable
+# turns it off. Merged into the captured value, it became `setup.sh`'s head
+# branch name (`fatal: invalid refspec …refs/heads/hint: if you need to wait…`)
+# and a dozen changed files in `scan.sh`'s OTHER bucket, which then reported a
+# 1-file PR's list as incomplete. Found by the /verify-pr units on #2624, #2626
+# and #2650 (2026-12-03).
+#
+# A temp file rather than fd juggling: it is the form that works unchanged on
+# macOS's bash 3.2, and `printf -v` is bash 3.1+.
+capture() { # <var> <command> [args...]
+  local __capture_var="$1"
+  shift
+  local __capture_err __capture_out __capture_rc
+  # Assigned before anything can fail, so a caller that tolerates the failure
+  # (`capture v cmd || true`) never reads an unset name under `set -u`.
+  printf -v "$__capture_var" '%s' ""
+  __capture_err=$(mktemp) || {
+    CAPTURE_ERR="cannot create a temporary file for stderr"
+    return 1
+  }
+  __capture_out=$("$@" 2>"$__capture_err")
+  __capture_rc=$?
+  CAPTURE_ERR=$(cat "$__capture_err")
+  rm -f "$__capture_err"
+  printf -v "$__capture_var" '%s' "$__capture_out"
+  return "$__capture_rc"
+}
+
 # The jq tail that turns an array of `[key, value]` pairs into records, for the
 # places where the values come from `gh --jq` and never touch bash. Mapped over
 # every pair rather than written per field, so a pair added to the array

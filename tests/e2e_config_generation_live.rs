@@ -211,6 +211,7 @@ fn run_config_request(fixture: &str, existing: bool) {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         },
     )
     .expect("StartAgent over the attach socket");

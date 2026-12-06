@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dot_agent_deck::telemetry::shim;
+use spec::spec;
 
 #[path = "../src/test_temp.rs"]
 mod test_temp;
@@ -153,6 +154,105 @@ fn a_missing_program_is_command_not_found() {
         String::from_utf8_lossy(&out.stderr),
         "codex: command not found\n"
     );
+}
+
+fn stale_shim(restore: bool, current_directory: bool) -> std::process::Output {
+    let root = test_temp::tempdir().unwrap();
+    let script = recorder(23).replace(
+        "sys.exit(23)",
+        "print('mark=' + os.environ.get('DOT_AGENT_DECK_LAUNCH_MARK', ''))\nsys.exit(23)",
+    );
+    let (shim_dir, real) = fixture(root.path(), &script);
+    let removed_deck = root.path().join("removed-deck-build");
+    std::fs::copy(env!("CARGO_BIN_EXE_dot-agent-deck"), &removed_deck).unwrap();
+    // Install against a real executable, then remove exactly that copy, as
+    // deleting a development worktree does to its already-installed shim.
+    shim::install(
+        &root.path().join("telemetry"),
+        removed_deck.to_str().unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(&removed_deck).unwrap();
+    let mut cmd = Command::new(shim_dir.join("codex"));
+    cmd.args(["a b", "--model", "synthetic"])
+        .env_clear()
+        .env(
+            "PATH",
+            if current_directory {
+                path_of(&[&shim_dir, Path::new("")])
+            } else {
+                path_of(&[&shim_dir, &real])
+            },
+        )
+        .current_dir(&real)
+        .env("HOME", root.path())
+        .env("DOT_AGENT_DECK_SHIM_PASSTHROUGH", "1");
+    if restore {
+        cmd.env("DOT_AGENT_DECK_RESUME_AGENT", "codex")
+            .env(
+                "DOT_AGENT_DECK_RESUME_SESSION",
+                "01100000-89ab-4cde-8fab-0123456789ab",
+            )
+            .env("DOT_AGENT_DECK_RESUME_TOKEN", "stale-shim-140");
+    }
+    output_within(&mut cmd)
+}
+
+/// Scenario: With telemetry off, remove the deck executable an installed PATH shim points at, then launch the synthetic Codex through it. The real program still receives the original arguments and returns its own exit status, without a launch mark.
+#[spec("journal/restore/140")]
+#[test]
+fn journal_restore_140_an_ordinary_launch_survives_a_stale_shim() {
+    let out = stale_shim(false, false);
+    assert_eq!(
+        out.status.code(),
+        Some(23),
+        "an ordinary telemetry-off launch must reach the real program even when the shim's deck was removed: {out:?}"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(&lines[1..4], ["a b", "--model", "synthetic"]);
+    assert_eq!(
+        lines.last(),
+        Some(&"mark="),
+        "a stale shim cannot attest this launch"
+    );
+}
+
+/// Scenario: Send a restore request through the same installed shim after its deck executable disappears. It fails closed instead of launching the real program without the saved conversation.
+#[spec("journal/restore/140")]
+#[test]
+fn journal_restore_140_a_restore_through_a_stale_shim_still_fails_closed() {
+    let out = stale_shim(true, false);
+    assert!(!out.status.success(), "a stale restore must fail: {out:?}");
+    assert!(
+        out.stdout.is_empty(),
+        "a stale restore must not execute the real program: {out:?}"
+    );
+}
+
+/// Scenario: A stale shim is first on PATH and its final empty PATH entry names the current directory, which holds the real program. An ordinary launch still reaches that program with its arguments and exit status; a restore still fails closed.
+#[spec("journal/restore/140")]
+#[test]
+fn journal_restore_140_a_stale_shim_preserves_a_trailing_empty_path_entry() {
+    let restore = stale_shim(true, true);
+    assert!(
+        !restore.status.success(),
+        "a stale restore must fail: {restore:?}"
+    );
+    assert!(
+        restore.stdout.is_empty(),
+        "a restore must execute nothing: {restore:?}"
+    );
+    let out = stale_shim(false, true);
+    assert_eq!(
+        out.status.code(),
+        Some(23),
+        "the trailing empty PATH entry must find the real program in cwd: {out:?}"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(&lines[1..4], ["a b", "--model", "synthetic"]);
+    assert_eq!(lines.last(), Some(&"mark="));
 }
 
 /// The resolved `codex` is the user's own wrapper that points `CODEX_HOME`

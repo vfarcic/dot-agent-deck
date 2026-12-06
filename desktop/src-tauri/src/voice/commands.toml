@@ -974,6 +974,33 @@ try_saying  = "restore the first one"
   kind     = "filter_text"
   optional = true
 
+# PRD #1790 decision D4 — Send saved task: the button on the dashboard row of
+# an agent the deck started over after a restart without its conversation,
+# which holds that dispatched unit's saved task until a person sends it. The
+# button dispatches through the same registry entry (`sendSavedTask`). It
+# posts the task the unit was dispatched with, once; it starts nothing.
+[[commands]]
+id          = "send_saved_task"
+description = """Send an agent the saved task the deck held for it: after a restart the deck started that
+dispatched agent over without its conversation and did not send it the task it was dispatched with.
+This is the Send saved task button on that agent's row of the agent dashboard. Use for send saved
+task, send the saved task, send it its task, give the fresh agent its task again. When the user names
+the agent, set `agent` the way `open_agent` does; otherwise leave `agent` out, and the one agent on
+screen holding a saved task gets it. It is not `restore_interrupted`, which brings back an agent's
+conversation, and not a message typed into the agent's terminal."""
+invoke      = "sendSavedTask"
+screens     = ["overview"]
+requires    = ["new_agent_dialog_closed"]
+unavailable_hint = "a saved task is sent from the agent dashboard, once the agent's pane and the New agent dialog are closed"
+report      = "Sending the saved task."
+asks_to     = "send an agent the saved task the deck held for it"
+try_saying  = "send saved task"
+
+  [[commands.params]]
+  name     = "agent"
+  kind     = "agent_ref"
+  optional = true
+
 # PRD #1195 M3 — the Deck selector at the top of the deck and the overview, by
 # voice. The drop-down dispatches through the same registry entry
 # (`switchDeck`), so this row exposes the click rather than a second route to
@@ -2501,7 +2528,7 @@ id          = "star_repo"
 description = """Star the dot-agent-deck repository from the star reminder — the reminder's Star
 button. It opens the repository page on GitHub in the browser and stops the reminder asking again.
 Use for star, star it, star the repo, star the repository, star dot-agent-deck, star on GitHub, or
-open the repo to star it. It runs only while the star reminder ("Enjoying dot-agent-deck?") is
+open the repo to star it. It runs only while the star reminder ("Enjoying DOT Deck?") is
 showing; with none showing the app says so. Asking to be reminded later is `remind_star_later`,
 and asking never to be asked again is `dismiss_star_prompt`."""
 invoke      = "starRepo"
@@ -2516,7 +2543,7 @@ id          = "remind_star_later"
 description = """Close the star reminder and ask again later — the reminder's Later button: it asks
 again after another ten launches of the app or the TUI. Use for later, remind me later,
 ask me later, not now, maybe later, or snooze it. It runs only while the star reminder
-("Enjoying dot-agent-deck?") is showing; with none showing the app says so. Starring is
+("Enjoying DOT Deck?") is showing; with none showing the app says so. Starring is
 `star_repo`, and never being asked again is `dismiss_star_prompt`."""
 invoke      = "remindStarLater"
 screens     = ["deck", "overview", "agent"]
@@ -2535,7 +2562,7 @@ id          = "dismiss_star_prompt"
 description = """Stop the star reminder for good — the reminder's Don't ask again button: neither the
 app nor the TUI asks again. Use for don't ask again, do not ask again, never ask again,
 don't ask me again, stop asking, or dismiss the reminder. Pick it whenever the user says one of
-these, whether or not the star reminder ("Enjoying dot-agent-deck?") is showing: the app knows
+these, whether or not the star reminder ("Enjoying DOT Deck?") is showing: the app knows
 whether it is, and says so when it is not. Starring is `star_repo`, and being asked again later is
 `remind_star_later`. "Don't show again" is the Antigravity notice's button,
 `dismiss_antigravity_notice`, never this one: this reminder ASKS, so its words are about asking."""

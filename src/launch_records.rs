@@ -55,8 +55,10 @@
 //! own id syntax before using it; pass a resume id to the agent as one literal
 //! argument, never interpolated into shell text; open the `cwd` and a saved
 //! dispatch task without following symlinks and check they are owned by the
-//! user and not writable by others; and keep the user's explicit confirmation
-//! and the check that the old agent process is gone before starting anything.
+//! user and not writable by others; and keep the check that the old agent
+//! process is gone before starting anything. Who may act is a person through
+//! the wire, or the daemon's own automatic restore through entries the wire
+//! cannot reach (PRD #1790; the rules are in the maintainer page below).
 //!
 //! The maintainer page is `docs/develop/work-journal.md`.
 
@@ -161,6 +163,38 @@ pub struct LaunchRecord {
     /// written before it existed (still schema v1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_nonce: Option<String>,
+    /// PRD #1790 PR C: the agent launch running in this attempt's pane was
+    /// started outside the deck's launcher ([`crate::launch_mark::LaunchCheck`]),
+    /// so a restart cannot bring it back with its conversation; the restart
+    /// forecast reads it, so it agrees with the agent's card. Rewritten each
+    /// time the daemon decides a launch or the launch ends. Absent from the
+    /// file when false, and from every record written before it existed
+    /// (still schema v1: an older reader ignores it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_launcher: bool,
+}
+
+impl LaunchRecord {
+    /// The agent a restore of this launch would bring back, where
+    /// `reported` is the agent its latest conversation report named: the
+    /// one the spawn said, else the reported one, else the one its command
+    /// names. One rule for the restart forecast, the interrupted-work
+    /// verdict the startup plan reads and a restore itself (PRD #1790 PR C),
+    /// so the forecast, the stop guard and the plan agree.
+    ///
+    /// A plain shell started without an agent
+    /// ([`crate::auto_restore::plain_shell`]) has none, whatever then ran in
+    /// it: a command typed at its prompt is not a launch the deck can replay,
+    /// and the saved workspace brings back the shell itself.
+    pub fn restore_agent_type(&self, reported: Option<&AgentType>) -> Option<AgentType> {
+        if self.agent_type.is_none() && crate::auto_restore::plain_shell(self.command.as_deref()) {
+            return None;
+        }
+        self.agent_type
+            .clone()
+            .or_else(|| reported.cloned())
+            .or_else(|| AgentType::from_command(self.command.as_deref()))
+    }
 }
 
 /// PRD #1790 stage 3: why [`process_gone`] cannot say the agent a record
@@ -368,6 +402,25 @@ fn read_all_limited(state_dir: &Path, limit: usize) -> io::Result<Vec<LaunchReco
         )));
     }
     Ok(read.records)
+}
+
+/// The record of `attempt` under `state_dir`, `None` when there is none.
+/// An error for a record that cannot be read or is not valid, as
+/// [`read_all`] would skip it.
+pub fn read_attempt(state_dir: &Path, attempt: &AttemptId) -> io::Result<Option<LaunchRecord>> {
+    let name = file_name(attempt).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "the attempt id names no file")
+    })?;
+    let dir = match open_dir(state_dir, false) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match read_one(&dir, &name) {
+        Ok(record) => Ok(Some(record)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// [`read_all`], counting what it skipped, and answering the part it read
@@ -698,6 +751,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            outside_launcher: false,
         }
     }
 

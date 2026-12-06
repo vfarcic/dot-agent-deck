@@ -37,6 +37,28 @@ function controlledRuntime() {
 const progress = (stage: "installing" | "restarting" | "verifying"): UpgradeEvent => ({ type: "progress", deckId: "deck-remote", attemptId: "attempt-1", upgradeId: "upgrade-1", progress: { stage } });
 const decision: Extract<UpgradeEvent, { type: "decision" }> = { type: "decision", deckId: "deck-remote", attemptId: "attempt-1", upgradeId: "upgrade-1", questionId: 1, atStake: AT_STAKE, stale: false };
 
+describe("automatic forecast", () => {
+  /** Scenario: Upgrade and Replace each show the per-agent restart forecast before a person confirms. A conversation returns waiting, a fresh agent's saved task is held, and an unrestorable shell is named. */
+  it.each([TARGET, { ...LOCAL_TARGET, kind: "replace" as const }])("shows what comes back in $kind", (target) => {
+    const { runtime, emit } = controlledRuntime();
+    render(<UpgradeDialog target={target} runtime={runtime} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("upgrade-start"));
+    const atStake = { agents: [
+      { id: "1", label: "restored-coder", comesBack: { kind: "conversation" } },
+      { id: "2", label: "fresh-worker", comesBack: { kind: "start_over", reason: "agent-cannot-resume" } },
+      { id: "3", label: "scratch-shell", comesBack: { kind: "none", reason: "default-shell" } },
+    ], roles: [] };
+    emit({ ...decision, atStake });
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("restored-coder");
+    expect(dialog).toHaveTextContent("back with its conversation, waiting for you");
+    expect(dialog).toHaveTextContent("fresh-worker");
+    expect(dialog).toHaveTextContent("starts over without its conversation; its saved task is not sent");
+    expect(dialog).toHaveTextContent("scratch-shell");
+    expect(dialog).toHaveTextContent("will not come back");
+  });
+});
+
 describe("UpgradeDialog", () => {
   /** Scenario: Confirms, shows each stage as it runs, then the outcome in plain words; Close dismisses it. */
   it("walks confirm → stages → outcome for an idle daemon", async () => {
@@ -185,7 +207,7 @@ describe("UpgradeDialog", () => {
     expect(screen.getByTestId("upgrade-stage-restarting")).toHaveAttribute("data-state", "active");
   });
 
-  /** Scenario: Restart now does not reach Agent Deck; the question stays with a plain message saying so, and pressing Restart now again delivers it. */
+  /** Scenario: Restart now does not reach DOT Deck; the question stays with a plain message saying so, and pressing Restart now again delivers it. */
   it("says so when an answer does not arrive, and lets it be sent again", async () => {
     const { runtime, emit } = controlledRuntime();
     runtime.decideUpgrade.mockImplementationOnce(() => Promise.reject(new Error("ipc: channel closed")));
@@ -196,7 +218,7 @@ describe("UpgradeDialog", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("upgrade-restart-now")); });
     expect(screen.getByTestId("upgrade-decision")).toBeInTheDocument();
     const error = screen.getByTestId("upgrade-decision-error");
-    expect(error).toHaveTextContent("Your answer did not reach Agent Deck, so nothing has been stopped or restarted yet. Choose again to retry.");
+    expect(error).toHaveTextContent("Your answer did not reach DOT Deck, so nothing has been stopped or restarted yet. Choose again to retry.");
     expect(error).not.toHaveTextContent("ipc");
     expect(screen.getByTestId("upgrade-at-stake")).toHaveTextContent("Agent coder");
 
@@ -427,7 +449,7 @@ describe("UpgradeDialog", () => {
     const { runtime, emit, finish } = controlledRuntime();
     render(<UpgradeDialog target={LOCAL_TARGET} runtime={runtime} onClose={vi.fn()} />);
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Upgrade the daemon on this machine?");
-    expect(screen.getByTestId("upgrade-confirm-body")).toHaveTextContent("The daemon on this machine runs 0.44.0, and this app is 0.45.0. Agent Deck restarts the daemon onto the version that came with this app.");
+    expect(screen.getByTestId("upgrade-confirm-body")).toHaveTextContent("The daemon on this machine runs 0.44.0, and this app is 0.45.0. DOT Deck restarts the daemon onto the version that came with this app.");
     expect(screen.getByTestId("upgrade-start")).toHaveTextContent("Upgrade");
     fireEvent.click(screen.getByTestId("upgrade-start"));
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Upgrading the daemon on this machine…");

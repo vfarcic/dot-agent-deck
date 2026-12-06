@@ -194,6 +194,7 @@ impl Fixture {
                 authoring_kind: None,
                 client_seeded_kind: None,
                 remember_command: false,
+                from_snapshot: false,
             })
             .expect("StartAgent response");
         assert!(response.ok, "start fixture agent: {response:?}");

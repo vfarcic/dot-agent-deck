@@ -18,6 +18,25 @@ async function openDashboard(page: Page, interrupted = "1"): Promise<void> {
 }
 
 test.describe("Interrupted work", () => {
+  /** Scenario: the fixture daemon comes back after holding a crash loop; the restart toast explains the hold and its button opens Interrupted work. */
+  test("automatic restore held notice opens Interrupted work", async ({ page }) => {
+    await openDashboard(page, "auto-held");
+    const toast = page.getByTestId("restart-toast");
+    await expect(toast).toContainText("The deck stopped unexpectedly soon after it last restored agents");
+    await toast.getByTestId("restart-toast-interrupted-show").click();
+    await expect(page.getByTestId("interrupted-dialog")).toBeVisible();
+  });
+
+  /** Scenario: an automatically started-over unit holds its saved task; clicking its card's Send saved task control sends it through the shared action and the control becomes unavailable. */
+  test("saved task control sends a held task once", async ({ page }) => {
+    await openDashboard(page, "auto-started-over");
+    const send = page.getByRole("button", { name: "Send saved task" });
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(page.getByText("Saved task sent.", { exact: true })).toBeVisible();
+    await expect(send).toBeDisabled();
+  });
+
   /** Scenario: open the dashboard; the deck's banner reads "3 interrupted items from before the restart". Show opens the "Interrupted work" dialog; selecting the plain agent under "Other agents" and pressing Dismiss says "Dismissed.", and the banner then counts 2. */
   test("opens from the banner, and a dismissal drops the banner's count", async ({ page }) => {
     await openDashboard(page);

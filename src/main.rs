@@ -369,6 +369,17 @@ enum Commands {
         #[command(subcommand)]
         cmd: InterruptedCmd,
     },
+    /// Send an agent its saved task: a dispatched unit the deck started over
+    /// on its own after a restart, without its conversation, was sent
+    /// nothing. Sends the task once. For a person: run from an agent's pane,
+    /// it is refused.
+    ///
+    /// Exit status: 0 sent; 1 refused or failed; 2 the running daemon cannot
+    /// send saved tasks; 3 no deck daemon is running.
+    SendSavedTask {
+        /// The agent's id, as `daemon status` prints it.
+        agent_id: String,
+    },
     /// Your agent card in the deck's overview: publish it, list every card,
     /// print the catalog of fields and actions, or act on a card.
     ///
@@ -464,7 +475,7 @@ enum Commands {
         all: bool,
     },
     /// Check for a newer release and upgrade this machine's dot-agent-deck
-    /// and Agent Deck desktop app, each through the way it was installed.
+    /// and DOT Deck desktop app, each through the way it was installed.
     /// Prints what it would do and asks before each upgrade (issue #1635).
     Upgrade {
         /// Only report what is installed and what an upgrade would do.
@@ -749,6 +760,19 @@ enum DaemonCmd {
     #[command(hide = true)]
     Probe {
         /// Print one JSON line (`{running, hello}`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plumbing (PRD #1790): say, by this build, what a restart would do to
+    /// each agent the running daemon has: back with its conversation, started
+    /// over without it, or not back. Read from the local state directory; it
+    /// never contacts, starts or stops a daemon. Run over ssh by the laptop's
+    /// `remote upgrade` through the freshly installed binary, and by a local
+    /// upgrade prompt.
+    #[command(hide = true)]
+    Forecast {
+        /// Print one JSON document (`{enabled, agents: [{id, label,
+        /// comes_back}]}`).
         #[arg(long)]
         json: bool,
     },
@@ -2440,6 +2464,7 @@ fn main() -> ExitCode {
         Some(Commands::Card { action }) => run_card_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
+        Some(Commands::SendSavedTask { agent_id }) => run_send_saved_task_cli(agent_id),
         Some(Commands::Inbox { action }) => match action {
             InboxAction::Fetch {
                 doorbell: Some(id),
@@ -2982,6 +3007,7 @@ fn main() -> ExitCode {
             DaemonCmd::Uninstall => run_daemon_uninstall_cli(),
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
+            DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),
             DaemonCmd::RestartInstalled {
                 json,
                 expect_version,
@@ -4584,10 +4610,53 @@ fn absolute_address(
     }
 }
 
+/// `dot-agent-deck daemon forecast [--json]` — PRD #1790 (§7.3).
+fn run_daemon_forecast_cli(json: bool) -> ExitCode {
+    let state_dir = dot_agent_deck::config::state_dir();
+    let forecast = match dot_agent_deck::auto_restore::local_forecast(&state_dir) {
+        Ok(forecast) => forecast,
+        Err(e) => {
+            eprintln!("error: the deck could not read its work journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if json {
+        match serde_json::to_string(&forecast) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        for agent in &forecast.agents {
+            let label = agent.label.as_deref().unwrap_or(&agent.id);
+            println!(
+                "{}",
+                dot_agent_deck::interrupted_work::forecast_line(label, Some(&agent.comes_back))
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn print_cli_output(output: dot_agent_deck::roles_cli::CliOutput) -> ExitCode {
     print!("{}", output.stdout);
     eprint!("{}", output.stderr);
     ExitCode::from(output.code)
+}
+
+/// `dot-agent-deck send-saved-task <agent-id>` — PRD #1790 decision D4.
+/// Connect-only, like `interrupted`.
+#[tokio::main]
+async fn run_send_saved_task_cli(agent_id: String) -> ExitCode {
+    use dot_agent_deck::interrupted_cli as cli;
+    let client = DaemonClient::new(client_attach_socket_path());
+    let output = match dot_agent_deck::close_cli::ambient_identity() {
+        Ok(identity) => cli::run_send_saved_task(&client, &agent_id, &identity).await,
+        Err(message) => cli::identity_error_output(message),
+    };
+    print_cli_output(output)
 }
 
 /// `dot-agent-deck interrupted …` — PRD #1790 stage 2. Connect-only, like
@@ -4876,10 +4945,12 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
             );
             ExitCode::FAILURE
         }
-        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids }) => {
+        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids, names, .. }) => {
             eprint!(
                 "{}",
-                dot_agent_deck::daemon_stop::format_live_agents_refusal(&ids)
+                dot_agent_deck::daemon_stop::format_live_agents_refusal(
+                    &dot_agent_deck::daemon_stop::named_agents(&ids, &names)
+                )
             );
             ExitCode::FAILURE
         }
@@ -4919,10 +4990,12 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
             );
             ExitCode::FAILURE
         }
-        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids }) => {
+        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids, names, .. }) => {
             eprint!(
                 "{}",
-                dot_agent_deck::daemon_stop::format_live_agents_refusal(&ids)
+                dot_agent_deck::daemon_stop::format_live_agents_refusal(
+                    &dot_agent_deck::daemon_stop::named_agents(&ids, &names)
+                )
             );
             ExitCode::FAILURE
         }

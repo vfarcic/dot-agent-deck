@@ -10,11 +10,11 @@ use std::time::Duration;
 use common::TuiDeck;
 use spec::spec;
 
-/// Scenario: Launch a synthetic `cat` card at 80×24 and send navigation and confirmation keys in the same write as keyboard or mouse openings of ConfigGen, Quit and Stop. Each prompt keeps its initial choice and the agent keeps running; after a visible frame ConfigGen navigates and cancels, and Quit opens Stop (controls). A `y` sent once Stop is on screen stops the deck (control).
+/// Scenario: Launch a synthetic `cat` card at 80×24 and send navigation and confirmation keys in the same write as keyboard or mouse openings of ConfigGen, Quit and Stop. Each prompt keeps its initial choice and the agent keeps running; after a visible frame ConfigGen navigates and cancels, and Quit opens Stop (controls). A `y` sent once Stop is on screen asks the daemon to stop, which refuses because the `cat` card would not come back, and the dialog says so (control).
 #[spec("prompt/quit/006")]
 #[test]
 fn quit_006_input_queued_before_a_confirmation_is_drawn_chooses_nothing() {
-    let mut deck = TuiDeck::builder()
+    let deck = TuiDeck::builder()
         .with_pty_size(80, 24)
         .with_continue_session("stop-target", "cat")
         .launch_with_fixture("minimal");
@@ -99,10 +99,22 @@ fn quit_006_input_queued_before_a_confirmation_is_drawn_chooses_nothing() {
         "a `y` queued behind the [Stop] click stopped the agent"
     );
 
+    // Control: a `y` on the drawn Stop confirmation does act. A `cat` card does
+    // not come back after a restart, so the daemon refuses the stop (PRD #1790
+    // review R10) and the dialog says so; the agent keeps running.
     deck.send_keys(b"y");
+    deck.wait_until_grid(
+        "control: `y` on the drawn Stop confirmation asked the daemon to stop",
+        |grid| grid.contains("Stop refused") && grid.contains("--force"),
+    );
     assert!(
-        deck.wait_for_exit_within(Duration::from_secs(15)).is_some(),
-        "control: `y` on the drawn Stop confirmation did not stop the deck"
+        common::wait_for_agent_display_name(
+            deck.attach_socket_path(),
+            "stop-target",
+            true,
+            Duration::from_secs(1),
+        ),
+        "the refused stop stopped the agent"
     );
 
     // The footer advertises the same Ctrl+C gesture. Its mouse opening must

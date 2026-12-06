@@ -292,9 +292,17 @@ fn render_shared(parser: &Arc<Mutex<vt100::Parser>>, area: Rect) -> Buffer {
 /// The bytes the deck's backend (`WideGlyphBackend` over ratatui's
 /// `CrosstermBackend`) writes to bring a terminal showing `prev` to `next`,
 /// through the same `Buffer::diff` the deck's frames use.
+///
+/// The colours are always written: crossterm drops every colour sequence
+/// when the test process inherits `NO_COLOR`, and these tests are about how
+/// a host draws widths, not about the colour policy of whoever runs them, so
+/// a highlight compared by its background must not depend on the shell they
+/// were started from (it made `render/widget/006` fail in a pane that
+/// exported `NO_COLOR=1`).
 fn emitted_bytes(prev: &Buffer, next: &Buffer) -> Vec<u8> {
     use dot_agent_deck::wide_glyph_backend::WideGlyphBackend;
     use ratatui::backend::{Backend, CrosstermBackend};
+    crossterm::style::force_color_output(true);
     let mut bytes = Vec::new();
     {
         let mut backend = WideGlyphBackend::new(CrosstermBackend::new(&mut bytes));

@@ -36,7 +36,7 @@ Create `changelog.d/<issue>.<type>.md` — a flat file, not a subdirectory (`cha
 
 Content: an optional `## Title` heading, then a paragraph saying what the user can now do and why it matters, then how they use or configure it, then a link to the docs page if one covers it. CLAUDE.md rule 21 applies: what the user does, sees and configures; no internal mechanisms or issue history.
 
-Link docs as `https://agent-deck.devopstoolkit.ai/docs/<slug>.md`, where `<slug>` is the page's path under `docs/` without `.md`, as listed in `docs/published.toml` (CLAUDE.md rule 11). Never link a `docs/develop/` page.
+Link docs as `https://deck.devopstoolkit.ai/docs/<slug>.md`, where `<slug>` is the page's path under `docs/` without `.md`, as listed in `docs/published.toml` (CLAUDE.md rule 11). Never link a `docs/develop/` page.
 
 **Example** (issue #1958's `1958.feature.md`, released in v0.50.0, shortened):
 
@@ -47,7 +47,7 @@ You can now stop a dispatched unit, or a whole orchestration, and keep its workt
 
 In the TUI, the `Ctrl+W` close confirmation offers **Close, keep worktree** for a dispatched unit. In the desktop app, the agent and orchestration close confirmations offer **Close agent, keep worktree**. From a shell, add `--keep-worktree` to `dot-agent-deck close`.
 
-See [Closing Agents → Keep a worktree on purpose](https://agent-deck.devopstoolkit.ai/docs/closing-agents.md#keep-a-worktree-on-purpose).
+See [Closing Agents → Keep a worktree on purpose](https://deck.devopstoolkit.ai/docs/closing-agents.md#keep-a-worktree-on-purpose).
 ```
 
 ### Step 5: Confirm
@@ -60,4 +60,4 @@ Show the fragment's path and content, and commit it with the change.
 - **Specific and complete**: concrete examples, every major capability, not only the headline.
 - **Present tense, not diary style**: "You can now…" or "The status line now reads…", not "Added support for…".
 - **Include configuration**: the commands, keys, flags or settings a user needs.
-- **Link to docs** on `agent-deck.devopstoolkit.ai` when a published page covers the change.
+- **Link to docs** on `deck.devopstoolkit.ai` when a published page covers the change.
