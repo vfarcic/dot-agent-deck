@@ -1,6 +1,6 @@
 # Message delivery
 
-DOT Deck (`dot-agent-deck`) puts tasks, worker reports, dispatch results, scheduled prompts and deck notices in the recipient agent's inbox, and the agent's installed integration hands them over, or the deck types a one-line "doorbell" into the agent asking it to fetch them. This page says what each agent's card or tile shows while a message waits, what to do when one is stuck, which agents wake on their own, how the deck checks an input box before typing into it, and how to turn the doorbell off with `dot-agent-deck config set doorbell.<agent> false`. Delivery works the same in the TUI and the desktop app; `dot-agent-deck daemon status` shows it from a terminal.
+DOT Deck (`dot-agent-deck`) puts tasks, worker reports, dispatch results, scheduled prompts and deck notices in the recipient agent's inbox, and the agent's installed integration hands them over, or the deck types a one-line "doorbell" into the agent asking it to fetch them. This page says what each agent's card or tile shows while a message waits, what to do when one is stuck, which agents wake on their own, how the deck checks an input box before typing into it, and how to turn the doorbell off with `dot-agent-deck config set doorbell.<agent> false`. Delivery works the same in the desktop app and the TUI; `dot-agent-deck daemon status` shows it from a terminal.
 
 ## Delivery in the TUI and desktop app
 
@@ -12,7 +12,7 @@ If messages wait longer than a wake-up normally takes while the agent is not wor
 
 ### Why a message is waiting
 
-When the deck can tell what is keeping the doorbell from ringing, the TUI card and the desktop tile say so under the agent's directory, and the badge keeps only the count:
+When the deck can tell what is keeping the doorbell from ringing, the desktop tile and the TUI card say so under the agent's directory, and the badge keeps only the count:
 
 | Card or tile says | What it means | What to do |
 |---|---|---|
@@ -37,7 +37,7 @@ If the deck reported a task as not delivered, check the agent's pane before post
 
 ### `held` and the list of held agents
 
-While the deck holds a message for one of the reasons in [Why a message is waiting](#why-a-message-is-waiting), the agent's TUI card, and its desktop tile and agent-dashboard row, say `held` beside its status, which still says what the agent is doing. In the desktop app, hover over `held` for the reason.
+While the deck holds a message for one of the reasons in [Why a message is waiting](#why-a-message-is-waiting), the agent's desktop tile and agent-dashboard row, and its TUI card, say `held` beside its status, which still says what the agent is doing. In the desktop app, hover over `held` for the reason.
 
 Both clients also name the held agents at the top of the screen, whichever tab or agent you are on, for example `✉ held: release / orchestrator, my-agent`:
 
@@ -59,8 +59,8 @@ For a **Pi** agent there is one more case. When Pi has been idle for a few minut
 
 For an uncertain message, a Pi message that may not have reached the agent, or one the agent has held for an hour:
 
-- **TUI:** select the card and press `i` to open **Deck messages**. Each row names the sender and subject; the selected row shows its whole explanation, which says what Retry would do. Press `r` to **Retry** (send it again, marked as a possible repeat) or `c` to **Cancel** (stop delivering it); `j`/`k` move between rows and Escape closes the list. When the window is too small to show the selected row's whole explanation, `r` sends nothing and says `make the window taller to see what Retry does` or `make the window wider to see what Retry does`: enlarge the window, or make its font smaller, and press `r` again.
 - **Desktop:** the tile lists the same rows, each with its whole explanation and **Retry** and **Cancel** buttons, in a list that scrolls. With voice control on, you can also say "retry the message to the coder" or "cancel the message to the coder" on the Daemons screen, and press the confirmation's button ([Voice Control](desktop/voice-commands.md#retrying-or-cancelling-a-deck-message)).
+- **TUI:** select the card and press `i` to open **Deck messages**. Each row names the sender and subject; the selected row shows its whole explanation, which says what Retry would do. Press `r` to **Retry** (send it again, marked as a possible repeat) or `c` to **Cancel** (stop delivering it); `j`/`k` move between rows and Escape closes the list. When the window is too small to show the selected row's whole explanation, `r` sends nothing and says `make the window taller to see what Retry does` or `make the window wider to see what Retry does`: enlarge the window, or make its font smaller, and press `r` again.
 
 What can happen next:
 
@@ -73,8 +73,8 @@ What can happen next:
 
 If the deck refuses an agent's own requests for its messages while messages wait for it, both clients say `Messages can't reach this agent`, followed by the cause and `Restart it from the deck; messages addressed to it are not handed to the restarted agent, so have them sent again.`
 
-- In the TUI the notice heads the card's notice row. When the card is too narrow, select it and press `i` to open **Deck messages**, which shows the whole notice (or says to make the window taller). With nothing else to decide it offers only **Close**; a delivery waiting on you keeps its **Retry** and **Cancel**.
 - The desktop tile shows the whole notice under its directory.
+- In the TUI the notice heads the card's notice row. When the card is too narrow, select it and press `i` to open **Deck messages**, which shows the whole notice (or says to make the window taller). With nothing else to decide it offers only **Close**; a delivery waiting on you keeps its **Retry** and **Cancel**.
 - The notice clears once one of the agent's requests is accepted, or when the agent exits. Each orchestrator with a delegated task waiting for that agent gets one `worker cannot take its messages` message naming its tasks.
 
 [Troubleshooting → An inbox request is refused](troubleshooting-messages.md#an-inbox-request-is-refused) lists the causes.
@@ -85,7 +85,7 @@ Restarting an agent, or its exiting, ends delivery to it: messages already waiti
 
 ### Long turns
 
-Long turns affect delivery the same way in the TUI and the desktop app:
+Long turns affect delivery the same way in the desktop app and the TUI:
 
 - When OpenCode, Pi, or Claude Code with hooks from the deck's release, keeps a message queued behind a busy turn, the message waits for that turn to end, for as long as the turn lasts. The deck neither reports it as not delivered nor sends another copy meanwhile. After an hour without the agent starting on it, the card shows the one-time reminder described in [Retry or cancel a message](#retry-or-cancel-a-message). An offered job waits the same way ([Announcements and pooled jobs](orchestration-delegation.md#announcements-and-pooled-jobs)).
 - An OpenCode or Pi agent that was already running before you upgraded the deck can still receive a second copy, marked as a possible repeat, after a long pause; restart the agent to avoid that.
@@ -108,7 +108,7 @@ A long message can arrive as an excerpt naming a file with its full content, usu
 
 ## Which agents wake for messages
 
-Delivery behaves the same whether you watch the pane in the TUI or the desktop app. Run `dot-agent-deck hooks install` after upgrading the deck or an agent, then restart the agent to load the refreshed integration.
+Delivery behaves the same whether you watch the pane in the desktop app or the TUI. Run `dot-agent-deck hooks install` after upgrading the deck or an agent, then restart the agent to load the refreshed integration.
 
 | Agent | What happens when a message arrives | Fallback or limitation |
 |---|---|---|
@@ -158,7 +158,7 @@ Below a launcher, the Claude Code running must be the one the command names by p
 - **What you see.** During a check, the input box disappears for a moment and comes back with what it held. What you type meanwhile reaches Claude Code in order, except for the **keys that wait for the check to end**, listed in this section ([A card says `input held: …`](troubleshooting-messages.md#a-card-says-input-held-)).
 - **Keys that wait for the check to end.** These keys, the same with `Alt`, and anything typed after one of them: `Enter`, `Backspace` (not forward `Delete`), `Ctrl+C`, `Ctrl+D`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Z`, `Ctrl+\`, `Ctrl+R`, `Ctrl+V`, `Ctrl+O`, `Ctrl+S` and `Ctrl+Q`. Deleting to the start of the line or the previous word ([Editing an agent's prompt](keyboard-shortcuts.md#editing-an-agents-prompt)) waits too, and so can a paste with a line break or a very long paste. If Claude Code doesn't come back from the check, the keys wait until you restart the agent ([what to do](troubleshooting-messages.md#a-claude-code-agent-can-hold-your-typing-until-it-restarts)); if the agent exits or restarts meanwhile, they are dropped.
 - **`Ctrl+C` during a check** does what it always does once the check ends; two presses in one check reach Claude Code back to back, which on an empty box exits it. A `Ctrl+C` just as an editor closes can end the session.
-- **When a check opens your editor** (rarely, on a very busy machine), close it as usual; the deck stops checking that agent's box until it restarts. In an editor in the pane, such as vim, what you had typed during the check goes to the editor, so check the text before leaving it. With an editor in its own window, more than about 4 KB typed in the pane without `Enter` can lose its end. A `Ctrl+C`, `Ctrl+Z` or `Ctrl+\` typed while that editor is open isn't sent, nor is what followed it: the TUI status line and the desktop tile say `Input not delivered: your Ctrl+C, Ctrl+Z or Ctrl+\ and what you typed after it, while the deck's check had your editor open; type it again once the editor has closed`.
+- **When a check opens your editor** (rarely, on a very busy machine), close it as usual; the deck stops checking that agent's box until it restarts. In an editor in the pane, such as vim, what you had typed during the check goes to the editor, so check the text before leaving it. With an editor in its own window, more than about 4 KB typed in the pane without `Enter` can lose its end. A `Ctrl+C`, `Ctrl+Z` or `Ctrl+\` typed while that editor is open isn't sent, nor is what followed it: the desktop tile and the TUI status line say `Input not delivered: your Ctrl+C, Ctrl+Z or Ctrl+\ and what you typed after it, while the deck's check had your editor open; type it again once the editor has closed`.
 - **Your editor.** The deck sets `VISUAL` and `EDITOR` to its helper, which is how it checks; `Ctrl+G` still opens your own editor through it. Claude Code's Bash tool, background commands and subagents still see your own `VISUAL` and `EDITOR` (unset where you had them unset), through Claude Code's `CLAUDE_ENV_FILE`; your own `CLAUDE_ENV_FILE` still runs. A program that reads `VISUAL` or `EDITOR` another way gets the helper, which runs your editor.
 - **A prompt recalled with Up** can't be checked: the card says `the deck can't check this agent's input box. Check its pane.` until you clear the box.
 - **Themes.** The deck reads the box in the `dark`, `light`, `dark-ansi`, `light-ansi` and `dark-daltonized` themes; with another it may not recognise the box and then types nothing.
@@ -223,7 +223,7 @@ dot-agent-deck config set doorbell.antigravity false
 - **A daemon service:** `daemon install` saves these three variables from the installing shell on Linux and macOS; a running service uses a changed environment from its next start (on macOS, the next login). Reinstall with the variables unset to remove saved overrides before relying on the config keys ([Run the Daemon as a Service](daemon-service.md#what-the-service-changes)).
 - The setting applies to agents started after you change it, so restart the agent from the deck once it has taken its messages.
 
-With the doorbell off, the deck types nothing into that agent and doesn't check its input box, and Claude Code or Codex gets your own `VISUAL` and `EDITOR`. Its messages still arrive through its own wake-up and hooks; when nothing else delivers them, the TUI card and the desktop tile say `waiting for the agent to fetch it. Send it a prompt.`, and a prompt you send it, in either client, hands it the messages at that turn. Please report what you saw, with the agent's version, so the deck can be fixed.
+With the doorbell off, the deck types nothing into that agent and doesn't check its input box, and Claude Code or Codex gets your own `VISUAL` and `EDITOR`. Its messages still arrive through its own wake-up and hooks; when nothing else delivers them, the desktop tile and the TUI card say `waiting for the agent to fetch it. Send it a prompt.`, and a prompt you send it, in either client, hands it the messages at that turn. Please report what you saw, with the agent's version, so the deck can be fixed.
 
 ## Inspect delivery
 

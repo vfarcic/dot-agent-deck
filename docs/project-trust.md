@@ -1,6 +1,6 @@
 # Approving Project Commands
 
-DOT Deck (`dot-agent-deck`) shows you what an orchestration would run before it runs it for the first time, and again whenever that changes: a **Review project commands** review in the TUI or the desktop app, which you approve with `a` or **Approve and start**. From a terminal outside the deck, `dot-agent-deck trust approve` does the same.
+DOT Deck (`dot-agent-deck`) shows you what an orchestration would run before it runs it for the first time, and again whenever that changes: a **Review project commands** review in the desktop app or the TUI, which you approve with `a` or **Approve and start**. From a terminal outside the deck, `dot-agent-deck trust approve` does the same.
 
 A project's `.dot-agent-deck.toml` decides which commands the deck runs for an orchestration and which instructions it gives the agents in it, and a repository you clone, or a change someone pushes to one you already use, can change that file. You approve an orchestration once, and the deck remembers the approval until the text changes.
 
@@ -10,8 +10,8 @@ This page covers both clients and the command line: what the review shows, how t
 
 The deck asks before it starts an orchestration that you have never approved, or whose text changed since you approved it:
 
-- **TUI:** when you pick an orchestration in the New Agent form (`Ctrl+n`) and press `Enter`, and when the TUI recreates an orchestration tab from your saved workspace (see [Restoring a saved workspace](#restoring-a-saved-workspace)).
 - **Desktop app:** when you press **Activate orchestration** in the [New agent](desktop/new-agent.md) dialog, or start an orchestration from the experimental deck screen or the experimental **Orchestrations** panel. Each of these runs the commands in the project's `.dot-agent-deck.toml`, the ones the review shows.
+- **TUI:** when you pick an orchestration in the New Agent form (`Ctrl+n`) and press `Enter`, and when the TUI recreates an orchestration tab from your saved workspace (see [Restoring a saved workspace](#restoring-a-saved-workspace)).
 
 An orchestration you approved, whose text has not changed, starts with no question. Nothing from the orchestration starts while the review is open.
 
@@ -68,14 +68,14 @@ Some work starts an orchestration, or a role of one, without you choosing it in 
 - `dot-agent-deck dispatch` when it starts an orchestration, before the unit's worktree runs any setup ([Dispatcher Mode](dispatcher-mode.md));
 - an orchestrator's `delegate`, `pane restart` and `pane spawn` ([Orchestration](orchestration-delegation.md#commands)). An orchestration you started from a current client was approved then, so for it these are refused when its file changed since.
 
-If the orchestration is not approved as its file now reads, the attempt is refused and nothing from it starts. The deck then asks you for the approval in the TUI and the desktop app attached to it, so you can approve without leaving the deck, and the attempt goes through when it is tried again. An agent whose attempt was refused is told when you answer, so it knows when to try again.
+If the orchestration is not approved as its file now reads, the attempt is refused and nothing from it starts. The deck then asks you for the approval in the desktop app and the TUI attached to it, so you can approve without leaving the deck, and the attempt goes through when it is tried again. An agent whose attempt was refused is told when you answer, so it knows when to try again.
 
 ### Answering the deck's request
 
 The deck shows the same **Review project commands** review, led by a sentence saying the deck refused to start the orchestration and an **Asked by:** line naming what tried to start it, such as `dispatch`, `delegate`, `pane restart` or `scheduled task 'nightly'`. For a moment after it appears it ignores keys (in the TUI, until you pause typing), so typing you were in the middle of cannot answer it.
 
-- **TUI:** the review opens over the dashboard or the pane you are typing in, with the footer `a approve · Esc deny · ↑↓ scroll`. While another dialog is open, such as Help or the New Agent form, the review waits and the footer says `1 approval waiting` (or how many are waiting); the review opens by itself when you close that dialog. `a` (or a click on `a approve`) approves exactly the text shown, and the status line says `Approved orchestration 'team'. It starts when dispatch tries again.`. `Esc` (or a click on `Esc deny`) declines it. You return to where you were.
 - **Desktop app:** the dialog names the daemon that asked (**Daemon:**) and offers **Deny** and **Approve**. With **All daemons** selected it shows the requests of every daemon the app watches; with one daemon selected, that daemon's. With [voice control](desktop/voice-commands.md#approving-project-commands) on, "approve" approves, and "cancel" or "close" denies. While you are in an agent's pane, another dialog or Settings, the review does not cover it: a **1 approval waiting · Review** button (or how many are waiting) appears at the top of the window instead. Click it, or say "show the approval", to open the review over what you are in; when you answer, you are back where you were. Otherwise the review opens by itself once you close what you are in.
+- **TUI:** the review opens over the dashboard or the pane you are typing in, with the footer `a approve · Esc deny · ↑↓ scroll`. While another dialog is open, such as Help or the New Agent form, the review waits and the footer says `1 approval waiting` (or how many are waiting); the review opens by itself when you close that dialog. `a` (or a click on `a approve`) approves exactly the text shown, and the status line says `Approved orchestration 'team'. It starts when dispatch tries again.`. `Esc` (or a click on `Esc deny`) declines it. You return to where you were.
 
 Approving records the approval exactly as the New Agent form and `trust approve` do. It starts nothing itself: the attempt that was refused starts when it is tried again. Each agent whose `dispatch`, `delegate`, `pane restart` or `pane spawn` was refused gets a notice from the deck in its inbox saying the orchestration was approved and to retry now, and it decides whether it still needs to. A schedule is not told anything: it runs at its next fire, or now with `dot-agent-deck schedule run-now --name <name>`.
 
@@ -84,10 +84,10 @@ Approving records the approval exactly as the New Agent form and `trust approve`
 - **Once per change:** a retry while the review is waiting for your answer is refused the same way and opens no second review. After you approve, nothing asks again until the text changes.
 - **Answered once, closed everywhere:** answer in one client, and the review closes in the others, which say `The approval request for orchestration 'team' was answered elsewhere.`. Approving with `trust approve`, or changing the file, also closes it within a few seconds.
 - **Each waiting agent is told once:** whichever client you answer in, or `trust approve` from a terminal, every agent the request refused gets one notice. If the file changes instead, they are told the request closed without an answer, so they can try again and be asked about the new text. An agent whose pane has closed, or now runs another agent, is not told.
-- **No client attached:** the request waits, and the review appears the next time a TUI or desktop app attaches to that deck.
+- **No client attached:** the request waits, and the review appears the next time a desktop app or TUI attaches to that deck.
 - **A restart forgets it:** the deck keeps waiting requests and your declines in memory only. Restarting the daemon drops them; the next attempt asks again. Approvals are kept on disk and survive a restart.
 
-A TUI or desktop app from an older release shows no request; approve with the command the refusal prints.
+A desktop app or TUI from an older release shows no request; approve with the command the refusal prints.
 
 ### The refusal
 
@@ -147,7 +147,7 @@ Run these from a terminal **outside** the deck, on the machine the daemon runs o
 
 `--yes` approves without asking, for scripts, and still prints what it approved. Without a terminal to ask on and without `--yes`, `approve` approves nothing and exits non-zero. If the file changes between printing and your answer, nothing is approved and you are told to run it again.
 
-`trust approve` refuses to run inside a pane the deck started, `--yes` included, and says `run it from a terminal outside the deck`, so that an agent working in a deck pane does not approve its own commands with it ([the limits](#what-the-review-does-not-cover) say what this does not stop). Approve from the review in the TUI or the desktop app, including the one the deck opens when it refuses work ([Answering the deck's request](#answering-the-decks-request)), or from a terminal of your own. `list` and `revoke` work anywhere.
+`trust approve` refuses to run inside a pane the deck started, `--yes` included, and says `run it from a terminal outside the deck`, so that an agent working in a deck pane does not approve its own commands with it ([the limits](#what-the-review-does-not-cover) say what this does not stop). Approve from the review in the desktop app or the TUI, including the one the deck opens when it refuses work ([Answering the deck's request](#answering-the-decks-request)), or from a terminal of your own. `list` and `revoke` work anywhere.
 
 ## Restoring a saved workspace
 
@@ -168,10 +168,10 @@ Nothing is approved yet the first time you run a release with this review, so:
 
 The review needs a daemon from this release or later:
 
-- **TUI:** against an older daemon, the TUI shows no review. It checks the approvals on the machine it runs on itself: an approved, unchanged orchestration starts, and any other is not started, with a message that the daemon is older and the command that approves it. Approve from a terminal with that command, then open the orchestration again.
 - **Desktop app:** against an older daemon, the app starts no orchestration on that daemon and says so, naming the command to run on the daemon's host. Upgrade that daemon ([Daemons](desktop/daemons.md)), or approve on its host and start the orchestration from the TUI there.
+- **TUI:** against an older daemon, the TUI shows no review. It checks the approvals on the machine it runs on itself: an approved, unchanged orchestration starts, and any other is not started, with a message that the daemon is older and the command that approves it. Approve from a terminal with that command, then open the orchestration again.
 
-An older TUI or desktop app against a daemon from this release cannot show the review either: the older desktop app's start fails, and an older TUI opens the orchestration but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused. Upgrade the client, or approve once with `dot-agent-deck trust approve`.
+An older desktop app or TUI against a daemon from this release cannot show the review either: the older desktop app's start fails, and an older TUI opens the orchestration but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused. Upgrade the client, or approve once with `dot-agent-deck trust approve`.
 
 ## Changing a role's command from the desktop app
 
@@ -211,7 +211,7 @@ The review is about the commands and instructions in a project's `.dot-agent-dec
 | A cancelled restore is offered again every time the TUI starts | An orchestration you did not approve stays in your saved workspace. | Approve it, or run `dot-agent-deck snapshot clear` to drop the saved workspace. |
 | A schedule's status is `refused`, or `schedule list` says `last fire refused` | The orchestration was never approved, or its file changed. | Approve from the review the deck opened in a client, or run the command in the message from a terminal outside the deck, then `schedule run-now`. |
 | An orchestrator says `delegate` or `pane restart` was refused as not approved | The orchestration's file changed after you started it. | Review the change in the review the deck opened and approve it, or approve with the command in the message, or revert the file. |
-| The deck refused work but no review appeared | No TUI or desktop app is attached to that deck, the desktop app is not showing that daemon, you declined this text since the daemon started, or the client is from an older release. | Attach a client (the review appears then), select **All daemons** or that daemon in the desktop app, or approve with the command in the refusal. |
+| The deck refused work but no review appeared | No desktop app or TUI is attached to that deck, the desktop app is not showing that daemon, you declined this text since the daemon started, or the client is from an older release. | Attach a client (the review appears then), select **All daemons** or that daemon in the desktop app, or approve with the command in the refusal. |
 | A refusal says `the user declined it in the deck` | You denied the review for this text. | Approve it from the New Agent form or with `trust approve` if you meant to allow it; restarting the daemon also lets the deck ask again. |
 | The TUI's status line says an orchestration's `instructions were not sent to its coordinator again` | The orchestration's file changed after you opened it, and the change is not approved. | Approve with the command in the message, or revert the file. If it says the roles changed, open the orchestration again. |
 | A saved orchestration tab did not come back, and the TUI printed `was not restored` when you quit | Its project's file no longer defines it as saved. | Open it again from the New Agent form. |

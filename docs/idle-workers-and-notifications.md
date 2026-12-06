@@ -6,7 +6,7 @@ Reports are sent only inside an orchestration: an orchestration tab in the TUI, 
 
 ## The reports
 
-Each report waits in the orchestrator's inbox and reaches its conversation through the installed integration, in both clients. Its `Sent by:` line identifies a deck notice, and it asks the orchestrator to decide what to do. The TUI card and desktop tile show the [delivery badge](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app); the desktop handoff rail also tracks worker handoffs.
+Each report waits in the orchestrator's inbox and reaches its conversation through the installed integration, in both clients. Its `Sent by:` line identifies a deck notice, and it asks the orchestrator to decide what to do. The desktop tile and TUI card show the [delivery badge](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app); the desktop handoff rail also tracks worker handoffs.
 
 | Report starts with | Sent when | Setting |
 |---|---|---|

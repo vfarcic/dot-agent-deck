@@ -81,7 +81,7 @@ Upgrade all: 1 upgraded, 1 skipped, 1 failed of 3 remote decks.
 
 Every remote gets one of four results: **Upgraded**, **Kept running** (the new release is installed and the old daemon keeps running, by your choice or because nobody could answer), **Skipped**, or **Failed**. The command exits non-zero when any remote failed or could not be checked; upgraded, kept and skipped remotes are not failures.
 
-With `--json`, stdout holds one JSON object with a `decks` list, each entry carrying the remote's name, its `status` (`upgraded`, `kept`, `skipped` or `failed`), the summary line and the full result. `--all` always installs this binary's release, so `--version` and `--no-install` cannot be combined with it. The daemon on this machine is not part of it: the TUI and the desktop app upgrade that one when they start.
+With `--json`, stdout holds one JSON object with a `decks` list, each entry carrying the remote's name, its `status` (`upgraded`, `kept`, `skipped` or `failed`), the summary line and the full result. `--all` always installs this binary's release, so `--version` and `--no-install` cannot be combined with it. The daemon on this machine is not part of it: the desktop app and the TUI upgrade that one when they start.
 
 ### In the TUI and the desktop app
 

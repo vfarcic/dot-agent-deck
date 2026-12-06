@@ -240,7 +240,7 @@ The same check works on every file a release uploads: the CLI binaries, the desk
 ### macOS
 
 1. Open the `.dmg` and drag DOT Deck (`Agent Deck.app`) to **Applications**.
-2. Launch it from Applications, where it is listed as **Agent Deck**. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
+2. Launch it from Applications, where it is listed under its bundle name, **Agent Deck**. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
 
 If macOS reports the app as damaged or from an unidentified developer:
 
@@ -258,7 +258,7 @@ curl -fsSL -O \
 sudo apt install ./dot-agent-deck-desktop-alpha-linux-amd64.deb
 ```
 
-`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package is named `agent-deck`. It adds **Agent Deck** to the application menu and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the same binary as the CLI downloads). If another `dot-agent-deck` comes earlier on your `PATH`, `command -v dot-agent-deck` shows which one runs.
+`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package is named `agent-deck`. It adds DOT Deck to the application menu under the name the package still carries, **Agent Deck**, and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the same binary as the CLI downloads). If another `dot-agent-deck` comes earlier on your `PATH`, `command -v dot-agent-deck` shows which one runs.
 
 Launch it from the application menu or with `dot-agent-deck-desktop`. Remove it with `sudo apt remove agent-deck`.
 
@@ -302,7 +302,7 @@ The daemon owns the agents. Quitting the TUI with **Detach** leaves them running
 
 ## Upgrading
 
-Both clients tell you when a newer release exists: the TUI with a notice at the right end of its footer, the desktop app with an upgrade button at the bottom of its rail and a banner on its Dashboard. Each copy on this machine (the CLI and the desktop app) is upgraded the way it was installed, after you confirm (or without asking, with `--yes`):
+Both clients tell you when a newer release exists: the desktop app with an upgrade button at the bottom of its rail and a banner on its Dashboard, the TUI with a notice at the right end of its footer. Each copy on this machine (the CLI and the desktop app) is upgraded the way it was installed, after you confirm (or without asking, with `--yes`):
 
 ```bash
 dot-agent-deck upgrade           # show the plan, then ask before each upgrade
@@ -317,7 +317,7 @@ dot-agent-deck upgrade --check   # only show the plan
 
 ![The Upgrade to v0.47.0 dialog over the TUI's dashboard, with the footer's notice dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0) · u to upgrade at the right end of the command bar: one section for the CLI, a downloaded binary at /home/dev/.local/bin/dot-agent-deck, saying what upgrading downloads and checks, that build provenance will not be checked because the GitHub CLI is not logged in, that a resource collector from a release in the same folder is upgraded too and its systemd user service restarted when it runs that file, and that upgrading does not restart the daemon on this machine, then the question Upgrade dot-agent-deck CLI to v0.47.0? with Cancel selected above Upgrade](/img/self-upgrade-tui.png)
 
-In the TUI, press `u` in command mode; in the desktop app, press **Upgrade…**. Upgrading does not stop the running daemon or its agents: the next TUI start, or the relaunched desktop app, restarts an older daemon onto the new release, asking first when agents are running. What each install method does, the failure messages, what happens to your agents' hooks and the resource collector, and what to do when parts are on different releases are on [Upgrading](upgrading.md).
+In the desktop app, press **Upgrade…**; in the TUI, press `u` in command mode. Upgrading does not stop the running daemon or its agents: the relaunched desktop app, or the next TUI start, restarts an older daemon onto the new release, asking first when agents are running. What each install method does, the failure messages, what happens to your agents' hooks and the resource collector, and what to do when parts are on different releases are on [Upgrading](upgrading.md).
 
 ## Versioning
 
@@ -326,7 +326,7 @@ While the version is `0.x`:
 - A change after which an older and a newer build can no longer safely work together bumps the **minor** digit (`0.31.x` → `0.32.0`).
 - Features and fixes bump the **patch** digit (`0.31.1` → `0.31.2`).
 
-A minor bump is the cue to upgrade the daemon, the TUI and the desktop app together, and to run `dot-agent-deck remote upgrade` for each [remote](remote-environments.md). Builds that differ only in the patch digit work together.
+A minor bump is the cue to upgrade the daemon, the desktop app and the TUI together, and to run `dot-agent-deck remote upgrade` for each [remote](remote-environments.md). Builds that differ only in the patch digit work together.
 
 ## Inspecting the local daemon
 

@@ -29,16 +29,8 @@ A run starts when the deck starts an agent in a pane and ends when the agent exi
 | `service.name` | `dot-agent-deck`, or `OTEL_SERVICE_NAME` |
 | `service.version` | The deck's version |
 | `host.name` | The machine's hostname. Tells several machines apart in one backend. |
-| `deck.telemetry.schema_version` | `5`. It changes when the meaning of an attribute on this page changes, so you can keep data recorded before and after apart; a new attribute does not change it. Compare data within one version (the next table says what each version changed). |
+| `deck.telemetry.schema_version` | `5`. It changes when the meaning of an attribute on this page changes, so you can keep data recorded before and after apart; a new attribute does not change it. Compare data within one version. |
 | your own | Every pair from `OTEL_RESOURCE_ATTRIBUTES`. Your pairs cannot replace the four above; set `OTEL_SERVICE_NAME` to rename the service. |
-
-What changed in each schema version:
-
-| Version | Changed |
-| --- | --- |
-| `3` | Every `agent.status`, `agent.operation` and `agent.ci` span and every event on a run carries the run's agent, and its role for an orchestration role, as the deck knew them when it sent it. `agent.ci` spans and `deck.ci.change` events are sent once per pull request instead of once per run watching it, so compare CI counts within one version. `deck.agent` can come from the agent's hooks. `deck.pr.number` keeps the last pull request the run saw. `deck.intervention.kind` says what you did instead of always `input`, and `deck.interventions.count` includes voice answers the deck passes to the agent without typing them. |
-| `4` | `deck.instructions.commit` changes only when `CLAUDE.md`, `AGENTS.md` or Markdown under `.claude/skills` changes (under `3`, any file under `.claude/skills`), so compare instruction versions within one schema version. |
-| `5` | A shell command the agent never reported the end of ends when the agent's turn ends (`deck.operation.end` `turn_end` or `interrupted`) instead of at the run's end, so `run_end` counts and summed command time from `4` or older are not comparable with `5`. |
 
 ## `agent.run`
 
@@ -336,7 +328,7 @@ One span per interval, about once a minute, from the daemon that runs your agent
 | `deck.daemon.runs.open` | How many agent runs the daemon had open at the end of the interval. |
 | `deck.daemon.hook_latency.count` | How many status reports from agents' hooks reached the deck in the interval. Updates the deck makes itself, such as a pane closing, are not counted. |
 | `deck.daemon.hook_latency.p50_ms`, `deck.daemon.hook_latency.p95_ms`, `deck.daemon.hook_latency.max_ms` | How long those reports took to reach the deck, in milliseconds (median, 95th percentile, slowest), measured from the hook's own timestamp, so a best estimate. Absent when the count is `0`. |
-| `deck.daemon.attach_latency.count` | How many times a client (the TUI or the desktop app) attached to an agent's terminal in the interval, reconnects included. Failed attaches are not counted. |
+| `deck.daemon.attach_latency.count` | How many times a client (the desktop app or the TUI) attached to an agent's terminal in the interval, reconnects included. Failed attaches are not counted. |
 | `deck.daemon.attach_latency.p50_ms`, `deck.daemon.attach_latency.p95_ms`, `deck.daemon.attach_latency.max_ms` | How long the daemon took to attach and send the pane's current screen, in milliseconds. A slow value means the agent's terminal came up late in the client. Absent when the count is `0`. |
 | `deck.telemetry.spans.dropped` | How many spans the deck could not send since the daemon started, because too many were waiting. It only grows; a rise between two intervals means spans were lost in between. |
 

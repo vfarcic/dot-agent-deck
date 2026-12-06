@@ -4,7 +4,7 @@
 
 Each run's figures carry the run's `deck.run.id`, so in the backend they sit next to its `agent.run` span and the agent's own telemetry: on a busy machine that tells you which run is burning CPU, which is holding memory and which worktree is filling the disk.
 
-The collector runs beside the deck, not inside it. You start it, one per machine, and it covers every deck you run there as the same user; the deck does not start it, and it changes nothing about how the deck or its agents behave. Its figures appear in your backend only: the TUI and the desktop app do not show them.
+The collector runs beside the deck, not inside it. You start it, one per machine, and it covers every deck you run there as the same user; the deck does not start it, and it changes nothing about how the deck or its agents behave. Its figures appear in your backend only: the desktop app and the TUI do not show them.
 
 ## Install the collector
 
@@ -148,9 +148,9 @@ The worktree's figure is sent once, however many runs use it, and only while a r
 
 The collector looks at your processes every `--interval` seconds, so it sees what is running at those moments:
 
-- **Work that stays among the run's processes is counted**: commands the agent runs, builds and tests, and their short-lived children. In the workloads measured, the CPU figures agreed with an exact per-run measurement to within 0.1 s at every interval from 1 to 30 seconds.
-- **Sampling can overcount slightly** at a 1-second interval: a process that finishes while a sample is read can be counted twice (4% high once in testing; not at 2 seconds or slower).
-- **Work that detaches from the run and finishes between two samples is undercounted** in `deck.run.cpu.time`: a process that double-forks away keeps counting while it is alive at a sample, but what it uses after the last sample that saw it is lost (a short detached burst was counted about 22% on average at the default 15 seconds). A shorter `--interval` catches more, at a higher cost; `deck.run.cgroup.cpu.time` counts it exactly ([Count detached work exactly](#count-detached-work-exactly-linux)).
+- **Work that stays among the run's processes is counted**, whatever the `--interval`: commands the agent runs, builds and tests, and their short-lived children.
+- **Sampling can overcount slightly** at a 1-second interval: a process that finishes while a sample is read can be counted twice.
+- **Work that detaches from the run and finishes between two samples is undercounted** in `deck.run.cpu.time`: a process that double-forks away keeps counting while it is alive at a sample, but what it uses after the last sample that saw it is lost. A shorter `--interval` catches more, at a higher cost; `deck.run.cgroup.cpu.time` counts it exactly ([Count detached work exactly](#count-detached-work-exactly-linux)).
 - **The last interval of a run** is lost when its agent exits: up to `--interval` seconds of its CPU.
 - **Work started with its environment cleared that also detaches** is counted as unattributed, or not at all when it finishes between samples; `deck.run.cgroup.cpu.time` counts it with the run.
 - **A process that hides itself from inspection**, as `ssh-agent` and some password managers do, may keep its memory unread (its CPU still counts) and its run unknown; the collector then uses a run it already knew for it, or the run of the process that started it, or counts it as unattributed.
@@ -163,7 +163,7 @@ The collector looks at your processes every `--interval` seconds, so it sees wha
 When the deck's daemon runs as the service `dot-agent-deck daemon install` sets up ([Run the Daemon as a Service](daemon-service.md)), it starts each agent in a cgroup of its own, and the collector reads it. Everything the agent starts stays in it, whatever it does with its parent or environment, so `deck.run.cgroup.cpu.time` and `deck.run.cgroup.memory` are the run's whole use. A tool that reads cgroups, such as Prometheus's `process-exporter` or the OpenTelemetry Collector's process scraper, can group by it too: each run's cgroup is named `run-<deck.run.id>`.
 
 - **Use the `cgroup` metrics where a run has them, and the others where it does not.** `deck.run.cpu.time`, `deck.run.memory.pss` and `deck.run.processes` are sent for every run.
-- **It needs a daemon in a delegated systemd service or scope on cgroup v2,** which the service `daemon install` sets up provides. A daemon the TUI or the desktop app started on its own (outside such a unit), a service installed by an earlier release (run `daemon install` again), a host without systemd or cgroup v2, and macOS start agents without a cgroup each, and their runs have no `cgroup` metrics. The daemon's log says which it is when it starts: `each agent run starts in its own cgroup`, or `agent runs share the daemon's cgroup` and why.
+- **It needs a daemon in a delegated systemd service or scope on cgroup v2,** which the service `daemon install` sets up provides. A daemon the desktop app or the TUI started on its own (outside such a unit), a service installed by an earlier release (run `daemon install` again), a host without systemd or cgroup v2, and macOS start agents without a cgroup each, and their runs have no `cgroup` metrics. The daemon's log says which it is when it starts: `each agent run starts in its own cgroup`, or `agent runs share the daemon's cgroup` and why.
 - **What it still misses:** after a run's agent exits, the collector stops reporting the run, so a detached process that keeps running is not counted from then on. A run's cgroup is removed a minute or two after its last process ends.
 - **To turn it off**, set `DOT_AGENT_DECK_RUN_CGROUPS=0` for the service (`systemctl --user edit dot-agent-deck.service`, then `Environment=DOT_AGENT_DECK_RUN_CGROUPS=0`) and restart it.
 

@@ -1,6 +1,6 @@
 # Telemetry
 
-DOT Deck (`dot-agent-deck`) can send a metadata-only record of every agent run to an OpenTelemetry backend of your choice. To turn it on, set `OTEL_EXPORTER_OTLP_ENDPOINT` (and your backend's API key in `OTEL_EXPORTER_OTLP_HEADERS`) in the environment the deck's daemon starts with, then restart the daemon with `dot-agent-deck daemon stop`.
+DOT Deck (`dot-agent-deck`) can send a metadata-only record of every agent run to an OpenTelemetry backend of your choice. To turn it on, set `OTEL_EXPORTER_OTLP_ENDPOINT` (and your backend's API key in `OTEL_EXPORTER_OTLP_HEADERS`) in the environment the deck's daemon starts with, then restart the daemon: stop it with `dot-agent-deck daemon stop`, and start a new one from an environment that has the variables, for example by running `dot-agent-deck` in that shell. [Where to set the variables](#where-to-set-the-variables) says how for the desktop app and for a daemon run as a service.
 
 The record says which agent ran in which pane, its role and orchestration, how long it worked, when its status changed, when you stepped in, what kinds of shell commands it ran and how long they took, how long its pull request's CI took, how many tokens it used on which model, and how it ended. Collected over weeks and across machines, it answers questions such as which agent or model finishes a kind of task with the least help from you, whether a change to your `CLAUDE.md` or skills made agents stumble less, or how much of a run's time went to tests and CI.
 
@@ -8,7 +8,7 @@ The record says which agent ran in which pane, its role and orchestration, how l
 
 The deck sends metadata only. Prompts, file contents, agent output and your API key are not part of it; [What is never sent](#what-is-never-sent) has the full list.
 
-Telemetry behaves the same in the TUI and in the desktop app, because the daemon that runs the agents is what sends it; the clients differ only in [where you set the variables](#where-to-set-the-variables). Every span and attribute is listed in the [Telemetry Reference](telemetry-reference.md), and the separate per-run CPU, memory and disk collector is in [CPU, Memory and Disk per Run](telemetry-resources.md).
+Telemetry behaves the same in the desktop app and in the TUI, because the daemon that runs the agents is what sends it; the clients differ only in [where you set the variables](#where-to-set-the-variables). Every span and attribute is listed in the [Telemetry Reference](telemetry-reference.md), and the separate per-run CPU, memory and disk collector is in [CPU, Memory and Disk per Run](telemetry-resources.md).
 
 ## Turn it on
 

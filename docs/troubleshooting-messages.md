@@ -1,6 +1,6 @@
 # Troubleshooting agent input and messages
 
-This page covers what reaches an agent's input box in DOT Deck (`dot-agent-deck`): the keys you type into its prompt, and the deck messages (delegated tasks, notices, replies) the deck hands it. When a message waits, `dot-agent-deck daemon status` shows the agent's INBOX and WAKE, and asking the agent to run `dot-agent-deck inbox fetch` in its pane hands it what is waiting. Each entry applies to the TUI and the desktop app unless it names one client.
+This page covers what reaches an agent's input box in DOT Deck (`dot-agent-deck`): the keys you type into its prompt, and the deck messages (delegated tasks, notices, replies) the deck hands it. When a message waits, `dot-agent-deck daemon status` shows the agent's INBOX and WAKE, and asking the agent to run `dot-agent-deck inbox fetch` in its pane hands it what is waiting. Each entry applies to the desktop app and the TUI unless it names one client.
 
 Hooks and status are in [Troubleshooting agents, hooks and status](troubleshooting-agents.md); `delegate`, `work-done` and `dispatch` errors are in [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md).
 
@@ -29,20 +29,20 @@ If Shift+Enter still sends the message in the TUI:
 
 ### An editing shortcut does nothing in an agent's prompt
 
-In an agent's prompt, in the TUI or in the desktop app, the same editing shortcuts work on every platform: `Home`, `End`, `⌘←`, `⌘→`, `Ctrl+←`, `Ctrl+→`, `⌥←`, `⌥→`, `⌘⌫`, `Ctrl+Backspace`, `⌥⌫`, `Ctrl+Delete` and `⌥⌦` (`⌥` is `Alt` and `⌘` the Windows or Super key outside a Mac), plus the paste key. [Editing an agent's prompt](keyboard-shortcuts.md#editing-an-agents-prompt) has the table. If one of them does nothing, or deletes or moves by a single character instead of a word or a line:
+In an agent's prompt, in the desktop app or in the TUI, the same editing shortcuts work on every platform: `Home`, `End`, `⌘←`, `⌘→`, `Ctrl+←`, `Ctrl+→`, `⌥←`, `⌥→`, `⌘⌫`, `Ctrl+Backspace`, `⌥⌫`, `Ctrl+Delete` and `⌥⌦` (`⌥` is `Alt` and `⌘` the Windows or Super key outside a Mac), plus the paste key. [Editing an agent's prompt](keyboard-shortcuts.md#editing-an-agents-prompt) has the table. If one of them does nothing, or deletes or moves by a single character instead of a word or a line:
 
 - **Your deck or desktop app is older than this behaviour.** Earlier releases deleted or moved one character for some of these chords, sent nothing for `⌘←` and `⌘→`, typed `Ctrl+V` into the agent on Windows instead of pasting, or typed `[3~`, `[D` or `[C` into the prompt. Upgrade.
 - **Your system keeps the key.** macOS switches Spaces on `Ctrl+←` / `Ctrl+→`, and Windows and most Linux desktops arrange windows on the Windows key or Super with an arrow, so neither client receives those chords. Use `Home`, `End` or the `⌥` chords instead.
-- **In the TUI: your terminal keeps the key or sends a plainer one.** iTerm2 switches tabs on `⌘←` / `⌘→`, and a terminal without the enhanced keyboard protocol (GNOME Terminal, Konsole, or any terminal inside tmux) sends `Ctrl+Backspace` as a one-character backspace. [Editing an agent's prompt](keyboard-shortcuts.md#in-the-tui-what-your-terminal-passes-on) says what to set in each.
 - **In the desktop app on Linux: a Super chord.** The app cannot see the Super key, so `Super+←` arrives as a plain `←`. Use `Home` and `End`.
+- **In the TUI: your terminal keeps the key or sends a plainer one.** iTerm2 switches tabs on `⌘←` / `⌘→`, and a terminal without the enhanced keyboard protocol (GNOME Terminal, Konsole, or any terminal inside tmux) sends `Ctrl+Backspace` as a one-character backspace. [Editing an agent's prompt](keyboard-shortcuts.md#in-the-tui-what-your-terminal-passes-on) says what to set in each.
 
 **Check it worked:** type a few words into the agent's prompt, without sending them, and press `Ctrl+Backspace` or `⌥⌫`. The last word disappears.
 
 ### A card says `input held: …`
 
-*Applies to the TUI and the desktop app on Linux, for Claude Code and Codex started in their pane directly or through a launcher the deck knows runs them ([how it checks Claude Code](orchestration-delivery.md#how-the-deck-checks-claude-codes-input-box), [how it checks Codex](orchestration-delivery.md#how-the-deck-checks-codexs-input-box)). The deck checks no input box on macOS, so these lines don't appear there.*
+*Applies to the desktop app and the TUI on Linux, for Claude Code and Codex started in their pane directly or through a launcher the deck knows runs them ([how it checks Claude Code](orchestration-delivery.md#how-the-deck-checks-claude-codes-input-box), [how it checks Codex](orchestration-delivery.md#how-the-deck-checks-codexs-input-box)). The deck checks no input box on macOS, so these lines don't appear there.*
 
-Before the deck types into such an agent's input box, it checks that the box is empty. While a check runs, the deck keeps what you type into that agent's pane, and an answer it is sending to the agent's question for you, and passes it on when the check ends, so your keys and the deck's don't mix. A check that ends within a moment shows nothing; a longer one shows one of these lines on the TUI card and the desktop tile:
+Before the deck types into such an agent's input box, it checks that the box is empty. While a check runs, the deck keeps what you type into that agent's pane, and an answer it is sending to the agent's question for you, and passes it on when the check ends, so your keys and the deck's don't mix. A check that ends within a moment shows nothing; a longer one shows one of these lines on the desktop tile and the TUI card:
 
 | The card says | What to do |
 | --- | --- |
@@ -52,7 +52,7 @@ Before the deck types into such an agent's input box, it checks that the box is 
 | `input held: the agent didn't open the editor for your Ctrl+G; …` | You pressed `Ctrl+G` and the agent didn't open its editor for it. Look at the agent's pane. |
 | `input held: too much typing is waiting; the rest is paused` | Stop typing until the line goes away. What you type meanwhile waits too. |
 
-**To get a stuck pane back, close it and start the agent again:** in the TUI, press `Ctrl+D` to leave the pane, then `Ctrl+W`, and choose **Close**; in the desktop app, press the stop control on the agent's row and then **Close agent**. What was held is discarded, so type it again.
+**To get a stuck pane back, close it and start the agent again:** in the desktop app, press the stop control on the agent's row and then **Close agent**; in the TUI, press `Ctrl+D` to leave the pane, then `Ctrl+W`, and choose **Close**. What was held is discarded, so type it again.
 
 **After the agent opened your editor during a check, a later `Ctrl+G` isn't delivered** until the agent restarts. Usually the deck refuses it, and the TUI's status line and the desktop tile say `Input not delivered: your Ctrl+G and what you typed after it; the deck passes no more Ctrl+G to this agent until it restarts`. That `Ctrl+G`, and anything typed straight after it, is lost; what you type from then on reaches the agent. This includes a `Ctrl+G` inside a terminal editor the agent has open in its pane: emacs's `C-g` and nano's help key stop working there until the agent restarts, so leave such an editor another way (emacs: `C-x C-c`; nano: `Ctrl+X`). Until the agent restarts, the deck doesn't type its messages into that agent's input box either. Sometimes the deck keeps your typing instead of refusing: the card shows `input held: …`, and what it kept is discarded when the agent restarts.
 
@@ -62,7 +62,7 @@ Before the deck types into such an agent's input box, it checks that the box is 
 
 #### A Codex agent can hold your typing until it is replaced
 
-Rarely, a Codex agent comes back from the deck's check in a way the deck doesn't recognise. Its card keeps saying `input held: the agent hasn't come back from the deck's check; …`, and what you type in its pane, `Ctrl+C` included, keeps waiting until the agent in that pane is replaced. Close the pane and start the agent again (in the TUI: `Ctrl+D`, then `Ctrl+W`, **Close**; in the desktop app: the stop control, then **Close agent**), then type again what you had typed.
+Rarely, a Codex agent comes back from the deck's check in a way the deck doesn't recognise. Its card keeps saying `input held: the agent hasn't come back from the deck's check; …`, and what you type in its pane, `Ctrl+C` included, keeps waiting until the agent in that pane is replaced. Close the pane and start the agent again (in the desktop app: the stop control, then **Close agent**; in the TUI: `Ctrl+D`, then `Ctrl+W`, **Close**), then type again what you had typed.
 
 #### A Claude Code agent can hold your typing until it restarts
 
@@ -73,7 +73,7 @@ Rarely, for example on a very busy machine, a Claude Code agent's card keeps say
 - **An editor the check opened** in its own window, or a line editor such as `ed` that runs in the pane: a few KB typed without `Enter` waits until the editor closes. `ed` then never gets the `Enter` it needs, so close the pane. A full-screen editor such as vim or nano is not affected.
 - **A great deal of typing waiting:** the card says `input held: too much typing is waiting; the rest is paused`, and what you type waits too.
 
-Close the pane and start the agent again (in the TUI: `Ctrl+D`, then `Ctrl+W`, **Close**; in the desktop app: the stop control, then **Close agent**). What was held is discarded, so type it again.
+Close the pane and start the agent again (in the desktop app: the stop control, then **Close agent**; in the TUI: `Ctrl+D`, then `Ctrl+W`, **Close**). What was held is discarded, so type it again.
 
 ### Claude Code's input box is never checked
 
@@ -85,7 +85,7 @@ The same `waiting: …` line, for a Claude Code or a Codex agent, can also mean 
 
 ### Claude Code's empty input box reads as a draft
 
-If a Claude Code agent's TUI card and desktop tile keep saying `waiting: there may be an unsent draft. Send it or clear it.` while its input box is empty, the deck may be refusing to read what Claude Code writes when the deck checks the box. It reads that only from `claude-<your user id>` under `TMPDIR` (or `/tmp` when `TMPDIR` is unset), and only when every directory on that path belongs to you or to root and is not writable by its group or others (apart from a shared directory with the sticky bit set, such as `/tmp`), on a local ext4, XFS, Btrfs or tmpfs filesystem, not a network or overlay one.
+If a Claude Code agent's desktop tile and TUI card keep saying `waiting: there may be an unsent draft. Send it or clear it.` while its input box is empty, the deck may be refusing to read what Claude Code writes when the deck checks the box. It reads that only from `claude-<your user id>` under `TMPDIR` (or `/tmp` when `TMPDIR` is unset), and only when every directory on that path belongs to you or to root and is not writable by its group or others (apart from a shared directory with the sticky bit set, such as `/tmp`), on a local ext4, XFS, Btrfs or tmpfs filesystem, not a network or overlay one.
 
 Check the directories on the path to `$TMPDIR` with `ls -ld`. If one of yours is group- or other-writable, which a `umask 0002` does, remove that write access, for example `chmod go-w "$TMPDIR"` (mode `0755` or stricter); the next check reads the box. Or start the agent with `TMPDIR` unset, or set to a directory only you can write, and restart it from the deck. Meanwhile, a prompt you send the agent takes its messages.
 
@@ -118,7 +118,7 @@ Restarting a worker with `dot-agent-deck pane restart` cancels its waiting tasks
 
 ### A message says delivery uncertain
 
-The deck handed a message to the agent, then lost track of whether the agent got it, and neither marked repeats nor a few minutes of trying settled it (for example because the agent's deck integration stopped). It applies to Claude Code, OpenCode and Pi agents. Open the pane and look: if the agent is working on it, Cancel the delivery; if it never saw it, Retry. In the TUI press `i` on the card and then `r` or `c`; in the desktop app use the tile's **Retry** or **Cancel**. A message out of attempts offers only Cancel: post it again if it is still needed. If `r` answers `make the window taller to see what Retry does` or `make the window wider to see what Retry does`, make the TUI's window larger and press `r` again.
+The deck handed a message to the agent, then lost track of whether the agent got it, and neither marked repeats nor a few minutes of trying settled it (for example because the agent's deck integration stopped). It applies to Claude Code, OpenCode and Pi agents. Open the pane and look: if the agent is working on it, Cancel the delivery; if it never saw it, Retry. In the desktop app use the tile's **Retry** or **Cancel**; in the TUI press `i` on the card and then `r` or `c`. A message out of attempts offers only Cancel: post it again if it is still needed. If `r` answers `make the window taller to see what Retry does` or `make the window wider to see what Retry does`, make the TUI's window larger and press `r` again.
 
 ### A card says a message may not have reached the agent
 
@@ -171,7 +171,7 @@ If you interrupt an agent and a delegated task arrives soon after, the agent may
 
 An agent's hooks, plugin, extension and tool shell take its deck messages by running `dot-agent-deck` with the deck environment of the agent's pane. On Linux and macOS the deck accepts such a request from a process that carries that pane's current deck environment and runs as the deck's user, including one the agent started outside its pane, such as Claude Code's background session.
 
-When the deck refuses one of the agent's own requests while messages wait, the TUI card and the desktop tile say `Messages can't reach this agent`, the cause, and `Restart it from the deck; messages addressed to it are not handed to the restarted agent, so have them sent again.` In the TUI, press `i` on the card to read the whole notice. The refused command prints the cause with a code:
+When the deck refuses one of the agent's own requests while messages wait, the desktop tile and the TUI card say `Messages can't reach this agent`, the cause, and `Restart it from the deck; messages addressed to it are not handed to the restarted agent, so have them sent again.` In the TUI, press `i` on the card to read the whole notice. The refused command prints the cause with a code:
 
 | Code | Cause | What to do |
 | --- | --- | --- |
@@ -207,7 +207,7 @@ Run `dot-agent-deck hooks install` after upgrading (for OpenCode, `--agent openc
 
 ### A card says `waiting for the agent to fetch it. Send it a prompt.`
 
-The deck is holding the agent's messages instead of typing the doorbell line, because it can't be sure the line would reach the agent's input box and nothing else. The TUI card and the desktop tile show the same words.
+The deck is holding the agent's messages instead of typing the doorbell line, because it can't be sure the line would reach the agent's input box and nothing else. The desktop tile and the TUI card show the same words.
 
 **First, type a prompt in that agent's own pane.** When the agent's deck integration works (Claude Code's or Codex's hooks, OpenCode's plugin, Pi's extension), it takes its waiting messages at that turn. When it doesn't (OpenCode or Pi before their integration connects, Codex with untrusted hooks), ask the agent to run `dot-agent-deck inbox fetch`, or repair its integration ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)). Sending another message or delegating again is not a prompt: it waits the same way. A fetch takes the messages waiting now; it doesn't change whether later ones wait.
 
@@ -241,11 +241,11 @@ An orchestrator told about the hold keeps the reason it was given; it isn't told
 
 ### The doorbell misbehaves after an agent update
 
-*Applies to the TUI and the desktop app, for Claude Code, Codex and Antigravity.*
+*Applies to the desktop app and the TUI, for Claude Code, Codex and Antigravity.*
 
 The deck types the doorbell into every release of Claude Code, Codex and Antigravity the same way, pre-releases (such as `0.172.0-alpha.2` or `2.1.330-beta.1`) included, so a release that changed its screen or its keys can make the doorbell misbehave before a deck release catches up: the line lands in the wrong place or stays in the input box, Enter isn't taken, a dialog receives keys, the input box flickers, or your editor opens when you didn't press `Ctrl+G`.
 
-Turn the doorbell off for that agent, on the daemon's host. This works with the TUI and the desktop app, and with a daemon that is already running:
+Turn the doorbell off for that agent, on the daemon's host. This works with the desktop app and the TUI, and with a daemon that is already running:
 
 ```bash
 dot-agent-deck config set doorbell.claude false

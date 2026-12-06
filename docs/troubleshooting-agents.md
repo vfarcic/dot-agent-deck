@@ -1,6 +1,6 @@
 # Troubleshooting agents, hooks and status
 
-When an agent will not start in a DOT Deck (`dot-agent-deck`) pane, or its card shows no status, prompt or tool detail, the cause is usually the agent's command or its hooks. The usual fix is `dot-agent-deck hooks install --agent <agent>` followed by restarting the agent; each entry below starts from the message or card you see, in the TUI and the desktop app alike.
+When an agent will not start in a DOT Deck (`dot-agent-deck`) pane, or its card shows no status, prompt or tool detail, the cause is usually the agent's command or its hooks. The usual fix is `dot-agent-deck hooks install --agent <agent>` followed by restarting the agent; each entry below starts from the message or card you see, in the desktop app and the TUI alike.
 
 Logs, the daemon, upgrades and panes are in [Troubleshooting](troubleshooting.md); deck messages and the doorbell are in [Troubleshooting agent input and messages](troubleshooting-messages.md).
 
@@ -82,7 +82,7 @@ The agent works, but its card stays on a coarse status with no prompt or tool de
 
 ### An Antigravity card shows a sign-in, never shows Needs Input, or shows no detail
 
-*Applies to the TUI and the desktop app.*
+*Applies to the desktop app and the TUI.*
 
 - **The card shows Needs Input with `Sign in required` or `Finish setup`.** `agy` is not signed in, or its first-run screens are not done, for the account the daemon runs as. The deck does not sign in for you: run `agy` yourself in a terminal outside the deck, complete its screens and sign in, then restart the agent from the deck ([Antigravity CLI](agent-hooks.md#antigravity-cli)).
 - **The card never shows Needs Input, or stays Working after you interrupt a turn.** For an `agy` started from a shell inside a pane, the deck reads `agy`'s status from its first prompt on, so send it one first. To have it read from the start, run `agy` as the pane's command, or add `agent = "agy"` to a role whose command runs a launcher ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)). `agy` reports its status only while `AGY_CLI_OSC7501=on` is in its environment, which the deck sets in every pane: a launcher, script or shell setup that clears or changes it turns the report off.
@@ -241,7 +241,7 @@ If a Codex card never shows a tool, a prompt or **Needs Input**, its hooks are n
 
 Trust is tied to each hook's exact content. If a hook definition changes after trust was recorded, Codex refuses to run it and the card falls back to coarse status; running the install again records trust for the new content.
 
-**If you turn off one of the deck's hooks** in Codex's `/hooks` list, the deck leaves it off, and the agent's card (TUI) or row (desktop) is missing that hook's detail. `dot-agent-deck hooks install --agent codex` names every deck hook that is turned off, for example:
+**If you turn off one of the deck's hooks** in Codex's `/hooks` list, the deck leaves it off, and the agent's row (desktop) or card (TUI) is missing that hook's detail. `dot-agent-deck hooks install --agent codex` names every deck hook that is turned off, for example:
 
 ```text
 Trusted hooks: 10
@@ -254,7 +254,7 @@ While Codex's hooks are not trusted, or if you turn off the deck's `UserPromptSu
 
 ### Two Codex panes report as one
 
-A Codex pane the deck starts with a direct `codex` command (by name or by path) reports as itself: its card or tile shows its own status, prompt and tool, and what it sends, such as `work-done`, counts for that pane. For that, the deck starts Codex without Codex's shared background server, so Codex may show a one-line notice at startup saying it is running without the shared background server; that is expected. The TUI and the desktop app behave the same.
+A Codex pane the deck starts with a direct `codex` command (by name or by path) reports as itself: its card or tile shows its own status, prompt and tool, and what it sends, such as `work-done`, counts for that pane. For that, the deck starts Codex without Codex's shared background server, so Codex may show a one-line notice at startup saying it is running without the shared background server; that is expected. The desktop app and the TUI behave the same.
 
 Panes can still share the server, and two can report as one, in these cases:
 
@@ -276,4 +276,4 @@ codex --sandbox workspace-write --ask-for-approval never -c "sandbox_workspace_w
 
 The `-c "sandbox_workspace_write.network_access=true"` override is the part that matters. See [Orchestration](orchestration.md) for role definitions.
 
-If a Codex role sits at Codex's "a new version is available" prompt and never takes its task, add `-c check_for_update_on_startup=false` to its `command` in `.dot-agent-deck.toml` (the TUI and the desktop app both start the role from that `command`). Upgrade Codex yourself instead, for example with `npm install -g @openai/codex@latest`.
+If a Codex role sits at Codex's "a new version is available" prompt and never takes its task, add `-c check_for_update_on_startup=false` to its `command` in `.dot-agent-deck.toml` (the desktop app and the TUI both start the role from that `command`). Upgrade Codex yourself instead, for example with `npm install -g @openai/codex@latest`.

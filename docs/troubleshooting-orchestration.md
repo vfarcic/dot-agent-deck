@@ -1,6 +1,6 @@
 # Troubleshooting orchestrations and schedules
 
-When a DOT Deck (`dot-agent-deck`) orchestration, a dispatched unit or a schedule does not start or stops moving, the error that `delegate`, `work-done`, `dispatch` or `schedule list` prints usually names the fix. Each entry below starts from that message; most apply to the TUI and the desktop app alike. For a running orchestration, start with `dot-agent-deck daemon status`, which lists each pane's orchestration role.
+When a DOT Deck (`dot-agent-deck`) orchestration, a dispatched unit or a schedule does not start or stops moving, the error that `delegate`, `work-done`, `dispatch` or `schedule list` prints usually names the fix. Each entry below starts from that message; most apply to the desktop app and the TUI alike. For a running orchestration, start with `dot-agent-deck daemon status`, which lists each pane's orchestration role.
 
 [Orchestration → When something goes wrong](orchestration.md#when-something-goes-wrong) has the entries for role, worker and report problems inside a running orchestration (`reached no worker for role(s)`, a role card that says "Exited", a report that went to another file). Logs and daemon restarts are in [Troubleshooting](troubleshooting.md); deck message delivery is in [Troubleshooting agent input and messages](troubleshooting-messages.md).
 
@@ -12,7 +12,7 @@ A schedule, `dispatch`, `delegate`, `pane restart` or `pane spawn` fails with, o
 orchestration 'team' of project /home/you/code/demo changed since you approved it (roles: coder (changed)), so nothing from it was started. Its approval was requested in the deck: the user can review it in the dot-agent-deck TUI or desktop app attached to this deck. You will get a dot-agent-deck notice in your inbox when the user approves or declines it: wait for that notice rather than retrying, and once it says approved, run the same command again to start it. Or approve it from a terminal outside the deck with: dot-agent-deck trust approve /home/you/code/demo --orchestration team
 ```
 
-The deck runs an orchestration's commands and prompts only after you have approved them as the project's `.dot-agent-deck.toml` now reads. When it refuses such work, it opens **Review project commands** in the TUI and the desktop app attached to it: approve there, and an agent that was refused is told to retry ([Answering the deck's request](project-trust.md#answering-the-decks-request)). A schedule's message says `Once it is approved, the same attempt, retried, starts it.` instead of the sentence about a notice.
+The deck runs an orchestration's commands and prompts only after you have approved them as the project's `.dot-agent-deck.toml` now reads. When it refuses such work, it opens **Review project commands** in the desktop app and the TUI attached to it: approve there, and an agent that was refused is told to retry ([Answering the deck's request](project-trust.md#answering-the-decks-request)). A schedule's message says `Once it is approved, the same attempt, retried, starts it.` instead of the sentence about a notice.
 
 - **From a terminal:** run the `dot-agent-deck trust approve …` command in the message outside the deck, read what it prints, and answer `y`.
 - **`the user declined it in the deck`:** you denied that review; approve from the New Agent form or with the command.

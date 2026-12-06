@@ -1,6 +1,6 @@
 # Orchestration configuration
 
-This page is the reference for the orchestration part of `.dot-agent-deck.toml`, the file in your project directory that defines the teams DOT Deck (`dot-agent-deck`) can start: every key, the warnings and errors `dot-agent-deck validate` prints, the suggested roles, two complete example teams, and how several orchestrations share one file. The TUI and the desktop app read the same file. To write your first one, follow [Orchestration → Set up a three-role orchestration](orchestration.md#set-up-a-three-role-orchestration).
+This page is the reference for the orchestration part of `.dot-agent-deck.toml`, the file in your project directory that defines the teams DOT Deck (`dot-agent-deck`) can start: every key, the warnings and errors `dot-agent-deck validate` prints, the suggested roles, two complete example teams, and how several orchestrations share one file. The desktop app and the TUI read the same file. To write your first one, follow [Orchestration → Set up a three-role orchestration](orchestration.md#set-up-a-three-role-orchestration).
 
 ## Configuration reference
 
@@ -303,7 +303,7 @@ An `extends` error stops the whole file from loading, with a message naming the 
 
 ### Which orchestration a schedule opens
 
-When you start an orchestration yourself you choose it: the TUI's Mode field and the desktop app's **Mode** chips list the project's orchestrations, and a [dispatcher](dispatcher-mode.md) asks you. `default = true` matters when nobody is asked: a [schedule](scheduled-tasks.md) whose directory defines several orchestrations and whose `shape` names none, or `dispatch --orchestration=` with an empty value.
+When you start an orchestration yourself you choose it: the desktop app's **Mode** chips and the TUI's Mode field list the project's orchestrations, and a [dispatcher](dispatcher-mode.md) asks you. `default = true` matters when nobody is asked: a [schedule](scheduled-tasks.md) whose directory defines several orchestrations and whose `shape` names none, or `dispatch --orchestration=` with an empty value.
 
 ```toml
 [[orchestrations]]

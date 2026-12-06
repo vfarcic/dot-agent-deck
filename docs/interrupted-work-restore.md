@@ -1,12 +1,12 @@
 # Restore an Agent
 
-**Restore** brings an agent that DOT Deck (`dot-agent-deck`) left in [Interrupted work](interrupted-work.md) after a restart back with its conversation: the deck starts the agent again with the command it was started with, in the folder it was working in, and the agent continues the same conversation instead of starting a blank one. Open Interrupted work (`I` in the TUI or on the desktop app's dashboard), select the item and press `s`, or run `dot-agent-deck interrupted restore <id> --only`. Most agents, teams included, come back by themselves after a restart ([What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)); this page is for the ones that did not.
+**Restore** brings an agent that DOT Deck (`dot-agent-deck`) left in [Interrupted work](interrupted-work.md) after a restart back with its conversation: the deck starts the agent again with the command it was started with, in the folder it was working in, and the agent continues the same conversation instead of starting a blank one. Open Interrupted work (on the desktop app's dashboard, or `I` in the TUI), select the item and press `s`, or run `dot-agent-deck interrupted restore <id> --only`. Most agents, teams included, come back by themselves after a restart ([What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)); this page is for the ones that did not.
 
 ## Restore, restore only, or start over
 
-Restore is offered for an item with an agent to restore: an agent you started yourself, a unit, or an orchestration. An item with several agents, such as an orchestration, lists them in its details with what they were (name, role, folder), and in the TUI and the desktop app Restore asks about one of them at a time, the first one that can still be restored or started over; choose Restore again for the next. From a shell, `interrupted restore <id>` restores every agent of the item that can be restored, or only the ones you name with `--agent`. Each comes back in its seat, as after a restart ([Teams after a restart](interrupted-work.md#teams-after-a-restart)). An item that lists no agent offers no Restore, and asking by voice answers `This item lists no agent to restore.`
+Restore is offered for an item with an agent to restore: an agent you started yourself, a unit, or an orchestration. An item with several agents, such as an orchestration, lists them in its details with what they were (name, role, folder), and in the desktop app and the TUI Restore asks about one of them at a time, the first one that can still be restored or started over; choose Restore again for the next. From a shell, `interrupted restore <id>` restores every agent of the item that can be restored, or only the ones you name with `--agent`. Each comes back in its seat, as after a restart ([Teams after a restart](interrupted-work.md#teams-after-a-restart)). An item that lists no agent offers no Restore, and asking by voice answers `This item lists no agent to restore.`
 
-The TUI and the desktop app ask before restoring, and from a shell you choose with an option:
+The desktop app and the TUI ask before restoring, and from a shell you choose with an option:
 
 - **Restore and continue**: the agent comes back and picks up where it stopped. If its last turn was cut off, it first checks what already happened, then carries on without doing it again.
 - **Restore only**: the agent comes back and waits until you tell it to continue.
@@ -27,7 +27,7 @@ A restored member of an orchestration or a dispatched unit is also told its new 
 
 ### TUI and desktop app
 
-The TUI and the desktop app use the same words and the same keys. Open the **Interrupted work** list (`I`), select the item, and:
+The desktop app and the TUI use the same words and the same keys. Open the **Interrupted work** list (`I`), select the item, and:
 
 | Key | Action |
 |---|---|

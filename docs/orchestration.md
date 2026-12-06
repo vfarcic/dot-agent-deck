@@ -99,7 +99,7 @@ Type your request into the orchestrator's pane, for example *"Add input validati
 
 **Check each hand-off:**
 
-- When the orchestrator delegates, the `coder` card (TUI) or tile (desktop) shows `✉1 queued` until the coder takes the task, then `✉ delivered`, and its status changes to a working one. The task reaches the coder's pane as a deck message whose `Sent by:` line names the orchestrator; see [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) for how each agent shows it. In the desktop app, the handoff rail shows `delegated · queued`, then `delivered · working`. A copy of the task is also saved to `.dot-agent-deck/worker-task-coder.md` in the project directory.
+- When the orchestrator delegates, the `coder` tile (desktop) or card (TUI) shows `✉1 queued` until the coder takes the task, then `✉ delivered`, and its status changes to a working one. The task reaches the coder's pane as a deck message whose `Sent by:` line names the orchestrator; see [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) for how each agent shows it. In the desktop app, the handoff rail shows `delegated · queued`, then `delivered · working`. A copy of the task is also saved to `.dot-agent-deck/worker-task-coder.md` in the project directory.
 - When the coder finishes, it runs `dot-agent-deck work-done` with the task's id. Its report appears in the orchestrator's pane and is saved to `.dot-agent-deck/work-done-coder.md`.
 - The orchestrator then delegates to `reviewer`, and the same two signs appear for it.
 
@@ -107,12 +107,12 @@ If a step does not happen, see [When something goes wrong](#when-something-goes-
 
 ## Quick setup
 
-Instead of writing the file yourself, you can ask an agent that is already running in the project to propose one. The TUI and the desktop app do this the same way, and the file the agent writes is used by both.
+Instead of writing the file yourself, you can ask an agent that is already running in the project to propose one. The desktop app and the TUI do this the same way, and the file the agent writes is used by both.
 
 1. Start an agent on the project directory with **Mode** left on **No mode**: `Ctrl+n` in the TUI, **New agent** in the desktop app ([Desktop app → New agent](desktop/new-agent.md)).
 2. Ask that agent to generate the config:
-   - **TUI:** press `Ctrl+d` to enter command mode, select the agent's card and press `g`, or click **Generate** in the footer.
    - **Desktop:** open the agent's pane from the Dashboard and press **Generate config** in its header. With voice on, say **"generate config with"** and the agent's name on the Dashboard, or **"generate config"** in its pane ([Voice Control → Generating a config](desktop/voice-commands.md#generating-a-config)).
+   - **TUI:** press `Ctrl+d` to enter command mode, select the agent's card and press `g`, or click **Generate** in the footer.
 
    A dialog titled **Generate .dot-agent-deck.toml** asks whether to instruct your agent to analyse the project and create one.
 
@@ -176,7 +176,7 @@ Claude Code suggests your next prompt after each turn, and each suggestion costs
 
 ### Closing an orchestration
 
-**TUI:** `Ctrl+w` on the orchestration tab, after a confirmation. **Desktop:** the group's **Close** button, after a confirmation that lists the roles (**Close all N roles**), or **Close orchestration** in any role's own close confirmation, which also offers **Close agent** to close only that role. Either stops every role's agent.
+**Desktop:** the group's **Close** button, after a confirmation that lists the roles (**Close all N roles**), or **Close orchestration** in any role's own close confirmation, which also offers **Close agent** to close only that role. **TUI:** `Ctrl+w` on the orchestration tab, after a confirmation. Either stops every role's agent.
 
 ### Restarting and spawning worker panes
 
@@ -185,7 +185,7 @@ The orchestrator brings workers back, or adds roles, from its own pane. You can 
 - **`dot-agent-deck pane restart <role>`** replaces the worker's agent with a fresh one and drops the task it owed. Without `--force` it restarts only a worker whose agent has exited (crashed or finished). A worker that is running but hung is refused with `has not crashed; pass --force to restart a healthy pane`: look at its pane, and if it is stuck run `dot-agent-deck pane restart <role> --force`. If you want force-restarts to stay your decision, say so in the orchestrator's `prompt_template`.
 - **`dot-agent-deck pane spawn <role>`** starts a role that is in `.dot-agent-deck.toml` but not running in this orchestration: one you added to the file after the orchestration started, or one whose pane was closed. It is refused for a role that is already running (to run two of a kind, add a second role such as `reviewer2`) and for the orchestrator role. A role you renamed is reachable under its new name only after you start the orchestration again.
 
-Both commands run only in the orchestrator's pane, and are refused when the orchestration's roles changed since you approved them, until you approve the change in **Review project commands** ([Approving Project Commands](project-trust.md#work-that-starts-an-orchestration-on-its-own)). They behave the same whether you watch in the TUI or the desktop app. Their refusals are listed under [When something goes wrong](#when-something-goes-wrong); the full command table is in [Delegation and messages → Commands](orchestration-delegation.md#commands).
+Both commands run only in the orchestrator's pane, and are refused when the orchestration's roles changed since you approved them, until you approve the change in **Review project commands** ([Approving Project Commands](project-trust.md#work-that-starts-an-orchestration-on-its-own)). They behave the same whether you watch in the desktop app or the TUI. Their refusals are listed under [When something goes wrong](#when-something-goes-wrong); the full command table is in [Delegation and messages → Commands](orchestration-delegation.md#commands).
 
 ### When the orchestrator's conversation is compacted or cleared
 
@@ -234,11 +234,11 @@ Clean-up:
 
 - When it writes an orchestrator context, the deck deletes `.md` files in this directory that were last modified more than 14 days ago, except the `inbox-message-*.md` copies, saved dispatch tasks (`dispatch-task-*.md`), hand-off briefs (`handoff-*.md`) and files whose name starts with a dot. `DOT_AGENT_DECK_COORDINATION_RETENTION_DAYS` changes the number of days, and `0` turns this clean-up off. Do not keep your own files there.
 - It also deletes an `orchestrator-context.md` there, whatever its age, even with the clean-up off. That file is no longer written or read, so a role command or prompt that reads it gets an old brief, or nothing; each orchestrator's context is the `orchestrator-context-<id>.md` its first message names.
-- A long message's file stays while the message waits to be received. A delegated task's file stays until the worker reports `work-done`, a newer task replaces it, or the worker exits. After that, and for any other message once it has been received or dropped, the file is kept for about a day. When many pile up, the deck removes the oldest sooner, but not within an hour of the message being received or the task ending. A restart keeps counting from when the message was received; a file still kept for a waiting message or an unfinished task when the deck stopped is kept for about a day from the restart. The schedule is the same in the TUI and the desktop app. Copy anything you want to keep into your own project files.
+- A long message's file stays while the message waits to be received. A delegated task's file stays until the worker reports `work-done`, a newer task replaces it, or the worker exits. After that, and for any other message once it has been received or dropped, the file is kept for about a day. When many pile up, the deck removes the oldest sooner, but not within an hour of the message being received or the task ending. A restart keeps counting from when the message was received; a file still kept for a waiting message or an unfinished task when the deck stopped is kept for about a day from the restart. The schedule is the same in the desktop app and the TUI. Copy anything you want to keep into your own project files.
 
 ## More than one orchestration
 
-A project can define several `[[orchestrations]]` blocks, for different kinds of work or to run the same team on different providers. When you start one yourself, the TUI's Mode field and the desktop app's **Mode** chips list them all.
+A project can define several `[[orchestrations]]` blocks, for different kinds of work or to run the same team on different providers. When you start one yourself, the desktop app's **Mode** chips and the TUI's Mode field list them all.
 
 ### Sharing a workflow with `extends`
 
@@ -369,10 +369,10 @@ The role's `command` starts the agent through a launcher. Add an [`agent`](orche
 
 ### A role card says "Exited"
 
-The role's command ended on its own, often at once because it could not start the agent: a launcher that fails in that directory, a binary missing from the `PATH` the daemon was started with, or an agent that exits while loading. The TUI card and the desktop app's dashboard row both name the role, say **Exited** and why, such as `its command exited (code 1)`, and show the last lines its pane printed under **Last output**.
+The role's command ended on its own, often at once because it could not start the agent: a launcher that fails in that directory, a binary missing from the `PATH` the daemon was started with, or an agent that exits while loading. The desktop app's dashboard row and the TUI card both name the role, say **Exited** and why, such as `its command exited (code 1)`, and show the last lines its pane printed under **Last output**.
 
-- **TUI:** selecting the card puts the reason on the status line, for example `reviewer exited: its command exited (code 1)`, and keeps the card.
 - **Desktop:** the row has no terminal to open, and the dashboard's filter leaves exited rows out until you press **Show all**. In the **Cards** view, the role's **Stopped** card shows **Exited**, the reason and the last lines, cut short; click it to see them in full. An orchestration whose roles have all exited keeps its group but has no **Close** button: close it from the TUI, with the tab's `[×]` or `Ctrl+W` on its tab in command mode ([Closing Agents](closing-agents.md)).
+- **TUI:** selecting the card puts the reason on the status line, for example `reviewer exited: its command exited (code 1)`, and keeps the card.
 
 Run the role's `command` yourself in the orchestration's directory to see the whole error, and fix it. Then have the orchestrator run `dot-agent-deck pane restart <role>` for a worker, or close the orchestration and start it again; starting the role again runs the same command, so it fails the same way until the command is fixed.
 
@@ -415,7 +415,7 @@ A `work-done --task-id` the deck cannot match is refused and delivers nothing: a
 
 ### The report went to a different file than `work-done-<role>.md`
 
-A file the deck did not write was already at `.dot-agent-deck/work-done-<role>.md`, usually because the worker saved its own report there. The deck leaves that file as it is and saves the report to a new file in the same `.dot-agent-deck` directory. The orchestrator's pane, in the TUI and in the desktop app alike, is told where the report is and that the existing file was left alone, since it may hold more of the worker's report. To avoid this, have workers save their reports under another name; the reporting instructions the deck gives them already suggest one.
+A file the deck did not write was already at `.dot-agent-deck/work-done-<role>.md`, usually because the worker saved its own report there. The deck leaves that file as it is and saves the report to a new file in the same `.dot-agent-deck` directory. The orchestrator's pane, in the desktop app and in the TUI alike, is told where the report is and that the existing file was left alone, since it may hold more of the worker's report. To avoid this, have workers save their reports under another name; the reporting instructions the deck gives them already suggest one.
 
 ### The orchestrator does not know its workers, or a dispatched orchestration is refused
 

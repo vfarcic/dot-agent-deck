@@ -1,6 +1,6 @@
 # Troubleshooting
 
-DOT Deck (`dot-agent-deck`) troubleshooting starts from what you see, says what causes it, and gives the commands that fix it. Start with `dot-agent-deck daemon status` and a debug log (`DOT_AGENT_DECK_LOG=1 dot-agent-deck`). Entries apply to both the TUI and the [desktop app](desktop/index.md) unless an entry names one client.
+DOT Deck (`dot-agent-deck`) troubleshooting starts from what you see, says what causes it, and gives the commands that fix it. Start with `dot-agent-deck daemon status` and a debug log (`DOT_AGENT_DECK_LOG=1 dot-agent-deck`). Entries apply to both the [desktop app](desktop/index.md) and the TUI unless an entry names one client.
 
 This page covers logs, the daemon, upgrades, panes and the dashboard, copy and paste, configuration, remotes and the desktop app. Agent problems have pages of their own:
 
@@ -166,19 +166,19 @@ To move to the new version, finish or stop your agents and run `dot-agent-deck` 
 
 ### "daemon speaks attach protocol vN, but this binary speaks vM"
 
-*Applies to the TUI and the desktop app.*
+*Applies to the desktop app and the TUI.*
 
 When an upgrade changed the attach protocol, the new TUI cannot attach to the older daemon at all. The mismatch prompt says `This binary cannot attach to it`, and its second option becomes `exit, leaving the daemon running`. Declining (or running without a terminal) prints `error: daemon speaks attach protocol vN, but this binary speaks vM` and exits, leaving the daemon and its agents running. Either attach with the build that started that daemon to keep the agents, or stop it (`dot-agent-deck daemon stop`, which stops the agents too) and relaunch. See [Installation](installation.md) for upgrading.
 
 **If the daemon is replaced by one on another attach protocol while a client is open:**
 
-- **TUI:** a footer row says `⚠ Not attaching: daemon speaks attach protocol vN, but this binary speaks vM`, with the same two ways out. The TUI does not list, start, stop, rename or message agents on that daemon; after a short retry its panes show as disconnected, and a new agent pane is not started there. `Ctrl+w` on one of those panes or cards still closes it, in the TUI only, and says `Closed this pane here only: the daemon now speaks attach protocol vN, not this deck's vM, so the agent it showed could not be checked or stopped and may still be running`; that agent may still be running under the replaced daemon. The footer goes away once a daemon on the TUI's own protocol answers again.
 - **Desktop app:** the daemon shows as **Incompatible daemon** ([Dashboard](desktop/dashboard.md)). The app does not list its agents, follow their activity, start agents on it, or stop, rename, message or answer its agents. An agent's terminal opened against it shows an error ending `Not attaching: the daemon speaks attach protocol vN, but this app speaks vM.`, and an agent pane you had open still closes with its **×**, which closes the view only. A replacement daemon the app would refuse for another reason (a version that could make the app misread what it reports) is refused the same way, with the Dashboard's message, unless you chose **Connect anyway**. **Stop daemon** and **Replace daemon** still reach such a daemon so that you can recover.
+- **TUI:** a footer row says `⚠ Not attaching: daemon speaks attach protocol vN, but this binary speaks vM`, with the same two ways out. The TUI does not list, start, stop, rename or message agents on that daemon; after a short retry its panes show as disconnected, and a new agent pane is not started there. `Ctrl+w` on one of those panes or cards still closes it, in the TUI only, and says `Closed this pane here only: the daemon now speaks attach protocol vN, not this deck's vM, so the agent it showed could not be checked or stopped and may still be running`; that agent may still be running under the replaced daemon. The footer goes away once a daemon on the TUI's own protocol answers again.
 - **Remote:** the same prompt appears on `dot-agent-deck connect <remote>` when an upgrade that changed the protocol installed the new release but kept the remote's daemon running. Press `S` to restart the remote's daemon (which stops its agents), or return to the version those agents run with `dot-agent-deck remote upgrade <remote> --version <old version>`.
 
 ### An upgrade installed the new release but the daemon still runs the old one
 
-*Applies to the TUI, the CLI and the desktop app.*
+*Applies to the desktop app, the TUI and the CLI.*
 
 `dot-agent-deck remote upgrade <remote>`, `connect`'s upgrade offer and the desktop app's **Upgrade** install the new release and then restart the remote's daemon onto it. When the result says the new release is installed but the daemon keeps running, the reason is in the same message:
 
@@ -221,12 +221,12 @@ If neither fits, capture a log ([Enabling Debug Logs](#enabling-debug-logs); the
 
 ### The deck restarted and its agents disappeared
 
-*Applies to the TUI and the desktop app.*
+*Applies to the desktop app and the TUI.*
 
 When the deck restarts, the agents it was running can no longer be reached through it. The restarted deck brings back on its own the ones it can, as new agents under the same names ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)), and a notice says what happened, for example `The deck restarted. Back with their conversations, waiting for you: coder. Not brought back: api-fix — see Interrupted work.` or `The deck restarted; these agents were stopped: coder (worker in team), api-fix.` The clients remove the old agents' cards and panes (and in the TUI an orchestration tab left with none of its agents). Each agent is named by its card's label, with its role and orchestration when it had them. The notice stays until you dismiss it, and a later restart adds to it.
 
-- **TUI:** the notice has a row of its own above the footer's buttons. With more than three agents it names the first three and how many more there are. On the dashboard or an orchestration tab, in command mode, press `a` to list every agent and `c` to dismiss the notice; while you are typing in a pane or a field, press `Ctrl+D` to leave the pane or `Esc` to leave the field first, or click `[Agents]` or `[Dismiss]`. A terminal only a few rows tall can leave the notice no room, so make the window taller if you cannot see it.
 - **Desktop app:** the notice sits in a corner and lists every agent; close it with its `×`.
+- **TUI:** the notice has a row of its own above the footer's buttons. With more than three agents it names the first three and how many more there are. On the dashboard or an orchestration tab, in command mode, press `a` to list every agent and `c` to dismiss the notice; while you are typing in a pane or a field, press `Ctrl+D` to leave the pane or `Esc` to leave the field first, or click `[Agents]` or `[Dismiss]`. A terminal only a few rows tall can leave the notice no room, so make the window taller if you cannot see it.
 
 Removing cards stops nothing and deletes nothing. A dispatched unit's worktree and branch stay on disk. [Interrupted Work](interrupted-work.md) lists what the restart left behind, with the reports nobody received, and lets you reclaim a worktree you no longer need: the TUI shows a row such as `3 interrupted items from before the restart` (open it with `I`), and the desktop app shows a banner in the daemon's section. To pick up the conversation of an agent the deck did not bring back, restore it from the Interrupted work list (`s` in the list, or **Restore** in the desktop app; [Restore an agent](interrupted-work-restore.md)). For an agent that cannot be restored, start a new agent in the same directory with the agent's own resume option: `claude --resume` lists that directory's conversations, `claude --resume <session id>` resumes one directly, and `codex resume` does the same for Codex.
 
@@ -278,7 +278,7 @@ When an agent's size changes, the daemon discards the output history it keeps fo
 
 ### An agent has a pull request but no badge
 
-The pull request badge, on a TUI card and on the desktop app's rows and panes, comes from GitHub's `gh` command, run by the deck on the machine where the agent runs; for a [remote environment](remote-environments.md) that is the remote host. Check, on that machine and in the agent's working directory:
+The pull request badge, on the desktop app's rows and panes and on a TUI card, comes from GitHub's `gh` command, run by the deck on the machine where the agent runs; for a [remote environment](remote-environments.md) that is the remote host. Check, on that machine and in the agent's working directory:
 
 1. **`gh` is installed and signed in:** `gh auth status` says you are logged in to github.com. Install it from [cli.github.com](https://cli.github.com) and run `gh auth login` if not. On a remote host, run both there, for example `ssh <host> gh auth status`.
 2. **The repository is on GitHub:** `git remote get-url origin` is a github.com address. A repository whose `origin` is elsewhere, or that has no `origin`, gets no badge.

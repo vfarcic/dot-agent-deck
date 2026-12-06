@@ -16,8 +16,8 @@ The TUI attaches to one daemon at a time, and the desktop app can connect to sev
 | `desktop.toml` | the desktop app's own settings ([reference](#desktoptoml-reference)) | the desktop app | `~/.config/dot-agent-deck/desktop.toml` | `DOT_AGENT_DECK_DESKTOP_CONFIG` |
 | `session.toml` | the TUI's saved session (panes to restore, and its copy of the last command used) | the TUI | `~/.config/dot-agent-deck/session.toml` | `DOT_AGENT_DECK_SESSION` |
 | `config-gen-state.json` | small TUI state file | the TUI | beside `config.toml` | `DOT_AGENT_DECK_CONFIG_GEN_STATE` |
-| `star-prompt-state.json` | the [star reminder](desktop/index.md#the-star-reminder)'s state, shared by both clients | the TUI and the desktop app | beside `config.toml` | `DOT_AGENT_DECK_STAR_PROMPT` |
-| `antigravity-notice-state.json` | the [Antigravity experimental notice](agent-hooks.md#antigravity-cli)'s state, shared by both clients | the TUI and the desktop app | beside `config.toml` | `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` |
+| `star-prompt-state.json` | the [star reminder](desktop/index.md#the-star-reminder)'s state, shared by both clients | the desktop app and the TUI | beside `config.toml` | `DOT_AGENT_DECK_STAR_PROMPT` |
+| `antigravity-notice-state.json` | the [Antigravity experimental notice](agent-hooks.md#antigravity-cli)'s state, shared by both clients | the desktop app and the TUI | beside `config.toml` | `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE` |
 
 `~/.config/dot-agent-deck/` is used on macOS and Linux whatever `XDG_CONFIG_HOME` says; of the files above, only `schedules.toml` consults `XDG_CONFIG_HOME`, and only when it is an absolute path: an empty or relative value is ignored. On Windows the directory is `%APPDATA%\dot-agent-deck`. Every override variable takes the full path of the file, not a directory.
 
@@ -34,12 +34,12 @@ dot-agent-deck config get default_command     # prints: claude
 
 What it affects:
 
+- **Desktop app, New agent:** the **Command** field is pre-filled with the chosen daemon's `default_command`, else that deck's last command (below), else blank. A blank command starts the daemon's default shell for a plain agent; for the schedule and dispatcher modes a blank command becomes `default_command`, or `claude` when that is empty.
 - **TUI, `Ctrl+n` New Agent form:** the **Command** field is pre-filled with `default_command`. When `default_command` is empty, it is pre-filled with the deck's last command (below); with neither, it starts blank. A blank command starts your shell. The field is only pre-filled, never run until you submit.
 - **TUI, the schedule and dispatcher modes:** a blank **Command** becomes `default_command`, or `claude` when that is empty, because these modes need an agent rather than a shell. The Schedules manager's **Add** and **Edit** pre-fill **Command** the same way.
-- **Desktop app, New agent:** the **Command** field is pre-filled with the chosen daemon's `default_command`, else that deck's last command (below), else blank. A blank command starts the daemon's default shell for a plain agent; for the schedule and dispatcher modes a blank command becomes `default_command`, or `claude` when that is empty.
 - **Daemon:** a single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent was started with no command or with one that only opens a shell. The daemon reads the file each time, so no restart is needed.
 
-The **last command** is the most recent command started from a New Agent form on that deck, from the TUI or the desktop app. The deck remembers it on its own host, so it survives restarting the TUI, the app or the daemon, and both clients offer the same one. Each deck remembers its own last command. When the TUI attaches to a deck that has none yet, it hands that deck the command the TUI last started, from whichever deck that was, so a deck can start out offering a command first used on another. A deck from a release before this one does not remember it: there the TUI offers the last command it started (kept in `session.toml`) and the desktop app the last command it started on that deck since the app was opened.
+The **last command** is the most recent command started from a New Agent form on that deck, from the desktop app or the TUI. The deck remembers it on its own host, so it survives restarting the TUI, the app or the daemon, and both clients offer the same one. Each deck remembers its own last command. When the TUI attaches to a deck that has none yet, it hands that deck the command the TUI last started, from whichever deck that was, so a deck can start out offering a command first used on another. A deck from a release before this one does not remember it: there the TUI offers the last command it started (kept in `session.toml`) and the desktop app the last command it started on that deck since the app was opened.
 
 Check it worked: open the New Agent form (`Ctrl+n` in the TUI, **New agent** in the desktop app) and look at the **Command** field. The TUI reads `config.toml` when it starts, so restart the TUI after changing it; the desktop app picks up the change the next time it opens New agent.
 
@@ -90,7 +90,7 @@ Use the config key, and with the desktop app especially: the daemon reads the fi
 
 For a daemon run as a service, `daemon install` saves these three variables from the installing shell on Linux and macOS: for example, `DOT_AGENT_DECK_DOORBELL_CLAUDE=0 dot-agent-deck daemon install`. Reinstall to update or remove saved overrides; a running service keeps its old environment until its next start (on macOS, the next login). Saved variables still win over the config keys ([Run the Daemon as a Service](daemon-service.md#what-the-service-changes)).
 
-A change applies to agents started after it, in the TUI and the desktop app alike: restart an agent from the deck, once it has taken its messages, to apply it. With the doorbell off, the agent's messages arrive through its own wake-up and hooks or at your next prompt, and its card says `waiting for the agent to fetch it. Send it a prompt.` when nothing else delivers them ([Turn the doorbell off for an agent](orchestration-delivery.md#turn-the-doorbell-off-for-an-agent)).
+A change applies to agents started after it, in the desktop app and the TUI alike: restart an agent from the deck, once it has taken its messages, to apply it. With the doorbell off, the agent's messages arrive through its own wake-up and hooks or at your next prompt, and its card says `waiting for the agent to fetch it. Send it a prompt.` when nothing else delivers them ([Turn the doorbell off for an agent](orchestration-delivery.md#turn-the-doorbell-off-for-an-agent)).
 
 ## `config.toml` reference
 
@@ -174,10 +174,10 @@ Errors include: an orchestration with fewer than two roles, not exactly one role
 
 ### Generate a config with your agent
 
-Instead of starting from the template, you can ask an agent that is already running in the project to write the file for you, from the TUI or the desktop app.
+Instead of starting from the template, you can ask an agent that is already running in the project to write the file for you, from the desktop app or the TUI.
 
 1. Start an agent in the project.
-2. Ask it to generate the config: in the TUI, select its card in command mode and press `g` (or click **Generate** in the footer); in the desktop app, press **Generate config** in the agent's pane, or say "generate config with" and its name.
+2. Ask it to generate the config: in the desktop app, press **Generate config** in the agent's pane, or say "generate config with" and its name; in the TUI, select its card in command mode and press `g` (or click **Generate** in the footer).
 3. A dialog titled **Generate .dot-agent-deck.toml** opens in both clients. Choose **Yes** to send the agent the request, or **No** (or `Esc`) to close it and send nothing.
 4. The agent's pane comes to the front and the agent proposes a config. Tell it what to change; it writes the file after you approve.
 5. Run `dot-agent-deck validate` in the project, then start an agent there and choose the orchestration under **Mode** in the New agent form of either client.
@@ -249,7 +249,7 @@ Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
 
 ### Subscribe to announcements and job pools
 
-Configure subscriptions in the project's `.dot-agent-deck.toml`. They apply to agents started from either the TUI or the desktop app:
+Configure subscriptions in the project's `.dot-agent-deck.toml`. They apply to agents started from either the desktop app or the TUI:
 
 ```toml
 [dispatch]
@@ -283,7 +283,7 @@ Each topic or pool name must be 1–64 lowercase letters, digits or hyphens, sta
 
 ## Turn on experimental features
 
-Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it adds an `experimental: on` label to the bottom row of the screen; in the desktop app, the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md).
+Some new surfaces ship behind one switch, `experimental`, which is off by default. In the desktop app it adds the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md); in the TUI, an `experimental: on` label on the bottom row of the screen.
 
 For the TUI and the daemon, either set it in the project's `.dot-agent-deck.toml`:
 

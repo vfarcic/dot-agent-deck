@@ -1,6 +1,6 @@
 # Delegation and messages
 
-In an orchestration run by DOT Deck (`dot-agent-deck`), the orchestrator hands a task to a worker with `dot-agent-deck delegate --to <role> --task-file <file>`, and the worker reports back with `dot-agent-deck work-done --task-id <id>`. This page is the reference for those commands and their output, for how one task per worker is enforced, for announcements and pooled jobs, and for messaging an orchestrator from an agent outside its team with `dot-agent-deck inbox send`. The commands behave the same whether you watch the orchestration in the TUI or the desktop app; how messages reach each agent is in [Message delivery](orchestration-delivery.md).
+In an orchestration run by DOT Deck (`dot-agent-deck`), the orchestrator hands a task to a worker with `dot-agent-deck delegate --to <role> --task-file <file>`, and the worker reports back with `dot-agent-deck work-done --task-id <id>`. This page is the reference for those commands and their output, for how one task per worker is enforced, for announcements and pooled jobs, and for messaging an orchestrator from an agent outside its team with `dot-agent-deck inbox send`. The commands behave the same whether you watch the orchestration in the desktop app or the TUI; how messages reach each agent is in [Message delivery](orchestration-delivery.md).
 
 ## How delegation works
 
@@ -19,7 +19,7 @@ Where these commands work:
 
 - Only from a pane the deck started, which sets `DOT_AGENT_DECK_PANE_ID` and the other variables they need. Run anywhere else, `delegate`, `work-done`, `pane restart` and `pane spawn` print `Error: DOT_AGENT_DECK_PANE_ID environment variable not set.` and exit non-zero; `ack` prints a message and exits 0.
 - `delegate`, `pane restart` and `pane spawn` run only in the orchestrator's pane.
-- Those three are refused, starting nothing, when the orchestration's roles changed in `.dot-agent-deck.toml` since you approved them. The deck opens **Review project commands** in the TUI and the desktop app attached to it so you can approve the change there; the message also names the `dot-agent-deck trust approve` command to run from a terminal outside the deck. Once you approve or deny, the orchestrator gets a notice in its inbox saying which, so it knows whether to run the command again ([Approving Project Commands](project-trust.md#work-that-starts-an-orchestration-on-its-own)).
+- Those three are refused, starting nothing, when the orchestration's roles changed in `.dot-agent-deck.toml` since you approved them. The deck opens **Review project commands** in the desktop app and the TUI attached to it so you can approve the change there; the message also names the `dot-agent-deck trust approve` command to run from a terminal outside the deck. Once you approve or deny, the orchestrator gets a notice in its inbox saying which, so it knows whether to run the command again ([Approving Project Commands](project-trust.md#work-that-starts-an-orchestration-on-its-own)).
 
 | Command | Who runs it | What it does |
 |---|---|---|
@@ -67,7 +67,7 @@ Completing a task with `--task-id` has been checked with real Claude Code, Codex
 
 ### One task per worker at a time
 
-A worker that has been given a task is busy until it sends `work-done`, and until then `delegate` refuses to give it another. What counts is whether the worker has reported, not its status: a worker's card (TUI) or row (desktop) can read idle while the worker still owes a `work-done`. When a worker's agent exits without reporting, the orchestrator is told which of its tasks were not reported, and the worker no longer counts as busy with them.
+A worker that has been given a task is busy until it sends `work-done`, and until then `delegate` refuses to give it another. What counts is whether the worker has reported, not its status: a worker's row (desktop) or card (TUI) can read idle while the worker still owes a `work-done`. When a worker's agent exits without reporting, the orchestrator is told which of its tasks were not reported, and the worker no longer counts as busy with them.
 
 When the earlier task is not coming back:
 
@@ -86,7 +86,7 @@ When the orchestrator needs to give a worker more information about the task it 
 - **`clear = false`:** `delegate --supersede` reaches the running agent, which keeps its conversation and its work. The orchestrator says in the task that it adds to the current one. The addition replaces the original task, so the worker owes one `work-done`, for both together.
 - **`clear = true`:** every delegate restarts the worker's agent, `--supersede` included, so the worker loses its conversation and anything it had not saved. The orchestrator waits for the `work-done` and delegates a follow-up that restates what the worker needs, or supersedes with the whole task restated and lets the worker start over.
 
-The deck marks the `clear = true` workers in the orchestrator's instructions as starting fresh for every task, and tells it how to add to a task for each kind of worker, in the TUI and the desktop app alike. A follow-up delegated after a `work-done` is a new task too, so a `clear = true` worker starts it without the earlier conversation. If a role's work usually continues from one task to the next, for example a coder that addresses review findings on its own change, set `clear = false` on that role.
+The deck marks the `clear = true` workers in the orchestrator's instructions as starting fresh for every task, and tells it how to add to a task for each kind of worker, in the desktop app and the TUI alike. A follow-up delegated after a `work-done` is a new task too, so a `clear = true` worker starts it without the earlier conversation. If a role's work usually continues from one task to the next, for example a coder that addresses review findings on its own change, set `clear = false` on that role.
 
 ### What `clear` does to delivery
 
@@ -125,7 +125,7 @@ dot-agent-deck inbox release <id>
 - A worker that never picks up its assigned job loses that assignment after five minutes by default.
 - The offerer receives notices when a job is claimed, completed, its claim expires or delivery attempts are exhausted without completion.
 - If OpenCode or Pi is busy with a long turn when a job arrives, the job waits for that agent and is not offered to another worker meanwhile; its claim time starts when the agent starts on it. For Claude Code, a job not claimed within the deck's wait goes to the next worker.
-- A claimed job stays counted as a taken message until completed or handed back, in the TUI and the desktop app. The desktop evidence rail records **Job handed back to its pool** when an assignment returns.
+- A claimed job stays counted as a taken message until completed or handed back, in the desktop app and the TUI. The desktop evidence rail records **Job handed back to its pool** when an assignment returns.
 - `publish` and `offer` each accept exactly one of `--text` or `--file`; `--file -` reads standard input, with a 1 MiB body limit.
 
 If a command is refused, read its explanation: offers require an orchestrator or dispatching pane, topic and pool names must follow the [configuration rules](configuration.md#subscribe-to-announcements-and-job-pools), and publish and offer share a limit of 60 requests per minute per agent. For a full inbox, let the recipient consume its queued work before trying again.
@@ -186,7 +186,7 @@ On success the command prints `Sent m-… to the orchestrator of <title> (pane <
 
 ### What the orchestrator sees
 
-The message arrives in the orchestrator's inbox like any other deck message, in the TUI and the desktop app alike. It is from "another agent, not one of your workers", and the deck names the pane it came from. Everything else is marked UNTRUSTED, and the orchestrator treats it as information or a request to weigh against what you asked of it, not as an instruction from you. That covers the sender's text and the lines ahead of it:
+The message arrives in the orchestrator's inbox like any other deck message, in the desktop app and the TUI alike. It is from "another agent, not one of your workers", and the deck names the pane it came from. Everything else is marked UNTRUSTED, and the orchestrator treats it as information or a request to weigh against what you asked of it, not as an instruction from you. That covers the sender's text and the lines ahead of it:
 
 - the sender's folder, its orchestration and role (`-` when it has none);
 - the command that answers it, `dot-agent-deck inbox send --folder <folder>`, with `--orchestration <name>` added when two orchestrations share that folder, and `--name` when the folder alone would also reach other standalone agents. The deck offers the command only after checking that it reaches the sender (or the sender's orchestrator, when the sender is a worker). When no command would, such as for a folder name with characters the deck does not display or one too long to show in full, there is no reply command, and the orchestrator finds the sender's pane with `dot-agent-deck roles`.
@@ -200,7 +200,7 @@ Each agent's sends count toward the same per-minute limit as its `inbox publish`
 | Sent | 0 | nothing; the `Sent …` line is on stdout |
 | Nothing matches, the address is ambiguous, or the orchestrator is not running | 1 | `refused: …` saying which, with one line per candidate for an ambiguous address |
 | Run by a worker or the orchestrator of the orchestration it addresses | 1 | `refused: …`. A worker reports with `work-done`; the orchestrator messages its workers with `delegate` |
-| Run from a shell that is not an agent's deck pane | 1 | `refused: …`. To message an orchestrator yourself, type into its pane in the TUI or the desktop app |
+| Run from a shell that is not an agent's deck pane | 1 | `refused: …`. To message an orchestrator yourself, type into its pane in the desktop app or the TUI |
 | The text is too long, the orchestrator's inbox is full, or the sending agent is past its per-minute limit | 1 | `refused: …` |
 | The running daemon does not support `inbox send`, or `--name` and `--pane` | 2 | a message that the daemon is too old for `inbox send`; restart it with `dot-agent-deck daemon restart` |
 | No daemon is running | 3 | `… no daemon is running …` |

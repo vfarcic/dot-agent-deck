@@ -1,6 +1,6 @@
 # Agent Hooks
 
-DOT Deck (`dot-agent-deck`) learns each agent's status (Thinking, Working, Needs Input, and so on) from hooks or plugins it installs into that agent's own configuration. It installs them by itself when the TUI or the daemon starts and before it starts an agent, so usually there is nothing to do; `dot-agent-deck hooks install --agent <agent>` installs them by hand and `dot-agent-deck hooks refresh` checks them all. The TUI and the desktop app use the same hooks.
+DOT Deck (`dot-agent-deck`) learns each agent's status (Thinking, Working, Needs Input, and so on) from hooks or plugins it installs into that agent's own configuration. It installs them by itself when the TUI or the daemon starts and before it starts an agent, so usually there is nothing to do; `dot-agent-deck hooks install --agent <agent>` installs them by hand and `dot-agent-deck hooks refresh` checks them all. The desktop app and the TUI use the same hooks.
 
 ## What is installed for each agent
 
@@ -75,8 +75,8 @@ An upgrade of the CLI from the TUI, `dot-agent-deck upgrade` or the desktop app 
 
 If an agent's hooks call a `dot-agent-deck` older than the deck you are running, for example after you upgrade the desktop app but not the Homebrew copy the hooks call, the deck tells you which agents, which copy, both versions and what to do:
 
-- **TUI:** a line at the bottom of the dashboard, such as `⚠ Claude Code, Codex hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: brew upgrade dot-agent-deck`. In a narrow terminal the line is shortened, keeping the first agent and both versions; a fix that does not fit is left out, and a wider terminal or the desktop app shows it. With more than one notice, the line shows the first and how many more there are.
 - **Desktop app:** a strip under that daemon's header, on the Dashboard and on the daemon's own screen, with the same words, the whole command when the fix is one, and a **Copy** button that copies it. Only the affected daemon shows it, and it does not block anything.
+- **TUI:** a line at the bottom of the dashboard, such as `⚠ Claude Code, Codex hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: brew upgrade dot-agent-deck`. In a narrow terminal the line is shortened, keeping the first agent and both versions; a fix that does not fit is left out, and a wider terminal or the desktop app shows it. With more than one notice, the line shows the first and how many more there are.
 
 The fix is one of:
 
@@ -92,7 +92,7 @@ Pi is not named in this notice. Its extension runs the copy that started its pan
 
 ## OpenCode 1.x and 2.x
 
-The deck works with OpenCode 1.18.29 and later 1.x releases, and with OpenCode 2. An OpenCode 2 agent gets the same card, deck messages and delegated tasks as an OpenCode 1.x agent, in the TUI and the desktop app, except for the differences in this section.
+The deck works with OpenCode 1.18.29 and later 1.x releases, and with OpenCode 2. An OpenCode 2 agent gets the same card, deck messages and delegated tasks as an OpenCode 1.x agent, in the desktop app and the TUI, except for the differences in this section.
 
 **You do not tell the deck which version you run.** The deck sets its plugin up so that OpenCode 1.x and OpenCode 2 both load it: in `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), and in `$OPENCODE_CONFIG_DIR` when you set it, removing the deck's own older copy from `~/.opencode`, which OpenCode 2 would otherwise refuse as a duplicate plugin. So upgrading OpenCode from 1.x to 2, going back, or running both on one machine needs nothing from you; restart OpenCode agents that were already running when you upgraded. Before it starts an OpenCode agent, the deck asks the OpenCode that the agent's command runs for its version, to start OpenCode 2 the way it needs and to tell you about a version it does not support.
 
@@ -120,7 +120,7 @@ If an OpenCode 2 agent runs on the shared service anyway, its card says `Add --s
 
 ## Antigravity CLI
 
-The deck works with Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`), its successor to Gemini CLI, on macOS and Linux. An Antigravity agent gets a card with its own badge, the statuses in [Session Statuses](session-management.md#which-agents-report-which-status), deck messages and delegated tasks, in the TUI and the desktop app alike. Gemini CLI itself is not supported.
+The deck works with Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`), its successor to Gemini CLI, on macOS and Linux. An Antigravity agent gets a card with its own badge, the statuses in [Session Statuses](session-management.md#which-agents-report-which-status), deck messages and delegated tasks, in the desktop app and the TUI alike. Gemini CLI itself is not supported.
 
 **Install it and sign in once yourself.** The deck starts `agy` but neither installs it nor signs in for you.
 
@@ -141,7 +141,7 @@ The deck works with Google's [Antigravity CLI](https://antigravity.google/docs/g
 
 - **Open issues** (`o`) opens the page for a new issue in your browser, or shows the address when no browser opens. The dialog comes back at the next interval.
 - **Later** (`l` or `Esc`) closes it until the next interval.
-- **Don't show again** (`d`) closes it for good, in both the TUI and the desktop app.
+- **Don't show again** (`d`) closes it for good, in both the desktop app and the TUI.
 
 In the desktop app you can also choose by voice ([Voice control](desktop/voice.md)). Agents an orchestration or a dispatch starts, agents a restored session brings back, and an `agy` you type into a shell do not count as starts and do not show the dialog. If the deck cannot save the dialog's state file ([Where configuration lives](configuration.md#where-configuration-lives)), it says so once, and your choice holds until you quit the client.
 

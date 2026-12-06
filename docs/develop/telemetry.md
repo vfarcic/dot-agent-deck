@@ -389,3 +389,13 @@ The copy lives in a directory of the deck's state directory that only the user c
 - **Mount detection.** Where the collector cannot tell whether a directory inside a worktree is a mount point, such as in a container without `/proc` that also refuses the system calls it uses for that, it leaves the directory out and marks the figure incomplete.
 - **The walk's 10-minute limit** is checked between one filesystem call and the next, so a filesystem that stops answering can hold a walk longer. The largest worktree measured while building the collector, 99 GB in 117,000 entries, took 27 seconds.
 - **Unreadable processes.** A process that hides itself from inspection (`prctl(PR_SET_DUMPABLE, 0)`, as `ssh-agent` and some password managers do) keeps its last known run; failing that it takes the run of its parent when visible, else it is unattributed.
+
+### What each `deck.telemetry.schema_version` changed
+
+The Telemetry Reference states the current value of `deck.telemetry.schema_version` and tells the user to compare data within one version; the history behind each value is kept here. [`telemetry-analysis.md`](telemetry-analysis.md) has the measurements behind versions `4` and `5`.
+
+| Version | Changed |
+| --- | --- |
+| `3` | Every `agent.status`, `agent.operation` and `agent.ci` span and every event on a run carries the run's agent, and its role for an orchestration role, as the deck knew them when it sent it. `agent.ci` spans and `deck.ci.change` events are sent once per pull request instead of once per run watching it, so compare CI counts within one version. `deck.agent` can come from the agent's hooks. `deck.pr.number` keeps the last pull request the run saw. `deck.intervention.kind` says what you did instead of always `input`, and `deck.interventions.count` includes voice answers the deck passes to the agent without typing them. |
+| `4` | `deck.instructions.commit` changes only when `CLAUDE.md`, `AGENTS.md` or Markdown under `.claude/skills` changes (under `3`, any file under `.claude/skills`), so compare instruction versions within one schema version. |
+| `5` | A shell command the agent never reported the end of ends when the agent's turn ends (`deck.operation.end` `turn_end` or `interrupted`) instead of at the run's end, so `run_end` counts and summed command time from `4` or older are not comparable with `5`. |
