@@ -116,6 +116,22 @@ export async function selectOverview(page: Page): Promise<void> {
  * had opened (WebKit, `main`, CI run 36799153180). `?experimental=1` is forced
  * just above, so the button always arrives, and clicking it while the deck is
  * already up just keeps the deck.
+ *
+ * **What opening the deck waits on (issue #2604).** CPU, and nothing else: the
+ * fixture bridge answers from memory, with no request and no timer, so the
+ * click's handler switches the screen, and React renders the grid and mounts
+ * every tile's terminal (xterm, its WebGL addon, a fit) in one task that
+ * `click()` waits for. What is left after the click is the work that task
+ * queued (the terminals' writes and first frames) and the page's turn to
+ * answer. On a CPU-starved box that answer alone can take longer than an
+ * assertion's 5 s, even once the grid is on screen; the measurements are in
+ * PR #2687.
+ *
+ * So the grid is waited for with `waitFor`, which takes the same bound as the
+ * `click()` before it, the action timeout (none is configured, so the test's
+ * budget, which `load-budget.ts` widens with the load average for the specs
+ * that import its `test`). Both calls wait on the same synchronous open. A
+ * deck that never opens still fails, at the test's timeout, naming this wait.
  */
 export async function enterDeck(page: Page): Promise<void> {
   const url = new URL(page.url());
@@ -125,7 +141,7 @@ export async function enterDeck(page: Page): Promise<void> {
   }
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-deck").click();
-  await expect(page.locator(".agent-grid")).toBeVisible();
+  await page.locator(".agent-grid").waitFor({ state: "visible" });
 }
 
 /**
