@@ -41,39 +41,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DOT Deck (dot-agent-deck) — run your AI coding agents in parallel</title>
-<meta name="description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
+<meta name="description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in a desktop app or your terminal, and orchestrates and dispatches their work: a software factory with people in the loop.">
 <!--
   The name (issue #2664): the product is DOT Deck, DOT for DevOps Toolkit;
   the command, the repository and the config file stay dot-agent-deck.
   The name without DOT belongs to another project, so it never appears alone.
   The canonical URL, the Open Graph and Twitter card tags and the JSON-LD
   below are for search engines and link previews; the preview image is the
-  terminal UI screenshot the showcase below already uses, at its absolute URL. The site build fills in the origin it builds for (its --base-url).
+  desktop app screenshot the showcase below already uses, at its absolute URL,
+  because the desktop app is becoming the main interface (maintainer decision,
+  2026-12-05). The site build fills in the origin it builds for (its
+  --base-url).
 -->
 <link rel="canonical" href="{{base-url}}/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="DOT Deck">
 <meta property="og:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
-<meta property="og:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
+<meta property="og:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in a desktop app or your terminal, and orchestrates and dispatches their work: a software factory with people in the loop.">
 <meta property="og:url" content="{{base-url}}/">
-<meta property="og:image" content="{{base-url}}/img/orchestration-tui-home.png">
-<meta property="og:image:width" content="2536">
-<meta property="og:image:height" content="1942">
-<meta property="og:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
+<meta property="og:image" content="{{base-url}}/img/orchestration-desktop-home.png">
+<meta property="og:image:width" content="2482">
+<meta property="og:image:height" content="2044">
+<meta property="og:image:alt" content="The DOT Deck desktop app’s dashboard across three daemons: a remote daemon’s agents above two six-role orchestrations, each with its orchestrator marked">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DOT Deck (dot-agent-deck) — run your AI coding agents in parallel">
-<meta name="twitter:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.">
-<meta name="twitter:image" content="{{base-url}}/img/orchestration-tui-home.png">
-<meta name="twitter:image:alt" content="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex beside the orchestrator’s pane">
+<meta name="twitter:description" content="DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in a desktop app or your terminal, and orchestrates and dispatches their work: a software factory with people in the loop.">
+<meta name="twitter:image" content="{{base-url}}/img/orchestration-desktop-home.png">
+<meta name="twitter:image:alt" content="The DOT Deck desktop app’s dashboard across three daemons: a remote daemon’s agents above two six-role orchestrations, each with its orchestrator marked">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "DOT Deck",
   "alternateName": "dot-agent-deck",
-  "description": "DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in your terminal or a desktop app, and orchestrates and dispatches their work: a software factory with people in the loop.",
+  "description": "DOT Deck (dot-agent-deck) runs Claude Code, Codex, OpenCode and other AI coding agents in parallel, in a desktop app or your terminal, and orchestrates and dispatches their work: a software factory with people in the loop.",
   "url": "{{base-url}}/",
-  "image": "{{base-url}}/img/orchestration-tui-home.png",
+  "image": "{{base-url}}/img/orchestration-desktop-home.png",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows (WSL)",
   "license": "https://opensource.org/licenses/MIT",
@@ -126,7 +129,7 @@
     <div class="heroInner">
       <p class="eyebrow"><span class="dot" aria-hidden="true"></span>DOT Deck (dot-agent-deck) · Open source · MIT</p>
       <h1 class="heroTitle">Stop watching one agent.<br><span class="heroTitleAccent">Run the whole team.</span></h1>
-      <p class="heroLede">DOT Deck runs your AI coding agents under one background daemon, shows what each of them is doing in real time — in a terminal UI or in a desktop app, both watching the same agents — and starts new work for you: a team under one orchestrator, an isolated unit in its own copy of the repo, or a task that fires on a schedule.</p>
+      <p class="heroLede">DOT Deck runs your AI coding agents in a background daemon on each machine, shows what each of them is doing in real time — in a desktop app or in a terminal UI, either one watching the same agents — and starts new work for you: a team under one orchestrator, an isolated unit in its own copy of the repo, or a task that fires on a schedule.</p>
       <!--
         The hand-off to the user's own agent (PRD #1419), and the page's call
         to action. Everyone who uses the deck already runs a coding agent, so
@@ -135,15 +138,18 @@
       -->
       <section class="heroPrompt" id="agent-prompt" aria-labelledby="agent-prompt-title">
         <h2 id="agent-prompt-title" class="heroPromptTitle">Hand it to your coding agent</h2>
-        <p class="heroPromptLede">Paste this into the coding agent you already use. It installs the deck, sets it up, and tells you what it can do and how to use it, so you can pick where to go from there.</p>
+        <p class="heroPromptLede">Paste this into the coding agent you already use. It asks which client you want, installs the deck, sets it up, and tells you what it can do and how to use it, so you can pick where to go from there.</p>
         <!--
           The prompt copies (by hand or with the button) as one line of plain
           text. It names no goal on purpose: a first-time visitor does not yet
           know what an orchestration is, so asking the agent to explain the
-          deck sends it through the docs and lets the user choose next.
+          deck sends it through the docs and lets the user choose next. The
+          one question it does ask first is which client to install, the
+          desktop app, the terminal UI or both (issue #2664): an agent left to
+          choose installed the terminal UI and never mentioned the app.
         -->
         <div class="promptBox">
-          <pre id="agent-prompt-text">Read {{base-url}}/llms.txt, then install dot-agent-deck, set it up for me, and explain what it does and how to use it.</pre>
+          <pre id="agent-prompt-text">Read {{base-url}}/llms.txt, then ask me whether I want the desktop app, the terminal UI or both, install dot-agent-deck that way, set it up for me, and explain what it does and how to use it.</pre>
           <button type="button" class="copyButton" id="copy-prompt" hidden>Copy</button>
         </div>
         <p class="diyLink">Prefer to do it yourself? <a href="https://github.com/vfarcic/dot-agent-deck/blob/main/docs/installation.md">Installation guide →</a></p>
@@ -154,21 +160,23 @@
   <main id="main">
     <section class="showcase">
       <!--
-        Both clients, side by side (PRD #1321): each column's width is its
-        frame's aspect ratio (2536/1942 and 2482/2044), so the two windows
-        stand the same height. They stack on narrow screens.
+        Both clients, side by side (PRD #1321), the desktop app first
+        because it is becoming the main interface (maintainer decision,
+        2026-12-05): each column's width is its frame's aspect ratio
+        (2482/2044 and 2536/1942), so the two windows stand the same height.
+        They stack on narrow screens, the desktop app on top.
       -->
-      <div class="showcasePair" style="--hero-columns: minmax(0, 1.3059fr) minmax(0, 1.2143fr)">
-        <figure class="device">
-          <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">dot-agent-deck</span><span class="deviceLabel">Terminal UI</span></div>
-          <img class="deviceImage" src="/img/orchestration-tui-home.png" width="2536" height="1942" alt="DOT Deck’s terminal UI on the dot-agent-deck-dispatch-issue-544 orchestration tab — six role cards down the left, orchestrator, coder, reviewer, auditor, tester and release, run by Claude Code, Pi, OpenCode and Codex, with tester Working and the rest Idle, beside the orchestrator’s pane showing its report on the pull request it prepared, over a footer reading 15 active, 4 working, 1 thinking, 10 idle">
-        </figure>
+      <div class="showcasePair" style="--hero-columns: minmax(0, 1.2143fr) minmax(0, 1.3059fr)">
         <figure class="device">
           <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">DOT Deck</span><span class="deviceLabel">Desktop app</span></div>
           <img class="deviceImage" src="/img/orchestration-desktop-home.png" width="2482" height="2044" alt="The desktop app’s Agent dashboard across all daemons — 43 agents over 3 daemons — with a remote daemon’s standalone agents above two six-role orchestrations: the first lists 01 orchestrator, marked ORCHESTRATOR, then coder, reviewer, auditor, tester and release, one running and five waiting, each with its uptime">
         </figure>
+        <figure class="device">
+          <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">dot-agent-deck</span><span class="deviceLabel">Terminal UI</span></div>
+          <img class="deviceImage" src="/img/orchestration-tui-home.png" width="2536" height="1942" alt="DOT Deck’s terminal UI on the dot-agent-deck-dispatch-issue-544 orchestration tab — six role cards down the left, orchestrator, coder, reviewer, auditor, tester and release, run by Claude Code, Pi, OpenCode and Codex, with tester Working and the rest Idle, beside the orchestrator’s pane showing its report on the pull request it prepared, over a footer reading 15 active, 4 working, 1 thinking, 10 idle">
+        </figure>
       </div>
-      <p class="showcaseCaption">The same six-role orchestration in both clients. In the terminal UI its roles are cards beside the orchestrator’s pane, Claude Code, Pi, OpenCode and Codex side by side; in the desktop app they are a group on a dashboard that spans every daemon, with the orchestrator marked.</p>
+      <p class="showcaseCaption">The same six-role orchestration in both clients. In the desktop app its roles are a group on a dashboard that can span several daemons, with the orchestrator marked; in the terminal UI they are cards beside the orchestrator’s pane, Claude Code, Pi, OpenCode and Codex side by side.</p>
     </section>
 
     <section class="agentStrip">
@@ -185,19 +193,24 @@
     </section>
 
     <section class="clients" aria-labelledby="clients-title">
-      <h2 id="clients-title" class="sectionTitle">Two clients, one daemon</h2>
-      <p class="clientsIntro">The agents run under a small background daemon, not inside a window. The terminal UI and the desktop app are two ways of looking at it, so an agent you start in one shows up in the other, and closing either leaves the agents running.</p>
+      <!--
+        Each machine runs its own daemon (issue #2664): the desktop app shows
+        several at once and the terminal UI attaches to one at a time, so the
+        band does not say "one daemon". The desktop app's card comes first.
+      -->
+      <h2 id="clients-title" class="sectionTitle">Two clients, the same agents</h2>
+      <p class="clientsIntro">The agents run under a small background daemon on each machine, not inside a window. The desktop app and the terminal UI are two ways of looking at them, so an agent you start in one shows up in the other, and closing either leaves the agents running.</p>
       <div class="clientGrid">
+        <article class="clientCard">
+          <img src="/img/dashboard-desktop.png" loading="lazy" alt="The desktop app’s dashboard with four agents in one daemon section, each row showing its status, name and uptime">
+          <h3>Desktop app (alpha)</h3>
+          <p>A native window for macOS on Apple Silicon and Linux amd64: one dashboard over several daemons at once — this machine and remote ones — with each agent’s terminal a click away, and voice control. It connects to this machine’s daemon and to the remote ones you add, and can start one that is not running.</p>
+          <p class="clientLink"><a href="https://github.com/vfarcic/dot-agent-deck/blob/main/docs/desktop/index.md">Read about the desktop app →</a></p>
+        </article>
         <article class="clientCard">
           <img src="/img/dashboard-tui.png" loading="lazy" alt="The terminal UI with four agent cards on the left, each showing its status, directory and last prompt, and the focused agent’s terminal pane on the right">
           <h3>Terminal UI</h3>
           <p>The dot-agent-deck binary, in the terminal you already use: agent cards beside their live panes, keyboard first, with the Schedules manager and remote hosts over ssh. It attaches to one daemon at a time.</p>
-        </article>
-        <article class="clientCard">
-          <img src="/img/dashboard-desktop.png" loading="lazy" alt="The desktop app’s dashboard with four agents in one daemon section, each row showing its status, name and uptime">
-          <h3>Desktop app (alpha)</h3>
-          <p>A native window for macOS on Apple Silicon and Linux amd64: one dashboard over several daemons at once — this machine and remote ones — with each agent’s terminal a click away, and voice control. It connects to a running daemon and starts none of its own.</p>
-          <p class="clientLink"><a href="https://github.com/vfarcic/dot-agent-deck/blob/main/docs/desktop/index.md">Read about the desktop app →</a></p>
         </article>
       </div>
     </section>
@@ -207,7 +220,7 @@
       <p class="pullQuote">Running one AI agent at a time, you're still a software engineer who happens to use AI. Running many at the same time, you stop being one. You become a project manager supervising a team, a tech lead unblocking them, an architect designing the approach, a product manager deciding what to build.</p>
       <div class="whyRest">
         <p>The agents do the work — writing the code, running the tests, watching the pipelines, answering the review comments. Your job is everything around it — defining the work up front, supervising it in flight, and validating that the right thing got built. None of this is new. It's the same craft people have practiced for decades. The team just looks different.</p>
-        <p>DOT Deck is the tool that lets you do that without losing your mind. One place holds all of it — a lone agent, a team working under an orchestrator, a unit off in its own copy of the repo — and every one of them is something you can open, watch and type into, in the terminal you already use or in a desktop window beside it, with the agent client you already know.</p>
+        <p>DOT Deck is the tool that lets you do that without losing your mind. One place holds all of it — a lone agent, a team working under an orchestrator, a unit off in its own copy of the repo — and every one of them is something you can open, watch and type into, in a desktop window or in the terminal you already use, with the agent client you already know.</p>
       </div>
     </section>
 
@@ -223,18 +236,18 @@
         <div class="storyText">
           <span class="storyStep">01</span>
           <h3>Start an agent</h3>
-          <p>Pick a directory and choose what starts there: Ctrl+n in the terminal UI, New agent in the desktop app. A single agent on the command you give it. A full multi-agent orchestration, every role at once. A dispatcher you can ask for isolated work. Or a scheduled task, written here and fired later by the deck itself.</p>
+          <p>Pick a directory and choose what starts there: New agent in the desktop app, Ctrl+n in the terminal UI. A single agent on the command you give it. A full multi-agent orchestration, every role at once. A dispatcher you can ask for isolated work. Or a scheduled task, written here and fired later by the deck itself.</p>
         </div>
         <div class="storyFigures">
-          <figure class="storyFigure">
-            <span class="storyFigureLabel">Terminal UI</span>
-            <img src="/img/new-agent-tui.png" loading="lazy" alt="The New Agent form — Dir /home/dev/demo-project, a Mode row offering No mode, Orch: demo-loop, schedule and dispatcher, Name demo-project, an empty Command field, and Submit and Cancel buttons">
-            <figcaption>The form Ctrl+n opens once the directory is picked. The Mode row is where the choice above is made — a plain agent, a scheduled task, a dispatcher, and demo-loop, which is not a built-in option but the orchestration this directory defines.</figcaption>
-          </figure>
           <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
             <img src="/img/new-agent-desktop.png" loading="lazy" alt="The desktop app’s New agent dialog over the Agent dashboard — daemon Local daemon, directory /home/dev/demo-project, a Mode row offering No mode, Orch: demo-loop, schedule and dispatcher, Name demo-project, an empty Command field, and Discard and Create agent buttons">
             <figcaption>The desktop app’s New agent dialog makes the same choice, after asking which daemon to start the agent on. demo-loop is not built in: it is the orchestration this directory defines.</figcaption>
+          </figure>
+          <figure class="storyFigure">
+            <span class="storyFigureLabel">Terminal UI</span>
+            <img src="/img/new-agent-tui.png" loading="lazy" alt="The New Agent form — Dir /home/dev/demo-project, a Mode row offering No mode, Orch: demo-loop, schedule and dispatcher, Name demo-project, an empty Command field, and Submit and Cancel buttons">
+            <figcaption>The form Ctrl+n opens once the directory is picked. The Mode row is where the choice above is made — a plain agent, a scheduled task, a dispatcher, and demo-loop, which is not a built-in option but the orchestration this directory defines.</figcaption>
           </figure>
         </div>
       </div>
@@ -243,18 +256,18 @@
         <div class="storyText">
           <span class="storyStep">02</span>
           <h3>Watch every one of them</h3>
-          <p>Every agent shows up live, with what it is doing right now, the tool it is running, its directory and its last prompt, and nothing for you to wire up. In the terminal UI each one gets a card, and the cards get tighter the more agents you run, because the deck would rather shrink them than make you go looking for one. In the desktop app each one gets a row with the columns you choose, and one dashboard can hold the agents of several daemons, on this machine and on remote ones.</p>
+          <p>Every agent you start shows up, and for the agent clients the deck supports you see live what each one is doing right now, the tool it is running, its directory and its last prompt, with nothing for you to wire up. In the desktop app each one gets a row with the columns you choose, and one dashboard can hold the agents of several daemons, on this machine and on remote ones. In the terminal UI each one gets a card, and the cards get tighter the more agents you run, because the deck would rather shrink them than make you go looking for one.</p>
         </div>
         <div class="storyFigures">
-          <figure class="storyFigure">
-            <span class="storyFigureLabel">Terminal UI</span>
-            <img src="/img/busy-deck-real.webp" loading="lazy" alt="A deck with the Dashboard and four orchestration tabs along the top and six agent cards down the sidebar — ClaudeCode, Pi, OpenCode and Codex filling the orchestrator, coder, reviewer, auditor, tester and release roles, two marked Working and the rest Idle — the cards all laid out the same way, with the directory, the last prompt, the command last run, the time since the last activity and a tool count, over a footer reading 23 active, 2 working, 1 thinking, 20 idle">
-            <figcaption>Four different agent clients — Claude Code, Pi, OpenCode and Codex — running side by side under one orchestrator, and the deck reads all of them the same way: the same card, the same live status, whichever client is behind it. The header counts the six sessions in view out of the deck’s 25; the footer counts every agent it is holding: 23 active, 2 working, 1 thinking, 20 idle.</figcaption>
-          </figure>
           <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
             <img src="/img/dashboard-fleet-desktop.png" loading="lazy" alt="The desktop app’s Agent dashboard showing All daemons: a Local daemon section with four standalone agents and a dev@build-box section with two, each row showing its status (Working, Needs input or Idle), its name and its uptime, each section showing its host’s health and its own counts, under a counters button reading 6 agents and 1 needing input">
             <figcaption>Two daemons on one dashboard, this machine and a remote build box, each in its own section with its own New agent button.</figcaption>
+          </figure>
+          <figure class="storyFigure">
+            <span class="storyFigureLabel">Terminal UI</span>
+            <img src="/img/busy-deck-real.webp" loading="lazy" alt="A deck with the Dashboard and four orchestration tabs along the top and six agent cards down the sidebar — ClaudeCode, Pi, OpenCode and Codex filling the orchestrator, coder, reviewer, auditor, tester and release roles, two marked Working and the rest Idle — the cards all laid out the same way, with the directory, the last prompt, the command last run, the time since the last activity and a tool count, over a footer reading 23 active, 2 working, 1 thinking, 20 idle">
+            <figcaption>Four different agent clients — Claude Code, Pi, OpenCode and Codex — running side by side under one orchestrator, and the deck reads all of them the same way: the same card, the same live status, whichever client is behind it. The header counts the six sessions in view out of the deck’s 25; the footer counts every agent it is holding: 23 active, 2 working, 1 thinking, 20 idle.</figcaption>
           </figure>
         </div>
       </div>
@@ -263,18 +276,27 @@
         <div class="storyText">
           <span class="storyStep">03</span>
           <h3>Let one agent run the others</h3>
-          <p>Define the roles your project needs — orchestrator, coder, reviewer, release — and one agent hands each piece of work to the right one. Every worker starts fresh, with only the context it was given, and you watch the hand-offs land: across the orchestration’s tab in the terminal UI, down its group in the desktop app. If a worker goes quiet, the deck tells the orchestrator, so a stalled run does not sit there unnoticed.</p>
+          <p>Define the roles your project needs — orchestrator, coder, reviewer, release — and one agent hands each piece of work to the right one. By default every task starts its worker fresh, with only the context it was given, and you watch the hand-offs land: down the orchestration’s group in the desktop app, across its tab in the terminal UI. If a worker goes quiet, the deck tells the orchestrator, so a stalled run does not sit there unnoticed.</p>
+          <!--
+            Plain links to published videos from the DevOps & AI Toolkit
+            channel, each beside the feature it shows, with its month, because
+            the deck's screens may have moved on since it was recorded. No
+            player: only the "See it run" band below has one (issue #2664).
+          -->
+          <ul class="videoLinks" aria-label="Video">
+            <li><a href="https://www.youtube.com/watch?v=ZIWWDDu02Ik">Why One AI Agent Is Never Enough</a> <span class="videoDate">video, June 2026</span></li>
+          </ul>
         </div>
         <div class="storyFigures">
-          <figure class="storyFigure">
-            <span class="storyFigureLabel">Terminal UI</span>
-            <img src="/img/orchestration-delegation-parallel.png" loading="lazy" alt="Orchestrator delegating to reviewer and auditor in parallel — both cards light up simultaneously">
-            <figcaption>One agent delegating to two others at once. Both cards light up together.</figcaption>
-          </figure>
           <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
             <img src="/img/orchestration-desktop.png" loading="lazy" alt="The desktop app’s Agent dashboard with a demo-loop orchestration group below the standalone agents: 01 planner, marked ORCHESTRATOR, and 02 builder, both running, with a Close button on the group’s header">
             <figcaption>In the desktop app an orchestration is a group: its roles in order, the one you message marked ORCHESTRATOR, and one Close for all of them.</figcaption>
+          </figure>
+          <figure class="storyFigure">
+            <span class="storyFigureLabel">Terminal UI</span>
+            <img src="/img/orchestration-delegation-parallel.png" loading="lazy" alt="Orchestrator delegating to reviewer and auditor in parallel — both cards light up simultaneously">
+            <figcaption>One agent delegating to two others at once. Both cards light up together.</figcaption>
           </figure>
         </div>
       </div>
@@ -283,7 +305,7 @@
         <div class="storyText">
           <span class="storyStep">04</span>
           <h3>Send work off on its own</h3>
-          <p>Ask a dispatcher for something — “work on the search bug” — and it makes a separate copy of your repository and puts an agent, or a whole orchestration, to work inside it. It works in that copy rather than in your working tree, so start as many as you like and carry on with what you were doing. Each unit arrives on the deck, as a card or a tab in the terminal UI and as a row or a group in the desktop app, and reports back when it is done.</p>
+          <p>Ask a dispatcher for something — “work on the search bug” — and it makes a separate copy of your repository and puts an agent, or a whole orchestration, to work inside it. It works in that copy rather than in your working tree, so start as many as you like and carry on with what you were doing. Each unit arrives on the deck, as a row or a group in the desktop app and as a card or a tab in the terminal UI, and reports back when it is done.</p>
           <!--
             The "software factory" framing (maintainer decision, 2026-12-01):
             the deck is where you run one with people in the loop, not a
@@ -301,14 +323,14 @@
         -->
         <div class="storyFigures">
           <figure class="storyFigure">
-            <span class="storyFigureLabel">Terminal UI</span>
-            <img src="/img/dispatch.webp" loading="lazy" alt="A dispatcher pane in the terminal UI. The request asks for three dispatched agents or teams at a time, counting the two already running, and a stop at twenty in total; the dispatcher reads it back as a standing loop that keeps three units running, dispatches a fresh one each time a slot frees, and stops once twenty have been dispatched, with eighteen more to go">
-            <figcaption>A dispatcher pane with two units already up, asked to keep three running at a time and stop at twenty — which it reads back as a standing loop with eighteen still to go.</figcaption>
-          </figure>
-          <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
             <img src="/img/dispatch-desktop.png" loading="lazy" alt="The desktop app’s view of a dispatcher, a Claude Code agent, with its terminal open: the dispatcher offers to run each unit in its own worktree and asks what to work on, and the request below asks for up to 15 issues and up to 3 PRDs, letting it choose which ones and whether each gets a single agent or an orchestration, with three yellow arrows pointing at the request">
             <figcaption>In the desktop app a dispatcher is an agent like any other: you talk to it in its terminal, here asking for up to fifteen issues and three PRDs, and the units it starts appear on the dashboard.</figcaption>
+          </figure>
+          <figure class="storyFigure">
+            <span class="storyFigureLabel">Terminal UI</span>
+            <img src="/img/dispatch.webp" loading="lazy" alt="A dispatcher pane in the terminal UI. The request asks for three dispatched agents or teams at a time, counting the two already running, and a stop at twenty in total; the dispatcher reads it back as a standing loop that keeps three units running, dispatches a fresh one each time a slot frees, and stops once twenty have been dispatched, with eighteen more to go">
+            <figcaption>A dispatcher pane with two units already up, asked to keep three running at a time and stop at twenty — which it reads back as a standing loop with eighteen still to go.</figcaption>
           </figure>
         </div>
       </div>
@@ -367,7 +389,7 @@
         <h2 class="sectionTitle">Who this is for</h2>
         <ul class="audienceList">
           <li><span class="check" aria-hidden="true">✓</span>You already run more than one coding agent at a time, and you are losing track of what each one is doing.</li>
-          <li><span class="check" aria-hidden="true">✓</span>You would rather keep your own tools than move into someone else’s IDE to get a dashboard: the terminal you have spent years configuring, or a plain desktop window beside it.</li>
+          <li><span class="check" aria-hidden="true">✓</span>You would rather keep your own tools than move into someone else’s IDE to get a dashboard: a plain desktop window, or the terminal you have spent years configuring.</li>
           <li><span class="check" aria-hidden="true">✓</span>You want one agent to plan the work and hand pieces of it to others, with somewhere to watch that happen.</li>
           <li><span class="check" aria-hidden="true">✓</span>You are moving toward a software factory, with agents planning, building and reviewing work on their own, and you want to see what it is doing and decide what ships.</li>
         </ul>
@@ -380,8 +402,8 @@
       <div class="principleGrid">
         <article class="principleCard">
           <span class="principleNum">01</span>
-          <h3>Your terminal, or a window</h3>
-          <p>The terminal UI runs in Ghostty, iTerm2, Alacritty, Kitty, WezTerm — whatever you already configured — as a guest, not a replacement, with no multiplexer to set up underneath. The desktop app is a native window over the same agents, so you can use either, or both at once.</p>
+          <h3>A window, or your terminal</h3>
+          <p>The desktop app is a native window over your agents. The terminal UI shows the same agents in Ghostty, iTerm2, Alacritty, Kitty, WezTerm — whatever you already configured — as a guest, not a replacement, with no multiplexer to set up underneath. Use either, or both at once.</p>
         </article>
         <article class="principleCard">
           <span class="principleNum">02</span>
@@ -391,12 +413,15 @@
         <article class="principleCard">
           <span class="principleNum">03</span>
           <h3>Closing the window does not stop the work</h3>
-          <p>Detach the terminal UI or quit the desktop app, and the agents carry on without you; open either again and you rejoin the same agents, mid-run. The same holds over ssh — agents running on another machine stay running when you disconnect.</p>
+          <p>Quit the desktop app or detach the terminal UI, and the agents carry on without you; open either again and you rejoin the same agents, mid-run. The same holds over ssh — agents running on another machine stay running when you disconnect.</p>
+          <ul class="videoLinks" aria-label="Video">
+            <li><a href="https://www.youtube.com/watch?v=hjGgPhaxe8A">I'm a CEO Now: AI Agents Run My Entire Dev Workflow</a> <span class="videoDate">video, July 2026: a day with the deck on a remote machine</span></li>
+          </ul>
         </article>
         <article class="principleCard">
           <span class="principleNum">04</span>
-          <h3>Keyboard, pointer or voice</h3>
-          <p>In the terminal UI every action is one or two keystrokes away, because managing a team of agents has to fit in muscle memory, and a button bar along the bottom names each command and the key it answers to. The desktop app is built for the pointer, with a few keys of its own, and it can be driven by voice: open screens, start a new agent, and type into one.</p>
+          <h3>Pointer, voice or keyboard</h3>
+          <p>The desktop app is built for the pointer, with a few keys of its own, and it can be driven by voice: open screens, start a new agent, and type into one. In the terminal UI most actions are one or two keystrokes away, because managing a team of agents has to fit in muscle memory, and a button bar along the bottom names each command and the key it answers to.</p>
         </article>
       </div>
     </section>

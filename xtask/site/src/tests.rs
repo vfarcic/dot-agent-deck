@@ -1306,8 +1306,9 @@ fn the_real_landing_page_hands_off_to_the_docs_in_plain_html() {
     let end = body + hero[body..].find("</pre>").unwrap();
     assert_eq!(
         &hero[body..end],
-        "Read https://deck.devopstoolkit.ai/llms.txt, then install dot-agent-deck, \
-         set it up for me, and explain what it does and how to use it."
+        "Read https://deck.devopstoolkit.ai/llms.txt, then ask me whether I want the desktop \
+         app, the terminal UI or both, install dot-agent-deck that way, set it up for me, and \
+         explain what it does and how to use it."
     );
     assert!(
         hero.contains("id=\"copy-prompt\""),
