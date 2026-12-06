@@ -39468,7 +39468,14 @@ if os.fork():
 os.setpgid(0, 0)
 for key in ('DOT_AGENT_DECK_PANE_ID', 'DOT_AGENT_DECK_AGENT_ID', 'DOT_AGENT_DECK_PANE_CAPABILITY'):
     os.environ.pop(key, None)
-(root / 'identity').write_text(f'{leader} {os.getpid()} {os.getsid(0)}')
+def publish(name, text):
+    # Each file appears whole: written aside, then renamed into place. The
+    # test reads `successor` as soon as it exists, and a plain write_text
+    # creates the file before writing it, so the test once read it empty.
+    aside = root / (name + '.tmp')
+    aside.write_text(text)
+    os.replace(aside, root / name)
+publish('identity', f'{leader} {os.getpid()} {os.getsid(0)}')
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(30)
 s.connect(str(root / 'origin.sock'))
@@ -39480,11 +39487,11 @@ while time.monotonic() < deadline:
         if os.fork():
             os._exit(0)
         s.close()
-        (root / 'identity').write_text(f'{leader} {os.getpid()} {os.getsid(0)}')
+        publish('identity', f'{leader} {os.getpid()} {os.getsid(0)}')
         s = socket.socket(socket.AF_UNIX)
         s.settimeout(30)
         s.connect(str(root / 'origin.sock'))
-        (root / 'successor').write_text(str(os.getpid()))
+        publish('successor', str(os.getpid()))
         s.recv(1)
         break
     try:
