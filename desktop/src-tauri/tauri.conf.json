@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DOT Deck — Control Deck",
+        "title": "DOT Deck — Agent Control Deck",
         "width": 1440,
         "height": 920,
         "minWidth": 1024,
@@ -29,6 +29,8 @@
   },
   "bundle": {
     "active": false,
+    "shortDescription": "A control deck for your AI coding agents",
+    "longDescription": "DOT Deck runs your AI coding agents (Claude Code, Codex, OpenCode and others) side by side, shows what each one is doing, and lets them hand work to each other.",
     "icon": [
       "icons/icon.png",
       "icons/32x32.png",

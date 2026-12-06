@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  PRD #802 M7. Merged into the bundle's generated Info.plist on macOS.
+  PRD #802 M7. Merged into the bundle's generated Info.plist on macOS: Tauri's
+  bundler writes its own keys first and then inserts every key of this file
+  over them, so a key here wins.
 
   NSMicrophoneUsageDescription is not optional and its absence is not a
   warning: macOS refuses the microphone outright to a process whose bundle does
@@ -17,10 +19,38 @@
   proven is that the file is well-formed plist and is referenced. PRD #802's
   Open Question 2 — whether a `tauri dev` window needs the same key, where a
   denial would be silent — is still open and needs a Mac to close.
+
+  The name the user sees (issue #2664 follow-up, the maintainer's decision of
+  2026-12-06): the bundle stays `Agent Deck.app`, because the updater, the
+  release workflow and the install docs find it by that path, while the menu
+  bar, the About box, Finder, the Dock, Launchpad and Spotlight say "DOT Deck".
+  - CFBundleName is the short name the menu bar's application menu shows.
+  - CFBundleDisplayName stays "Agent Deck" ON PURPOSE. Apple's Info.plist key
+    reference: "before displaying a localized name for your bundle, the
+    Finder compares the value of this key against the actual name of your
+    bundle in the file system. If the two names match, the Finder proceeds to
+    display the localized name from the appropriate InfoPlist.strings file of
+    your bundle. If the names do not match, the Finder displays the
+    file-system name." Setting it to "DOT Deck" here would therefore make
+    Finder show "Agent Deck".
+  - The localized names live in `Contents/Resources/en.lproj/InfoPlist.strings`,
+    which `tauri.bundle.conf.json`'s `bundle.macOS.files` copies from
+    `macos/en.lproj/InfoPlist.strings` and which says "DOT Deck".
+  - LSHasLocalizedDisplayName is commonly set beside a localized
+    CFBundleDisplayName. Apple's key reference pages do not describe it, so
+    whether Finder or the Dock need it stays unverified until a Mac opens the
+    built app.
+  `desktop/src-tauri/src/display_name.rs`'s tests hold these three together.
 -->
 <plist version="1.0">
   <dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>DOT Deck listens only while you hold the microphone open, to turn a spoken command into an action.</string>
+    <key>CFBundleName</key>
+    <string>DOT Deck</string>
+    <key>CFBundleDisplayName</key>
+    <string>Agent Deck</string>
+    <key>LSHasLocalizedDisplayName</key>
+    <true/>
   </dict>
 </plist>
