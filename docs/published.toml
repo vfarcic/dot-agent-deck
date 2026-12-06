@@ -30,7 +30,22 @@ description = "What each agent status and card marker means in both clients, and
 [[page]]
 slug = "orchestration"
 title = "Orchestration"
-description = "Set up a multi-role orchestration in .dot-agent-deck.toml, start it in either client, and the full role, delegate and work-done reference."
+description = "Set up a multi-role orchestration in .dot-agent-deck.toml, start it in either client, restart or add workers, and fix common orchestration problems."
+
+[[page]]
+slug = "orchestration-config"
+title = "Orchestration configuration"
+description = "Every orchestration key in .dot-agent-deck.toml, the validate warnings and errors, the role library, example teams, and sharing roles with extends and default."
+
+[[page]]
+slug = "orchestration-delegation"
+title = "Delegation and messages"
+description = "The delegate, work-done, ack, inbox and pane commands roles run, one task per worker, announcements and pooled jobs, and messaging an orchestrator from outside with inbox send."
+
+[[page]]
+slug = "orchestration-delivery"
+title = "Message delivery"
+description = "What an agent's card says while a deck message waits and what to do, which agents wake on their own, the doorbell and input-box checks, and turning the doorbell off."
 
 [[page]]
 slug = "project-trust"
@@ -75,7 +90,17 @@ description = "Keep the daemon running across reboots, crashes and remote upgrad
 [[page]]
 slug = "telemetry"
 title = "Telemetry"
-description = "Send a metadata-only record of every agent run to an OpenTelemetry backend (Honeycomb example): turning it on in either client, every span and attribute sent, what is never sent, joining each agent's own telemetry, and trimming."
+description = "Send a metadata-only record of every agent run to an OpenTelemetry backend (Honeycomb example): turning it on in either client, connections, checking it works, what is never sent, joining each agent's own telemetry, trimming and turning it off."
+
+[[page]]
+slug = "telemetry-reference"
+title = "Telemetry Reference"
+description = "Every span, attribute, event and log record DOT Deck sends with telemetry on (agent.run with tokens, cost and how a run ended, agent.status, agent.operation, agent.ci, hand-offs, daemon.health, the daemon's warning log records), with each value's meaning, for writing backend queries."
+
+[[page]]
+slug = "telemetry-resources"
+title = "CPU, Memory and Disk per Run"
+description = "Install and run dot-agent-deck-collector (Linux) to send each agent run's CPU, memory and process count and each worktree's disk use to your OpenTelemetry backend: options, variables, the figures, what it misses, exact per-run cgroups."
 
 [[page]]
 slug = "configuration"
@@ -135,12 +160,42 @@ description = "The desktop app's settings and desktop.toml: appearance, zoom, th
 [[page]]
 slug = "desktop/voice"
 title = "Voice Control"
-description = "Turn on and use voice control in the desktop app: dictating to an agent in typing mode, interrupting it and clearing or scratching its prompt, choosing between matches, the speech and command services it needs, their settings, and what is sent where."
+description = "Turn on voice control in the desktop app: how it understands you, the speech and command services it needs, their settings, what is sent where, and what to do when it does not work."
+
+[[page]]
+slug = "desktop/voice-commands"
+title = "Voice Commands"
+description = "Name agents, choose by number, pick from several matches, and the voice commands for each desktop screen and dialog."
+
+[[page]]
+slug = "desktop/voice-typing"
+title = "Typing and Answering Agents by Voice"
+description = "Dictate prompts, use typing mode, interrupt an agent, clear or scratch its prompt, and answer its questions by voice in the desktop app."
+
+[[page]]
+slug = "desktop/voice-reading"
+title = "Reading Agents Aloud"
+description = "Hear a spoken summary of each finished agent turn, permission prompt and error in the desktop app, and choose the voice."
 
 [[page]]
 slug = "troubleshooting"
 title = "Troubleshooting"
-description = "Symptoms, causes and fixes for common problems with logs, hooks, spawning agents, upgrades, delegation, panes, configuration, schedules, remotes and the desktop app."
+description = "Symptoms, causes and fixes for common problems with logs, upgrades and version mismatches, panes and the dashboard, copy and paste, configuration, remotes and the desktop app, with links to the agent, message and orchestration troubleshooting pages."
+
+[[page]]
+slug = "troubleshooting-agents"
+title = "Troubleshooting agents, hooks and status"
+description = "Fix an agent that will not spawn, a card with no status or detail, hook install errors, and the Codex, OpenCode and Antigravity notices."
+
+[[page]]
+slug = "troubleshooting-messages"
+title = "Troubleshooting agent input and messages"
+description = "Fix keys in an agent's prompt (Shift+Enter, editing shortcuts, input held) and deck messages that are not delivered, the doorbell and inbox fetch."
+
+[[page]]
+slug = "troubleshooting-orchestration"
+title = "Troubleshooting orchestrations and schedules"
+description = "Fix orchestration approvals, delegate, work-done and dispatch errors, saved reports, and schedules that do not run."
 
 [[page]]
 slug = "license"

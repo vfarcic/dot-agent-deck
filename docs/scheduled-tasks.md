@@ -108,7 +108,7 @@ The manager reads and writes the schedules file on the machine the TUI runs on.
 
 Without a `shape`, a run looks at the `.dot-agent-deck.toml` in the schedule's `working_dir` itself (parent directories are not searched):
 
-- If it defines an `[[orchestrations]]` block with at least one role, the run opens that directory's default orchestration (the one with `default = true`, otherwise the first one with roles; see [Which orchestration a schedule opens](orchestration.md#which-orchestration-a-schedule-opens)) and sends the prompt to its orchestrator as its task. The orchestrator knows its team and delegates to the other roles, as when you start the orchestration yourself. The schedule's `command` is not used. Every role starts with nobody at its pane, so an agent that asks whether to trust a folder the first time it runs there waits for an answer nobody gives: start each role's agent once in that directory yourself and accept, before the first scheduled run.
+- If it defines an `[[orchestrations]]` block with at least one role, the run opens that directory's default orchestration (the one with `default = true`, otherwise the first one with roles; see [Which orchestration a schedule opens](orchestration-config.md#which-orchestration-a-schedule-opens)) and sends the prompt to its orchestrator as its task. The orchestrator knows its team and delegates to the other roles, as when you start the orchestration yourself. The schedule's `command` is not used. Every role starts with nobody at its pane, so an agent that asks whether to trust a folder the first time it runs there waits for an answer nobody gives: start each role's agent once in that directory yourself and accept, before the first scheduled run.
 - Otherwise the run opens one agent running `command` and sends the prompt to it.
 
 Set `shape` to decide it yourself:
@@ -136,7 +136,7 @@ If a `shape` cannot be satisfied when the run comes due (the named orchestration
 
 An orchestration a run starts is named after the orchestration and its working directory, for example `team · my-repo`. The TUI shows that name on the run's tab, and the desktop app as the title of the run's group on the Dashboard. If another run of the same orchestration is still running in that directory, started by this schedule or another one, the new run gets the next free number instead (`team · my-repo · 2`, then `· 3`), so you can tell the runs apart in both clients. The run is never skipped because of its name.
 
-A run's prompt waits in the agent's inbox, including when the schedule reuses a tab. The TUI card and desktop tile show `✉N queued`, then `✉ delivered` after receipt, or `not delivered: …` with **Error** (desktop **error**) if delivery fails. Native delivery leaves your input box alone. When the doorbell is needed, it waits for an idle agent and a clear input box; it does not force submission after a timeout. See [Delivery in the TUI and desktop app](orchestration.md#delivery-in-the-tui-and-desktop-app).
+A run's prompt waits in the agent's inbox, including when the schedule reuses a tab. The TUI card and desktop tile show `✉N queued`, then `✉ delivered` after receipt, or `not delivered: …` with **Error** (desktop **error**) if delivery fails. Native delivery leaves your input box alone. When the doorbell is needed, it waits for an idle agent and a clear input box; it does not force submission after a timeout. See [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app).
 
 
 ## Work through a repository's open issues

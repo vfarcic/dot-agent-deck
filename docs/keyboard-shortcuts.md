@@ -136,7 +136,7 @@ What there is to scroll depends on what the program in the pane writes:
 
 A pane the deck starts is empty at first, so there is nothing above the agent's first output to scroll back to.
 
-In the desktop app an agent's pane scrolls the same way: `PageUp` / `PageDown` in the pane go to the agent; the wheel goes to the agent when it handles the mouse, and otherwise scrolls the pane's history, as `Shift+PageUp` / `Shift+PageDown` do. The desktop app also scrolls a pane by voice; see [Scrolling an agent's pane](desktop/voice.md#scrolling-an-agents-pane).
+In the desktop app an agent's pane scrolls the same way: `PageUp` / `PageDown` in the pane go to the agent; the wheel goes to the agent when it handles the mouse, and otherwise scrolls the pane's history, as `Shift+PageUp` / `Shift+PageDown` do. The desktop app also scrolls a pane by voice; see [Scrolling an agent's pane](desktop/voice-commands.md#scrolling-an-agents-pane).
 
 ## Copying text
 

@@ -34,7 +34,7 @@ A dispatched unit that the deck started over after a restart was not sent its sa
 
 - **TUI**: select the agent's card and press `T` (`send_saved_task` in `keybindings.toml`, see [Keyboard Shortcuts](keyboard-shortcuts.md#actions-and-defaults)). The status line says `Saved task sent.`
 - **Desktop app**: press **Send saved task** on the agent's row on the dashboard, or press `T` on the dashboard when one agent has a saved task waiting; with several, `T` sends none and says `Several agents have a saved task waiting. Send one with the Send saved task button on its row.` Hovering the button says `Started over after the restart without its conversation. Its saved task was not sent.` Once the task is sent, the row says `Saved task sent.` and the button stays greyed out.
-- **Voice**: say **"send saved task"**, or name the agent, such as "send fix-login its saved task" ([Voice Control](desktop/voice.md#interrupted-work)).
+- **Voice**: say **"send saved task"**, or name the agent, such as "send fix-login its saved task" ([Voice Control](desktop/voice-commands.md#interrupted-work)).
 - **From a shell**: `dot-agent-deck send-saved-task <agent-id>`, with the agent's id as `dot-agent-deck daemon status` prints it. It exits 0 when the task was sent, 1 when it was refused or failed, 2 when the running daemon cannot send saved tasks, and 3 when no deck daemon is running.
 
 The task is sent once, and only to the agent the deck started over, on the deck whose card or row you used: an agent with no task waiting is refused with `Refused: this agent has no saved task waiting to be sent.`, and if the deck restarted since the agent was shown, nothing is sent and you see `Refused: the deck restarted since this agent was shown, so its saved task was not sent. Look at the agent again and send it from there.` Send saved task is offered until the agent exits or the daemon restarts again. If the agent exits by itself, or the daemon stops or restarts, before its task was sent, the unit is listed in Interrupted work again, without a separate item for the agent the deck started, and starting it over there gives it its saved task. If you close that agent yourself, the unit stays closed. If the deck says `The deck could not send the saved task. Give it to the agent yourself.` or `Refused: the deck could not record that it is sending the saved task, so it did not send it. Give it to the agent yourself.`, or the daemon stopped while it was sending the task and the unit is not listed again, the task is still in the worktree's `.dot-agent-deck` folder, in the `dispatch-task-*.md` file, for you to give to the agent. Like restoring, sending a saved task is for you to do: from an agent's pane it is refused.
@@ -126,7 +126,7 @@ You can also press `I` on the dashboard. It asks the daemons for their interrupt
 
 In the dialog, click an item to select it, or use the same keys as the TUI: `j` / `k`, `Enter`, `n` / `p`, `r`, `d`, `D`, `y` / `n`, and `Esc`, `q` or `I` as in the TUI: `I` closes from the item list, and `Esc` or `q` return from an item's details or a question, then close from the list. `X` hides the daemon's banner behind the dialog and leaves the dialog open, as the TUI's `X` hides its row. In an item's details, its reports and a question, `j` / `k` scroll the dialog. The buttons along the dialog's bottom are **Details**, **Show reports**, **Next reports**, **Previous reports**, **Reclaim**, **Dismiss**, **Dismiss all**, **Back** and **Restore** ([Restore an agent](#restore-an-agent)), whose keys `s`, `c`, `o` and `w` are the TUI's too.
 
-By voice ([Voice Control](desktop/voice.md#interrupted-work)), say:
+By voice ([Voice Control](desktop/voice-commands.md#interrupted-work)), say:
 
 - **"show interrupted work"** (or "what did the restart leave behind?") to open the dialog. With several daemons, name the one you mean, for example "show interrupted work on build box".
 - **"reclaim the first one"**, or name the item, such as "reclaim fix-login". The app checks what reclaiming would do and reads the answer back; the reclaim itself waits for you to confirm on screen.
@@ -230,7 +230,7 @@ The question names the agent, and for an agent that can only start over it says 
 
 In the desktop app the dialog also has a **Restore** button, in the list and in an item's details, and the question shows **Restore and continue**, **Restore only**, **Start over in this worktree** (when it is offered) and **Back** as buttons. With several daemons, the agent comes back on the daemon whose dialog you used.
 
-By voice ([Voice Control](desktop/voice.md#interrupted-work)), say **"restore the agent"**, **"bring back fix-login"** or **"resume fix-login's conversation"** to open the question for that item. Choosing **Restore and continue**, **Restore only** or **Start over in this worktree** is done on screen, since each starts an agent that spends credits and may push or send.
+By voice ([Voice Control](desktop/voice-commands.md#interrupted-work)), say **"restore the agent"**, **"bring back fix-login"** or **"resume fix-login's conversation"** to open the question for that item. Choosing **Restore and continue**, **Restore only** or **Start over in this worktree** is done on screen, since each starts an agent that spends credits and may push or send.
 
 ### From a shell
 

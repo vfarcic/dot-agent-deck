@@ -1,6 +1,6 @@
 # A cgroup per agent run (issue #1897)
 
-Since issue #1897, a daemon whose systemd unit is delegated starts each agent in a cgroup of its own, and the resource collector (PRD #1859) reads that cgroup's `cpu.stat`, `memory.current` and `memory.stat` next to its environment grouping. This page records how the daemon gets a cgroup subtree it may write, why that is the `daemon install` unit with `Delegate=yes` and not one of the alternatives, what it measured, and what it leaves out. The user-facing side is in [`docs/telemetry.md`](../telemetry.md#count-detached-work-exactly-linux) and [`docs/daemon-service.md`](../daemon-service.md#what-the-service-changes); the code is `src/run_cgroup.rs` (daemon) and `src/telemetry/collector/cgroup.rs` (collector).
+Since issue #1897, a daemon whose systemd unit is delegated starts each agent in a cgroup of its own, and the resource collector (PRD #1859) reads that cgroup's `cpu.stat`, `memory.current` and `memory.stat` next to its environment grouping. This page records how the daemon gets a cgroup subtree it may write, why that is the `daemon install` unit with `Delegate=yes` and not one of the alternatives, what it measured, and what it leaves out. The user-facing side is in [`docs/telemetry.md`](../telemetry-resources.md#count-detached-work-exactly-linux) and [`docs/daemon-service.md`](../daemon-service.md#what-the-service-changes); the code is `src/run_cgroup.rs` (daemon) and `src/telemetry/collector/cgroup.rs` (collector).
 
 ## Why
 

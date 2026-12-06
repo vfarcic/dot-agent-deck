@@ -6,7 +6,7 @@ Reports are sent only inside an orchestration: an orchestration tab in the TUI, 
 
 ## The reports
 
-Each report waits in the orchestrator's inbox and reaches its conversation through the installed integration, in both clients. Its `Sent by:` line identifies a deck notice, and it asks the orchestrator to decide what to do. The TUI card and desktop tile show the [delivery badge](orchestration.md#delivery-in-the-tui-and-desktop-app); the desktop handoff rail also tracks worker handoffs.
+Each report waits in the orchestrator's inbox and reaches its conversation through the installed integration, in both clients. Its `Sent by:` line identifies a deck notice, and it asks the orchestrator to decide what to do. The TUI card and desktop tile show the [delivery badge](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app); the desktop handoff rail also tracks worker handoffs.
 
 | Report starts with | Sent when | Setting |
 |---|---|---|
@@ -27,17 +27,17 @@ What each report means for the orchestrator's next step:
 
 - **A task not yet acknowledged** produces a delivery notice for the orchestrator. Check the worker's inbox badge and pane before asking it to repeat the task.
 - **Uncertain, or cancelled after it was handed over:** the worker may or may not have the task. The report asks the orchestrator to check the worker's pane before delegating it again. A correction may follow if the deck later learns the worker has it; go by the pane, not by the absence of a correction.
-- **Undeliverable:** the deck will not deliver the task again. Before delegating it again, giving it to another role or telling you, the report asks the orchestrator to check the worker's pane, because a task the deck handed over before giving up can still have reached it; a `work-done` for it is to be trusted over this report. Otherwise the task can be done twice. [Delivery in the TUI and desktop app](orchestration.md#delivery-in-the-tui-and-desktop-app) explains **Retry** and **Cancel**.
+- **Undeliverable:** the deck will not deliver the task again. Before delegating it again, giving it to another role or telling you, the report asks the orchestrator to check the worker's pane, because a task the deck handed over before giving up can still have reached it; a `work-done` for it is to be trusted over this report. Otherwise the task can be done twice. [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) explains **Retry** and **Cancel**.
 - **Waiting for input** includes the last lines of the worker's pane, so the orchestrator can see what needs an answer.
 - **Waiting for input** depends on the agent. For Claude Code it means a permission prompt; a Claude Code worker that asks a question in plain text simply ends its turn, so only the timeout report covers it. [Session Management](session-management.md) lists what each status means per agent.
 - **Stopped on an error:** the worker does not go on with the task by itself, and still counts as busy with it. The report includes the last lines of the worker's pane, where the error usually is. To have the same worker try again, the orchestrator delegates the task to that role again with `--supersede`; otherwise it gives the task to another role or tells you. A worker whose provider refused it for a usage limit or credits gets the **Blocked** report instead. Pi and Devin report no failed turn to the deck, so their workers get neither report; the timeout report covers them ([Which agents report which status](session-management.md#which-agents-report-which-status)).
-- **Exited:** the worker still counts as busy with its task. Run `dot-agent-deck pane restart <role>`, or delegate with `--supersede`, before giving that role new work ([One task per worker at a time](orchestration.md#one-task-per-worker-at-a-time)). A `work-done` that arrives just after this report is to be trusted over it.
+- **Exited:** the worker still counts as busy with its task. Run `dot-agent-deck pane restart <role>`, or delegate with `--supersede`, before giving that role new work ([One task per worker at a time](orchestration-delegation.md#one-task-per-worker-at-a-time)). A `work-done` that arrives just after this report is to be trusted over it.
 - **Never came up** and **respawn failed:** re-delegating to the same role runs the same `command` and fails the same way until the role's configuration is fixed, so the orchestrator should tell you or give the task to another role. See [A delegated worker never came up](orchestration.md#a-delegated-worker-never-came-up).
 - **Blocked:** a usage limit can clear on its own. The report asks the orchestrator to check the worker's card first: if it still shows Blocked, give the task to another role or tell you; if the worker is working again, keep waiting.
 
 The exited, never-came-up, respawn-failed and blocked reports name the worker by its pane id, not by its role. The pane id usually contains a form of the orchestration's name. The [daemon log](troubleshooting.md#enabling-debug-logs) line written beside each report names the role and, where there is one, the error.
 
-Native delivery leaves your input box alone. If the doorbell is needed, it waits while anything typed into the input box hasn't been checked; see [A deck prompt waits while you have an unsent draft](orchestration.md#a-deck-prompt-waits-while-you-have-an-unsent-draft).
+Native delivery leaves your input box alone. If the doorbell is needed, it waits while anything typed into the input box hasn't been checked; see [A deck prompt waits while you have an unsent draft](orchestration-delivery.md#a-deck-prompt-waits-while-you-have-an-unsent-draft).
 
 ## Change how long a worker may take
 
@@ -88,7 +88,7 @@ Comments and blank lines before it are fine. **Check:** the first non-comment, n
 
 ## Tune or turn off the other reports
 
-The waiting report and the stopped-on-an-error report share one environment setting. They are read by the daemon, so set them on the command that starts the daemon and restart a daemon that is already running; see [Setting the delivery variables](orchestration.md#setting-the-delivery-variables).
+The waiting report and the stopped-on-an-error report share one environment setting. They are read by the daemon, so set them on the command that starts the daemon and restart a daemon that is already running; see [Setting the delivery variables](orchestration-delivery.md#setting-the-delivery-variables).
 
 | Variable | Default | Values |
 |---|---|---|

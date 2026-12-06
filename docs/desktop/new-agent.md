@@ -66,7 +66,7 @@ If a project defines two orchestrations with the same name, both chips are shown
 - with **No mode**, it starts the daemon's default shell;
 - with **schedule** or **dispatcher**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
 
-With [voice](voice.md#setting-the-command) on, you can also say "set the command to" followed by the command. That only fills the field; the agent starts when you press **Create agent** or say "start it".
+With [voice](voice-commands.md#setting-the-command) on, you can also say "set the command to" followed by the command. That only fills the field; the agent starts when you press **Create agent** or say "start it".
 
 ## Closing and discarding
 
@@ -82,4 +82,4 @@ Closing the dialog (`Escape`, `q`, the close button, or a click outside it) keep
 | No `Orch:` chip for a project | The chosen directory is not the one holding `.dot-agent-deck.toml`, or the file has an error; the form shows the daemon's reason when it has one. [Orchestration](../orchestration.md) covers the file. |
 | "This deck's daemon is older than this app and cannot show the review…" after **Activate orchestration** | The daemon is from an older release, so the app starts no orchestration on it. Upgrade that daemon, or approve on its host with the command in the message and start from the TUI there ([Approving Project Commands](../project-trust.md#a-daemon-from-an-older-release)). |
 | An error under the form after **Create agent** | The daemon refused the start; the message says why, and **Detail** shows the full text. |
-| The agent starts but its status never leaves **RUNNING** | Its hooks are not reporting; see [Troubleshooting → Hooks](../troubleshooting.md#hooks). |
+| The agent starts but its status never leaves **RUNNING** | Its hooks are not reporting; see [Troubleshooting → Hooks](../troubleshooting-agents.md#hooks). |

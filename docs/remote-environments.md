@@ -371,7 +371,7 @@ If you install an agent on the host while connected, reconnect, or install its h
 ssh deck@198.51.100.10 '~/.local/bin/dot-agent-deck hooks install --agent opencode'
 ```
 
-`--agent` takes `claude-code` (the default), `opencode`, `codex`, `devin` or `antigravity`. If a card never leaves its first status, see [Hooks](troubleshooting.md#hooks).
+`--agent` takes `claude-code` (the default), `opencode`, `codex`, `devin` or `antigravity`. If a card never leaves its first status, see [Hooks](troubleshooting-agents.md#hooks).
 
 ## Pull requests on the remote
 

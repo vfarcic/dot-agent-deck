@@ -31,7 +31,7 @@ pub const AREAS: &[Area] = &[
             "installation",
             "session-management",
             "keyboard-shortcuts",
-            "troubleshooting",
+            "troubleshooting*",
             "license",
         ],
     },

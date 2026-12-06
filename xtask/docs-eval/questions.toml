@@ -24,7 +24,7 @@ regex = []
 
 [[question]]
 id = "troubleshooting-02"
-page = "troubleshooting"
+page = "troubleshooting-agents"
 question = "A new agent pane fails with \"Unable to spawn claude because it doesn't exist on the filesystem and was not found in PATH\". What command should I run to check whether my login shell can find claude?"
 all = ["command -v claude"]
 any = []
@@ -33,7 +33,7 @@ regex = []
 
 [[question]]
 id = "troubleshooting-03"
-page = "troubleshooting"
+page = "troubleshooting-messages"
 question = "I run dot-agent-deck inside tmux and Shift+Enter sends the message instead of inserting a new line. What tmux setting should I try?"
 all = ["extended-keys"]
 any = []
@@ -51,7 +51,7 @@ regex = []
 
 [[question]]
 id = "troubleshooting-05"
-page = "troubleshooting"
+page = "troubleshooting-orchestration"
 question = "My dot-agent-deck schedule uses 1-5 in the day-of-week field to mean weekdays, but it runs on the wrong days. What should I write in that field instead?"
 all = ["MON-FRI"]
 any = []
@@ -286,7 +286,7 @@ regex = []
 
 [[question]]
 id = "orchestration-04"
-page = "orchestration"
+page = "orchestration-delivery"
 question = "Since a Codex update, the line the deck types into my Codex pane to wake it lands in the wrong place. How do I stop the deck typing that into Codex agents?"
 all = []
 any = ["doorbell.codex", "DOT_AGENT_DECK_DOORBELL_CODEX"]
@@ -295,7 +295,7 @@ regex = ['\b(false|0)\b']
 
 [[question]]
 id = "orchestration-05"
-page = "orchestration"
+page = "orchestration-config"
 question = "My project's config defines several orchestrations. How do I control which one a schedule opens when the schedule doesn't name one?"
 all = []
 any = []
@@ -304,7 +304,7 @@ regex = ['default\s*=\s*true']
 
 [[question]]
 id = "orchestration-06"
-page = "orchestration"
+page = "orchestration-delegation"
 question = "From an agent outside a team, how do I send a message to the orchestrator of the orchestration running in /home/me/shop?"
 all = ["dot-agent-deck inbox send", "--folder"]
 any = []
@@ -475,7 +475,7 @@ regex = []
 
 [[question]]
 id = "desktop-voice-02"
-page = "desktop/voice"
+page = "desktop/voice-typing"
 question = "In the desktop app's voice typing mode, what do I say to remove the words I just dictated without clearing the rest of the prompt?"
 all = []
 any = ["scratch that", "scratch it", "delete that", "undo that"]
@@ -493,7 +493,7 @@ regex = []
 
 [[question]]
 id = "desktop-voice-04"
-page = "desktop/voice"
+page = "desktop/voice-reading"
 question = "With voice Reading turned on, what is the maximum number of agents a single daemon lets be read aloud at once?"
 all = []
 any = []
@@ -502,7 +502,7 @@ regex = ['\b32\b']
 
 [[question]]
 id = "desktop-voice-05"
-page = "desktop/voice"
+page = "desktop/voice-commands"
 question = "What can I say on the desktop dashboard to open a daemon's host figures (disk, load, memory) by voice?"
 all = []
 any = ["show host", "open host info", "show resource usage"]
@@ -701,7 +701,7 @@ regex = []
 
 [[question]]
 id = "telemetry-02"
-page = "telemetry"
+page = "telemetry-reference"
 question = "In my telemetry backend, which attribute on a dot-agent-deck agent.run span tells me whether the run ended because the agent exited by itself, its pane was closed, or the daemon shut down?"
 all = ["deck.run.end_reason"]
 any = []
@@ -719,7 +719,7 @@ regex = ['claude_code_enable_telemetry\W{0,3}(to\W{0,3})?0']
 
 [[question]]
 id = "telemetry-04"
-page = "telemetry"
+page = "telemetry-reference"
 question = "The dot-agent-deck daemon sends its own warnings and errors to my backend as OTLP log records. Which environment variable setting stops just those log records while the traces keep flowing?"
 all = ["OTEL_LOGS_EXPORTER"]
 any = []
@@ -728,7 +728,7 @@ regex = ['otel_logs_exporter\W{0,3}(to\W{0,3})?none']
 
 [[question]]
 id = "telemetry-05"
-page = "telemetry"
+page = "telemetry-resources"
 question = "How can I see what dot-agent-deck's per-run CPU/memory/disk collector would send, by taking one sample and printing it instead of sending it to my backend?"
 all = ["dot-agent-deck-collector", "--once", "--stdout"]
 any = []
