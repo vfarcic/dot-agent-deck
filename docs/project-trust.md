@@ -187,6 +187,10 @@ When the panel will not save:
 - **The file or its permissions changed while it saved**: it writes nothing and says so. Press **Reload**, which keeps what you typed, and save again.
 - **It is not known whether the commands were saved**, because the daemon did not answer in time or the connection was lost: press **Reload** to see what the file holds now; your changes stay in the panel. If **Reload** cannot read the file, the panel keeps your changes and offers **Retry**.
 
+If the file was saved but could not be read back, the panel says it was saved and reads it again.
+
+**Commands saved on this device by an earlier version.** An earlier version of the desktop app kept the commands you set in the app itself. The panel shows them once, under that heading, next to what the file holds for each role, with two choices: **Write to this orchestration** writes the ones that belong to its roles into `.dot-agent-deck.toml`, and also sets a role's agent when the saved command clearly belongs to one agent, and **Forget saved commands** drops them. The commands are not used until you write them.
+
 The TUI has no such panel: edit the file, and the TUI asks for the review the next time you start the orchestration.
 
 ## What the review does not cover

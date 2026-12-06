@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen. It has five sections: **Appearance**, **Daemons**, **Voice**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them. Press `Escape` to close it.
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with five sections: **Appearance**, **Daemons**, **Voice**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it.
 
 **Daemons** is described on its own page, [Daemons](daemons.md), and **Voice** on [Voice Control](voice.md).
 
@@ -53,7 +53,7 @@ The desktop app and the TUI share no settings file: the TUI's `config.toml` and 
 
 ## Keyboard shortcuts
 
-The desktop app has its own app-level shortcuts, and it does not read the TUI's `keybindings.toml` or offer a customisation of its own. Some shortcuts are the same in both clients: `Ctrl+N` (`⌘N`) for a new agent, and the keys for editing an agent's prompt ([Keyboard Shortcuts → Editing an agent's prompt](../keyboard-shortcuts.md#editing-an-agents-prompt)). The TUI's command-mode keys ([Keyboard Shortcuts](../keyboard-shortcuts.md)) do not apply to it.
+The desktop app has its own app-level shortcuts, and it does not read the TUI's `keybindings.toml` or offer a customisation of its own. Some shortcuts are the same in both clients: `Ctrl+N` for a new agent (the desktop app also accepts `⌘N`), and the keys for editing an agent's prompt ([Keyboard Shortcuts → Editing an agent's prompt](../keyboard-shortcuts.md#editing-an-agents-prompt)). The TUI's command-mode keys ([Keyboard Shortcuts](../keyboard-shortcuts.md)) do not apply to it.
 
 | Keys | Where | Does |
 | --- | --- | --- |
@@ -70,11 +70,11 @@ The desktop app has its own app-level shortcuts, and it does not read the TUI's 
 
 While you are typing in an agent's terminal, your keys go to the agent the way they do in the TUI, so the agent's own shortcuts work: `Escape`, `Tab`, `Shift+Tab`, the arrow keys and `Ctrl` with a letter all reach it. `Ctrl+C` interrupts the agent, and `Escape` goes to the agent rather than closing the pane, so use **Back to dashboard** to leave. The zoom keys stay with the app.
 
-To start a new line without sending the message, press `Shift+Enter` or `Ctrl+J`; both work in every supported agent. `Ctrl+Enter` reaches the agent as `Ctrl+Enter`, and what it does is up to the agent, as it is in the TUI. See [Shift+Enter or Ctrl+Enter sends the message](../troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message) for what each agent does with it.
+To start a new line without sending the message, press `Shift+Enter` or `Ctrl+J`; both work in Claude Code, OpenCode, Codex, Pi and Devin (in Antigravity they have not been checked). `Ctrl+Enter` reaches the agent as `Ctrl+Enter`, and what it does is up to the agent, as it is in the TUI. See [Shift+Enter or Ctrl+Enter sends the message](../troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message) for what each agent does with it.
 
 #### Editing and pasting in an agent's prompt
 
-The agent's prompt answers to the same text-editing shortcuts as in the TUI, in every supported agent, on every platform: `Home` / `End` or `⌘←` / `⌘→` for the start and end of the line, `Ctrl+←` / `Ctrl+→` or `⌥←` / `⌥→` to move by a word, `⌘⌫` to delete to the start of the line, `Ctrl+Backspace` or `⌥⌫` to delete the previous word, and `Ctrl+Delete` or `⌥⌦` to delete the next one. Outside a Mac, `⌥` is `Alt` and `⌘` is the Windows key. [Editing an agent's prompt](../keyboard-shortcuts.md#editing-an-agents-prompt) has the table, which chords your system keeps for itself, and how agents differ. On Linux the app cannot see the Super key, so `Super+←` arrives as a plain `←`; use `Home` and `End` there.
+The agent's prompt answers to the same text-editing shortcuts as in the TUI, in the agents and on the platforms [Editing an agent's prompt](../keyboard-shortcuts.md#editing-an-agents-prompt) lists: `Home` / `End` or `⌘←` / `⌘→` for the start and end of the line, `Ctrl+←` / `Ctrl+→` or `⌥←` / `⌥→` to move by a word, `⌘⌫` to delete to the start of the line, `Ctrl+Backspace` or `⌥⌫` to delete the previous word, and `Ctrl+Delete` or `⌥⌦` to delete the next one. Outside a Mac, `⌥` is `Alt` and `⌘` is the Windows key. [Editing an agent's prompt](../keyboard-shortcuts.md#editing-an-agents-prompt) has the table, which chords your system keeps for itself, and how agents differ. On Linux the app cannot see the Super key, so `Super+←` arrives as a plain `←`; use `Home` and `End` there.
 
 Paste follows the computer you are typing on, not the machine the agent runs on:
 

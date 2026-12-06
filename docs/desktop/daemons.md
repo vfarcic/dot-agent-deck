@@ -20,7 +20,7 @@ Its last entry, below a line, is **Add a daemon…**, which opens the form for [
 
 The app reaches a remote daemon through an ssh tunnel, using the `ssh` program on this computer and your ssh config. It does not install DOT Deck on a new host, so do that first. Once the deck is installed there, the app can [start its daemon](#start-a-daemon-from-the-app) and [upgrade it](#upgrade-a-remote-daemon).
 
-1. **Make ssh to the host work without a prompt, with its host key already accepted.** The app cannot answer ssh's questions, so a password prompt fails the connection. So does a host key this computer has not accepted yet, even when your ssh config would accept a new one on its own: the app connects only to a host whose key verifies against what this computer's ssh already trusts (its `known_hosts` files, or a host certificate authority they trust), both to watch its daemon and to start one. Check from a terminal: connect once with `ssh <user>@<host>` and accept the host key if asked, then `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <user>@<host> true` must exit 0 without asking anything.
+1. **Make ssh to the host work without a prompt, with its host key already trusted.** The app cannot answer ssh's questions, so a password prompt fails the connection. So does a host key this computer's ssh does not trust yet, even when your ssh config would accept a new one on its own: the app has no first-use acceptance, and connects only to a host whose key verifies against the trust sources your ssh config sets up: its known-hosts files (a host certificate authority listed there included) or a `KnownHostsCommand`, both to watch its daemon and to start one. Check from a terminal: with the usual known-hosts setup, connect once with `ssh <user>@<host>` and accept the host key if asked, then `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <user>@<host> true` must exit 0 without asking anything.
 2. **Install the deck on the host.** See [What a remote daemon must already have](#what-a-remote-daemon-must-already-have).
 3. **Add the daemon in the app.** Open the add form in any of these ways; they all open the same form:
    - choose **Add a daemon…** at the bottom of the Dashboard's **Daemon** selector;
@@ -70,7 +70,7 @@ A field whose value the app refuses (a character ssh would misread, a key path t
 | `<daemon> has no daemon socket path yet, and this test could not discover one.` | Check that `dot-agent-deck` is installed on the host, in `~/.local/bin`, on its `PATH` or in a Homebrew `bin` directory, and that a daemon is running there; or fill in **Daemon socket** yourself. |
 | `No ssh program was found on this machine, so no remote daemon can be reached.` | Install an OpenSSH client. |
 
-A test also lists what your ssh config adds to the tunnel (for example port forwards) and which files host keys are checked against, because the tunnel carries those for as long as it is open.
+A test also lists what your ssh config adds to the tunnel (for example port forwards) and where host keys are checked against (known-hosts files, or a `KnownHostsCommand`), because the tunnel carries those for as long as it is open.
 
 ## What a remote daemon must already have
 
@@ -109,7 +109,7 @@ The section shows why, under its message; **Technical details** under it holds w
 | --- | --- |
 | `The app cannot reach <host> over ssh. Check that the host is up and reachable from this machine.` | Check the host is up, and that `ssh <user>@<host>` works from this computer. |
 | `ssh could not log in to <host>. …` | Check the key in this daemon's settings, or your `~/.ssh/config`; `ssh -o BatchMode=yes <user>@<host> true` must work without a prompt. |
-| `The ssh host key of <host> is not trusted yet. …` | The app uses only a host key that verifies against what this computer's ssh already trusts, and does not accept a new one on first use even when your ssh config would. Run the command the message names once in a terminal, check the key and accept it, then try again. |
+| `The ssh host key of <host> is not trusted yet. …` | The app uses only a host key that verifies against your ssh config's trust sources (known-hosts files or a `KnownHostsCommand`), and does not accept a new one on first use even when your ssh config would. Run the command the message names once in a terminal, check the key and accept it, then try again. |
 | `dot-agent-deck is not installed on <host>. …` | The app looked in `~/.local/bin` and for a Homebrew install on the host. Install it there with Homebrew (`brew install vfarcic/tap/dot-agent-deck`), or run `dot-agent-deck remote add <name> <user@host>` from a terminal, then press **Start daemon** again. |
 | `The dot-agent-deck on <host> is too old to report whether its daemon is running. …` | Upgrade it with `dot-agent-deck remote upgrade <name>`. |
 | `The app could not read this deck's entry in the deck list (remotes.toml), so it does not know which dot-agent-deck to run on <host>.` | Check that the daemon is still listed by `dot-agent-deck remote list` and that its entry in `remotes.toml` is valid; **Technical details** says what the app could not read. |

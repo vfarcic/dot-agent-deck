@@ -1,6 +1,8 @@
 # Schedules
 
-A schedule in DOT Deck (`dot-agent-deck`) runs a prompt on a cron timetable: when it comes due, the deck opens a tab in the schedule's working directory, starts an agent there (or an orchestration, if that directory defines one) and sends it the prompt. To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues). Create one with `dot-agent-deck schedule add --name <name> --cron "<cron>" --working-dir <dir> --command <agent> --prompt "<prompt>"`, or with the **schedule** mode of **New agent** in either client. This page shows how to create, check, change and troubleshoot schedules, and ends with a complete [reference](#reference) for the schedules file, the cron syntax and the `dot-agent-deck schedule` command.
+A schedule in DOT Deck (`dot-agent-deck`) runs a prompt on a cron timetable: when it comes due, the deck opens a tab in the schedule's working directory, starts an agent there (or an orchestration, if that directory defines one) and sends it the prompt. Create one with `dot-agent-deck schedule add --name <name> --cron "<cron>" --working-dir <dir> --command <agent> --prompt "<prompt>"`, or with the **schedule** mode of **New agent** in either client. This page shows how to create, check, change and troubleshoot schedules, and ends with a complete [reference](#reference) for the schedules file, the cron syntax and the `dot-agent-deck schedule` command.
+
+To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues).
 
 Schedules run inside the deck's daemon, not inside the TUI or the desktop app. Each daemon runs the schedules in the schedules file on its own machine (`~/.config/dot-agent-deck/schedules.toml` by default; see [The schedules file](#the-schedules-file)), and only while it is running; see [Keep schedules running](#keep-schedules-running).
 

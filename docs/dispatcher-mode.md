@@ -1,8 +1,8 @@
 # Dispatcher Mode
 
-A dispatcher pane is an ordinary conversational agent in DOT Deck (`dot-agent-deck`) that can also start work in the background. Start one with the `dispatcher` mode of **New agent** (`Ctrl+n` in the TUI), then ask it to start something, such as *"start work on the login timeout bug"*, and it creates an isolated copy of the repository (a git worktree next to your project), starts one agent or a whole [orchestration](orchestration.md) in it, and gives it the task. Your own working tree is not touched. Each unit it starts gets its own copy, so several units can work at once without colliding with each other or with you. When a unit finishes, it reports back into the dispatcher's conversation.
+A dispatcher pane is an ordinary conversational agent in DOT Deck (`dot-agent-deck`) that can also start work in the background. Start one with the `dispatcher` mode of **New agent** (`Ctrl+n` in the TUI), then ask it to start something, such as *"start work on the login timeout bug"*, and it creates an isolated copy of the repository (a git worktree next to your project), starts one agent or a whole [orchestration](orchestration.md) in it, and gives it the task. When a unit finishes, it reports back into the dispatcher's conversation.
 
-The dispatcher still answers questions and does work like any other agent; starting a unit is one more thing you can ask it for.
+Your own working tree is not touched. Each unit it starts gets its own copy, so several units can work at once without colliding with each other or with you. The dispatcher still answers questions and does work like any other agent; starting a unit is one more thing you can ask it for.
 
 Use it when you want something started without derailing the conversation you are in, when you want several things worked on at the same time (three bugs, three PRs to verify), or when a half-finished change must not disturb your working tree. For work you want done in front of you, open an ordinary agent pane instead.
 

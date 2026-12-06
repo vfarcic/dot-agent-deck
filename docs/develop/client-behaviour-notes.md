@@ -53,4 +53,4 @@ Design rationale and mechanism detail that used to sit in the published user pag
 
 ## Desktop App details taken off the user page (issue #2664)
 
-- **Agent Profiles and commands an earlier version kept.** Commands an earlier version of the desktop app kept in the app itself are shown once in the experimental **Agent Profiles** panel, to write into an orchestration or forget; when such a command clearly belongs to one agent, writing it also sets the role's agent. The user page ([`docs/desktop/index.md`](../desktop/index.md#features-behind-the-experimental-flag)) describes the panel without this migration.
+- **Agent Profiles and commands an earlier version kept.** Commands an earlier version of the desktop app kept in the app itself are shown once in the experimental **Agent Profiles** panel, to write into an orchestration or forget; when such a command clearly belongs to one agent, writing it also sets the role's agent. The user page ([`docs/project-trust.md`](../project-trust.md#changing-a-roles-command-from-the-desktop-app)) names the two choices; how and where the earlier version stored them stays here.
