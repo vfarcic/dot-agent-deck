@@ -42,13 +42,31 @@ struct QuestionFile {
     question: Vec<Question>,
 }
 
+/// Whether question `id` may belong to the page whose id prefix is
+/// `page_prefix` (the slug with `/` as `-`, plus a trailing `-`). It may when
+/// it starts with that prefix, or when the page was split out of the page the
+/// id names: the set is frozen, so a split moves a question's `page` and keeps
+/// its id (`troubleshooting-02` on page `troubleshooting-agents`). The id's
+/// page part is the id without its trailing `-<number>`.
+fn id_fits_page(id: &str, page_prefix: &str) -> bool {
+    if id.starts_with(page_prefix) {
+        return true;
+    }
+    let stem = match id.rsplit_once('-') {
+        Some((stem, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => stem,
+        _ => return false,
+    };
+    !stem.is_empty() && page_prefix.starts_with(&format!("{stem}-"))
+}
+
 /// Parse and validate a question file.
 ///
 /// Refused: a duplicate id, an id that does not start with its page's
-/// prefix, an empty question, a question with nothing to grade (`all`, `any`
-/// and `regex` all empty), an empty expectation string, an expectation holding
-/// a backtick (answers are graded with backticks removed, so it could never
-/// match), and a regex that does not compile.
+/// prefix (or with the prefix of the page it was split from: see
+/// [`id_fits_page`]), an empty question, a question with nothing to grade
+/// (`all`, `any` and `regex` all empty), an empty expectation string, an
+/// expectation holding a backtick (answers are graded with backticks removed,
+/// so it could never match), and a regex that does not compile.
 pub fn parse(text: &str) -> Result<Vec<Question>, String> {
     let file: QuestionFile =
         toml::from_str(text).map_err(|e| format!("question file does not parse: {e}"))?;
@@ -58,7 +76,7 @@ pub fn parse(text: &str) -> Result<Vec<Question>, String> {
             return Err(format!("duplicate question id `{}`", q.id));
         }
         let prefix = format!("{}-", q.page.replace('/', "-"));
-        if !q.id.starts_with(&prefix) {
+        if !id_fits_page(&q.id, &prefix) {
             return Err(format!(
                 "question `{}`: its id must start with `{prefix}` (from page `{}`)",
                 q.id, q.page
@@ -159,6 +177,31 @@ all = ["dot-agent-deck close"]
     fn refuses_an_id_without_its_page_prefix() {
         let text = ONE.replace("id = \"closing-agents-01\"", "id = \"other-01\"");
         assert!(parse(&text).unwrap_err().contains("must start with"));
+    }
+
+    #[test]
+    fn keeps_the_id_of_the_page_a_question_was_split_from() {
+        let split = ONE.replace(
+            "page = \"closing-agents\"",
+            "page = \"closing-agents-units\"",
+        );
+        assert!(parse(&split).is_ok());
+        let nested = ONE
+            .replace("closing-agents-01", "desktop-voice-02")
+            .replace(
+                "page = \"closing-agents\"",
+                "page = \"desktop/voice-typing\"",
+            );
+        assert!(parse(&nested).is_ok());
+        // A sibling page that only shares a leading word with the id's page does not qualify.
+        let unrelated = ONE.replace("page = \"closing-agents\"", "page = \"closing-other\"");
+        assert!(parse(&unrelated).unwrap_err().contains("must start with"));
+        let no_number = ONE.replace("closing-agents-01", "closing-agents-x");
+        let no_number = no_number.replace(
+            "page = \"closing-agents\"",
+            "page = \"closing-agents-units\"",
+        );
+        assert!(parse(&no_number).unwrap_err().contains("must start with"));
     }
 
     #[test]
