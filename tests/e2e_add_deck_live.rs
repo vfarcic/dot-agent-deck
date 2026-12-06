@@ -47,9 +47,12 @@
 //!   takes the same `ssh` through `DOT_AGENT_DECK_E2E_SSH_PROGRAM`, since it
 //!   resolves ssh from a fixed list rather than `PATH`.
 //!
-//! The sshd runs under a small supervisor that kills it, by its own pid, when
-//! the test drops it, when the test process dies in any way, or after the
-//! deck's lifetime; the sandbox daemon is stopped by its own process group.
+//! The sshd runs under a small supervisor, in a process group of its own, that
+//! kills that group when the test drops it, when the test process dies after
+//! the supervisor has started (`SIGKILL` included), or after the deck's
+//! lifetime. That ends sshd's master process, not a session it had already
+//! accepted, which ends when its client disconnects. The sandbox daemon is
+//! stopped by its own process group.
 
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_view.rs"]
@@ -58,6 +61,7 @@ mod inbox_view;
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -173,8 +177,8 @@ fn keygen(path: &Path, comment: &str) {
 }
 
 /// A real sshd on loopback plus the deck daemon "running on" that host, owned
-/// by this test: the sshd is stopped by its pid on drop, the daemon by its
-/// process group ([`DaemonProc`]'s drop).
+/// by this test: the sshd is stopped by its supervisor's process group on drop
+/// ([`Sshd`]'s drop), the daemon by its own ([`DaemonProc`]'s drop).
 struct TestHost {
     /// Held for its drop, which stops the server.
     _sshd: Sshd,
@@ -465,72 +469,89 @@ impl TestHost {
     }
 }
 
-/// Runs the test host's sshd and bounds its life (review R4 of issue #2663).
+/// Runs the test host's sshd and bounds its life (reviews R4, R7 and R8 of
+/// issue #2663).
 ///
-/// `$1` is the most seconds the server may live; the rest is its command. The
-/// supervisor's stdin is a pipe whose only write end the test process holds,
-/// so it reads end-of-file the moment the test drops it or dies in any way,
-/// `SIGKILL` included, and then kills the server. It also kills the server
-/// when the lifetime runs out, and prints the server's pid first on stdout.
-/// Every kill names the server's own pid, which cannot be reused while this
-/// script, its parent, has not reaped it.
+/// `$1` is the most seconds the server may live; the rest is its command.
+/// [`Sshd::spawn`] starts this script as the leader of its own process group,
+/// and every kill in it is `kill -s KILL 0`, which signals that group: the
+/// script, its two watchers and the server's master process, whatever pids
+/// they have, and no process outside the group. No kill names a numeric pid,
+/// so a pid the system has reused cannot be hit.
+///
+/// The script arms both watchers before it does anything that can fail:
+/// - the lifeline: the script's stdin is a pipe whose only write end the test
+///   process holds, so the watcher reads end-of-file when the test drops it or
+///   the test process dies, `SIGKILL` included, and kills the group;
+/// - the timer: it kills the group when the lifetime runs out.
+///
+/// Only then does it print the server's pid on stdout, as the handshake that
+/// says both are armed, with `SIGPIPE` ignored so that a test that has
+/// already gone cannot stop the script there. When the server exits by
+/// itself, the script kills the group to end the watchers.
+///
+/// What this does not cover: the master process is the one sshd the group
+/// holds. A session sshd accepted runs in a session of its own, so killing
+/// the group does not end a session that was already accepted; such a session
+/// ends when its client disconnects.
 const SSHD_SUPERVISOR: &str = r#"#!/bin/sh
 max=$1
 shift
-exec 3<&0
-"$@" </dev/null >/dev/null 3<&- &
+exec 3<&0 0</dev/null
+"$@" >/dev/null 3<&- &
 server=$!
-printf '%s\n' "$server"
-exec >/dev/null
-( read -r _ <&3; kill -9 "$server" 2>/dev/null ) &
-lifeline=$!
+( read -r _ <&3; kill -s KILL 0 ) >/dev/null 2>&1 &
 exec 3<&-
-( trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$max" & nap=$!; wait "$nap"; kill -9 "$server" 2>/dev/null ) &
-timer=$!
+( sleep "$max"; kill -s KILL 0 ) >/dev/null 2>&1 &
+trap '' PIPE
+printf '%s\n' "$server" 2>/dev/null
+exec >/dev/null
 wait "$server"
-kill "$lifeline" "$timer" 2>/dev/null
+kill -s KILL 0
 "#;
 
 /// The test host's sshd under [`SSHD_SUPERVISOR`], held from the moment it is
 /// spawned: dropping it, on any path including a panic before [`TestHost`]
-/// exists, stops that server and reaps the supervisor.
+/// exists, kills the supervisor's process group and reaps the supervisor.
 struct Sshd {
     supervisor: Child,
-    /// The write end of the supervisor's lifeline; dropping it stops the server.
+    /// The write end of the supervisor's lifeline; dropping it kills the group.
     lifeline: Option<std::process::ChildStdin>,
-    /// The sshd's own pid, as the supervisor reported it.
-    server: Option<libc::pid_t>,
 }
 
 impl Sshd {
-    fn spawn(supervisor: &Path, config: &Path, log: &Path) -> Self {
-        let mut child = Command::new("/bin/sh")
-            .arg(supervisor)
-            .arg(DECK_LIFETIME_SECS)
-            .arg(sshd_binary().unwrap())
-            .args(["-D", "-e", "-f"])
-            .arg(config)
+    /// Start `command` under [`SSHD_SUPERVISOR`] as a new process group,
+    /// without waiting for its handshake.
+    fn start(supervisor: &Path, command: &Command, stderr: Stdio) -> Child {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg(supervisor).arg(DECK_LIFETIME_SECS);
+        cmd.arg(command.get_program()).args(command.get_args());
+        cmd.process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(fs::File::create(log).unwrap())
+            .stderr(stderr)
             .spawn()
-            .expect("start the test host's sshd supervisor");
+            .expect("start the test host's sshd supervisor")
+    }
+
+    fn spawn(supervisor: &Path, config: &Path, log: &Path) -> Self {
+        let mut server = Command::new(sshd_binary().unwrap());
+        server.args(["-D", "-e", "-f"]).arg(config);
+        let mut child = Self::start(supervisor, &server, fs::File::create(log).unwrap().into());
         let lifeline = child.stdin.take();
         let stdout = child.stdout.take();
-        let mut sshd = Self {
+        let sshd = Self {
             supervisor: child,
             lifeline,
-            server: None,
         };
         let mut first = String::new();
         if let Some(stdout) = stdout {
             use std::io::BufRead;
             let _ = std::io::BufReader::new(stdout).read_line(&mut first);
         }
-        sshd.server = first.trim().parse().ok();
         assert!(
-            sshd.server.is_some(),
-            "the sshd supervisor must report the server's pid, got {first:?}"
+            first.trim().parse::<libc::pid_t>().is_ok(),
+            "the sshd supervisor must report the server's pid once both watchers are armed, got {first:?}"
         );
         sshd
     }
@@ -541,29 +562,71 @@ impl Sshd {
     }
 }
 
+/// Kill the process group `supervisor` leads, before it is reaped.
+///
+/// The group id is the supervisor's pid, and the supervisor is this process's
+/// own child: until [`Child::wait`] reaps it, that pid is not reused, and the
+/// system gives no new process an id that a live group still holds. So this
+/// reaches the supervisor's group and nothing else.
+fn kill_supervisor_group(supervisor: &Child) {
+    // SAFETY: killpg(2) on a group our own unreaped child leads; see above.
+    unsafe { libc::killpg(supervisor.id() as libc::pid_t, libc::SIGKILL) };
+}
+
 impl Drop for Sshd {
     fn drop(&mut self) {
-        // By this server's own pid only, never a pattern another sshd could
-        // match. Closing the lifeline has the supervisor kill it; a supervisor
-        // that has not finished in time is killed with it, both by pid, before
-        // the supervisor is reaped (so the server's pid is not yet reusable).
+        // Closing the lifeline has the supervisor kill its own group. Kill
+        // the group from here as well, by the id of the child this process
+        // has not reaped, in case the supervisor did not get there; then reap.
+        // Never a pattern another sshd could match.
         drop(self.lifeline.take());
-        let supervisor = RefCell::new(&mut self.supervisor);
-        let gone = common::wait_until(Duration::from_secs(10), || {
-            supervisor.borrow_mut().try_wait().ok().flatten().is_some()
-        });
-        if !gone {
-            if let Some(pid) = self.server {
-                // SAFETY: kill(2) on the pid our own supervisor child started.
-                // The supervisor reaps it only in its last two steps, so while
-                // the supervisor runs the pid is the server's, but for that
-                // instant.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-            let _ = self.supervisor.kill();
-        }
+        kill_supervisor_group(&self.supervisor);
         let _ = self.supervisor.wait();
     }
+}
+
+/// Scenario: Start the sshd supervisor with a harmless `sleep 600` in place of
+/// sshd and close both of the test's pipe ends to it at once, before it has
+/// printed its handshake, the way a test killed right after the spawn leaves
+/// them. The supervisor and its stand-in server must both be gone within a
+/// bound: the pipe they share as stderr reads end-of-file only once every
+/// process holding it has exited.
+#[test]
+fn sshd_supervisor_ends_its_server_when_the_test_goes_before_the_handshake() {
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    common::init_test_env();
+    let dir = common::harness_tempdir().expect("supervisor test temp root");
+    let supervisor = dir.path().join("sshd-supervisor.sh");
+    script(&supervisor, SSHD_SUPERVISOR);
+    let mut server = Command::new("sleep");
+    server.arg("600");
+    let mut child = Sshd::start(&supervisor, &server, Stdio::piped());
+    drop(child.stdin.take());
+    drop(child.stdout.take());
+
+    let mut stderr = child.stderr.take().expect("the supervisor's stderr");
+    let closed = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let closed = Arc::clone(&closed);
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stderr.read_to_end(&mut sink);
+            closed.store(true, Ordering::SeqCst);
+        })
+    };
+    let gone = common::wait_until(Duration::from_secs(30), || closed.load(Ordering::SeqCst));
+    if !gone {
+        kill_supervisor_group(&child);
+    }
+    let _ = child.wait();
+    let _ = reader.join();
+    assert!(
+        gone,
+        "the supervisor and its server must be gone once both of the test's pipe ends close"
+    );
 }
 
 fn remote_list(deck: &TuiDeck) -> String {
