@@ -37,11 +37,13 @@ chmod +x ~/.local/bin/dot-agent-deck
 
 [Installation](installation.md) has the desktop app's details and the other methods (Nix, building from source).
 
-**Check:**
+**Check** (the TUI and the CLI, or the desktop app on Linux, whose `.deb` installs `dot-agent-deck`):
 
 ```bash
 dot-agent-deck --version    # prints: dot-agent-deck <version>
 ```
+
+With only the desktop app on macOS, `dot-agent-deck` is not on your `PATH`: check the app in Step 2 instead, and run the app's own copy for the commands below, `"/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck"`.
 
 If this says `command not found` after the Linux download, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
 
