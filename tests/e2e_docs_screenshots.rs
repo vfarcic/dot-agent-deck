@@ -335,6 +335,9 @@ fn capture_unless(
             "Dir field is too narrow for the docs path"
         );
         page.replace_range(start..end, &format!("{display:<width$}"));
+        for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"] {
+            assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
+        }
     }
     write_page(scenario, &page);
     true
@@ -1159,6 +1162,280 @@ fn docs_screenshot_new_agent() {
     });
 }
 
+/// What the `add-deck-agent` scene's pane runs: a stand-in that fetches the
+/// briefing the deck delivered, once, and prints the start of the message
+/// (from its header, without the session preamble before it), as many whole
+/// lines as fit the pane, redrawn when the pane is resized. Nothing
+/// else: no ready markers or composer, so the image shows the pane as a user
+/// would see an agent that has just read its task. The deck's doorbell lines
+/// arrive on its input, which it reads and ignores.
+const ADD_DECK_STAND_IN: &str = r#"import os, select, subprocess, sys, termios, time, tty
+tty.setraw(0, termios.TCSANOW)
+text = ''
+deadline = time.time() + 60
+while time.time() < deadline:
+    result = subprocess.run([sys.argv[1], 'inbox', 'fetch'], capture_output=True, timeout=8)
+    if b' remote add ' in result.stdout:
+        text = result.stdout.decode('utf-8', 'replace')
+        # From the message itself: the session preamble before it is the
+        # deck's general note to any agent, not this task.
+        # The header starts a line; the preamble quotes its form mid-line.
+        text = text[text.find('\n[dot-agent-deck message ') + 1:]
+        break
+    time.sleep(0.2)
+def draw():
+    cols, rows = os.get_terminal_size(0)
+    shown, budget = [], rows - 1
+    for line in text.split('\n'):
+        need = max(1, -(-len(line) // max(cols, 1)))
+        if need > budget:
+            break
+        shown.append(line)
+        budget -= need
+    os.write(1, ('\x1b[2J\x1b[H' + '\r\n'.join(shown)).encode())
+draw()
+geometry = os.get_terminal_size(0)
+while True:
+    if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
+        break
+    if os.get_terminal_size(0) != geometry:
+        geometry = os.get_terminal_size(0)
+        draw()
+"#;
+
+/// Scenario: With the TUI open, run `dot-agent-deck remote setup --command`
+/// with a stand-in agent, then press `1` to open its card's pane. The deck
+/// names its card `add a deck` and delivers the briefing; the stand-in fetches
+/// it and prints its start, and a Claude Code session event gives the card
+/// Claude Code's badge. Capture the pane with the briefing's opening and its
+/// "First, ask" section in view.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_agent() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder
+            .with_launch_subdir(DOCS_PROJECT_DIR)
+            .with_env("DOT_AGENT_DECK_DOORBELL_TICK_MS", "25")
+            .with_env("PATH", "/usr/bin:/bin")
+    });
+    deck.wait_for_string("No active agents");
+    let script = deck.workdir().join(".add-deck-stand-in.py");
+    std::fs::write(&script, ADD_DECK_STAND_IN).unwrap();
+    let quote = |s: &str| s.replace('\'', "'\\''");
+    let command = common::capability_export_command(&format!(
+        "exec python3 '{}' '{}'",
+        quote(&script.to_string_lossy()),
+        quote(&common::contained_deck_binary().to_string_lossy()),
+    ));
+    let setup = deck.run_deck_cli(deck.home_dir(), &["remote", "setup", "--command", &command]);
+    assert!(
+        setup.status.success(),
+        "remote setup must start the stand-in: {}{}",
+        String::from_utf8_lossy(&setup.stdout),
+        String::from_utf8_lossy(&setup.stderr)
+    );
+
+    let name = dot_agent_deck::remote_setup::DISPLAY_NAME;
+    let record = wait_for_record(&deck, name, |r| r.pane_id_env.is_some());
+    deck.wait_for_string(name);
+    // Card 1's pane, opened as a user would from command mode.
+    deck.send_keys(b"1");
+    let pane_id = record.pane_id_env.clone().unwrap();
+    // What the card shows of the agent comes from its hooks: this is the line
+    // a current Claude Code's hooks send, attested by the pane's capability
+    // token (the deck refuses a pane's event without it) and stamped with the
+    // sending deck's build, so the card carries no notice about old hooks.
+    let cwd = record.cwd.clone().expect("the add-deck pane's directory");
+    let token = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(common::recorded_hook_capability(
+            Path::new(&cwd),
+            &record.id,
+        ))
+        .expect("the stand-in's hook capability");
+    send(
+        &deck,
+        serde_json::json!({
+            "session_id": "docs-add-deck",
+            "agent_type": "claude_code",
+            "event_type": "session_start",
+            "timestamp": Utc::now().to_rfc3339(),
+            "cwd": cwd,
+            "pane_id": pane_id,
+            "agent_id": record.id,
+            "token": token,
+            "deck_build": inbox::SYNTHETIC_DECK_BUILD,
+            "metadata": { "display_name": name },
+        }),
+    );
+    wait_for_record(&deck, name, |r| {
+        r.live.as_ref().is_some_and(|live| {
+            live.agent_type.as_ref().map(|kind| serde_json::json!(kind))
+                == Some(serde_json::json!("claude_code"))
+        })
+    });
+
+    // The pane prints the deck's own path and the scene's directories, all
+    // under the harness's temp root; the image shows the paths a user's
+    // machine has. Longest first, so a path inside another is not split.
+    let root = deck.workdir().to_path_buf();
+    let root_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a UTF-8 folder name")
+        .to_string();
+    let swaps = [
+        (
+            common::contained_deck_binary().display().to_string(),
+            "/home/dev/.local/bin/dot-agent-deck".to_string(),
+        ),
+        // `remote setup` starts the agent in HOME, which is inside the root.
+        (
+            deck.home_dir().display().to_string(),
+            "/home/dev".to_string(),
+        ),
+        (root.display().to_string(), "/home/dev".to_string()),
+    ];
+    let page = deck.capture_screen_when("add-deck-agent", |screen| {
+        let grid = screen.contents();
+        // `remote setup` starts the pane at 80 columns; the stand-in redraws
+        // at the pane's width once the TUI resizes it, and only that frame
+        // keeps this phrase on one row.
+        if !(grid.contains("You are helping the user add a deck")
+            && grid.contains("dot-agent-deck: install the deck there")
+            && grid.contains("## First, ask")
+            && grid.contains("Claude")
+            && !grid.contains("Created agent")
+            && !grid.contains("too old")
+            && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)))
+        {
+            return None;
+        }
+        // The card names the agent's folder, HOME, by its last component.
+        let redacted = redact_screen(
+            screen,
+            &swaps,
+            &[(root_name.as_str(), "dev"), ("Dir:  home", "Dir:  dev")],
+        );
+        let text = redacted.screen().contents();
+        for leak in [
+            "/var/tmp",
+            "dad-tests-",
+            "dad-e2e-",
+            "deck-under-test",
+            "DOORBELL",
+            "COMPOSER:",
+            root_name.as_str(),
+        ] {
+            assert!(
+                !text.contains(leak),
+                "{leak} reaches the add-deck-agent image:\n{text}"
+            );
+        }
+        Some(render_page(
+            redacted.screen(),
+            "add-deck-agent (TUI)",
+            &RenderOptions::default(),
+        ))
+    });
+    write_page("add-deck-agent", &page);
+}
+
+/// A copy of `screen` with paths swapped for the ones a user's machine has.
+///
+/// `wrapped` swaps text inside the open pane, where the agent's terminal wraps
+/// a long line across rows: each wrapped line (rows filled to the pane's last
+/// column run on into the next) is joined, swapped and wrapped again at the
+/// pane's width into the rows it had, so a path split across two rows is
+/// found and the line reads as the terminal would print it. Each replacement
+/// must be no longer than what it replaces. `cells` swaps text outside the
+/// pane in place, padded to the same width, for a short name on a card.
+fn redact_screen(
+    screen: &vt100::Screen,
+    wrapped: &[(String, String)],
+    cells: &[(&str, &str)],
+) -> vt100::Parser {
+    let (rows, cols) = screen.size();
+    let mut copy = vt100::Parser::new(rows, cols, 0);
+    copy.process(screen.contents_formatted().as_bytes());
+    let (rows, cols) = (rows.get(), cols.get());
+    let text = |r: u16, from: u16, to: u16| -> Vec<String> {
+        (from..to)
+            .map(|c| {
+                screen
+                    .cell(r, c)
+                    .map(|cell| cell.contents().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| " ".to_string())
+            })
+            .collect()
+    };
+    let mut writes: Vec<(u16, u16, String)> = Vec::new();
+    // The pane: the box whose top-left corner is the first `┌` on screen.
+    let corner = (0..rows).find_map(|r| {
+        let row = text(r, 0, cols);
+        row.iter().position(|c| c == "┌").map(|c| (r, c as u16))
+    });
+    let mut pane_rows = 0..0;
+    let mut pane_left = cols;
+    if let Some((top, left)) = corner {
+        let right = (left + 1..cols)
+            .find(|&c| text(top, c, c + 1)[0] == "┐")
+            .expect("the pane's top-right corner");
+        let bottom = (top + 1..rows)
+            .find(|&r| text(r, left, left + 1)[0] == "└")
+            .expect("the pane's bottom-left corner");
+        let (from, to) = (left + 1, right);
+        pane_rows = top..bottom + 1;
+        pane_left = left;
+        let width = usize::from(to - from);
+        let mut r = top + 1;
+        while r < bottom {
+            let mut group = vec![r];
+            while text(*group.last().unwrap(), to - 1, to)[0] != " "
+                && *group.last().unwrap() + 1 < bottom
+            {
+                group.push(group.last().unwrap() + 1);
+            }
+            let joined: String = group.iter().map(|&g| text(g, from, to).concat()).collect();
+            let joined = joined.trim_end().to_string();
+            let mut swapped = joined.clone();
+            for (old, new) in wrapped {
+                assert!(new.len() <= old.len(), "a replacement grows its line");
+                swapped = swapped.replace(old.as_str(), new);
+            }
+            if swapped != joined {
+                let chars: Vec<char> = swapped.chars().collect();
+                for (i, &g) in group.iter().enumerate() {
+                    let piece: String = chars.iter().skip(i * width).take(width).collect();
+                    writes.push((g, from, format!("{piece:<width$}")));
+                }
+            }
+            r = group.last().unwrap() + 1;
+        }
+    }
+    for r in 0..rows {
+        let end = if pane_rows.contains(&r) {
+            pane_left
+        } else {
+            cols
+        };
+        let row = text(r, 0, end).concat();
+        for (old, new) in cells {
+            if let Some(byte) = row.find(old) {
+                let col = row[..byte].chars().count() as u16;
+                let wide = old.chars().count();
+                writes.push((r, col, format!("{new:<wide$}")));
+            }
+        }
+    }
+    for (r, c, piece) in writes {
+        copy.process(format!("\x1b[{};{}H\x1b[0m{piece}", r + 1, c + 1).as_bytes());
+    }
+    copy
+}
+
 /// Scenario: Activate the project's demo-loop orchestration with two stand-in
 /// roles, then address synthetic working events to their real pane IDs. Capture
 /// its active tab only when both role cards show their work and fixed ages.
@@ -1542,6 +1819,299 @@ fn docs_screenshot_self_upgrade() {
         "no part of the scene's temp path reaches the image"
     );
     write_page("self-upgrade", &page);
+}
+
+/// The `remote-add-cli` scene's host, which plays a remote machine: a stand-in
+/// `ssh` runs each remote command in `/bin/sh` under the scene's own HOME
+/// there, and relays a `-L` forward to the daemon that HOME's service runs.
+/// The rest of the program is `tests/e2e_remote_test.rs`'s forwarding
+/// stand-in; the definitions are prepended to it.
+const REMOTE_CLI_SSH: &str = r#"#!/usr/bin/python3
+import json, os, socket, subprocess, sys, threading
+
+args = sys.argv[1:]
+if '-L' not in args:
+    # ssh hands its last argument to the remote user's shell.
+    done = subprocess.run(['/bin/sh', '-c', args[-1]], env=REMOTE_ENV, cwd=REMOTE_HOME)
+    sys.exit(done.returncode)
+local, remote = args[args.index('-L') + 1].split(':', 1)
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(local)
+os.chmod(local, 0o600)
+listener.listen()
+
+def pipe(source, sink):
+    try:
+        while True:
+            data = source.recv(65536)
+            if not data:
+                break
+            sink.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+def forward(client):
+    with client:
+        try:
+            with socket.socket(socket.AF_UNIX) as server:
+                server.connect(remote)
+                back = threading.Thread(target=pipe, args=(server, client), daemon=True)
+                back.start()
+                pipe(client, server)
+                back.join()
+        except OSError:
+            pass
+
+while True:
+    client, _ = listener.accept()
+    threading.Thread(target=forward, args=(client,), daemon=True).start()
+"#;
+
+/// systemd's part on the `remote-add-cli` scene's host, as
+/// `tests/e2e_daemon_service.rs` plays it: `enable --now` starts the unit's
+/// own `daemon serve` in the background, so the daemon `remote test` reaches
+/// is the one the generated unit describes, and this machine's systemd user
+/// manager is never touched. The idle shutdown is a minute, so a daemon the
+/// scene leaks by being killed exits by itself.
+const REMOTE_CLI_SYSTEMCTL: &str = r#"#!/bin/sh
+case "$*" in
+  *is-active*) exit 3 ;;
+  *FragmentPath*) printf '%s\n' "$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service" ;;
+  *"enable --now"*)
+    unit="$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service"
+    bin=$(sed -n 's/^ExecStart="\(.*\)" daemon serve$/\1/p' "$unit")
+    envs=$(sed -n 's/^Environment="\(.*\)"$/\1/p' "$unit")
+    [ "$(sed -n 's/^WorkingDirectory=//p' "$unit")" = "~" ] && cd "$HOME"
+    env $envs DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=60 "$bin" daemon serve \
+      </dev/null >>"$STUB_DIR/serve.log" 2>&1 &
+    ;;
+esac
+exit 0
+"#;
+
+/// Where the `remote-add-cli` scene's host keeps its HOME, as the image shows
+/// it in place of the scene's temp path.
+const REMOTE_CLI_DISPLAY_HOME: &str = "/home/dev";
+
+/// Where the `remote-add-cli` scene's host keeps the daemon's sockets, as the
+/// image shows it: a systemd user service's runtime directory.
+const REMOTE_CLI_DISPLAY_RUN: &str = "/run/user/1000/dot-agent-deck";
+
+/// Stops the daemon the scene's stand-in `systemctl` started, however the
+/// scene ends, by running `daemon stop` against that daemon's own sockets: the
+/// stop identifies the daemon by the connection it answers on, not by a pid
+/// recorded earlier, so a pid the system has since reused is never signalled.
+/// If the stop fails, the daemon's one-minute idle shutdown ends it.
+///
+/// The `ssh -L` stand-in needs nothing here: it is `remote test`'s tunnel
+/// child, which `remote test` signals by its process group and reaps before
+/// it exits.
+struct RemoteCliGuard {
+    stop: std::process::Command,
+}
+
+impl Drop for RemoteCliGuard {
+    fn drop(&mut self) {
+        let _ = self.stop.output();
+    }
+}
+
+/// Scenario: In a sandbox, run the real `dot-agent-deck remote add staging
+/// dev@staging.example --service --no-install` and then `remote test staging`
+/// against a host played by a stand-in `ssh` and `systemctl`, and capture the
+/// two commands with their real output in a terminal: the service unit, the
+/// `deck at` success line, and Reachable.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_remote_add_cli() {
+    html_dir();
+    let dir = common::race_safe_tempdir();
+    let root = dir.path();
+    let remote_home = root.join("remote");
+    let stubs = root.join("remote-stubs");
+    let local_home = root.join("local");
+    let local_stubs = root.join("local-stubs");
+    let run_dir = root.join("run");
+    for path in [
+        &remote_home.join(".local/bin"),
+        &stubs,
+        &local_home,
+        &local_stubs,
+        &run_dir,
+    ] {
+        std::fs::create_dir_all(path).expect("create the scene's directories");
+    }
+    // The host already has this build at ~/.local/bin, so `--no-install`
+    // checks it instead of downloading a release; the download prints
+    // nothing of its own, so the output is the same either way.
+    let installed = remote_home.join(".local/bin/dot-agent-deck");
+    if std::fs::hard_link(common::contained_deck_binary(), &installed).is_err() {
+        std::fs::copy(common::contained_deck_binary(), &installed)
+            .expect("install the deck on the scene's host");
+    }
+    let script = |path: &Path, body: &str| {
+        std::fs::write(path, body).expect("write a stand-in");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod a stand-in");
+    };
+    script(&stubs.join("systemctl"), REMOTE_CLI_SYSTEMCTL);
+    script(&stubs.join("loginctl"), "#!/bin/sh\necho yes\n");
+    let mut remote_env: Vec<(String, String)> = vec![
+        ("HOME".into(), remote_home.display().to_string()),
+        (
+            "XDG_CONFIG_HOME".into(),
+            remote_home.join(".config").display().to_string(),
+        ),
+        ("PATH".into(), format!("{}:/usr/bin:/bin", stubs.display())),
+        (
+            "DOT_AGENT_DECK_SOCKET".into(),
+            run_dir.join("hook.sock").display().to_string(),
+        ),
+        (
+            "DOT_AGENT_DECK_ATTACH_SOCKET".into(),
+            run_dir.join("attach.sock").display().to_string(),
+        ),
+        (
+            "DOT_AGENT_DECK_STATE_DIR".into(),
+            root.join("state").display().to_string(),
+        ),
+        (
+            "DOT_AGENT_DECK_LOG".into(),
+            root.join("deck.log").display().to_string(),
+        ),
+        ("DOT_AGENT_DECK_EXPERIMENTAL".into(), "0".into()),
+        (
+            dot_agent_deck::daemon_attach::DAEMON_START_TIMEOUT_ENV.into(),
+            common::daemon_start_timeout_for_launch()
+                .as_millis()
+                .to_string(),
+        ),
+        ("STUB_DIR".into(), stubs.display().to_string()),
+    ];
+    remote_env.extend(
+        common::config_containment_env()
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value)),
+    );
+    let mut stop = std::process::Command::new(common::contained_deck_binary());
+    stop.args(["daemon", "stop"])
+        .env_clear()
+        .envs(remote_env.iter().map(|(key, value)| (key, value)))
+        .current_dir(&remote_home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _guard = RemoteCliGuard { stop };
+    let env_map: serde_json::Map<String, serde_json::Value> = remote_env
+        .into_iter()
+        .map(|(key, value)| (key, serde_json::Value::String(value)))
+        .collect();
+    let definitions = format!(
+        "REMOTE_ENV = {}\nREMOTE_HOME = {}\n",
+        serde_json::Value::Object(env_map),
+        serde_json::to_string(&remote_home).unwrap(),
+    );
+    let ssh = local_stubs.join("ssh");
+    script(
+        &ssh,
+        &REMOTE_CLI_SSH.replacen(
+            "import json, os, socket, subprocess, sys, threading\n",
+            &format!("import json, os, socket, subprocess, sys, threading\n{definitions}"),
+            1,
+        ),
+    );
+
+    let remotes = local_home.join(".config/dot-agent-deck/remotes.toml");
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(common::contained_deck_binary())
+            .args(args)
+            .env_clear()
+            .env("HOME", &local_home)
+            .env("PATH", format!("{}:/usr/bin:/bin", local_stubs.display()))
+            .env("DOT_AGENT_DECK_REMOTES", &remotes)
+            .env("DOT_AGENT_DECK_E2E_SSH_PROGRAM", &ssh)
+            .env("DOT_AGENT_DECK_EXPERIMENTAL", "0")
+            .envs(common::config_containment_env())
+            .current_dir(&local_home)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the deck's CLI");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text)
+    };
+    let add_args = [
+        "remote",
+        "add",
+        "staging",
+        "dev@staging.example",
+        "--service",
+        "--no-install",
+    ];
+    let (add_status, add_text) = run(&add_args);
+    assert_eq!(
+        add_status,
+        Some(0),
+        "remote add failed:\n{add_text}\nserve.log:\n{}",
+        std::fs::read_to_string(stubs.join("serve.log")).unwrap_or_default()
+    );
+    assert!(add_text.contains("deck at "), "{add_text}");
+    assert!(add_text.contains("dot-agent-deck.service"), "{add_text}");
+    let test_args = ["remote", "test", "staging"];
+    let (test_status, test_text) = run(&test_args);
+    assert_eq!(test_status, Some(0), "remote test failed:\n{test_text}");
+    assert!(
+        test_text.contains("remote test staging: Reachable"),
+        "{test_text}"
+    );
+
+    let mut transcript = String::new();
+    for (args, text) in [(&add_args[..], &add_text), (&test_args[..], &test_text)] {
+        transcript.push_str(&format!(
+            "\x1b[32m$\x1b[0m dot-agent-deck {}\n{}",
+            args.join(" "),
+            text
+        ));
+        if !text.ends_with('\n') {
+            transcript.push('\n');
+        }
+    }
+    transcript.push_str("\x1b[32m$\x1b[0m ");
+    // The host's paths are the scene's temp HOME and socket directory; the
+    // image shows the ones a real Linux host would have.
+    let transcript = transcript
+        .replace(&remote_home.display().to_string(), REMOTE_CLI_DISPLAY_HOME)
+        .replace(&run_dir.display().to_string(), REMOTE_CLI_DISPLAY_RUN)
+        .replace('\n', "\r\n");
+    for leak in [
+        root.display().to_string().as_str(),
+        "/var/tmp",
+        "dad-tests-",
+        "dad-e2e-",
+        "deck-under-test",
+    ] {
+        assert!(
+            !transcript.contains(leak),
+            "{leak} reaches the image:\n{transcript}"
+        );
+    }
+    let axis = |v| std::num::NonZeroU16::new(v).expect("a non-zero terminal size");
+    let mut parser = vt100::Parser::new(axis(ROWS), axis(COLS), 0);
+    parser.process(transcript.as_bytes());
+    let page = render_page(
+        parser.screen(),
+        "remote-add-cli (TUI)",
+        &RenderOptions::default(),
+    );
+    write_page("remote-add-cli", &page);
 }
 
 /// What the `inbox-attention` scene shows as the Pi agent's directory name, in

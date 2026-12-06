@@ -41,7 +41,8 @@ use thiserror::Error;
 
 use crate::remote::{RemoteConfigError, RemoteEntry, RemotesFile};
 use crate::remote_tunnel::{
-    HostAlias, Hostname, RemoteSocketPath, SshArgumentError, SshPort, SshUser,
+    HostAlias, Hostname, KeyPath, RemoteSocketPath, SshArgumentError, SshDestination, SshPort,
+    SshUser,
 };
 
 /// The `version` a deck carries when no `dot-agent-deck` binary was installed
@@ -401,6 +402,46 @@ pub fn split_login(destination: &str) -> (Option<&str>, &str) {
 pub fn login_and_host(entry: &RemoteEntry) -> (Option<&str>, &str) {
     let (from_host, host) = split_login(&entry.host);
     (entry.user.as_deref().or(from_host), host)
+}
+
+/// Issue #2663: the ssh destination a row reaches, through the same validating
+/// newtypes the desktop applies to a row it shows, or the reason it has none —
+/// worded `it is not an ssh deck` or `its <field> is <error>`, as the desktop
+/// logs a row it skips. The desktop's row conversion and `remote test` both
+/// read a row through it, so the CLI refuses exactly the rows the app cannot
+/// represent (a `kubernetes` row, a host or user outside the ssh charset, a
+/// relative key path, port 0).
+pub fn ssh_destination(entry: &RemoteEntry) -> Result<SshDestination, String> {
+    if entry.kind != "ssh" {
+        return Err("it is not an ssh deck".to_string());
+    }
+    let (user, host) = login_and_host(entry);
+    let invalid = |field: &str, error: &dyn std::fmt::Display| format!("its {field} is {error}");
+    let host = Hostname::parse(host).map_err(|error| invalid("host", &error))?;
+    let user = user
+        .map(SshUser::parse)
+        .transpose()
+        .map_err(|error| invalid("user", &error))?;
+    let port = SshPort::parse(entry.port).map_err(|error| invalid("port", &error))?;
+    let key = entry
+        .key
+        .as_deref()
+        .map(KeyPath::parse)
+        .transpose()
+        .map_err(|error| invalid("key", &error))?;
+    let jump = entry
+        .jump_host
+        .as_deref()
+        .map(HostAlias::parse)
+        .transpose()
+        .map_err(|error| invalid("jump_host", &error))?;
+    Ok(SshDestination::with_parts(
+        host,
+        user,
+        port.get(),
+        key,
+        jump,
+    ))
 }
 
 /// The `host` and `user` fields to store for `host` and `user`.
@@ -2806,6 +2847,59 @@ added_at = "2026-01-01T00:00:00+00:00"
         assert_eq!(
             serde_json::to_string(&DeckName::parse("prod").unwrap()).unwrap(),
             "\"prod\""
+        );
+    }
+
+    /// Issue #2663: `ssh_destination` reads a row the way the desktop's
+    /// `row_from_entry` and `remote test` both need it: the folded and the
+    /// separate login, the key and the jump host carried over, and a row that
+    /// is not ssh, or whose host, port, key or jump host does not parse,
+    /// refused with the field it names.
+    #[test]
+    fn ssh_destination_refuses_what_the_desktop_refuses() {
+        let folded = ssh_destination(&entry("vm", "deck@vm.example")).unwrap();
+        assert_eq!(folded.host().as_str(), "vm.example");
+        assert_eq!(folded.user().map(|user| user.as_str()), Some("deck"));
+        assert_eq!(folded.port(), 22);
+
+        let full = ssh_destination(&RemoteEntry {
+            key: Some("/home/dev/.ssh/id_ed25519".to_string()),
+            ..desktop_entry("build")
+        })
+        .unwrap();
+        assert_eq!(full.user().map(|user| user.as_str()), Some("dev@REALM"));
+        assert!(full.key().is_some());
+        assert_eq!(full.jump().map(|jump| jump.as_str()), Some("bastion"));
+
+        let refused = |row: RemoteEntry| ssh_destination(&row).unwrap_err();
+        assert_eq!(
+            refused(RemoteEntry {
+                kind: "kubernetes".to_string(),
+                ..entry("k", "vm.example")
+            }),
+            "it is not an ssh deck"
+        );
+        assert!(refused(entry("bad", "-oProxyCommand=x")).starts_with("its host is "));
+        assert!(
+            refused(RemoteEntry {
+                port: 0,
+                ..entry("p", "vm.example")
+            })
+            .starts_with("its port is ")
+        );
+        assert!(
+            refused(RemoteEntry {
+                key: Some("relative/id".to_string()),
+                ..entry("k", "vm.example")
+            })
+            .starts_with("its key is ")
+        );
+        assert!(
+            refused(RemoteEntry {
+                jump_host: Some("-J evil".to_string()),
+                ..entry("j", "vm.example")
+            })
+            .starts_with("its jump_host is ")
         );
     }
 }

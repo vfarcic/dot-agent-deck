@@ -1,8 +1,10 @@
 # Daemons
 
-The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To add one, choose **Add a daemon…** at the bottom of the Dashboard's **Daemon** selector; this page also covers starting, stopping and upgrading a daemon from the app.
+The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To put the deck on another machine and add it, press **Add a deck** at the bottom of the Dashboard; this page also covers starting, stopping and upgrading a daemon from the app.
 
-The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature. The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` is in the app's list (restart the app if it was open), and a daemon added in the app is listed by `dot-agent-deck remote list`. The app shows only `ssh` entries.
+The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature, and so is [Add a deck](#add-a-deck-on-another-machine); from a terminal, `dot-agent-deck remote setup` starts the same agent. The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` appears in the app within a few seconds, and a daemon added in the app is listed by `dot-agent-deck remote list`. The app shows only `ssh` entries.
+
+The **Add a deck** button, the selector's **Add a deck…** entry and the voice command "add a deck" use *deck* for a whole installation on a machine; elsewhere the app calls the process that runs your agents a *daemon*, as this page does.
 
 ## Choose which daemons the Dashboard shows
 
@@ -12,16 +14,38 @@ The **Daemon** selector under the Dashboard's title chooses what the Dashboard s
 - **This machine** (the default): the daemon on this computer, at the TUI's default address. If you point the TUI at another socket with `DOT_AGENT_DECK_ATTACH_SOCKET`, launch the app with the same variable.
 - One entry per remote daemon, by the name `dot-agent-deck connect <name>` takes (or its user, host and port when it has no usable name).
 
-Its last entry, **Add a daemon…**, opens the form for [adding a daemon on another machine](#watch-a-daemon-on-another-machine). Daemons are edited and removed in **Settings → Daemons**.
+Its last entry, **Add a deck…**, does what the Dashboard's **Add a deck** button does ([Add a deck on another machine](#add-a-deck-on-another-machine)). Daemons are edited and removed in **Settings → Daemons**, which also adds a daemon whose deck is already installed ([Watch a daemon on another machine](#watch-a-daemon-on-another-machine)).
+
+## Add a deck on another machine
+
+Press **Add a deck** at the bottom of the Dashboard (it is always there), or say "add a deck" with [voice control](voice.md) on; "add a deck using codex" starts that agent without the picker when it is installed here. It opens no form: it starts an agent in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Which agent starts:
+
+- the daemon's `default_command`, when one is set ([Configuration](../configuration.md));
+- otherwise the one agent the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi);
+- with several, a picker with one button per agent, which remembers your choice, plus **Other…** to type a command such as `devbox run agent`;
+- with none, a message pointing to installing an agent and to `dot-agent-deck remote add`.
+
+When the Daemon selector shows one remote daemon, choose **This machine** or **All daemons** first; when this machine's daemon is too old to start the agent, the app says to upgrade it. The app checks that the agent is installed, not that it is logged in. Never type an API key, token, password or recovery code into the agent's pane or the **Other…** command, where the agent can read it: sign the agent in from your own terminal instead.
+
+In its pane the agent:
+
+1. asks for the machine's address, the login user, a name for the deck, and anything else you want done (such as "also add it to Tailscale");
+2. gets ssh working and installs the deck with `dot-agent-deck remote add`, with the daemon set up as a service, working out what the machine needs (Tailscale, Remote Login on a Mac, an ssh key, an agent CLI) with you;
+3. stops and gives you a command to run in your own terminal whenever something needs a password, passphrase, `sudo` answer, login link or macOS permission, and waits for you;
+4. checks the deck with `dot-agent-deck remote test` and tells you it is added.
+
+**Check it worked:** within a few seconds the new deck is in the **Daemon** selector under its name, and its section lists its agents or **No agents are running yet**. Close the agent's pane when you are done.
+
+The same agent also starts from the **add a deck** chip in [New Agent](new-agent.md)'s **Mode**, and from a terminal with `dot-agent-deck remote setup` (`--command <cmd>` picks the agent), which starts it on this machine's running daemon in your home directory; a TUI attached to that daemon shows it as the `add a deck` card. The TUI's `Ctrl+n` form does not offer it, because the TUI shows one daemon at a time; once the deck is added, `dot-agent-deck connect <name>` attaches the TUI to it. A deck added this way shows its version in `dot-agent-deck remote list`, and `remote upgrade` and the app's **Upgrade** keep it current; change its details in **Settings → Daemons**.
 
 ## Watch a daemon on another machine
 
-The app reaches a remote daemon through an ssh tunnel, using the `ssh` program on this computer and your ssh config. It does not install DOT Deck on a new host; once the deck is installed there, the app can [start its daemon](#start-a-daemon-from-the-app) and [upgrade it](#upgrade-a-remote-daemon).
+The app reaches a remote daemon through an ssh tunnel, using the `ssh` program on this computer and your ssh config. These steps add a host where the deck is already installed; [Add a deck](#add-a-deck-on-another-machine) installs it for you. Once the deck is installed, the app can [start its daemon](#start-a-daemon-from-the-app) and [upgrade it](#upgrade-a-remote-daemon).
 
 1. **Make ssh to the host work without a prompt, with its host key already trusted.** The app cannot answer ssh's questions, and it has no first-use acceptance: it connects only to a host whose key verifies against your ssh config's trust sources (known-hosts files, a host certificate authority listed there included, or a `KnownHostsCommand`), even when your ssh config would accept a new key. Connect once with `ssh <user>@<host>` and accept the key, then check that `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <user>@<host> true` exits 0 without asking anything.
 2. **Install the deck on the host.** See [What a remote daemon must already have](#what-a-remote-daemon-must-already-have).
-3. **Add the daemon in the app.** Choose **Add a daemon…** in the Dashboard's **Daemon** selector, press **Add a daemon** in the Dashboard's **No agents are running yet** note, say "add a daemon" with [voice control](voice.md) on, or press **Add a daemon** in **Settings → Daemons**. Fill in [the fields](#the-fields-of-a-remote-daemon), check the suggested **Daemon name**, and press **Add this daemon**. The daemon is added and chosen; later changes to its fields in **Settings → Daemons** are saved as you make them. **Cancel**, `Escape` or a click outside closes the form without adding anything.
-4. **Press Test connection** in **Settings → Daemons**, with the daemon chosen. When **Daemon socket** is empty, it finds the socket path on the host and saves it.
+3. **Add the daemon in the app.** Open **Settings** in the rail, choose **Daemons** and press **Add a daemon**. Fill in [the fields](#the-fields-of-a-remote-daemon), check the suggested **Daemon name**, and press **Add this daemon**. The daemon is added and chosen; later changes to its fields are saved as you make them.
+4. **Press Test connection** in **Settings → Daemons**, with the daemon chosen. When **Daemon socket** is empty, it finds the socket path and saves it once a daemon answers there; if none answers, start the daemon on the host and test again. From a terminal, `dot-agent-deck remote test <name>` runs the same checks ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
 5. **Choose the daemon** in the Dashboard's **Daemon** selector, or choose **All daemons**.
 
 **Check it worked:** **Test connection** reports `<daemon> answered and is compatible with this app.`, and the daemon's Dashboard section lists its agents (or **No agents are running yet**) instead of **Daemon disconnected**.
@@ -36,7 +60,7 @@ The app reaches a remote daemon through an ssh tunnel, using the `ssh` program o
 | **Port** | The ssh port, 1 to 65535. | No, `22` by default |
 | **Key file** | The identity file to offer (`ssh -i`), a path starting with `/` or `~/`, such as `~/.ssh/id_ed25519`. Empty uses ssh's defaults. | No |
 | **Jump host** | A `Host` block in your `~/.ssh/config` to connect through (`ssh -J`). | No |
-| **Daemon socket** | The daemon's attach socket on the host. Leave it empty: **Test connection** fills it in. | No |
+| **Daemon socket** | The daemon's attach socket on the host. Leave it empty: **Test connection** fills it in once the daemon answers there. | No |
 
 A value the app refuses (a character ssh would misread, a key path that is not absolute, a name another daemon has) shows the reason under the field, and **Test connection** stays disabled until it is fixed.
 

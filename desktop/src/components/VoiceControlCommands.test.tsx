@@ -891,7 +891,7 @@ describe("Settings from the overview by voice", () => {
   });
 });
 
-describe("Add a daemon by voice (PRD #2274)", () => {
+describe("Add a deck by voice (issue #2663)", () => {
   beforeEach(() => {
     window.localStorage.clear();
     vi.useFakeTimers();
@@ -901,12 +901,12 @@ describe("Add a daemon by voice (PRD #2274)", () => {
 
   /**
    * Scenario: on the agent dashboard, say "add a deck". The voice action opens
-   * the same Add a daemon dialog the Daemon selector's entry and the empty-agents
-   * note open, and stores nothing until the form is confirmed.
+   * the same Add a deck flow the Dashboard's button and the Daemon selector's
+   * entry open, and stores no setting.
    */
-  it("opens the Add a daemon dialog from the dashboard", async () => {
+  it("opens Add a deck from the dashboard", async () => {
     const voice = microphone(["add a deck"]);
-    const resolveVoice: ResolveVoice = vi.fn(async () => dispatch("add_daemon", "addDaemon", "Opening the Add a daemon form.", "add a deck"));
+    const resolveVoice: ResolveVoice = vi.fn(async () => dispatch("add_daemon", "addDaemon", "Adding a deck.", "add a deck"));
     const shell = runtime(resolveVoice, voice);
     render(<DeckShell runtime={shell} initialView={{ kind: "overview" }} />);
 
@@ -914,7 +914,8 @@ describe("Add a daemon by voice (PRD #2274)", () => {
     await completeUtterance();
 
     expect(resolveVoice).toHaveBeenCalledWith("add a deck");
-    expect(screen.getByRole("dialog", { name: "Add a daemon" })).toBeVisible();
+    expect(screen.getByRole("dialog", { name: "Add a deck" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Add a daemon" })).not.toBeInTheDocument();
     expect(shell.saveSettings).not.toHaveBeenCalled();
   });
 });
@@ -3782,7 +3783,7 @@ describe("the rest of the New agent form, by voice (PRD #1223)", () => {
       declareVoiceScreen,
       runAction: vi.fn(async () => ({ ok: true }) as DeckActionResult),
       listDirectories: vi.fn(async (_deckId: string, path?: string) => (path === "/home/dev/billing" ? BILLING : HOME)),
-      newAgentOptions: vi.fn(async () => ({ kind: "deck" as const, defaultCommand: "bash", agents: AGENTS, authoringKinds: options.authoringKinds ?? ["schedule", "dispatcher"] })),
+      newAgentOptions: vi.fn(async () => ({ kind: "deck" as const, defaultCommand: "bash", agents: AGENTS, authoringKinds: options.authoringKinds ?? ["schedule", "dispatcher", "add-deck"] })),
       newAgentOrchestrations: vi.fn(async (_deckId: string, path: string) => ({
         kind: "project" as const,
         path,
@@ -3824,7 +3825,7 @@ describe("the rest of the New agent form, by voice (PRD #1223)", () => {
     voice.deliver("mode dispatcher");
     await completeUtterance();
 
-    expect(declarations.at(-1)?.form?.modes.map((mode) => mode.label)).toEqual(["No mode", "Orch: review", "schedule", "dispatcher"]);
+    expect(declarations.at(-1)?.form?.modes.map((mode) => mode.label)).toEqual(["No mode", "Orch: review", "schedule", "dispatcher", "add a deck"]);
     expect(pressedMode()).toBe("dispatcher");
     expect(screen.getByTestId("voice-report")).toHaveTextContent("Mode: dispatcher.");
     expect(deck.runAction).not.toHaveBeenCalled();
@@ -3867,7 +3868,7 @@ describe("the rest of the New agent form, by voice (PRD #1223)", () => {
     await completeUtterance();
 
     expect(declarations.at(-1)?.form?.modes.some((mode) => mode.id === "dispatcher")).toBe(false);
-    expect(declarations.at(-1)?.form?.withheldModes).toEqual([{ id: "dispatcher", label: "dispatcher" }]);
+    expect(declarations.at(-1)?.form?.withheldModes).toEqual([{ id: "dispatcher", label: "dispatcher" }, { id: "add-deck", label: "add a deck" }]);
     expect(screen.getByTestId("voice-report")).toHaveTextContent("no mode the New agent form offers matches “dispatcher”");
     expect(pressedMode()).toBe("none");
   });

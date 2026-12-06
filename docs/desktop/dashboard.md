@@ -6,7 +6,7 @@ It is the desktop counterpart of the TUI's dashboard, which shows the same agent
 
 ## Check what is running
 
-1. Choose what to watch with the **Daemon** selector under the title: **All daemons**, **This machine** (the default), or one remote daemon. **Add a daemon…** at the bottom of the selector adds a daemon on another machine ([Daemons](daemons.md#watch-a-daemon-on-another-machine)).
+1. Choose what to watch with the **Daemon** selector under the title: **All daemons**, **This machine** (the default), or one remote daemon. To add a deck on another machine, press **Add a deck** at the bottom of the Dashboard, or choose **Add a deck…** at the bottom of the selector ([Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine)).
 2. Read the counters button beside **New agent**, for example `7 agents`. It adds a count only when something needs you: amber `1 needs input`, red `1 error`, and red `2/4 daemons` when some daemons have not answered. Hover or click it to see every count: **AGENTS**, **WORKING**, **THINKING**, **COMPACTING**, **NEEDS INPUT**, **ERROR**, **WAITING**, **IDLE**, **GROUPS**, and **DAEMONS** as `<answered>/<shown>`. With voice on, "show the counters" opens it ([Voice Control → Checking the counters](voice-commands.md#checking-the-counters)). The TUI's dashboard shows the same counts on one line.
 3. Read the rows, one section per daemon. **Refresh** reconnects to the daemons and rereads their agent lists. The **⋯** button right of **Refresh** holds [Needs you only](#show-only-the-agents-that-need-you); with agent cards on, a number on it says how many agents need you. Scroll with the mouse, the keyboard or [by voice](voice-commands.md#scrolling-the-dashboard).
 
@@ -142,10 +142,10 @@ A daemon section shows one of these instead of its agents:
 | **Daemon disconnected** | The app is not connected; the sentence under it says why. | Press **Start daemon** or **Reconnect** ([Daemons → Start a daemon from the app](daemons.md#start-a-daemon-from-the-app)). |
 | **Waiting for this daemon** | The app is still connecting. | Nothing. If it never answers, press [Test connection](daemons.md#test-connection) in **Settings → Daemons**. |
 | **Establishing control channel** | The app is reading the agent list. | Nothing. |
-| **Daemon not configured** | A remote daemon has no socket path yet. | Press **Test connection** for it in **Settings → Daemons**. |
+| **Daemon not configured** | A remote daemon has no socket path yet. | Press **Test connection** for it in **Settings → Daemons** while its daemon is running; it finds the path and saves it. |
 | **Incompatible daemon** | The daemon and the app are different versions; the message says which is older. | Update the older one ([Installation → Keep the app and the daemon on the same release](../installation.md#keep-the-app-and-the-daemon-on-the-same-release)) with the note's buttons, below. |
 | **Desktop bridge error** | The app could not read the daemon's agents. | Press **Reconnect**; if it keeps happening, restart the app. |
-| **No agents are running yet** | The daemon runs no agents, as on a fresh install. | Press **New agent**. While this machine is your only daemon, **Add a daemon** adds another. |
+| **No agents are running yet** | The daemon runs no agents, as on a fresh install. | Press **New agent**. To add a deck on another machine, press **Add a deck** below the daemons ([Daemons](daemons.md#add-a-deck-on-another-machine)). |
 
 ### The Incompatible daemon note
 

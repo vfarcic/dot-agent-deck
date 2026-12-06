@@ -293,9 +293,49 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "add-daemon",
-        description: "The desktop Add a daemon dialog over the empty Dashboard, opened from its empty-agents note, with a host and user typed in.",
+        name: "add-deck",
+        description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-picker",
+        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and no default command: one button per agent and Other…, Codex pre-selected from the last time.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-single",
+        description: "The desktop Dashboard just after Add a deck was pressed with only Codex installed and no default command: no picker, the dialog closed, and the briefed add a deck agent on this machine's daemon.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-none",
+        description: "The desktop Add a deck dialog when no supported agent is installed: the explanation, the Install an agent link, `dot-agent-deck remote add` as the manual route, and Other….",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-other",
+        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and Other… chosen, `devbox run claude` typed as the command.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-agent",
+        description: "The TUI right after `dot-agent-deck remote setup` started an add a deck agent on its daemon: its `add a deck` card, and its pane, opened with `1`, showing the briefing the deck delivered, printed by a stand-in agent.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "add-deck-added-settings",
+        description: "Desktop Settings → Daemons once Add a deck has registered `staging` (dev@staging.example), selected with its name and address.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "add-deck-added",
+        description: "The desktop Dashboard once Add a deck has registered `staging`: this machine with the idle add a deck agent, and the staging daemon below it, answering with no agents.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "remote-add-cli",
+        description: "A terminal running the real `dot-agent-deck remote add staging dev@staging.example --service --no-install` and `remote test staging` against a sandbox host played by a stand-in ssh: the service unit, the `deck at` line, and Reachable.",
+        clients: &[Client::Tui],
     },
     Scenario {
         name: "upgrade-all",

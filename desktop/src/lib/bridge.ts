@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -655,6 +655,34 @@ export interface DesktopSettingsDto {
    * Readers take `questionNotifyAfterMinutes(settings)`.
    */
   questions?: QuestionSettingsDto;
+  /**
+   * Issue #2663: where this document stands in the backend's order of
+   * settings snapshots — a number the app's core assigns, rising, each time it
+   * reads the document for the window or puts one into force (a load, a save,
+   * a rename, a deck list changed outside the app). Not a setting, and never
+   * written to `desktop.toml`: the core ignores it on the way in.
+   *
+   * It is what lets a window tell an OLDER snapshot that arrives late — a
+   * deck-list event read before a save, a first load answered after a newer
+   * event — from a newer one, whatever order their deliveries took
+   * (`useDesktopSettings`). Absent from a document no core stamped (the
+   * browser preview, a hand-built one in a test), which is then unordered.
+   */
+  revision?: number;
+}
+
+/**
+ * Whether `next` is a snapshot no newer than revision `seen` (issue #2663).
+ * A document without a revision, or with nothing seen yet, is never older.
+ */
+export function isOlderSettings(next: Pick<DesktopSettingsDto, "revision">, seen: number | undefined): boolean {
+  return next.revision !== undefined && seen !== undefined && next.revision <= seen;
+}
+
+/** The higher of `seen` and `next`'s revision (issue #2663). */
+export function newestSettingsRevision(seen: number | undefined, next: Pick<DesktopSettingsDto, "revision">): number | undefined {
+  if (next.revision === undefined) return seen;
+  return seen === undefined ? next.revision : Math.max(seen, next.revision);
 }
 
 /**
@@ -1667,7 +1695,13 @@ export function normalizeDesktopSettings(value: unknown): DesktopSettingsDto {
     voice: normalizeVoiceSettings(record.voice),
     zoom: { level: clampZoom(zoom.level) },
     questions: normalizeQuestionSettings(record.questions),
+    revision: settingsRevision(record.revision),
   };
+}
+
+/** A revision the core stamped, kept only when it is one (issue #2663). */
+function settingsRevision(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /**
@@ -1967,7 +2001,11 @@ export interface EndpointTestReportDto {
   remedy?: string;
   /** ssh's own words, when there were any. */
   detail?: string;
-  /** A socket path the probe learned. The panel writes it into the row. */
+  /**
+   * A socket path the probe learned, present only when a daemon then answered
+   * the handshake there, whatever the verdict (issue #2663). The panel writes
+   * it into a row that has none.
+   */
   discoveredSocket?: string;
   /**
    * Whether `forwards` and `knownHosts` are answers or absences. `false` means
@@ -2005,8 +2043,11 @@ export interface EndpointTestReportDto {
 /** Coerce a `desktop_get_settings` reply into a valid snapshot. */
 function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const settings = normalizeDesktopSettings(record.settings);
   return {
-    settings: normalizeDesktopSettings(record.settings),
+    // Issue #2663: the core stamps a load's revision on the snapshot; the
+    // window reads it off the document, as every other reply carries it.
+    settings: settings.revision === undefined ? { ...settings, revision: settingsRevision(record.revision) } : settings,
     path: typeof record.path === "string" && record.path ? record.path : undefined,
     problem: typeof record.problem === "string" && record.problem ? record.problem : undefined,
   };
@@ -2025,7 +2066,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -2199,6 +2240,14 @@ export interface DeckBridge {
    * path.
    */
   saveSettings(settings: DesktopSettingsDto, base?: DesktopSettingsDto): Promise<DesktopSettingsDto>;
+  /**
+   * Issue #2663 — the settings document each time the deck list changes
+   * outside this app (`desktop://deck-list-changed`): a deck registered or
+   * removed from a terminal, or a socket `remote test` recorded. The backend
+   * has already put that deck list into force when it fires. Optional: a
+   * bridge without it never changes the deck list behind the window's back.
+   */
+  subscribeDeckList?(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe>;
   /**
    * Test one deck end to end and resolve with a **named state** (PRD #741 M10).
    *
@@ -2574,6 +2623,11 @@ export interface DeckBridge {
    * problem to say, and nothing otherwise.
    */
   antigravityNoticeChoose?(choice: NoticeChoice): Promise<string | undefined>;
+  /**
+   * Issue #2663 — open the installation docs in the user's browser. Resolves
+   * the sentence to show when the browser did not open.
+   */
+  openInstallDocs?(): Promise<string | undefined>;
   /**
    * Issue #1198 — which of the app's experimental surfaces to show: the
    * desktop process's own flag, read through its `features::show_desktop_*`
@@ -3700,7 +3754,7 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
  * reachable from the URL — the previous inline `||` chain had to be edited in
  * lockstep with the fixture and was not.
  */
-const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "voice-pages", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
+const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "docs-added", "voice-pages", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
 
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
@@ -4971,7 +5025,8 @@ class FixtureDeckBridge implements DeckBridge {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
       agents: fixtureAgentRegistry(),
-      authoringKinds: ["schedule", "dispatcher"],
+      authoringKinds: ["schedule", "dispatcher", "add-deck"],
+      installedAgents: fixtureInstalledAgents(),
       ...remembered,
     };
   }
@@ -5376,6 +5431,20 @@ export class TauriDeckBridge implements DeckBridge {
    * an endpoint edit does. `undefined` until a read or a write has been seen.
    */
   private lastEndpoints?: string;
+  /**
+   * Issue #2663: the newest settings revision this bridge has seen from a
+   * write — a save, a rename, or a deck-list event. A deck-list event no newer
+   * than it was read before a write this bridge already handled, so it is
+   * dropped before it can record its endpoints as the baseline or
+   * re-establish the fleet; the hook drops it again after the async work.
+   *
+   * A load does not move it (review R1): the window may decline to show a
+   * load (the user already edited), and an event read between that edit's
+   * save and the load would then be dropped here with nothing on screen
+   * holding what it carried. The hook orders a delivered event against the
+   * document it actually shows.
+   */
+  private lastSettingsRevision?: number;
   /**
    * PRD #882 — the geometry the daemon has applied per agent, and who wants to
    * hear about it changing.
@@ -6587,12 +6656,27 @@ export class TauriDeckBridge implements DeckBridge {
     return this.afterSettingsWrite(normalizeDesktopSettings(raw));
   }
 
+  async subscribeDeckList(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe> {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<unknown>("desktop://deck-list-changed", (event) => {
+      const disk = normalizeDesktopSettings(event.payload);
+      // Read before a write this bridge already handled: older than what the
+      // window holds, so neither its endpoints nor its document are taken.
+      if (isOlderSettings(disk, this.lastSettingsRevision)) return;
+      this.lastSettingsRevision = newestSettingsRevision(this.lastSettingsRevision, disk);
+      // The backend wrote nothing here, but the deck section on disk moved, so
+      // it is recorded and the fleet re-established as after a save.
+      void this.afterSettingsWrite(disk).then(listener, () => undefined);
+    });
+  }
+
   /**
    * What follows a write that reached disk — every successful save, and a
    * partial one: record the endpoints fingerprint, and re-establish the fleet
    * when it moved.
    */
   private async afterSettingsWrite(written: DesktopSettingsDto): Promise<DesktopSettingsDto> {
+    this.lastSettingsRevision = newestSettingsRevision(this.lastSettingsRevision, written);
     const fingerprint = endpointsFingerprint(written);
     // An unspecified section is not a change and must not become the baseline
     // either: recording the sentinel would make the NEXT real edit compare
@@ -7441,6 +7525,12 @@ export class TauriDeckBridge implements DeckBridge {
   async antigravityNoticeChoose(choice: NoticeChoice): Promise<string | undefined> {
     const invoke = await this.getInvoke();
     const message = await invoke<unknown>("desktop_antigravity_notice_choose", { choice });
+    return typeof message === "string" ? message : undefined;
+  }
+
+  async openInstallDocs(): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const message = await invoke<unknown>("desktop_open_install_docs");
     return typeof message === "string" ? message : undefined;
   }
 

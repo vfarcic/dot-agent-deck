@@ -1,6 +1,6 @@
 # New Agent
 
-**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, or an agent that helps you write a schedule. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start.
+**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, an agent that helps you write a schedule, or one that adds a deck on another machine. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start, plus **add a deck**, which the TUI's form does not offer.
 
 ## Start an agent
 
@@ -51,15 +51,16 @@ The form is enabled once a directory is chosen, shown as **Dir**. **Mode** choos
 | `Orch: <name>` | Every role of that orchestration from the project's `.dot-agent-deck.toml`. **Command** is hidden, and the button reads **Activate orchestration**. |
 | **schedule** | An agent that helps you write a schedule. See [Schedules](../scheduled-tasks.md). |
 | **dispatcher** | A dispatcher agent. See [Dispatcher Mode](../dispatcher-mode.md). |
+| **add a deck** | An agent that installs the deck on another machine and adds it to your Dashboard, asking you for what it needs. The Dashboard's **Add a deck** button starts the same agent with fewer steps, and from a terminal `dot-agent-deck remote setup` does. See [Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine). |
 
-Two orchestrations with the same name show disabled chips asking you to rename one.
+Two orchestrations with the same name show disabled chips asking you to rename one. A daemon from a release before **add a deck** does not offer that chip.
 
 **Name** is pre-filled with the directory's name. For an orchestration, a name a live orchestration uses on that daemon is refused, and you are warned when the directory already runs an orchestration on that daemon.
 
 **Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). It is pre-filled from the daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started on that daemon from either client. Left empty:
 
 - with **No mode**, it starts the daemon's default shell;
-- with **schedule** or **dispatcher**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
+- with **schedule**, **dispatcher** or **add a deck**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
 
 By [voice](voice-commands.md#setting-the-command), "set the command to" fills the field; "start it" starts the agent.
 

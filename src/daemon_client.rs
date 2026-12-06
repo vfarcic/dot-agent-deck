@@ -2458,7 +2458,11 @@ impl DaemonClient {
     /// say what kind of agent it is. `None` is [`Self::start_form_agent`].
     ///
     /// Not gated: an older daemon drops the field and starts the agent as an
-    /// ordinary one, recording no kind, which is what it did before.
+    /// ordinary one, recording no kind, which is what it did before. That holds
+    /// only for a kind every daemon knows
+    /// ([`crate::authoring_seeds::AuthoringKind::known_to_every_daemon`]); a
+    /// later kind fails an older daemon's decode of the whole frame, so callers
+    /// pass only those (the TUI's form offers no other).
     pub async fn start_client_seeded_form_agent(
         &self,
         opts: StartAgentOptions,
@@ -2493,7 +2497,9 @@ impl DaemonClient {
         kind: crate::authoring_seeds::AuthoringKind,
     ) -> Result<GatedQuery<FormStart>, ClientError> {
         let capabilities = self.fresh_capabilities().await?;
-        if !capabilities.supports(crate::daemon_protocol::CAP_AUTHORING_KIND) {
+        if !capabilities.supports(crate::daemon_protocol::CAP_AUTHORING_KIND)
+            || !self.advertises_authoring_kind(kind).await?
+        {
             return Ok(GatedQuery::Unsupported);
         }
         let keeper = LastCommandKeeper::from_capabilities(&capabilities);
@@ -2792,12 +2798,34 @@ impl DaemonClient {
             .fresh_capabilities()
             .await?
             .supports(crate::daemon_protocol::CAP_AUTHORING_KIND)
+            || !self.advertises_authoring_kind(kind).await?
         {
             return Ok(GatedQuery::Unsupported);
         }
         self.send_start_agent(opts, StartKind::daemon_seeded(kind), false)
             .await
             .map(GatedQuery::Answered)
+    }
+
+    /// Issue #2663: whether a start may carry `kind`. A kind every daemon
+    /// knows needs no question; a later one is sent only when the daemon's
+    /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] lists it,
+    /// because the kind set is closed and an older daemon refuses the frame.
+    /// A daemon with no options query lists nothing.
+    async fn advertises_authoring_kind(
+        &self,
+        kind: crate::authoring_seeds::AuthoringKind,
+    ) -> Result<bool, ClientError> {
+        if kind.known_to_every_daemon() {
+            return Ok(true);
+        }
+        Ok(match self.new_agent_options().await? {
+            GatedQuery::Answered(options) => options
+                .authoring_kinds
+                .iter()
+                .any(|advertised| advertised == kind.as_str()),
+            GatedQuery::Unsupported => false,
+        })
     }
 
     /// The one `start-agent` sender. `kind.authoring_kind` is `Some` only from
@@ -2951,6 +2979,26 @@ impl DaemonClient {
             })));
         }
         Ok(self.store_capabilities_from_hello(&resp))
+    }
+
+    /// Issue #2663: one `Hello`, with this build's protocol and build stamp,
+    /// returning the daemon's reply as it came, `ok` or not, and caching
+    /// nothing. It is the frame the desktop's `Test connection` sends, so
+    /// `remote test` can classify the reply exactly as the app does
+    /// ([`crate::remote_test::state_from_hello`]). Only a transport failure
+    /// is `Err`.
+    pub async fn hello_response(&self) -> Result<AttachResponse, ClientError> {
+        let (mut rd, mut wr) = self.connect().await?;
+        issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::Hello {
+                client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+                client_build_version: Some(crate::build_id::local_build_id()),
+                follow_on: false,
+            },
+        )
+        .await
     }
 
     /// Seed the cache from a `Hello` reply the caller already has.
@@ -9385,7 +9433,7 @@ mod tests {
         assert_eq!(options.agents, crate::new_agent_options::registry_agents());
         assert_eq!(
             options.authoring_kinds,
-            ["schedule", "dispatcher"],
+            ["schedule", "dispatcher", "add-deck"],
             "PRD #1223 M7: a daemon at this build composes every authoring kind"
         );
     }

@@ -186,7 +186,7 @@ fn config_path(config_dir: &Path) -> PathBuf {
 /// would be dead weight. The executable bit is checked rather than mere
 /// existence, mirroring [`crate::codex_hooks_manage`]'s equivalent probe — a
 /// non-executable file named `devin` on `PATH` is not an agent we can launch.
-fn devin_present_on_path() -> bool {
+pub(crate) fn devin_present_on_path() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
