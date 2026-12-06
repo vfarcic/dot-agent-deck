@@ -1163,11 +1163,22 @@ impl<'a> Sessions<'a> {
 /// directory it named at launch ([`LaunchRecord::cwd_identity`]), the same
 /// directory. A record without the identity, written by an older deck, is
 /// compared by its string alone.
+///
+/// PR #2660 fix52: the two records can lie on either side of a reboot that
+/// renumbered the device, so the identities are compared as
+/// [`crate::launch_records::FolderIdentity::same_directory_across_boots`]
+/// compares them. Neither record is the later reading, so it is asked both
+/// ways: they name one directory when either record's kept birth time and
+/// generation are all the other's, which refuses any such field both keep
+/// and that differs. A folder deleted and created again at the path stays
+/// another directory (fix22).
 fn same_recorded_folder(a: &LaunchRecord, b: &LaunchRecord) -> bool {
     a.cwd.is_some()
         && a.cwd == b.cwd
         && match (a.cwd_identity, b.cwd_identity) {
-            (Some(a), Some(b)) => a.same_directory(&b),
+            (Some(a), Some(b)) => {
+                a.same_directory_across_boots(&b) || b.same_directory_across_boots(&a)
+            }
             _ => true,
         }
 }
@@ -1702,7 +1713,14 @@ fn verified_folder(
     // agent's own was deleted is refused even when it reuses its inode, as
     // long as every one of them both identities carry differs
     // ([`crate::launch_records::FolderIdentity::same_directory`]).
-    if expected.is_some_and(|expected| !expected.same_directory(&dir.folder_identity())) {
+    // PR #2660 fix52: a restart of the computer can renumber the device of an
+    // unmoved folder (btrfs subvolumes, device-mapper, overlay), so the
+    // record is compared as one from an earlier boot: another device number
+    // is accepted where the inode number and every birth time and generation
+    // the record kept still match. A recreated folder stays refused.
+    if expected
+        .is_some_and(|expected| !expected.same_directory_across_boots(&dir.folder_identity()))
+    {
         return Err(RestoreRefusal::FolderMoved);
     }
     let private = if meta.mode() & 0o020 != 0 {
@@ -3999,6 +4017,189 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    mod folder_recovery {
+        use super::*;
+        use crate::launch_records::FolderIdentity;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn project() -> (tempfile::TempDir, std::path::PathBuf) {
+            let root = crate::test_temp::tempdir().unwrap();
+            let path = root.path().join("project");
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (root, path.canonicalize().unwrap())
+        }
+
+        fn record(path: &Path) -> LaunchRecord {
+            let mut record: LaunchRecord = serde_json::from_value(serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": "w-abcdefgh-0000000000000001",
+                "attempt": "r-folder-recovery/1",
+                "command": "claude", "shell": null, "agent_type": null,
+                "cwd": path.to_str().unwrap(), "name": null, "role": null,
+                "orchestration": null, "orchestration_id": null, "ts_ms": 1,
+            }))
+            .unwrap();
+            record.cwd_identity = Some(FolderIdentity::of_path(path).unwrap());
+            record
+        }
+
+        fn forecast(state: &Path, record: &LaunchRecord) -> Vec<(usize, RestoreReason)> {
+            forecast_refusals(
+                state,
+                &crate::work_journal::JournalRead::default(),
+                std::slice::from_ref(record),
+                &[(0, &record.attempt)],
+                &Staying {
+                    live: &|_| false,
+                    going: &|_| false,
+                },
+            )
+        }
+
+        fn renumber_device(record: &mut LaunchRecord) {
+            let identity = record.cwd_identity.as_mut().unwrap();
+            identity.dev = identity.dev.wrapping_add(1);
+        }
+
+        fn recreate(path: &Path) -> std::fs::File {
+            // Hold the deleted inode so the filesystem cannot immediately reuse it.
+            let original = std::fs::File::open(path).unwrap();
+            let before = FolderIdentity::of_open_dir(&original).unwrap();
+            std::fs::remove_dir(path).unwrap();
+            std::fs::create_dir(path).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_ne!(before.ino, FolderIdentity::of_path(path).unwrap().ino);
+            original
+        }
+
+        /// Scenario: Keep an agent's project at the same real path and inode, but give its launch record a different device number to model a reboot. The stop forecast must allow the agent to come back through the folder check shared by Restore, Start over and Send saved task.
+        #[test]
+        fn a_renumbered_device_at_the_launch_path_does_not_refuse_restore() {
+            let (root, path) = project();
+            let mut launch = record(&path);
+            assert_eq!(forecast(root.path(), &launch), vec![]);
+            renumber_device(&mut launch);
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![],
+                "an unchanged real launch folder must not be refused as folder-moved after a reboot"
+            );
+        }
+
+        /// Scenario: Delete an agent's project and create a new folder at the same real path, which gets a different inode. The stop forecast must still refuse the agent as folder-moved, so another project at the old path never receives the old agent's conversation or saved task (PR #2660 fix22).
+        #[test]
+        fn a_recreated_folder_at_the_launch_path_still_refuses_restore() {
+            let (root, path) = project();
+            let launch = record(&path);
+            assert_eq!(forecast(root.path(), &launch), vec![]);
+            let _original = recreate(&path);
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![(0, RestoreReason::FolderMoved)],
+                "a folder created again at the launch path is not the agent's folder"
+            );
+        }
+
+        /// Scenario: Compare two team members' launch records for the same real project across a device renumber. They must still share a folder so restoring the second member can run beside the first restored member.
+        #[test]
+        fn a_renumbered_device_keeps_the_recorded_team_folder_shared() {
+            let (_root, path) = project();
+            let original = record(&path);
+            let mut later = original.clone();
+            renumber_device(&mut later);
+            assert!(
+                same_recorded_folder(&original, &later),
+                "a device renumber must not lose the shared launch folder of restored team members"
+            );
+        }
+
+        /// Scenario: Compare a team member's launch record with one made after its project was deleted and a new folder created at the same real path. They must not count as a shared team folder, because the new folder is another directory (PR #2660 fix22).
+        #[test]
+        fn a_recreated_folder_is_not_the_recorded_team_folder() {
+            let (_root, path) = project();
+            let original = record(&path);
+            let _held = recreate(&path);
+            let later = record(&path);
+            assert!(
+                !same_recorded_folder(&original, &later),
+                "a folder created again at the launch path is not the recorded team folder"
+            );
+        }
+
+        /// Scenario: Record an agent launched through a symlink to project A, then retarget the symlink to project B. The stop forecast must refuse folder-moved, and the two launch records must not count as a shared team folder.
+        #[test]
+        fn a_retargeted_symlink_still_refuses_restore() {
+            let (root, path) = project();
+            let other = root.path().join("other-project");
+            std::fs::create_dir(&other).unwrap();
+            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let alias = root.path().join("alias");
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            let launch = record(&alias);
+            assert_eq!(forecast(root.path(), &launch), vec![]);
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(&other, &alias).unwrap();
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![(0, RestoreReason::FolderMoved)]
+            );
+            assert!(!same_recorded_folder(&launch, &record(&alias)));
+        }
+
+        /// Scenario: Remove an agent's recorded project without putting it back. The stop forecast must keep reporting folder-missing so the person knows to restore the missing folder first.
+        #[test]
+        fn a_missing_folder_still_refuses_restore() {
+            let (root, path) = project();
+            let launch = record(&path);
+            assert_eq!(forecast(root.path(), &launch), vec![]);
+            std::fs::remove_dir(&path).unwrap();
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![(0, RestoreReason::FolderMissing)]
+            );
+        }
+
+        /// Scenario: Give an agent's launch record a different device number and a different birth time while its project keeps its inode, as another directory with the same inode number on another device would look after a reboot. The stop forecast must refuse it as folder-moved, and the record must not share a folder with one taken now.
+        #[test]
+        fn a_renumbered_device_with_another_birth_time_still_refuses_restore() {
+            let (root, path) = project();
+            let mut launch = record(&path);
+            assert_eq!(forecast(root.path(), &launch), vec![]);
+            renumber_device(&mut launch);
+            let identity = launch.cwd_identity.as_mut().unwrap();
+            identity.born = Some(
+                identity
+                    .born
+                    .map_or((1, 0), |(secs, nanos)| (secs - 1, nanos)),
+            );
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![(0, RestoreReason::FolderMoved)],
+                "a recorded birth time that differs is another directory, whatever the device"
+            );
+            assert!(!same_recorded_folder(&launch, &record(&path)));
+        }
+
+        /// Scenario: Give an agent's launch record a different device number and drop the birth time and generation it kept, as a record from a filesystem that reports neither looks after a reboot. The stop forecast must let the agent come back, matched by its inode number alone, and the record must still share a folder with one taken now.
+        #[test]
+        fn a_renumbered_device_without_kept_fields_is_matched_by_the_inode() {
+            let (root, path) = project();
+            let mut launch = record(&path);
+            renumber_device(&mut launch);
+            let identity = launch.cwd_identity.as_mut().unwrap();
+            identity.born = None;
+            identity.generation = None;
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![],
+                "the documented residual: the inode number alone decides when the record kept nothing else"
+            );
+            assert!(same_recorded_folder(&launch, &record(&path)));
+        }
+    }
 
     /// PR #2660 fix20: two records name one folder for the fix15/16 sibling
     /// rules when their strings match and, where both keep it, so does the

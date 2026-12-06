@@ -268,6 +268,43 @@ impl FolderIdentity {
             && (compared.iter().all(Option::is_none) || compared.contains(&Some(true)))
     }
 
+    /// PR #2660 fix52: whether `self`, an identity a launch record kept, and
+    /// `current`, the identity read now, name the same directory when a
+    /// reboot may lie between them. The device number does not survive a
+    /// reboot on btrfs subvolumes, device-mapper, overlay and the other
+    /// filesystems given an anonymous device, so an unmoved folder can come
+    /// back under another one:
+    ///
+    /// - the same device number: exactly [`Self::same_directory`];
+    /// - another device number: the same inode number, and each of the birth
+    ///   time and the generation that `self` carries is carried by `current`
+    ///   with the same value. One that differs, or that `current` does not
+    ///   report, makes it another directory: every btrfs subvolume root has
+    ///   inode number 256, and these fields are what tell them apart.
+    ///
+    /// Residual: where `self` carries neither (a filesystem that reports
+    /// neither, or a record from a deck that kept neither), the inode number
+    /// alone decides across a device change, so another directory with that
+    /// inode number on another device is taken for the recorded one. It
+    /// extends the numbers-only residual [`Self::same_directory`] leaves such
+    /// a record.
+    ///
+    /// Not for the launch-time check (`agent_pty::same_dir`): it compares two
+    /// readings within one boot, where another device number is another
+    /// directory, and keeps [`Self::same_directory`].
+    pub fn same_directory_across_boots(&self, current: &Self) -> bool {
+        if self.dev == current.dev {
+            return self.same_directory(current);
+        }
+        /// Whether `current` carries the value `recorded` kept, if it kept one.
+        fn kept<T: PartialEq>(recorded: Option<T>, current: Option<T>) -> bool {
+            recorded.is_none_or(|recorded| current == Some(recorded))
+        }
+        self.ino == current.ino
+            && kept(self.born, current.born)
+            && kept(self.generation, current.generation)
+    }
+
     /// The identity of the directory `file` holds open, `None` when it is no
     /// directory.
     #[cfg(unix)]
@@ -1040,6 +1077,53 @@ mod tests {
         assert!(plain.same_directory(&both));
         assert!(both.same_directory(&plain));
         assert!(at(Some((1, 2)), None).same_directory(&at(None, Some(3))));
+    }
+
+    /// PR #2660 fix52 (Qodo, r4807783537): across a reboot that renumbers
+    /// the device, a recorded identity is the current one when the inode
+    /// number matches and every birth time and generation the record kept is
+    /// the current value; with the same device it is exactly
+    /// `same_directory`, which stays strict about the device.
+    #[test]
+    fn a_renumbered_device_is_the_same_directory_only_where_the_kept_fields_agree() {
+        let plain = FolderIdentity::of_inode(7, 42);
+        let at = |dev: u64, born: Option<(i64, u32)>, generation: Option<u64>| FolderIdentity {
+            dev,
+            born,
+            generation,
+            ..plain
+        };
+        let both = at(7, Some((1, 2)), Some(3));
+        // The launch-time comparison still refuses another device.
+        assert!(!both.same_directory(&at(8, Some((1, 2)), Some(3))));
+        // Same device: the same answer as `same_directory`, fix24 included.
+        assert!(both.same_directory_across_boots(&both));
+        assert!(both.same_directory_across_boots(&at(7, Some((1, 2)), Some(4))));
+        assert!(!both.same_directory_across_boots(&at(7, Some((1, 3)), Some(4))));
+        // Another device, the same inode, every kept field the same.
+        assert!(both.same_directory_across_boots(&at(8, Some((1, 2)), Some(3))));
+        assert!(at(7, Some((1, 2)), None).same_directory_across_boots(&at(
+            8,
+            Some((1, 2)),
+            Some(3)
+        )));
+        // Another device and one kept field differs: another directory (a
+        // btrfs subvolume root, inode 256 like every other).
+        assert!(!both.same_directory_across_boots(&at(8, Some((1, 3)), Some(3))));
+        assert!(!both.same_directory_across_boots(&at(8, Some((1, 2)), Some(4))));
+        // A kept field the current reading does not carry proves nothing.
+        assert!(!both.same_directory_across_boots(&at(8, Some((1, 2)), None)));
+        // Another inode number is another directory on any device.
+        assert!(!both.same_directory_across_boots(&FolderIdentity {
+            dev: 8,
+            ino: 43,
+            ..both
+        }));
+        // Residual: a record that kept neither field is matched by the inode
+        // number alone across a device change.
+        assert!(plain.same_directory_across_boots(&at(8, Some((1, 2)), Some(3))));
+        assert!(plain.same_directory_across_boots(&FolderIdentity::of_inode(8, 42)));
+        assert!(!plain.same_directory_across_boots(&FolderIdentity::of_inode(8, 43)));
     }
 
     /// PR #2660 fix22 (fix20 audit B1), on the real filesystem: a directory
