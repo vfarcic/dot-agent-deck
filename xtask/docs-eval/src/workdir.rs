@@ -828,6 +828,31 @@ mod unix {
             remove_at(self.fd.as_fd(), OsStr::new(name))
         }
 
+        /// Unlink the one file `dirs/.../file` inside the run directory: each
+        /// of `dirs` is opened relative to the one before it, starting at the
+        /// held run descriptor, with `O_NOFOLLOW`, and `file` is unlinked
+        /// without being followed (a symlink there is removed, its target is
+        /// not). Nothing else is removed: a directory at `file` is refused,
+        /// and so is any name that is not a single plain component (empty,
+        /// `.`, `..`, or holding a `/`), so every step stays below the held
+        /// run directory.
+        pub(crate) fn remove_file_in(&self, dirs: &[&str], file: &str) -> io::Result<()> {
+            if dirs
+                .iter()
+                .chain([&file])
+                .any(|n| n.is_empty() || *n == "." || *n == ".." || n.contains('/'))
+            {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            }
+            let mut held: Option<OwnedFd> = None;
+            for dir in dirs {
+                let parent = held.as_ref().map_or(self.fd.as_fd(), |fd| fd.as_fd());
+                held = Some(open_dir_at(parent, OsStr::new(dir))?);
+            }
+            let parent = held.as_ref().map_or(self.fd.as_fd(), |fd| fd.as_fd());
+            unlink_at(parent, OsStr::new(file), 0)
+        }
+
         /// Remove the whole run directory, relative to the held base
         /// descriptor, following no symlink. The directory at the run's name
         /// must be the one this run holds (same device and inode as the held
@@ -930,6 +955,13 @@ mod fallback {
 
         pub(crate) fn remove_child(&self, name: &str) -> io::Result<()> {
             std::fs::remove_dir_all(self.path.join(name))
+        }
+
+        pub(crate) fn remove_file_in(&self, dirs: &[&str], file: &str) -> io::Result<()> {
+            let mut path = self.path.clone();
+            path.extend(dirs);
+            path.push(file);
+            std::fs::remove_file(path)
         }
 
         pub(crate) fn remove(&self) -> io::Result<()> {

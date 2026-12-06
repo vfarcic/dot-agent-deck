@@ -151,12 +151,17 @@ pub fn seed_home(home: &Path, choice: AuthChoice) -> Result<Auth, String> {
     Ok(auth)
 }
 
+/// The directory under a run's HOME that [`write_login`] writes the login
+/// copy into, and the copy's file name; cleanup removes that file first.
+pub(crate) const LOGIN_DIR: &str = ".claude";
+pub(crate) const LOGIN_FILE: &str = ".credentials.json";
+
 /// Write the access-only login into `home`. The file is created fresh with
 /// mode 0600 (and its directory 0700): a file already at that path, or a
 /// symlink there, is removed first rather than written through, so a stale
 /// world-readable copy cannot keep its mode.
 pub(crate) fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
-    let dir = home.join(".claude");
+    let dir = home.join(LOGIN_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     #[cfg(unix)]
     {
@@ -164,7 +169,7 @@ pub(crate) fn write_login(home: &Path, doc: &Value) -> Result<(), String> {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("cannot restrict {}: {e}", dir.display()))?;
     }
-    let path = dir.join(".credentials.json");
+    let path = dir.join(LOGIN_FILE);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -580,7 +580,8 @@ fn record_run(
 ///   path-based fallback with none of these checks.
 /// - `seed` writes the credential into `home`; `run` gets the resolved CLI,
 ///   `site` and `home`, as paths under the resolved base.
-/// - Afterwards `home` is removed, and unless `keep_work` the whole run
+/// - Afterwards the login copy `home/.claude/.credentials.json` is unlinked
+///   on its own, then `home` is removed, and unless `keep_work` the whole run
 ///   directory is too, on success, on a returned error and when `seed` or
 ///   `run` panics (a drop guard); a removal failure is returned (or, while
 ///   unwinding, printed). On Unix the removal is relative to the held
@@ -740,6 +741,23 @@ impl RunDirGuard {
     fn clean(&mut self) -> Vec<String> {
         self.armed = false;
         let mut problems = Vec::new();
+        // The known login copy first, on its own: the general removal below
+        // stops at the first entry it cannot remove (a tree nested past
+        // `workdir::MAX_REMOVE_DEPTH`), which could be listed before
+        // `.claude`. Failing or not, the general removal is still attempted.
+        if let Err(e) = self
+            .run_dir
+            .remove_file_in(&["home", agent::LOGIN_DIR], agent::LOGIN_FILE)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            problems.push(format!(
+                "cannot remove the credential copy {}: {e}",
+                self.home
+                    .join(agent::LOGIN_DIR)
+                    .join(agent::LOGIN_FILE)
+                    .display()
+            ));
+        }
         if let Err(e) = self.run_dir.remove_child("home")
             && e.kind() != std::io::ErrorKind::NotFound
         {

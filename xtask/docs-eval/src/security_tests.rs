@@ -1139,6 +1139,145 @@ fn workspace_cleanup_refuses_a_tree_deeper_than_the_limit_and_touches_nothing_ou
     );
 }
 
+/// The fake, non-secret login the HOME-limit regressions write.
+#[cfg(unix)]
+const FAKE_LOGIN: &str = "FAKE-NOT-A-CREDENTIAL";
+
+/// Over-deep trees the HOME-limit seed creates on each side of the login.
+#[cfg(unix)]
+const OVER_DEEP_TREES_PER_SIDE: usize = 16;
+
+/// Create `home/<name>/d/d/...`, its last `d` `MAX_REMOVE_DEPTH + 1` levels
+/// below `home` (the top of its own removal), so cleanup refuses it.
+#[cfg(unix)]
+fn over_deep_tree(home: &Path, name: &str) {
+    let mut deepest = home.join(name);
+    for _ in 0..workdir::MAX_REMOVE_DEPTH {
+        deepest.push("d");
+    }
+    fs::create_dir_all(&deepest).unwrap();
+}
+
+/// Run a workspace whose seed builds, in HOME, trees nested one directory
+/// past the cleanup limit, some created before and some after the login copy
+/// (written through the real [`agent::write_login`], holding
+/// [`FAKE_LOGIN`]); return the run directory and the result. The listing
+/// order is the filesystem's: in creation order or its reverse a refused tree
+/// comes before `.claude`, and in a hashed order one very likely does. The
+/// callers' assertions hold in either order.
+#[cfg(unix)]
+fn workspace_with_an_over_deep_home(root: &Path, keep_work: bool) -> (PathBuf, Result<(), String>) {
+    let base = root.join("base");
+    let run_dir = RefCell::new(None);
+    let result = with_workspace(
+        &base,
+        &root.join("checkout"),
+        &root.join("out"),
+        keep_work,
+        || Ok("stand-in".into()),
+        |home| {
+            for n in 0..OVER_DEEP_TREES_PER_SIDE {
+                over_deep_tree(home, &format!("a{n:02}"));
+            }
+            agent::write_login(home, &json!({ "fake": FAKE_LOGIN }))?;
+            for n in 0..OVER_DEEP_TREES_PER_SIDE {
+                over_deep_tree(home, &format!("z{n:02}"));
+            }
+            Ok(())
+        },
+        |_, _, home| {
+            let login = home.join(".claude/.credentials.json");
+            assert!(fs::read_to_string(&login).unwrap().contains(FAKE_LOGIN));
+            *run_dir.borrow_mut() = Some(home.parent().unwrap().to_path_buf());
+            Ok(())
+        },
+    );
+    (
+        run_dir.into_inner().expect("run callback never started"),
+        result,
+    )
+}
+
+/// Scenario: With `--keep-work`, HOME holds trees nested past the cleanup limit, created before and after `.claude`; whichever the directory listing returns first, cleanup reports the HOME it could not remove and the fake login copy is gone.
+#[cfg(unix)]
+#[test]
+fn kept_workspace_removes_the_login_copy_past_an_over_deep_home_tree() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let (run, result) = workspace_with_an_over_deep_home(&root, true);
+    let e = result.unwrap_err();
+    assert!(
+        e.contains("cannot remove the credential HOME") && e.contains("nested more than"),
+        "{e}"
+    );
+    assert!(!e.contains("cannot remove the credential copy"), "{e}");
+    let login = run.join("home/.claude/.credentials.json");
+    assert!(
+        login.symlink_metadata().is_err(),
+        "the login copy survived a HOME traversal stopped by the depth limit"
+    );
+    assert!(
+        run.join("home").is_dir(),
+        "HOME, holding trees cleanup refuses, is gone"
+    );
+}
+
+/// Scenario: Without `--keep-work`, HOME holds trees nested past the cleanup limit, created before and after `.claude`; whichever the directory listing returns first, cleanup reports what it could not remove and the fake login copy is gone.
+#[cfg(unix)]
+#[test]
+fn workspace_removes_the_login_copy_past_an_over_deep_home_tree() {
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let (run, result) = workspace_with_an_over_deep_home(&root, false);
+    let e = result.unwrap_err();
+    assert!(
+        e.contains("cannot remove the credential HOME")
+            && e.contains(&format!("cannot remove {}", run.display()))
+            && e.contains("nested more than"),
+        "{e}"
+    );
+    assert!(!e.contains("cannot remove the credential copy"), "{e}");
+    let login = run.join("home/.claude/.credentials.json");
+    assert!(
+        login.symlink_metadata().is_err(),
+        "the login copy survived a HOME traversal stopped by the depth limit"
+    );
+}
+
+/// Scenario: The run replaces HOME's `.claude` with a symlink to an outside directory holding a `.credentials.json`; the login scrub does not follow it, so the outside file survives, the scrub's failure is reported, and the general removal still removes HOME.
+#[cfg(unix)]
+#[test]
+fn login_scrub_never_follows_a_symlinked_login_directory() {
+    use std::os::unix::fs::symlink;
+    let tmp = private_tempdir();
+    let root = tmp.path().canonicalize().unwrap();
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join(".credentials.json"), "must survive").unwrap();
+    let run_dir = RefCell::new(None);
+    let result = with_workspace(
+        &root.join("base"),
+        &root.join("checkout"),
+        &root.join("out"),
+        true,
+        || Ok("stand-in".into()),
+        fake_seed,
+        |_, _, home| {
+            symlink(&outside, home.join(".claude")).unwrap();
+            *run_dir.borrow_mut() = Some(home.parent().unwrap().to_path_buf());
+            Ok(())
+        },
+    );
+    let e = result.unwrap_err();
+    assert!(e.contains("cannot remove the credential copy"), "{e}");
+    assert!(!e.contains("cannot remove the credential HOME"), "{e}");
+    assert_eq!(
+        fs::read_to_string(outside.join(".credentials.json")).unwrap(),
+        "must survive"
+    );
+    assert!(!run_dir.into_inner().unwrap().join("home").exists());
+}
+
 /// Add an ACL entry with macOS `chmod +a`.
 #[cfg(target_os = "macos")]
 fn add_ace(path: &Path, ace: &str) {
