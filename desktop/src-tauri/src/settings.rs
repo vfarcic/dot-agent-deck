@@ -2872,13 +2872,42 @@ static SETTINGS_REVISION: AtomicU64 = AtomicU64::new(0);
 ///
 /// The window shows a snapshot only when its revision is higher than every
 /// one it has taken, so whoever stamps one decides what it orders against.
-/// A write (a save, a rename) and the deck-list watch stamp theirs while they
-/// hold the saves' order, which those all take, after their read or write:
-/// their revisions follow the order their documents reached the disk in. A
-/// load holds no lock, so it stamps BEFORE it reads: every write stamped
-/// lower had finished, and is in what it reads.
+/// A write (a save, a rename), the deck-list watch and the window's load
+/// ([`load_snapshot_in_order`]) all stamp theirs while they hold the saves'
+/// order, which they all take, after their read or write: their revisions
+/// follow the order they read or wrote the disk in. So a hand edit of the file
+/// that lands between two of those reads is in the one with the higher
+/// revision.
 pub(crate) fn next_settings_revision() -> u64 {
     SETTINGS_REVISION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Issue #2663: the window's settings load, ordered with the writes.
+///
+/// Takes `order` — the saves' order, which a save, a rename and the deck-list
+/// watch hold across their read or write and its stamp — runs `read` on a
+/// blocking worker while holding it, and stamps the snapshot AFTER the read,
+/// still holding it. A load used to stamp before it read and hold nothing, so
+/// of two loads with a hand edit of `desktop.toml` between their reads, the
+/// one stamped first could be the one that read the edit, and the window, which
+/// keeps the higher revision, would show the other one (Qodo, PR #2676). Now a
+/// load's revision orders with the file contents it returned.
+///
+/// `Err` only when the read task did not complete, as a sentence for the
+/// window; the window then keeps what it has.
+pub(crate) async fn load_snapshot_in_order<T: Send>(
+    order: &tokio::sync::Mutex<T>,
+    read: impl FnOnce() -> DesktopSettingsSnapshot + Send + 'static,
+) -> Result<DesktopSettingsSnapshot, String> {
+    let _order = order.lock().await;
+    let mut snapshot = tauri::async_runtime::spawn_blocking(read)
+        .await
+        .map_err(|error| {
+            eprintln!("desktop settings: the load task did not complete: {error}");
+            "Reading the desktop settings did not complete. Try again.".to_string()
+        })?;
+    snapshot.revision = Some(next_settings_revision());
+    Ok(snapshot)
 }
 
 /// [`load_document`] against [`settings_path`], plus that path and the reason
@@ -5404,6 +5433,93 @@ impl Drop for IsolatedSettingsEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #2663 (Qodo, PR #2676): a load is stamped after its read, so a
+    /// revision taken anywhere while the read is in progress — another load's,
+    /// a stamp from before the fix — is lower than the load's own.
+    #[tokio::test]
+    async fn a_load_is_stamped_after_its_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.toml");
+        std::fs::write(&path, "[appearance]\nmode = \"dark\"\n").unwrap();
+        let remotes = dir.path().join("remotes.toml");
+        let order = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let load = tokio::spawn({
+            let order = order.clone();
+            async move {
+                load_snapshot_in_order(&order, move || {
+                    let snapshot = load_snapshot_at(&path, &remotes);
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    snapshot
+                })
+                .await
+            }
+        });
+        tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+            .await
+            .unwrap();
+        let during_the_read = next_settings_revision();
+        release_tx.send(()).unwrap();
+        let snapshot = load.await.unwrap().unwrap();
+        assert_eq!(snapshot.settings.appearance.mode, AppearanceMode::Dark);
+        assert!(
+            snapshot.revision.unwrap() > during_the_read,
+            "a load stamped before its read would order below a stamp taken while it read: \
+             {:?} vs {during_the_read}",
+            snapshot.revision
+        );
+    }
+
+    /// Issue #2663 (Qodo, PR #2676): a load waits for a write that holds the
+    /// saves' order, so it reads what that write put on disk and orders after
+    /// that write's revision; and two loads with a hand edit between them
+    /// order the edit's reader higher.
+    #[tokio::test]
+    async fn a_load_orders_with_the_writes_and_the_file_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.toml");
+        let remotes = dir.path().join("remotes.toml");
+        std::fs::write(&path, "[appearance]\nmode = \"dark\"\n").unwrap();
+        let order = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+
+        // A write holding the order: the load must not read until it lets go.
+        let write = order.clone().lock_owned().await;
+        let load = tokio::spawn({
+            let (order, path, remotes) = (order.clone(), path.clone(), remotes.clone());
+            async move {
+                load_snapshot_in_order(&order, move || load_snapshot_at(&path, &remotes)).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !load.is_finished(),
+            "a load must wait for the write holding the order"
+        );
+        std::fs::write(&path, "[appearance]\nmode = \"light\"\n").unwrap();
+        let written = next_settings_revision();
+        drop(write);
+        let after_write = load.await.unwrap().unwrap();
+        assert_eq!(after_write.settings.appearance.mode, AppearanceMode::Light);
+        assert!(after_write.revision.unwrap() > written);
+
+        // A hand edit between two loads: the later reader sees it, and wins.
+        let first = {
+            let (path, remotes) = (path.clone(), remotes.clone());
+            load_snapshot_in_order(&order, move || load_snapshot_at(&path, &remotes))
+                .await
+                .unwrap()
+        };
+        std::fs::write(&path, "[appearance]\nmode = \"dark\"\n").unwrap();
+        let second = load_snapshot_in_order(&order, move || load_snapshot_at(&path, &remotes))
+            .await
+            .unwrap();
+        assert_eq!(first.settings.appearance.mode, AppearanceMode::Light);
+        assert_eq!(second.settings.appearance.mode, AppearanceMode::Dark);
+        assert!(second.revision > first.revision);
+    }
     use crate::model_service::{DEFAULT_TOKEN_CEILING, MAX_TOKEN_CEILING, MIN_TOKEN_CEILING};
 
     fn tempdir() -> tempfile::TempDir {

@@ -219,9 +219,10 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // Each answer is adopted through the same guards as before: the revision
   // watermark (`takeNewer`), the edit gate and the accepted-save counter. The
   // two reads can answer in either order, and the order they were SENT in says
-  // nothing about which saw the newer file: the backend stamps a read's
-  // revision when its command runs, and nothing serializes the two (auditor
-  // review R20, PR #2676). So the revision decides whenever both sides carry
+  // nothing about which saw the newer file: the backend reads each one, in
+  // the order the commands reach it, under the order its writes take, and
+  // stamps its revision after the read, so the revision follows the file each
+  // one saw (auditor review R20 and Qodo, PR #2676). So the revision decides whenever both sides carry
   // one, and the send order is only the fallback for a document without one,
   // which the watermark cannot order: such a read answered after a later-sent
   // read already answered is not shown.

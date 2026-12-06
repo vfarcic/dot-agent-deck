@@ -3899,14 +3899,13 @@ fn init_features() {
 #[tauri::command]
 async fn desktop_get_settings(
     webview: Webview,
+    voice_state: State<'_, VoiceState>,
 ) -> Result<settings::DesktopSettingsSnapshot, String> {
     ensure_main_webview(&webview)?;
-    // Issue #2663: stamped before the read, which holds no lock — see
-    // `next_settings_revision`.
-    let revision = settings::next_settings_revision();
-    let mut snapshot = settings::load_snapshot();
-    snapshot.revision = Some(revision);
-    Ok(snapshot)
+    // Issue #2663: read while holding the saves' order and stamped after the
+    // read, so the revision orders with the contents — see
+    // `settings::load_snapshot_in_order`.
+    settings::load_snapshot_in_order(&voice_state.saves, settings::load_snapshot).await
 }
 
 /// Persist the desktop app's settings document and return what was written.
