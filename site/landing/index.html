@@ -241,7 +241,7 @@
         <div class="storyFigures">
           <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
-            <img src="/img/new-agent-desktop.png" loading="lazy" alt="The desktop app’s New agent dialog over the Agent dashboard — daemon Local daemon, directory /home/dev/demo-project, a Mode row offering No mode, Orch: demo-loop, schedule and dispatcher, Name demo-project, an empty Command field, and Discard and Create agent buttons">
+            <img src="/img/new-agent-desktop.png" loading="lazy" alt="The desktop app’s New agent dialog over the Agent dashboard — daemon Local daemon, directory /home/dev/demo-project, a Mode row offering No mode, Orch: demo-loop, schedule, dispatcher and add a deck, Name demo-project, an empty Command field, and Discard and Create agent buttons">
             <figcaption>The desktop app’s New agent dialog makes the same choice, after asking which daemon to start the agent on. demo-loop is not built in: it is the orchestration this directory defines.</figcaption>
           </figure>
           <figure class="storyFigure">
@@ -256,7 +256,7 @@
         <div class="storyText">
           <span class="storyStep">02</span>
           <h3>Watch every one of them</h3>
-          <p>Every agent you start shows up, and for the agent clients the deck supports you see live what each one is doing right now, the tool it is running, its directory and its last prompt, with nothing for you to wire up. In the desktop app each one gets a row with the columns you choose, and one dashboard can hold the agents of several daemons, on this machine and on remote ones. In the terminal UI each one gets a card, and the cards get tighter the more agents you run, because the deck would rather shrink them than make you go looking for one. To add another machine, press <strong>Add a deck</strong> on the desktop app’s Dashboard, or pick the <code>add a deck</code> mode in the terminal UI’s New Agent form: an agent asks you which machine, installs DOT Deck there and adds it to your dashboard.</p>
+          <p>Every agent you start shows up, and for the agent clients the deck supports you see live what each one is doing right now, the tool it is running, its directory and its last prompt, with nothing for you to wire up. In the desktop app each one gets a row with the columns you choose, and one dashboard can hold the agents of several daemons, on this machine and on remote ones. In the terminal UI each one gets a card, and the cards get tighter the more agents you run, because the deck would rather shrink them than make you go looking for one. To add another machine, press <strong>Add a deck</strong> on the desktop app’s Dashboard, or run <code>dot-agent-deck remote setup</code> in a terminal: an agent asks you which machine, installs DOT Deck there and registers it, so it joins your dashboard and <code>dot-agent-deck connect &lt;name&gt;</code> attaches the terminal UI to it.</p>
         </div>
         <div class="storyFigures">
           <figure class="storyFigure">

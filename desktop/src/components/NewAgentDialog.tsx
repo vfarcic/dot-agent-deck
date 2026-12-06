@@ -1457,10 +1457,11 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const sameDirectory = selectedOrchestration !== undefined && orchestrations?.kind === "project" && liveDirectories.includes(orchestrations.path);
 
   /**
-   * The TUI's `resuggest_name_for_selection`: landing on an orchestration
-   * suggests the next free `<basename>-orchestrator-N`, landing on `add a
-   * deck` suggests `add a deck`, and landing anywhere else restores the
-   * directory's basename — all only while the Name is untouched.
+   * The TUI's `resuggest_name_for_selection` rules — landing on an
+   * orchestration suggests the next free `<basename>-orchestrator-N`, and
+   * landing on another mode restores the directory's basename — plus a
+   * desktop-only case: landing on `add a deck`, which the TUI's form does not
+   * offer, suggests `add a deck`. All only while the Name is untouched.
    */
   const selectMode = (id: ModeId) => {
     // A chip chosen by the user supersedes a draft's chip still waiting (#1247).
