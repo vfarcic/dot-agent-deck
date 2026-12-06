@@ -3,14 +3,18 @@
 //!
 //! The isolated HOME is what keeps the developer's own Claude Code setup out
 //! of the eval: their hooks (the deck's among them), plugins, MCP servers,
-//! `CLAUDE.md` and memory are not in it. `--restricted` keeps the file tools
-//! inside the working directory, which is the site, and `--tools` leaves only
-//! `Read`, `Glob` and `Grep`.
+//! `CLAUDE.md` and memory are not in it. `--safe-mode` turns off what the
+//! HOME does not cover: a `CLAUDE.md`, skills, plugins, hooks or MCP servers
+//! found in a directory above the site (admin-managed policy still applies).
+//! `--restricted` keeps the file tools inside the working directory, which is
+//! the site, and `--tools` leaves only `Read`, `Glob` and `Grep`. (`--bare`
+//! would also skip customizations, but it skips the OAuth login too.)
 
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -217,6 +221,7 @@ pub fn claude_args(model: &str, prompt: &str) -> Vec<String> {
         "--allowedTools",
         "Read,Glob,Grep",
         "--restricted",
+        "--safe-mode",
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--no-session-persistence",
@@ -234,7 +239,8 @@ pub struct Run {
     pub stdout: String,
     pub stderr: String,
     pub duration: Duration,
-    /// Set when the run timed out, could not start, or exited non-zero.
+    /// Set when the run timed out, was cancelled, could not start, or exited
+    /// non-zero.
     pub error: Option<String>,
 }
 
@@ -261,11 +267,15 @@ pub fn run_claude(
         model,
         prompt,
         timeout,
-        &std::sync::atomic::AtomicBool::new(false),
+        &AtomicBool::new(false),
     )
 }
 
-// Stub seam: cancellation is deliberately ignored until B2 is implemented.
+/// [`run_claude`] that also stops when `cancelled` is set (the evaluator's
+/// SIGINT/SIGTERM coordinator sets it): the flag is polled while waiting for
+/// the child's exit and while collecting its output, and once it is set the
+/// child's process group is killed, the child reaped, and what was read so
+/// far returned with a `cancelled` error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_claude_cancellable(
     claude: &Path,
@@ -275,10 +285,17 @@ pub(crate) fn run_claude_cancellable(
     model: &str,
     prompt: &str,
     timeout: Duration,
-    _cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &AtomicBool,
 ) -> Run {
     let started = Instant::now();
-    let deadline = started + timeout;
+    let Some(deadline) = started.checked_add(timeout) else {
+        return Run {
+            stdout: String::new(),
+            stderr: String::new(),
+            duration: Duration::ZERO,
+            error: Some(format!("the timeout {timeout:?} is too large")),
+        };
+    };
     let mut cmd = Command::new(claude);
     cmd.args(claude_args(model, prompt))
         .current_dir(site)
@@ -321,9 +338,13 @@ pub(crate) fn run_claude_cancellable(
     let stderr = Collector::start(child.stderr.take().expect("stderr is piped"));
 
     let mut error = None;
-    let mut timed_out = false;
+    let mut stop = None;
     // The child's exit, within the deadline.
     loop {
+        if cancelled.load(Ordering::SeqCst) {
+            stop = Some(Stop::Cancelled);
+            break;
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
@@ -332,7 +353,7 @@ pub(crate) fn run_claude_cancellable(
                 break;
             }
             Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
+                stop = Some(Stop::TimedOut);
                 break;
             }
             Ok(None) => std::thread::sleep(POLL),
@@ -344,15 +365,26 @@ pub(crate) fn run_claude_cancellable(
     }
     // Its output, within the same deadline: a descendant can hold the pipes
     // open after the child itself has exited.
-    if !timed_out && !(stdout.wait_until(deadline) && stderr.wait_until(deadline)) {
-        timed_out = true;
+    while stop.is_none() {
+        let slice = (Instant::now() + POLL).min(deadline);
+        if stdout.wait_until(slice) && stderr.wait_until(slice) {
+            break;
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            stop = Some(Stop::Cancelled);
+        } else if Instant::now() >= deadline {
+            stop = Some(Stop::TimedOut);
+        }
     }
-    if timed_out {
+    if let Some(stop) = stop {
         kill_group(&mut child);
         let grace = Instant::now() + KILL_GRACE;
         stdout.wait_until(grace);
         stderr.wait_until(grace);
-        error = Some(format!("timed out after {timeout:?}"));
+        error = Some(match stop {
+            Stop::TimedOut => format!("timed out after {timeout:?}"),
+            Stop::Cancelled => "cancelled: the evaluator was interrupted".to_string(),
+        });
     }
     Run {
         stdout: stdout.take(),
@@ -362,17 +394,27 @@ pub(crate) fn run_claude_cancellable(
     }
 }
 
-/// How often the child's exit is polled.
+/// Why a run was stopped before it finished on its own.
+enum Stop {
+    TimedOut,
+    Cancelled,
+}
+
+/// How often the child's exit (and the cancellation flag) is polled.
 const POLL: Duration = Duration::from_millis(10);
 
 /// How long a killed run's pipes get to drain before what was read so far is
 /// taken without them.
 const KILL_GRACE: Duration = Duration::from_millis(200);
 
-/// Kill the child and, on Unix, every process in its group.
+/// Kill the child and, on Unix, every process in its group, reap the child,
+/// then wait up to [`KILL_GRACE`] for the group to be gone, so a descendant is
+/// no longer running when this returns.
 fn kill_group(child: &mut std::process::Child) {
     #[cfg(unix)]
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+    let group = libc::pid_t::try_from(child.id()).ok();
+    #[cfg(unix)]
+    if let Some(pid) = group {
         // SAFETY: kill(2) takes plain integers; a negative pid names the
         // process group the child leads (`process_group(0)` at spawn).
         unsafe {
@@ -381,6 +423,16 @@ fn kill_group(child: &mut std::process::Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+    #[cfg(unix)]
+    if let Some(pid) = group {
+        let limit = Instant::now() + KILL_GRACE;
+        // SAFETY: as above; signal 0 only checks whether the group still has
+        // a member. A killed descendant re-parented elsewhere counts until its
+        // new parent reaps it, so the wait is bounded.
+        while unsafe { libc::kill(-pid, 0) } == 0 && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// One pipe read on its own thread into a shared buffer, so what was read is

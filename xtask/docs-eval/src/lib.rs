@@ -34,7 +34,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use xtask_site::published_docs;
@@ -53,15 +53,17 @@ credential: local-only, never run in CI. See docs/develop/docs-eval.md.
   --filter <f>       only questions whose id or page starts with <f> (repeatable)
   --concurrency <n>  questions in flight at once (default 4)
   --timeout <secs>   per-question limit on the whole run, exit and output included; a run
-                     past it is killed with its process group and graded wrong (default 300)
+                     past it is killed with its process group and graded wrong (default 300,
+                     at most 86400)
   --model <model>    the claude --model value (default haiku)
   --out <dir>        where results.json, summary.md and transcripts/ go
                      (default target/docs-eval/<timestamp>)
   --work-dir <dir>   the base under which each run makes a fresh private directory for the
-                     site and the isolated HOME; must be outside the checkout and not on a
-                     tmpfs (default /var/tmp/dad-docs-eval-<user>)
-  --keep-work        keep the run's built site afterwards (the credential HOME is always
-                     removed)
+                     site and the isolated HOME; must be outside the checkout, not on a tmpfs,
+                     owned by you, not group- or other-writable, and not a symlink (created
+                     mode 0700 when missing; default /var/tmp/dad-docs-eval-<user>)
+  --keep-work        keep the run's built site afterwards (the credential HOME is removed
+                     either way)
   --auth <a>         auto (default: your Claude Code login, else ANTHROPIC_API_KEY),
                      oauth, or api-key
   --questions <f>    another question file (default xtask/docs-eval/questions.toml)
@@ -70,8 +72,13 @@ credential: local-only, never run in CI. See docs/develop/docs-eval.md.
                      exit non-zero when fewer than <pct> percent of the questions pass
   --list             print the selected questions and exit, without a model
 
-Exits non-zero when any question's run errored or timed out, or the score is below
---require-score; results.json and summary.md are written first.";
+Exits non-zero when any question's run errored, timed out or lost its transcript, when
+the run was cancelled (Ctrl+C or SIGTERM), or when the score is below --require-score;
+results.json and summary.md are written first.";
+
+/// The largest `--timeout`, in seconds: a day. Anything longer is a typo, and
+/// an unbounded value could overflow the deadline arithmetic.
+pub const MAX_TIMEOUT_SECS: u64 = 86_400;
 
 /// Parsed command line.
 #[derive(Debug, Clone, PartialEq)]
@@ -135,8 +142,10 @@ pub fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
                 let secs: u64 = value("--timeout")?
                     .parse()
                     .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or("--timeout needs a positive number of seconds")?;
+                    .filter(|n| (1..=MAX_TIMEOUT_SECS).contains(n))
+                    .ok_or_else(|| {
+                        format!("--timeout needs a number of seconds from 1 to {MAX_TIMEOUT_SECS}")
+                    })?;
                 o.timeout = Duration::from_secs(secs);
             }
             "--model" => o.model = value("--model")?,
@@ -212,6 +221,7 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
     if selected.is_empty() {
         return Err("no question matches the filter".into());
     }
+    let questions_total = selected.len();
     if o.list {
         for q in &selected {
             println!("{}\t{}\t{}", q.id, q.page, q.question);
@@ -233,6 +243,8 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         ));
     }
     check_platform_mount(&base)?;
+    install_cancellation();
+    let cancelled = &CANCELLED;
 
     // The site the model reads, built in memory from the docs graded; only
     // its agent-facing half is written out (see `agent_view`).
@@ -252,11 +264,17 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         o.keep_work,
         || which("claude").ok_or_else(|| "the `claude` CLI is not on PATH".to_string()),
         |home| {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("cancelled before the credential was copied".into());
+            }
             auth.set(Some(agent::seed_home(home, o.auth)?));
             Ok(())
         },
         |claude, site_dir, home| {
             let auth = auth.get().ok_or("no credential was seeded")?;
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("cancelled before the first question".into());
+            }
             std::fs::create_dir_all(&transcripts)
                 .map_err(|e| format!("cannot create {}: {e}", transcripts.display()))?;
             write_agent_view(&site, site_dir)?;
@@ -279,13 +297,14 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
                 auth,
                 base_url,
                 &transcripts,
+                cancelled,
             );
             Ok(())
         },
     )?;
 
-    let (commit, dirty, _source_changed) = provenance.finish();
-    let report = Report::new(
+    let (commit, dirty, source_changed) = provenance.finish();
+    let mut report = Report::new(
         RunInfo {
             started: started.to_rfc3339(),
             model: o.model.clone(),
@@ -297,14 +316,67 @@ fn run_with(root: &Path, o: &Options) -> Result<(), String> {
         page_sizes,
         published_bytes,
     );
+    report.source_changed = source_changed;
+    if source_changed {
+        eprintln!(
+            "docs-eval: warning: {} changed while the questions ran; the report names the commit \
+             the site was built from",
+            source.display()
+        );
+    }
     let status = write_and_check(&report, &out, o.require_score);
     println!("{}", report.score_line());
     println!("docs-eval: wrote {}", out.display());
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(format!(
+            "cancelled by SIGINT or SIGTERM with {} of {} question(s) recorded; the running \
+             agents were killed and the credential HOME removed (partial reports in {})",
+            report.total,
+            questions_total,
+            out.display()
+        ));
+    }
     status
 }
 
+/// Set by SIGINT or SIGTERM once [`install_cancellation`] has run. The signal
+/// handler only stores into it; the workers poll it, stop taking questions,
+/// kill and reap their running agent's process group, and the ordinary
+/// return path then removes the credential HOME.
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_cancel_signal(_signal: libc::c_int) {
+    // Async-signal-safe: a lock-free atomic store and nothing else.
+    CANCELLED.store(true, Ordering::SeqCst);
+}
+
+/// Route SIGINT and SIGTERM to [`CANCELLED`]. `SA_RESETHAND` restores the
+/// default action after the first one, so a second Ctrl+C ends the process at
+/// once (and then cleanup cannot be promised). Not installed on other
+/// platforms, where Ctrl+C ends the process without cleanup.
+fn install_cancellation() {
+    #[cfg(unix)]
+    {
+        // SAFETY: the handler only performs an atomic store, which is
+        // async-signal-safe; the sigaction struct is zero-initialised and its
+        // mask emptied before use.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_cancel_signal as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_RESETHAND;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [libc::SIGINT, libc::SIGTERM] {
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
 /// Ask every question in `selected`, `o.concurrency` at a time, writing each
-/// transcript into `transcripts` as it finishes.
+/// transcript into `transcripts` as it finishes. Once `cancelled` is set no
+/// further question starts, and the running ones are killed (see
+/// [`agent::run_claude_cancellable`]).
 #[allow(clippy::too_many_arguments)]
 fn ask_all(
     selected: Vec<questions::Question>,
@@ -315,6 +387,7 @@ fn ask_all(
     auth: agent::Auth,
     base_url: &str,
     transcripts: &Path,
+    cancelled: &AtomicBool,
 ) -> Vec<QuestionResult> {
     let total = selected.len();
     let queue = Arc::new(Mutex::new(selected.into_iter().collect::<VecDeque<_>>()));
@@ -325,10 +398,13 @@ fn ask_all(
             let results = Arc::clone(&results);
             s.spawn(move || {
                 loop {
+                    if cancelled.load(Ordering::SeqCst) {
+                        break;
+                    }
                     let Some(q) = queue.lock().expect("queue lock").pop_front() else {
                         break;
                     };
-                    let run = agent::run_claude(
+                    let run = agent::run_claude_cancellable(
                         claude,
                         site_dir,
                         home,
@@ -336,6 +412,7 @@ fn ask_all(
                         &o.model,
                         &agent::prompt(&q.question, base_url),
                         o.timeout,
+                        cancelled,
                     );
                     let result = record_run(&q, &run, site_dir, transcripts, |path, text| {
                         std::fs::write(path, text)
@@ -369,7 +446,11 @@ fn ask_all(
     std::mem::take(&mut *results.lock().expect("results lock"))
 }
 
-// Test seam extracted without changing the existing discarded-write behavior.
+/// Write one run's raw transcript (`<id>.jsonl`) and, when it has any, its
+/// stderr (`<id>.stderr`) with `write`, then grade it. Both writes are
+/// attempted; a failed one keeps the grade but is added to the result's
+/// `error`, so the report shows it and the run exits non-zero: a release-gate
+/// run must not pass without the evidence it promises.
 fn record_run(
     q: &questions::Question,
     run: &agent::Run,
@@ -377,11 +458,25 @@ fn record_run(
     transcripts: &Path,
     mut write: impl FnMut(&Path, &str) -> std::io::Result<()>,
 ) -> QuestionResult {
-    let _ = write(&transcripts.join(format!("{}.jsonl", q.id)), &run.stdout);
+    let mut lost = Vec::new();
+    let mut attempt = |path: PathBuf, text: &str| {
+        if let Err(e) = write(&path, text) {
+            lost.push(format!("cannot write {}: {e}", path.display()));
+        }
+    };
+    attempt(transcripts.join(format!("{}.jsonl", q.id)), &run.stdout);
     if !run.stderr.trim().is_empty() {
-        let _ = write(&transcripts.join(format!("{}.stderr", q.id)), &run.stderr);
+        attempt(transcripts.join(format!("{}.stderr", q.id)), &run.stderr);
     }
-    grade_run(q, run, site)
+    let mut result = grade_run(q, run, site);
+    if !lost.is_empty() {
+        let lost = lost.join("; ");
+        result.error = Some(match result.error.take() {
+            Some(e) => format!("{e}; {lost}"),
+            None => lost,
+        });
+    }
+    result
 }
 
 /// Run `run` in a fresh private directory of its own under `base`, holding
@@ -393,13 +488,26 @@ fn record_run(
 ///   own directory; it is not followed).
 /// - `resolve` finds the prerequisites (the `claude` CLI) before any
 ///   credential is copied; its error is returned as is.
+/// - `base` itself is created mode 0700 when missing. On Unix, before any
+///   credential is copied, it must be a real directory (not a symlink), owned
+///   by the effective user and not group- or other-writable, and every
+///   directory above it must be owned by root or the effective user and, if
+///   other-writable, sticky (`/var/tmp`). Otherwise another local user could
+///   rename the run directory and swap a symlink in its place, turning the
+///   cleanup below into a deletion elsewhere. Group write on a directory
+///   above is not refused: with a `0002` umask every directory the user makes
+///   has it, and the group is usually the user's own.
 /// - The run directory is `base/run-<time>-<pid>-<n>`, created with
 ///   `create_dir` so two invocations never share one, mode 0700.
 /// - `seed` writes the credential into `home`; `run` gets the resolved CLI,
 ///   `site` and `home`.
-/// - Afterwards, whatever happened, `home` is removed, and unless `keep_work`
-///   the whole run directory is too. Nothing else under `base` is touched, so
-///   unrelated files there, and an `out` directory there, survive.
+/// - Afterwards `home` is removed, and unless `keep_work` the whole run
+///   directory is too, on success, on a returned error and when `seed` or
+///   `run` panics (a drop guard); a removal failure is returned (or, while
+///   unwinding, printed). A process killed outright (SIGKILL, power loss)
+///   runs no cleanup and can leave the run directory behind. Nothing else
+///   under `base` is touched, so unrelated files there, and an `out`
+///   directory there, survive.
 pub fn with_workspace<R, S, F>(
     base: &Path,
     checkout: &Path,
@@ -430,7 +538,9 @@ where
     })
 }
 
-// Stub seam: owner inspection is deliberately unused until B1 is implemented.
+/// [`with_workspace`] with the owner lookup for `base` injected, so a test can
+/// present a foreign owner without `chown`. `owner` is called once, with
+/// `base`, after `base` exists and before any credential is copied.
 #[allow(clippy::too_many_arguments)]
 fn with_workspace_owner<R, S, F>(
     base: &Path,
@@ -440,7 +550,7 @@ fn with_workspace_owner<R, S, F>(
     resolve: R,
     seed: S,
     run: F,
-    _owner: impl FnOnce(&Path) -> Result<u32, String>,
+    owner: impl FnOnce(&Path) -> Result<u32, String>,
 ) -> Result<(), String>
 where
     R: FnOnce() -> Result<PathBuf, String>,
@@ -469,39 +579,181 @@ where
         }
     }
     let cli = resolve()?;
-    std::fs::create_dir_all(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
+    prepare_base(base, owner)?;
     let dir = allocate_run_dir(base)?;
-    let site = dir.join("site");
-    let home = dir.join("home");
+    let mut guard = RunDirGuard {
+        home: dir.join("home"),
+        site: dir.join("site"),
+        dir,
+        out: out.to_path_buf(),
+        keep_work,
+        armed: true,
+    };
+    let (site, home) = (guard.site.clone(), guard.home.clone());
     let result = make_private_dir(&site)
         .and_then(|()| make_private_dir(&home))
         .and_then(|()| seed(&home))
         .and_then(|()| run(&cli, &site, &home));
-    let mut cleanup = Vec::new();
-    if let Err(e) = std::fs::remove_dir_all(&home)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        cleanup.push(format!(
-            "cannot remove the credential HOME {}: {e}",
-            home.display()
-        ));
-    }
-    if !keep_work {
-        if absolute(out).starts_with(absolute(&dir)) {
-            cleanup.push(format!(
-                "kept {} because the results are inside it",
-                dir.display()
-            ));
-        } else if let Err(e) = std::fs::remove_dir_all(&dir) {
-            cleanup.push(format!("cannot remove {}: {e}", dir.display()));
-        }
-    }
+    let cleanup = guard.clean();
     match (result, cleanup.is_empty()) {
         (Err(e), true) => Err(e),
         (Err(e), false) => Err(format!("{e}; {}", cleanup.join("; "))),
         (Ok(()), true) => Ok(()),
         (Ok(()), false) => Err(cleanup.join("; ")),
     }
+}
+
+/// Removes a run's credential HOME, and unless `keep_work` its whole run
+/// directory, when [`RunDirGuard::clean`] is called or, failing that, when it
+/// is dropped (a panic unwinding through [`with_workspace`]).
+struct RunDirGuard {
+    dir: PathBuf,
+    site: PathBuf,
+    home: PathBuf,
+    out: PathBuf,
+    keep_work: bool,
+    armed: bool,
+}
+
+impl RunDirGuard {
+    /// Clean up now and say what could not be removed.
+    fn clean(&mut self) -> Vec<String> {
+        self.armed = false;
+        let mut problems = Vec::new();
+        if let Err(e) = std::fs::remove_dir_all(&self.home)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            problems.push(format!(
+                "cannot remove the credential HOME {}: {e}",
+                self.home.display()
+            ));
+        }
+        if !self.keep_work {
+            if absolute(&self.out).starts_with(absolute(&self.dir)) {
+                problems.push(format!(
+                    "kept {} because the results are inside it",
+                    self.dir.display()
+                ));
+            } else if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+                problems.push(format!("cannot remove {}: {e}", self.dir.display()));
+            }
+        }
+        problems
+    }
+}
+
+impl Drop for RunDirGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            for problem in self.clean() {
+                eprintln!("docs-eval: {problem}");
+            }
+        }
+    }
+}
+
+/// Create `base` (mode 0700, missing parents 0700 too) when it does not
+/// exist, then refuse it unless it is safe to put a credential under; see
+/// [`with_workspace`] for the rules. `owner` reports `base`'s owner uid.
+fn prepare_base(
+    base: &Path,
+    owner: impl FnOnce(&Path) -> Result<u32, String>,
+) -> Result<(), String> {
+    if let Err(e) = base.symlink_metadata() {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("cannot inspect {}: {e}", base.display()));
+        }
+        if let Some(parent) = base.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        match make_private_dir(base) {
+            Ok(()) => {}
+            // Someone created it meanwhile: the checks below decide.
+            Err(_) if base.symlink_metadata().is_ok() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let meta = base
+        .symlink_metadata()
+        .map_err(|e| format!("cannot inspect {}: {e}", base.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "the work dir {} is a symlink; pass a real directory",
+            base.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "the work dir {} is not a directory",
+            base.display()
+        ));
+    }
+    let uid = owner(base)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if uid != me {
+            return Err(format!(
+                "the work dir {} is owned by uid {uid}, not by you (uid {me}); pass a \
+                 --work-dir of your own",
+                base.display()
+            ));
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & 0o022 != 0 {
+            return Err(format!(
+                "the work dir {} is group- or other-writable (mode {mode:o}); run `chmod 700 {}` \
+                 or pass another --work-dir",
+                base.display(),
+                base.display()
+            ));
+        }
+        check_ancestors(base, me)?;
+    }
+    #[cfg(not(unix))]
+    let _ = uid;
+    Ok(())
+}
+
+/// Refuse a `base` with a directory above it that another user could rename
+/// entries in: one owned by neither root nor `me`, or one that is
+/// other-writable without the sticky bit.
+#[cfg(unix)]
+fn check_ancestors(base: &Path, me: u32) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let canonical = base
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
+    for dir in canonical.ancestors().skip(1) {
+        let meta =
+            std::fs::metadata(dir).map_err(|e| format!("cannot inspect {}: {e}", dir.display()))?;
+        let mode = meta.permissions().mode();
+        let foreign = meta.uid() != 0 && meta.uid() != me;
+        let unprotected = mode & 0o002 != 0 && mode & 0o1000 == 0;
+        if foreign || unprotected {
+            return Err(format!(
+                "the work dir {} sits under {} (owner uid {}, mode {:o}), where another user \
+                 could replace it; pass a --work-dir under a directory only you or root can \
+                 change, or under a sticky one such as /var/tmp",
+                base.display(),
+                dir.display(),
+                meta.uid(),
+                mode & 0o7777
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Create a new, uniquely named run directory under `base`.
@@ -533,7 +785,7 @@ fn make_private_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Write `results.json` and `summary.md` into `out`, then fail when any
-/// question's run errored or timed out (even one graded correct), or when the
+/// question's run errored, timed out, was cancelled or lost its transcript (even one graded correct), or when the
 /// score is below `require_score` percent. Wrong answers alone, with no
 /// threshold, are not a failure: the score is the result.
 pub fn write_and_check(
@@ -548,7 +800,7 @@ pub fn write_and_check(
     let mut problems = Vec::new();
     if report.errors > 0 {
         problems.push(format!(
-            "{} question run(s) errored or timed out",
+            "{} question run(s) errored, timed out, were cancelled or lost an artifact",
             report.errors
         ));
     }
@@ -760,26 +1012,47 @@ fn which(program: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-// Stub seam preserving the old after-run-only provenance observation.
+/// The docs' provenance (commit, `docs/` dirty), observed when the site is
+/// built and again when the run ends. The report names the built state; a
+/// difference between the two observations is reported as a source change.
 struct SourceSnapshot<G> {
     state: G,
+    built: (String, bool),
 }
 
 impl<G: FnMut() -> (String, bool)> SourceSnapshot<G> {
-    fn capture(state: G) -> Self {
-        Self { state }
+    /// Observe the state now, at the site build.
+    fn capture(mut state: G) -> Self {
+        let built = state();
+        Self { state, built }
     }
 
+    /// The built commit and dirty flag, and whether either changed since.
     fn finish(mut self) -> (String, bool, bool) {
-        let (commit, dirty) = (self.state)();
-        (commit, dirty, false)
+        let now = (self.state)();
+        let changed = now != self.built;
+        let (commit, dirty) = self.built;
+        (commit, dirty, changed)
     }
 }
 
-// Builder seam extracted with the existing argument/environment behavior.
+/// `git -C <root> <args>` for reading the source checkout's metadata, with
+/// `core.fsmonitor` (which names a program `git status` runs) turned off and
+/// the system and global config files ignored. The repository's own config is
+/// still read, so `--source` must be a checkout whose `.git` you trust (a
+/// clean filter there can still run).
 fn git_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(args);
+    command
+        .args(["-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
     command
 }
 

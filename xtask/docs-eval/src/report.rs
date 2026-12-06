@@ -27,8 +27,10 @@ pub struct QuestionResult {
     pub cost_usd: f64,
     pub num_turns: u64,
     pub duration_ms: u64,
-    /// Why the run did not complete normally (timeout, spawn failure, the
-    /// agent's own error), if it did not.
+    /// Why the run did not complete normally (timeout, cancellation, spawn
+    /// failure, the agent's own error), or that its transcript or stderr could
+    /// not be written; a correct answer keeps `correct` but still counts in
+    /// `errors`.
     pub error: Option<String>,
 }
 
@@ -68,9 +70,14 @@ pub struct Report {
     pub started: String,
     pub model: String,
     /// `git rev-parse HEAD` of the checkout the docs were built from, and
-    /// whether `docs/` had uncommitted changes.
+    /// whether `docs/` had uncommitted changes, both observed when the site
+    /// was built.
     pub commit: String,
     pub docs_dirty: bool,
+    /// Whether the commit or the `docs/` dirty state differed at the end of
+    /// the run from what was built: the report still describes the built
+    /// docs, but the checkout no longer matches them.
+    pub source_changed: bool,
     pub correct: usize,
     pub total: usize,
     pub usage: Usage,
@@ -144,6 +151,7 @@ impl Report {
             model,
             commit,
             docs_dirty,
+            source_changed: false,
             correct: results.iter().filter(|r| r.correct).count(),
             total: results.len(),
             usage,
@@ -183,7 +191,7 @@ impl Report {
         let mut out = String::new();
         out.push_str("# Docs eval\n\n");
         out.push_str(&format!(
-            "- Started: {}\n- Model: {}\n- Docs built from: {}{}\n- Score: **{}/{} correct ({:.1}%)**\n- Tokens: {} (input {}, cache write {}, cache read {}, output {})\n- Bytes read by tools: {}\n- Cost reported by the CLI: ${:.4}\n- Runs that errored or timed out: {}\n\n",
+            "- Started: {}\n- Model: {}\n- Docs built from: {}{}\n- Score: **{}/{} correct ({:.1}%)**\n- Tokens: {} (input {}, cache write {}, cache read {}, output {})\n- Bytes read by tools: {}\n- Cost reported by the CLI: ${:.4}\n- Runs that errored, timed out, were cancelled or lost an artifact: {}\n\n",
             self.started,
             self.model,
             self.commit,
@@ -200,6 +208,12 @@ impl Report {
             self.cost_usd,
             self.errors,
         ));
+        if self.source_changed {
+            out.push_str(
+                "**The source checkout changed during the run**: the commit above is the one the \
+                 site was built from, and the checkout no longer matches it.\n\n",
+            );
+        }
         if self.usage_incomplete > 0 {
             out.push_str(&format!(
                 "**Token usage is incomplete for {} run(s)**: they ended before the CLI's final \
@@ -263,6 +277,21 @@ impl Report {
                 },
                 one_line(r.grade.final_answer.as_deref().unwrap_or(&r.answer), 300)
             ));
+        }
+        let passing_errors: Vec<&QuestionResult> = self
+            .results
+            .iter()
+            .filter(|r| r.correct && r.error.is_some())
+            .collect();
+        if !passing_errors.is_empty() {
+            out.push_str("\n## Correct answers whose run reported an error\n\n");
+            for r in passing_errors {
+                out.push_str(&format!(
+                    "- `{}`: {}\n",
+                    r.id,
+                    r.error.as_deref().unwrap_or_default()
+                ));
+            }
         }
         out.push_str("\n## Published page sizes\n\nTokens are approximated as bytes / 4.\n\n| file | bytes | ~tokens |\n| --- | --- | --- |\n");
         for s in &self.page_sizes {
