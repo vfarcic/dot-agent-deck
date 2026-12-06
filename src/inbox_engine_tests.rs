@@ -147,14 +147,29 @@ impl Peer {
 
     /// The next hand-out line, ticking `hub` meanwhile: a repeat waits for
     /// the clock's spool check (§3), and no ticker runs in these tests.
+    ///
+    /// It ticks only until the hub has issued a new attempt, and then waits
+    /// for that hand-out's line without ticking again. Each tick is a spool
+    /// check, and one made after the hand-out may clear its siblings (§3: the
+    /// next repeat waits for a check made after the hand-out). On a loaded box
+    /// the line can take longer than one 20 ms wait, and a test that publishes
+    /// a receipt after the hand-out then finds it already checked (issue
+    /// #2638).
     async fn handout_ticking(&mut self, hub: &InboxHub) -> Vec<InboxDelivery> {
         let started = Instant::now();
+        let before = attempts_issued(hub);
         loop {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
                 "a hand-out within the time"
             );
+            if issued_since(hub, &before) {
+                return self.handout().await;
+            }
             hub.tick();
+            if issued_since(hub, &before) {
+                return self.handout().await;
+            }
             if let Ok(reply) = tokio::time::timeout(Duration::from_millis(20), self.next()).await
                 && let Some(messages) = reply.messages
             {
@@ -1050,6 +1065,28 @@ async fn no_handout_while_ticking(
             );
         }
     }
+}
+
+/// How many attempts each message of each receipt generation has been issued.
+fn attempts_issued(hub: &InboxHub) -> HashMap<(AgentKey, String), usize> {
+    let st = hub.lock();
+    let mut out = HashMap::new();
+    for (key, generation) in &st.receipts.gens {
+        for id in generation.model.ids() {
+            if let Some(delivery) = generation.model.delivery(&id) {
+                out.insert((key.clone(), id), delivery.attempts.len());
+            }
+        }
+    }
+    out
+}
+
+/// Whether any message has been issued an attempt since `before` was taken
+/// with [`attempts_issued`].
+fn issued_since(hub: &InboxHub, before: &HashMap<(AgentKey, String), usize>) -> bool {
+    attempts_issued(hub)
+        .into_iter()
+        .any(|(key, n)| n > before.get(&key).copied().unwrap_or(0))
 }
 
 fn attempts_of(hub: &InboxHub, pane: &str, agent: &str, id: &str) -> usize {
