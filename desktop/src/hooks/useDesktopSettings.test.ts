@@ -442,7 +442,7 @@ describe("useDesktopSettings deck-list event", () => {
       ...runtime(vi.fn(async (settings: DesktopSettingsDto) => settings)),
       getSettings,
       subscribeDeckList: vi.fn((listener: (settings: DesktopSettingsDto) => void) => new Promise<() => void>((resolve) => {
-        register = () => { listeners.push(listener); resolve(vi.fn()); };
+        register = () => { listeners.push(listener); resolve(() => undefined); };
       })),
     } as unknown as DeckRuntimeState;
     const hook = renderHook(() => useDesktopSettings(value));
