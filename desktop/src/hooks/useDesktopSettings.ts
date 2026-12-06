@@ -145,8 +145,11 @@ function sameValue(a: unknown, b: unknown): boolean {
  * The deck section — the remote rows and the selection — is `disk`'s as it is,
  * in what is shown and in the next save's base alike: the failed edit's deck
  * change (an add, a removal, a selection, a rename) is dropped rather than
- * merged, and the failure's save error says the change was not saved, so the
- * user can make it again against the current list. A `disk` with no deck section is a full
+ * merged, so the user can make it again against the current list. Saying it
+ * was not saved is the caller's: a failed save's error is this hook's
+ * `saveError`, while a superseded save's error is not shown, and a refused
+ * rename reaches the panel that asked for it, which says so above the form
+ * when the deck list shown no longer puts that deck's field on screen. A `disk` with no deck section is a full
  * snapshot whose deck list is empty, so it is shown without one, which reads
  * as no remote decks and the local deck selected. Merging deck rows by id is
  * what this replaced: a same-named deck re-added elsewhere has the same id, so
@@ -274,6 +277,24 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   const deferred = useRef<DeferredDeckList | undefined>(undefined);
   // How many settings reads have been sent, for `DeferredDeckList.reads`.
   const readsSent = useRef(0);
+  // The document the newest write that came back put on disk — a save's or a
+  // write's reply, or a partial failure's disk document — shown or not
+  // (auditor review R25). Writes run one at a time, so each reply replaces the
+  // one before it. A reply superseded by a newer save or write is not shown,
+  // and does not move the settings watermark (`revision`, issue #2663 review
+  // R1), but it is still the file as written: when the newest write then
+  // fails, a held deck list older than it must not be shown in its place, or
+  // the saved choice would vanish from the screen while the file keeps it.
+  const lastWrite = useRef<DeferredDeckList | undefined>(undefined);
+  /** Record `doc` as what the write at `ticket` put on disk. */
+  const recordWrite = useCallback((doc: DesktopSettingsDto, ticket: number) => {
+    lastWrite.current = { disk: doc, ticket, reads: readsSent.current };
+  }, []);
+  /** The newer of the held deck list and the newest write's document, to show when no reply is coming to replace it. */
+  const recoveryFor = useCallback((held: DeferredDeckList): DeferredDeckList => {
+    const written = lastWrite.current;
+    return written !== undefined && supersedes(written.disk, held, written.ticket, held.ticket) ? written : held;
+  }, []);
   // The newest view of the FILE taken — its path and whether it can be read —
   // by revision, with the read send order as the fallback for a document
   // without one. Separate from the settings watermark (`revision`): a read
@@ -437,7 +458,9 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // write made after it, whose outcome decides.
           if (cancelled || deferred.current !== held || newest.current !== held.ticket) return;
           deferred.current = undefined;
-          adoptDeckList(held, rendered.current);
+          // A superseded write that came back newer than the event, and was
+          // never shown, holds the event's change and its own.
+          adoptDeckList(recoveryFor(held), rendered.current);
         });
       })
         .then((unsubscribe) => {
@@ -454,7 +477,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       cancelled = true;
       stop?.();
     };
-  }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList]);
+  }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList, recoveryFor]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change
@@ -490,6 +513,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // the document's state is not a property of which write won.
           accepted.current += 1;
           setDocumentProblem(undefined);
+          recordWrite(written, ticket);
           // A superseded response is dropped rather than applied — it is an
           // older document, and the user has already moved past it. The newest
           // one is the file as written, so applying it also shows what another
@@ -510,6 +534,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // edit is not carried: the next save diffs against what is on screen.
           if (cause instanceof PartialSettingsSaveError) {
             carried.current = undefined;
+            recordWrite(cause.written, ticket);
             // Superseded: the screen is the newer save's to set, but the caller
             // still learns what is on disk, so a daemon add whose row is not
             // there does not count it stored. The newer save was diffed against
@@ -541,18 +566,21 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           // Issue #2663 (Qodo, PR #2676): a deck-list event held for this save
           // is shown now, since no reply is coming to replace it. Its deck
           // list replaces this save's deck change, and the edit's other
-          // sections stay on screen, unsaved ({@link rebaseUnsavedEdit}).
+          // sections stay on screen, unsaved ({@link rebaseUnsavedEdit}). An
+          // earlier save that succeeded after the event was read, superseded
+          // by this one and so not shown, is the newer file and is shown
+          // instead (auditor review R25).
           const held = deferred.current;
           if (held !== undefined) {
             deferred.current = undefined;
-            adoptDeckList(held, next);
+            adoptDeckList(recoveryFor(held), next);
           }
           return { saved: false };
         });
     });
     queue.current = outcome.then(() => undefined);
     return outcome;
-  }, [saveSettings, takeNewer, supersede, adoptDeckList]);
+  }, [saveSettings, takeNewer, supersede, adoptDeckList, recordWrite, recoveryFor]);
 
   const apply = useCallback((write: () => Promise<DesktopSettingsDto>) => {
     const ticket = newest.current + 1;
@@ -562,6 +590,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       accepted.current += 1;
       setDocumentProblem(undefined);
       setSaveFailure(undefined);
+      recordWrite(written, ticket);
       if (newest.current === ticket) supersede(written, ticket);
       takeNewer(written, newest.current === ticket);
       return written;
@@ -569,21 +598,24 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       // Issue #1426: the rename's deck changed elsewhere, so nothing was
       // written and the window's list is stale — show the list as it is.
       if (cause instanceof PartialSettingsSaveError) {
+        recordWrite(cause.written, ticket);
         if (newest.current === ticket) supersede(cause.written, ticket);
         takeNewer(cause.written, newest.current === ticket);
       } else if (newest.current === ticket && deferred.current !== undefined) {
         // Issue #2663: a deck-list event held for this write is shown now,
-        // since no reply is coming to replace it.
+        // since no reply is coming to replace it — or, when an earlier save
+        // came back newer than the event, that save's document (auditor
+        // review R25).
         const held = deferred.current;
         deferred.current = undefined;
-        adoptDeckList(held, rendered.current);
+        adoptDeckList(recoveryFor(held), rendered.current);
       }
       throw cause;
     });
     // The queue carries on whatever this write did; the caller hears about it.
     queue.current = done.then(() => undefined, () => undefined);
     return done;
-  }, [takeNewer, supersede, adoptDeckList]);
+  }, [takeNewer, supersede, adoptDeckList, recordWrite, recoveryFor]);
 
   // `edited` is a ref, and this reads it during render — safe here, and only
   // here, because it is monotonic (false to true, never back) and every write

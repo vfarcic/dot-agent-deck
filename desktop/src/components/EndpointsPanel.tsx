@@ -182,16 +182,19 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
     ? renameEdit.value
     : storedName;
   const verdict = selected && !draft && nameCheck?.id === selected.id && nameCheck.name === renameValue ? nameCheck.refusal : undefined;
-  const nameRefusal = (selected && renameRefusal?.id === selected.id ? renameRefusal.message : undefined) ?? verdict ?? undefined;
+  // Whether the refused rename's own Daemon name field is on screen to carry
+  // its sentence.
+  const refusalBesideField = Boolean(renameRefusal && renameDeck && selected && !draft && selected.id === renameRefusal.id);
+  const nameRefusal = (refusalBesideField ? renameRefusal?.message : undefined) ?? verdict ?? undefined;
   /**
-   * A rename refused because its deck left the deck list (removed in a
-   * terminal meanwhile): the window now shows the list without that row, so
-   * the sentence cannot sit beside its field and is said above the form
-   * instead, until another deck is chosen or added.
+   * A rename refusal whose deck's field is not on screen: the deck left the
+   * deck list (removed in a terminal meanwhile), or it is still listed but no
+   * longer selected — a failed selection that a deck list from disk replaced
+   * while the rename was queued behind it (auditor review R25). The sentence
+   * cannot sit beside its field, so it is said above the form instead, until
+   * the user chooses or adds a deck, edits a name or renames again.
    */
-  const goneRefusal = renameRefusal && !rows.some((row) => row.id === renameRefusal.id)
-    ? renameRefusal.message
-    : undefined;
+  const detachedRefusal = renameRefusal && !refusalBesideField ? renameRefusal.message : undefined;
 
   /*
     Check a stored daemon's new name with the library as it is typed, so a
@@ -435,7 +438,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
         </div>
       </div>
 
-      <Problem text={goneRefusal} />
+      <Problem text={detachedRefusal} />
 
       {fleetSelected && (
         <p className="settings-hint" data-testid="deck-fleet-note">

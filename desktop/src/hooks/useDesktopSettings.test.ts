@@ -694,6 +694,26 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.settings.appearance.mode).toBe("dark");
   });
 
+  /// Scenario: The window shows System, and the user picks Dark; while that save is in flight a deck-list event brings a new deck read with System, and the user then renames a deck. The Dark save succeeds with a newer reply holding Dark and the new deck, and the rename is refused. The window shows Dark and the new deck, as the file holds them, rather than the older event's System (auditor review R25, PR #2676).
+  it("desktop/add-deck/006: a successful save newer than a held deck-list event is what a failed rename falls back to", async () => {
+    const { hook, fire, pending } = await startedWith({ ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 });
+
+    await act(async () => { hook.result.current.save(withMode("dark")); });
+    // Read by the backend before the save wrote: System and the new deck.
+    await act(async () => { fire({ ...withNewDeck(withMode("system")), revision: 2 }); });
+    let renamed: Promise<DesktopSettingsDto> | undefined;
+    await act(async () => {
+      renamed = hook.result.current.apply!(async () => { throw new Error("a deck with that name already exists"); });
+    });
+    // The save wrote after that read and merged the new deck in.
+    await act(async () => { pending[0].resolve({ ...withNewDeck(withMode("dark")), revision: 3 }); });
+    await act(async () => { await renamed!.catch(() => undefined); });
+
+    await waitFor(() => expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]));
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.settings.revision).toBe(3);
+  });
+
   /** A runtime whose settings reads answer with `start` and whose deck-list subscription the test fires by hand. */
   async function startedWith(start: DesktopSettingsDto) {
     const getSettings = vi.fn(async () => ({ settings: structuredClone(start), path: "/tmp/desktop.toml" }));
