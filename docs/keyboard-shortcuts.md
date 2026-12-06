@@ -13,7 +13,7 @@ The TUI is in one of two modes, and most keys depend on which:
 - **Command mode**: keys drive the deck. The chip at the far left of the bottom bar reads ` COMMAND `, the focused pane is dimmed, and a `COMMAND MODE — Ctrl+D to type` banner appears over it. The banner clears after a moment or when you press a command-mode key, and stays up if you press a key that is not bound to anything.
 - **Typing in a pane**: keys go to the program in the focused pane. The chip reads ` TYPING ` and the pane shows a cursor.
 
-`Ctrl+D` switches between them; in command mode plain `d` does too. The first button in the bar, `[Back to Pane d/Ctrl+D]` or `[Command Mode Ctrl+D]`, says where it takes you. The selected card keeps its `▸ ` marker in both modes.
+`Ctrl+D` switches between them; in command mode plain `d` does too. The first button in the bar, `[Back to Pane d/Ctrl+D]` or `[Command Mode Ctrl+D]`, says where it takes you. The selected card keeps its `▸ ` marker in both modes. In the desktop app, `Ctrl+D` likewise moves the keyboard out of an agent's terminal and back ([Keys typed into an agent's terminal](desktop/settings.md#keys-typed-into-an-agents-terminal)).
 
 From command mode, `v` opens [copy mode](#copy-mode), for selecting text with the keyboard; the chip reads ` COPY ` until you leave it.
 

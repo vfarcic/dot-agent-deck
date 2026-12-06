@@ -281,6 +281,58 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
   });
 
   /**
+   * Scenario: open the Changelog sweep agent from its Dashboard row and type,
+   * then press Ctrl+D: it reaches nothing. Ctrl+D again puts the keyboard
+   * back in the terminal, where typing reaches the agent; one more Ctrl+D and
+   * Escape, now the pane's, closes it. This is the TUI's Ctrl+D. (`[` `]` `n`
+   * after Ctrl+D: desktop/agent-cards/098.)
+   */
+  test("Ctrl+D leaves the pane's terminal for the pane's keys, and again goes back", async ({ page }) => {
+    await captureTerminals(page);
+    await openOverview(page, "crowded");
+    await page.getByRole("row", { name: "Open Changelog sweep agent", exact: true }).click({ position: ROW_EDGE });
+
+    const overlay = page.getByTestId("agent-pane-overlay");
+    await expect(overlay.getByTestId("terminal-14")).toHaveAttribute("aria-disabled", "false");
+    expect(await typedIntoPane(page, overlay, "first")).toBe("first");
+    expect(await pressedInPane(page, overlay, "Control+d")).toBe("");
+    await expect(overlay).toBeFocused();
+    expect(await pressedInPane(page, overlay, "Control+d")).toBe("");
+    expect(await typedIntoPane(page, overlay, "back again")).toBe("back again");
+    await expect.poll(() => paneScreen(overlay)).toContain("back again");
+
+    await page.keyboard.press("Control+d");
+    await page.keyboard.press("Escape");
+    await expect(overlay).toHaveCount(0);
+  });
+
+  /**
+   * Scenario: on the daemon's screen, click into the Changelog sweep tile's
+   * terminal and type, then press Ctrl+D: it reaches nothing, and `?` opens the
+   * app's shortcut guide. After Escape closes the guide, Ctrl+D puts the
+   * keyboard back in that terminal, where typing reaches the agent.
+   */
+  test("on a daemon's screen, Ctrl+D leaves a tile's terminal for the app's keys, and again goes back", async ({ page }) => {
+    await captureTerminals(page);
+    await page.goto("/?fixture=1&state=crowded");
+    await enterDeck(page);
+    const tile = page.locator(".agent-tile", { has: page.getByTestId("terminal-14") });
+    await tile.getByTestId("terminal-14").click();
+    expect(await typedIntoPane(page, tile, "first")).toBe("first");
+    expect(await pressedInPane(page, tile, "Control+d")).toBe("");
+
+    const guide = page.getByRole("dialog", { name: "Control keys" });
+    expect(await pressedInPane(page, tile, "?")).toBe("");
+    await expect(guide).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(guide).toHaveCount(0);
+
+    expect(await pressedInPane(page, tile, "Control+d")).toBe("");
+    expect(await typedIntoPane(page, tile, "back again")).toBe("back again");
+    await expect.poll(() => paneScreen(tile)).toContain("back again");
+  });
+
+  /**
    * Scenario (the control): open Planner, whose terminal is read-only because
    * its work is finished, from the Dashboard. Its terminal cannot take the
    * keyboard, so typing reaches nothing and Escape still leaves the pane.

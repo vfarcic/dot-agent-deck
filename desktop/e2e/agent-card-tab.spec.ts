@@ -294,7 +294,7 @@ test.describe("desktop/agent-cards/104 — a kept card's pane through its daemon
 test.describe("desktop/agent-cards/098 — the pane's header moves between agents", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  /// Scenario: Open bench's pane from its card and switch to its Card tab. Next agent shows another agent's pane, on Terminal; Previous agent comes back to bench, on Terminal; Next needing you lands on an agent whose card needs you, on Terminal, its Card tab carrying the bell. With the keyboard on the header, `]` and `[` do the same; opened again from its card, the keyboard is in the terminal with no click, and typing `]`, `[` and `n` reaches the agent and moves nothing.
+  /// Scenario: Open bench's pane from its card and switch to its Card tab. Next agent shows another agent's pane, on Terminal; Previous agent comes back to bench, on Terminal; Next needing you lands on an agent whose card needs you, on Terminal, its Card tab carrying the bell. With the keyboard on the header, `]` and `[` do the same; opened again from its card, the keyboard is in the terminal with no click, and typing `]`, `[` and `n` reaches the agent and moves nothing, until Ctrl+D leaves the terminal and `]` moves the pane again.
   test("previous, next and Next needing you, by button and by key, each opening on Terminal, and the keys stay the agent's in its terminal", async ({ page }) => {
     await captureTerminals(page);
     await openTree(page);
@@ -346,6 +346,13 @@ test.describe("desktop/agent-cards/098 — the pane's header moves between agent
     await expect(opened.locator(".agent-header h2").first()).toHaveText("bench");
     expect(await page.evaluate(() => (window as Window & RecordingWindow).__dadE2eSent?.join(""))).toBe("][n");
     expect(next).not.toBe("bench");
+
+    // Ctrl+D leaves the terminal, as in the TUI: it reaches nothing, and `]`
+    // is the pane's again.
+    await page.keyboard.press("Control+d");
+    await page.keyboard.press("]");
+    await expect.poll(() => opened.locator(".agent-header h2").first().textContent()).not.toBe("bench");
+    expect(await page.evaluate(() => (window as Window & RecordingWindow).__dadE2eSent?.join(""))).toBe("][n");
   });
 });
 

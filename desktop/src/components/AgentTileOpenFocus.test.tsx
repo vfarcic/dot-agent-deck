@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFixtureStartedAgent } from "../data/fixture";
@@ -10,13 +10,15 @@ import { AgentTile } from "./AgentTile";
    types into a real xterm); this file pins which openings ask it to focus.
    The stand-in reacts to `focusToken` exactly as `TerminalViewport` does:
    every change to a positive value, mount included, is one focus. */
-const focused = vi.hoisted(() => ({ count: 0 }));
+const focused = vi.hoisted(() => ({ count: 0, byAgent: {} as Record<string, number> }));
 vi.mock("./TerminalViewport", () => ({
-  TerminalViewport: ({ focusToken = 0 }: { focusToken?: number }) => {
+  TerminalViewport: ({ agentId, focusToken = 0 }: { agentId: string; focusToken?: number }) => {
     useEffect(() => {
-      if (focusToken > 0) focused.count += 1;
-    }, [focusToken]);
-    return <pre data-testid="viewport" />;
+      if (focusToken <= 0) return;
+      focused.count += 1;
+      focused.byAgent[agentId] = (focused.byAgent[agentId] ?? 0) + 1;
+    }, [agentId, focusToken]);
+    return <div className="xterm"><textarea className="xterm-helper-textarea" data-testid={`keys-${agentId}`} /></div>;
   },
 }));
 
@@ -45,7 +47,7 @@ function tile(props: { presentation: "tile" | "overlay"; agent?: AgentSession; t
   );
 }
 
-beforeEach(() => { focused.count = 0; });
+beforeEach(() => { focused.count = 0; focused.byAgent = {}; });
 afterEach(() => { document.body.innerHTML = ""; });
 
 /// Scenario: A writable agent's tile is promoted to the open pane, closed, and opened again, then the open pane shows another agent. Each opening focuses the terminal once; closing and moving between agents focus nothing (issue #2685).
@@ -103,5 +105,61 @@ it("does not take the keyboard from another dialog", () => {
   button.focus();
   expect(document.activeElement).toBe(button);
   render(tile({ presentation: "overlay" }));
+  expect(focused.count).toBe(0);
+});
+
+const ctrlD = (target: Element) => fireEvent.keyDown(target, { key: "d", ctrlKey: true });
+
+/// Scenario: On a daemon's screen, the keyboard is in one of two tiles' terminals. Ctrl+D takes it out, and Ctrl+D again puts it back in that tile's terminal, not the other's; from a text field Ctrl+D is the field's.
+it("Ctrl+D leaves a tile's terminal and goes back to that one", () => {
+  const other = { ...agent, id: "8", displayName: "Other" };
+  const { getByTestId } = render(<>{tile({ presentation: "tile" })}{tile({ presentation: "tile", agent: other })}</>);
+  const keys = getByTestId("keys-7");
+  keys.focus();
+  expect(ctrlD(keys)).toBe(false);
+  expect(document.activeElement).toBe(document.body);
+  expect(focused.count).toBe(0);
+
+  const field = document.createElement("input");
+  document.body.append(field);
+  field.focus();
+  expect(ctrlD(field)).toBe(true);
+  expect(focused.count).toBe(0);
+
+  field.blur();
+  expect(ctrlD(document.body)).toBe(false);
+  expect(focused.byAgent).toEqual({ 7: 1 });
+});
+
+/// Scenario: In the open pane, Ctrl+D moves the keyboard from the terminal to the pane itself, and Ctrl+D again puts it back; while another dialog has the keyboard, Ctrl+D is not the pane's.
+it("Ctrl+D in the open pane switches between its terminal and the pane", () => {
+  const { getByTestId, getByRole } = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile({ presentation: "overlay" })}</div>);
+  expect(focused.count).toBe(1);
+  const keys = getByTestId("keys-7");
+  keys.focus();
+  expect(ctrlD(keys)).toBe(false);
+  expect(document.activeElement).toBe(getByRole("dialog"));
+  expect(ctrlD(getByRole("dialog"))).toBe(false);
+  expect(focused.count).toBe(2);
+
+  const dialog = document.createElement("div");
+  dialog.setAttribute("aria-modal", "true");
+  const button = document.createElement("button");
+  dialog.append(button);
+  document.body.append(dialog);
+  button.focus();
+  expect(ctrlD(button)).toBe(true);
+  expect(focused.count).toBe(2);
+});
+
+/// Scenario: A pane on its Card tab, or one whose terminal is read-only, has no terminal to go back to: Ctrl+D from the pane asks nothing.
+it("Ctrl+D asks no focus on the Card tab or for a read-only terminal", () => {
+  const { unmount, getByRole } = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile({ presentation: "overlay", tab: "card" })}</div>);
+  getByRole("dialog").focus();
+  expect(ctrlD(getByRole("dialog"))).toBe(true);
+  unmount();
+  const readOnly = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile({ presentation: "overlay", agent: { ...agent, status: "passed" } })}</div>);
+  readOnly.getByRole("dialog").focus();
+  expect(ctrlD(readOnly.getByRole("dialog"))).toBe(true);
   expect(focused.count).toBe(0);
 });

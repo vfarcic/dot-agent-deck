@@ -119,6 +119,25 @@ const tileClock = (() => {
 
 const noSubscription = () => () => undefined;
 
+/**
+ * `Ctrl+D` switches the keyboard between an agent's terminal and the app, as
+ * it switches between typing and command mode in the TUI: it is the key that
+ * leaves a terminal, since `Escape` and `Tab` there are the agent's. The agent
+ * does not receive it from this app, as it does not from the TUI on its default
+ * keys. `Shift`, `Alt` and `⌘` with it are not it, so they keep whatever they
+ * did.
+ */
+function isTerminalSwitchKey(event: KeyboardEvent): boolean {
+  return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d";
+}
+
+/**
+ * The tile whose terminal `Ctrl+D` last left: with no pane open, `Ctrl+D`
+ * goes back to it, as the TUI's goes back to the pane you came from. One for
+ * the whole app, because the keyboard is one.
+ */
+let terminalLeft: HTMLElement | undefined;
+
 /** The shared tile clock, subscribed only while `ticking` — a tile with no uptime to count does not repaint on the tick. */
 function useTileClock(ticking: boolean): number {
   return useSyncExternalStore(ticking ? tileClock.subscribe : noSubscription, tileClock.now);
@@ -588,6 +607,56 @@ export function AgentTile({
   useEffect(() => {
     if (focusRequest.live) setFocusRequest((current) => ({ ...current, live: false }));
   }, [focusRequest]);
+  /*
+   * `Ctrl+D` out of the terminal (see `isTerminalSwitchKey`). A capture
+   * listener on the tile, so it runs before xterm's own on its helper textarea
+   * and the agent never sees the key. In the open pane the keyboard goes to the
+   * pane itself, where `Escape`, `Tab` and `[` `]` `n` are the pane's again;
+   * in a tile on the daemon's screen it goes back to the app, whose keys
+   * (`?`, `1`–`4`, `⌘K`) then work.
+   */
+  useEffect(() => {
+    const tileNode = tileRef.current;
+    if (!tileNode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTerminalSwitchKey(event)) return;
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || !tileNode.contains(focused) || !focused.closest(".agent-terminal-stack")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      terminalLeft = tileNode;
+      const pane = overlay ? tileNode.closest<HTMLElement>("[aria-modal='true']") : null;
+      if (pane) pane.focus({ preventScroll: true });
+      else focused.blur();
+    };
+    tileNode.addEventListener("keydown", onKeyDown, true);
+    return () => tileNode.removeEventListener("keydown", onKeyDown, true);
+  }, [overlay]);
+  /*
+   * `Ctrl+D` back into the terminal: the open pane's, from anywhere in that
+   * pane, or with no pane open the one `Ctrl+D` last left. Not from a text
+   * field or another terminal, whose keys they are, nor from a dialog over
+   * them, and only into a terminal that would take focus on opening (the
+   * Terminal tab, writable).
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const tileNode = tileRef.current;
+      if (!isTerminalSwitchKey(event) || !tileNode || !focusOnOpen.current) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest(".xterm, input, textarea, select, [contenteditable='true']")) return;
+      const dialog = focused?.closest("[aria-modal='true']");
+      if (overlay) {
+        if (dialog && !dialog.contains(tileNode)) return;
+      } else if (terminalLeft !== tileNode || dialog || document.querySelector(".agent-pane-overlay")) {
+        return;
+      }
+      event.preventDefault();
+      request();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [overlay, request]);
 
   return (
     <article
