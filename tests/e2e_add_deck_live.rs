@@ -479,7 +479,7 @@ impl TestHost {
 /// they have, and no process outside the group. No kill names a numeric pid,
 /// so a pid the system has reused cannot be hit.
 ///
-/// The script arms both watchers before it does anything that can fail:
+/// The script starts both watchers before writing the PID handshake:
 /// - the lifeline: the script's stdin is a pipe whose only write end the test
 ///   process holds, so the watcher reads end-of-file when the test drops it or
 ///   the test process dies, `SIGKILL` included, and kills the group;
@@ -494,7 +494,15 @@ impl TestHost {
 /// holds. A session sshd accepted runs in a session of its own, so killing
 /// the group does not end a session that was already accepted; such a session
 /// ends when its client disconnects.
+///
+/// When [`SUPERVISOR_BARRIER_ENV`] names a FIFO, the script first blocks
+/// until it reads a line from it, so a test can act before any of the above
+/// runs (review R11). [`Sshd::start`] removes that variable unless a test asks
+/// for the barrier, so a real sshd run never waits on it.
 const SSHD_SUPERVISOR: &str = r#"#!/bin/sh
+if [ -n "${DAD_SSHD_SUPERVISOR_BARRIER:-}" ]; then
+  read -r _ < "$DAD_SSHD_SUPERVISOR_BARRIER"
+fi
 max=$1
 shift
 exec 3<&0 0</dev/null
@@ -510,22 +518,36 @@ wait "$server"
 kill -s KILL 0
 "#;
 
+/// The variable naming the FIFO [`SSHD_SUPERVISOR`] blocks on before its
+/// body; set only by a test that asks for the barrier.
+const SUPERVISOR_BARRIER_ENV: &str = "DAD_SSHD_SUPERVISOR_BARRIER";
+
 /// The test host's sshd under [`SSHD_SUPERVISOR`], held from the moment it is
 /// spawned: dropping it, on any path including a panic before [`TestHost`]
-/// exists, kills the supervisor's process group and reaps the supervisor.
+/// exists, closes the lifeline, kills the supervisor's process group unless
+/// the supervisor was already reaped, and reaps it.
 struct Sshd {
     supervisor: Child,
     /// The write end of the supervisor's lifeline; dropping it kills the group.
     lifeline: Option<std::process::ChildStdin>,
+    /// Whether the supervisor has been reaped. From then on its pid, which is
+    /// its group's id, is no longer reserved for it, so nothing signals that
+    /// id (review R10).
+    reaped: bool,
 }
 
 impl Sshd {
     /// Start `command` under [`SSHD_SUPERVISOR`] as a new process group,
-    /// without waiting for its handshake.
-    fn start(supervisor: &Path, command: &Command, stderr: Stdio) -> Child {
+    /// without waiting for its handshake. `barrier`, when given, is a FIFO
+    /// the script reads a line from before it does anything else.
+    fn start(supervisor: &Path, command: &Command, stderr: Stdio, barrier: Option<&Path>) -> Child {
         let mut cmd = Command::new("/bin/sh");
         cmd.arg(supervisor).arg(DECK_LIFETIME_SECS);
         cmd.arg(command.get_program()).args(command.get_args());
+        match barrier {
+            Some(fifo) => cmd.env(SUPERVISOR_BARRIER_ENV, fifo),
+            None => cmd.env_remove(SUPERVISOR_BARRIER_ENV),
+        };
         cmd.process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -537,12 +559,24 @@ impl Sshd {
     fn spawn(supervisor: &Path, config: &Path, log: &Path) -> Self {
         let mut server = Command::new(sshd_binary().unwrap());
         server.args(["-D", "-e", "-f"]).arg(config);
-        let mut child = Self::start(supervisor, &server, fs::File::create(log).unwrap().into());
+        Self::supervise(supervisor, &server, log)
+    }
+
+    /// Start `server` under [`SSHD_SUPERVISOR`], with its stderr in `log`, and
+    /// wait for the handshake that says both watchers are armed.
+    fn supervise(supervisor: &Path, server: &Command, log: &Path) -> Self {
+        let mut child = Self::start(
+            supervisor,
+            server,
+            fs::File::create(log).unwrap().into(),
+            None,
+        );
         let lifeline = child.stdin.take();
         let stdout = child.stdout.take();
         let sshd = Self {
             supervisor: child,
             lifeline,
+            reaped: false,
         };
         let mut first = String::new();
         if let Some(stdout) = stdout {
@@ -557,17 +591,42 @@ impl Sshd {
     }
 
     /// Whether the server has gone: the supervisor exits right after it.
+    /// Seeing the exit reaps the supervisor, which is recorded so that
+    /// [`Sshd::finish`] does not signal its group id afterwards.
     fn exited(&mut self) -> bool {
-        self.supervisor.try_wait().ok().flatten().is_some()
+        let gone = self.supervisor.try_wait().ok().flatten().is_some();
+        self.reaped |= gone;
+        gone
+    }
+
+    /// Close the lifeline, kill the supervisor's group if the supervisor has
+    /// not been reaped, and reap it. Returns whether it signalled the group.
+    ///
+    /// Once the supervisor is reaped nothing here signals its id. Whatever of
+    /// its group outlived it is ended by the group itself: closing the
+    /// lifeline makes a surviving lifeline watcher kill its own group, and
+    /// the timer does so when the lifetime runs out.
+    fn finish(&mut self) -> bool {
+        drop(self.lifeline.take());
+        let signalled = !self.reaped;
+        if signalled {
+            kill_supervisor_group(&self.supervisor);
+        }
+        let _ = self.supervisor.wait();
+        self.reaped = true;
+        signalled
     }
 }
 
-/// Kill the process group `supervisor` leads, before it is reaped.
+/// Kill the process group `supervisor` leads. Call it only while the
+/// supervisor is unreaped: no [`Child::wait`] and no [`Child::try_wait`] that
+/// returned its exit status has run on it.
 ///
 /// The group id is the supervisor's pid, and the supervisor is this process's
-/// own child: until [`Child::wait`] reaps it, that pid is not reused, and the
-/// system gives no new process an id that a live group still holds. So this
-/// reaches the supervisor's group and nothing else.
+/// own child: until it is reaped, that pid is not reused, and the system gives
+/// no new process an id that a live group still holds. So, called while the
+/// supervisor is unreaped, this reaches the supervisor's group and nothing
+/// else.
 fn kill_supervisor_group(supervisor: &Child) {
     // SAFETY: killpg(2) on a group our own unreaped child leads; see above.
     unsafe { libc::killpg(supervisor.id() as libc::pid_t, libc::SIGKILL) };
@@ -575,25 +634,76 @@ fn kill_supervisor_group(supervisor: &Child) {
 
 impl Drop for Sshd {
     fn drop(&mut self) {
-        // Closing the lifeline has the supervisor kill its own group. Kill
-        // the group from here as well, by the id of the child this process
-        // has not reaped, in case the supervisor did not get there; then reap.
-        // Never a pattern another sshd could match.
-        drop(self.lifeline.take());
-        kill_supervisor_group(&self.supervisor);
-        let _ = self.supervisor.wait();
+        // Closing the lifeline has the supervisor kill its own group. While
+        // the supervisor is unreaped, kill the group from here as well, in
+        // case the supervisor did not get there; then reap. Never a pattern
+        // another sshd could match.
+        self.finish();
     }
 }
 
+/// Make a FIFO at `path` for [`SSHD_SUPERVISOR`]'s barrier.
+fn make_fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: mkfifo(3) on a NUL-terminated path we own.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(
+        rc,
+        0,
+        "make the supervisor's barrier FIFO: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Scenario: Start the sshd supervisor with `true` in place of sshd, so the
+/// server exits at once and the supervisor follows it, the way a sshd that
+/// fails to bind does. Poll for the exit the way the readiness loop does, then
+/// end the supervisor the way dropping it does: once polling has reaped the
+/// supervisor, ending it must not signal its group id, which is no longer
+/// reserved.
+#[test]
+fn sshd_supervisor_group_is_not_signalled_after_a_failed_start_reaped_it() {
+    common::init_test_env();
+    let dir = common::harness_tempdir().expect("supervisor test temp root");
+    let supervisor = dir.path().join("sshd-supervisor.sh");
+    script(&supervisor, SSHD_SUPERVISOR);
+    let server = Command::new("true");
+    let sshd = RefCell::new(Sshd::supervise(
+        &supervisor,
+        &server,
+        &dir.path().join("sshd.log"),
+    ));
+    assert!(
+        common::wait_until(Duration::from_secs(30), || sshd.borrow_mut().exited()),
+        "the supervisor must exit once its server has"
+    );
+    let mut sshd = sshd.into_inner();
+    assert!(
+        sshd.reaped,
+        "seeing the supervisor's exit reaps it, and that must be recorded"
+    );
+    assert!(
+        !sshd.finish(),
+        "ending a supervisor already reaped must not signal its group id"
+    );
+    assert!(
+        !sshd.finish(),
+        "nor must a second end, which dropping it runs"
+    );
+}
+
 /// Scenario: Start the sshd supervisor with a harmless `sleep 600` in place of
-/// sshd and close both of the test's pipe ends to it at once, before it has
-/// printed its handshake, the way a test killed right after the spawn leaves
-/// them. The supervisor and its stand-in server must both be gone within a
-/// bound: the pipe they share as stderr reads end-of-file only once every
-/// process holding it has exited.
+/// sshd, held at a barrier before its script runs, and close both of the
+/// test's pipe ends to it while it is held, so they are closed before it
+/// prints its handshake, the way a test killed right after the spawn leaves
+/// them. Then release the barrier: the supervisor and its stand-in server must
+/// both be gone within a bound, since the pipe they share as stderr reads
+/// end-of-file only once every process holding it has exited.
 #[test]
 fn sshd_supervisor_ends_its_server_when_the_test_goes_before_the_handshake() {
-    use std::io::Read;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -601,11 +711,35 @@ fn sshd_supervisor_ends_its_server_when_the_test_goes_before_the_handshake() {
     let dir = common::harness_tempdir().expect("supervisor test temp root");
     let supervisor = dir.path().join("sshd-supervisor.sh");
     script(&supervisor, SSHD_SUPERVISOR);
+    let barrier = dir.path().join("barrier");
+    make_fifo(&barrier);
     let mut server = Command::new("sleep");
     server.arg("600");
-    let mut child = Sshd::start(&supervisor, &server, Stdio::piped());
+    let mut child = Sshd::start(&supervisor, &server, Stdio::piped(), Some(&barrier));
     drop(child.stdin.take());
     drop(child.stdout.take());
+
+    // Release the barrier: a non-blocking open for writing succeeds once the
+    // script has the FIFO open for reading, so this waits for that bounded.
+    let release = RefCell::new(None);
+    let opened = common::wait_until(Duration::from_secs(30), || {
+        let fifo = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&barrier)
+            .ok();
+        let ready = fifo.is_some();
+        *release.borrow_mut() = fifo;
+        ready
+    });
+    let mut release = release.into_inner();
+    match release.as_mut() {
+        Some(fifo) => fifo
+            .write_all(b"go\n")
+            .expect("release the supervisor's barrier"),
+        None => kill_supervisor_group(&child),
+    }
+    drop(release);
 
     let mut stderr = child.stderr.take().expect("the supervisor's stderr");
     let closed = Arc::new(AtomicBool::new(false));
@@ -623,6 +757,7 @@ fn sshd_supervisor_ends_its_server_when_the_test_goes_before_the_handshake() {
     }
     let _ = child.wait();
     let _ = reader.join();
+    assert!(opened, "the supervisor must reach its barrier");
     assert!(
         gone,
         "the supervisor and its server must be gone once both of the test's pipe ends close"
