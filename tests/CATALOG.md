@@ -15058,7 +15058,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** Fast (`src/inbox_engine_tests.rs`), the hub over an in-memory duplex and a real spool.
 - **Agent:** none.
 - **Asserts:** after a cleared first hand-out and its marked repeat, a commit receipt published for the first hand-out and then the repeat refused hands out no third copy, and the next read settles the message; with the first hand-out's lookup made Unknown instead, no third copy is handed out and the message is listed as uncertain; each message has exactly two attempts.
-- **Does not assert:** a real watcher.
+- **Does not assert:** a real watcher; a receipt published after a spool check that was itself made after the repeat's hand-out. The engine promises only that the next repeat waits for a check made after the hand-out, so such a check may clear the first hand-out, and a refused repeat is then followed by a third, marked copy. The test relies on `handout_ticking` making no check after the hand-out it waits for (issue #2638).
 - **Platform coverage:** all.
 
 ##### inbox/boundary/030 — A Pi extension from before the receipt stream is refused.
