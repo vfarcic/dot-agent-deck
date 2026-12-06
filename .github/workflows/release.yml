@@ -1990,7 +1990,7 @@ jobs:
           if [ "$SIGNED" = "false" ]; then
             {
               printf "**macOS** (\`.dmg\`) -- this build is **unsigned**, so macOS quarantines the app and refuses the first launch. **Once the verification above has passed**, move the app to /Applications, then use either route to tell macOS you accept it:\n\n"
-              printf -- "- Open **System Settings > Privacy & Security**, find the message naming the app (macOS calls DOT Deck by its bundle name, Agent Deck), and choose **Open Anyway**. Control-clicking the app to bypass this no longer works on macOS Sequoia and later, which is why this route is listed first.\n"
+              printf -- "- Open **System Settings > Privacy & Security**, find the message naming the app (as DOT Deck or by its file name, Agent Deck), and choose **Open Anyway**. Control-clicking the app to bypass this no longer works on macOS Sequoia and later, which is why this route is listed first.\n"
               printf -- "- Or clear the quarantine flag from a terminal:\n\n"
               printf "  \`\`\`sh\n  xattr -dr com.apple.quarantine \"/Applications/Agent Deck.app\"\n  \`\`\`\n\n"
               printf "The release workflow signs and notarizes the macOS build once the project's Apple signing credentials are configured, and this release was built without them -- see https://github.com/vfarcic/dot-agent-deck/issues/757.\n\n"
