@@ -6,7 +6,15 @@
     "active": true,
     "externalBin": ["binaries/dot-agent-deck"],
     "macOS": {
-      "infoPlist": "Info.plist"
+      "infoPlist": "Info.plist",
+      "files": {
+        "Resources/en.lproj/InfoPlist.strings": "macos/en.lproj/InfoPlist.strings"
+      }
+    },
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/desktop-entry.desktop"
+      }
     }
   }
 }

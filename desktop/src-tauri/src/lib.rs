@@ -5,6 +5,8 @@ mod appearance;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;
+// Issue #2664 follow-up: the name the app shows, apart from its files' name.
+mod display_name;
 mod dto;
 mod endpoint_test;
 // Tests only: the shared endpoint-validation table, read from here and from
@@ -8962,7 +8964,11 @@ pub fn run() {
             desktop_pr_browser_close,
             desktop_pr_browser_sign_out,
         ])
-        .build(app_context())
+        .build({
+            let mut context = app_context();
+            display_name::apply(&mut context);
+            context
+        })
         .expect("failed to build dot-agent-deck desktop application");
     app.run(|app_handle, event| {
         if matches!(

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { nextControl, pressLeavingFocus, previousControl } from "./support/host";
 import { openOverview } from "./support/overview";
+import { captureTerminals, paneScreen, typedIntoPane } from "./support/terminal";
 
 /**
  * PRD #1223 M4/M5 — the New agent flow, end to end on the fixture bridge: from
@@ -28,9 +29,11 @@ test.describe("the New agent flow", () => {
    * (PR #1451 round 3) — and choose the remote deck. Its home lists a project directory and an ordinary one; move
    * to the ordinary one with `j`, enter it with Enter, and use it with Space.
    * The form names the agent after the directory and prefills the daemon's
-   * configured command; Start opens the new agent's pane over the overview.
+   * configured command; Start opens the new agent's pane over the overview,
+   * where typing reaches the new agent's terminal with no click.
    */
   test("starts an agent in a browsed directory and opens its pane", async ({ page }) => {
+    await captureTerminals(page);
     await openOverview(page, "fleet");
 
     await page.getByTestId("overview-new-agent").click();
@@ -68,10 +71,15 @@ test.describe("the New agent flow", () => {
     await expect(overlay).toBeVisible();
     await expect(overlay).toHaveAttribute("aria-label", "Claude agent");
     await expect(dialog).toHaveCount(0);
+    // Issue #2685 — the new agent's terminal has the keyboard: typing reaches
+    // it with no click.
+    expect(await typedIntoPane(page, overlay, "first prompt")).toBe("first prompt");
+    await expect.poll(() => paneScreen(overlay)).toContain("first prompt");
 
     // The remote deck's group now lists it; closing the pane lands back on
-    // the overview, where it is a row of that daemon and of no other.
-    await page.keyboard.press("Escape");
+    // the overview, where it is a row of that daemon and of no other. Escape
+    // would be the agent's now, so the pane's own button closes it.
+    await overlay.getByRole("button", { name: "Back to dashboard" }).click();
     await expect(overlay).toHaveCount(0);
     const remoteGroup = page.locator(`[data-testid="daemon-group"][data-daemon-id="${REMOTE_DECK}"]`);
     await expect(remoteGroup.getByRole("row", { name: "Open scratch agent", exact: true })).toBeVisible();
@@ -98,7 +106,7 @@ test.describe("the New agent flow", () => {
     await page.getByTestId("new-agent-start").click();
     const overlay = page.getByTestId("agent-pane-overlay");
     await expect(overlay).toBeVisible();
-    await page.keyboard.press("Escape");
+    await overlay.getByRole("button", { name: "Back to dashboard" }).click();
     await expect(overlay).toHaveCount(0);
 
     const remoteGroup = page.locator(`[data-testid="daemon-group"][data-daemon-id="${REMOTE_DECK}"]`);
@@ -133,7 +141,7 @@ test.describe("the New agent flow", () => {
     await page.getByTestId("new-agent-start").click();
     const overlay = page.getByTestId("agent-pane-overlay");
     await expect(overlay).toBeVisible();
-    await page.keyboard.press("Escape");
+    await overlay.getByRole("button", { name: "Back to dashboard" }).click();
     await expect(overlay).toHaveCount(0);
 
     const remoteGroup = page.locator(`[data-testid="daemon-group"][data-daemon-id="${REMOTE_DECK}"]`);
@@ -224,7 +232,7 @@ test.describe("the New agent flow", () => {
     await expect(overlay).toHaveAttribute("aria-label", "Claude agent");
     await expect(dialog).toHaveCount(0);
 
-    await page.keyboard.press("Escape");
+    await overlay.getByRole("button", { name: "Back to dashboard" }).click();
     await expect(overlay).toHaveCount(0);
     const remoteGroup = page.locator(`[data-testid="daemon-group"][data-daemon-id="${REMOTE_DECK}"]`);
     await expect(remoteGroup.getByRole("row", { name: "Open planner agent", exact: true })).toBeVisible();

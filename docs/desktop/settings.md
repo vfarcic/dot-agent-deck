@@ -39,12 +39,14 @@ Remote daemons are in `remotes.toml`, shared with the CLI ([Daemons](daemons.md)
 
 ## Keyboard shortcuts
 
-The desktop app's shortcuts cannot be customised, and the TUI's command-mode keys ([Keyboard Shortcuts](../keyboard-shortcuts.md)) do not apply to it. `Ctrl+N` and the prompt-editing keys are the same in both clients.
+The desktop app's shortcuts cannot be customised, and the TUI's command-mode keys ([Keyboard Shortcuts](../keyboard-shortcuts.md)) do not apply to it. `Ctrl+N`, `Ctrl+D` (leave an agent's terminal and go back to it) and the prompt-editing keys are the same in both clients.
 
 | Keys | Where | Does |
 | --- | --- | --- |
 | `Ctrl+N` / `⌘N` | Dashboard, with no agent pane open and no text field focused | Opens [New agent](new-agent.md) |
-| `Escape` | Agent pane, when you are not typing in its terminal | Closes the pane and returns to the Dashboard |
+| `Ctrl+D` | An agent's terminal | Moves the keyboard out of the terminal, so the app's keys (`Escape`, `Tab`, `[` `]` `n`, `?`) work again; the agent does not receive it |
+| `Ctrl+D` | An agent pane, or the app after `Ctrl+D` left a terminal | Puts the keyboard back in that terminal |
+| `Escape` | Agent pane, when you are not typing in its terminal (a pane opens with you typing; press `Ctrl+D` first) | Closes the pane and returns to the Dashboard |
 | `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows | An agent's terminal, with text selected | Copies the selected text. Plain `Ctrl+C` otherwise interrupts the agent |
 | `Escape` | Settings | Closes Settings |
 | `Escape` | New agent | Clears the directory filter; otherwise closes the dialog, keeping a draft |
@@ -54,7 +56,7 @@ The desktop app's shortcuts cannot be customised, and the TUI's command-mode key
 
 ### Keys typed into an agent's terminal
 
-While you type in an agent's terminal, keys go to the agent as in the TUI: `Escape`, `Tab`, `Shift+Tab`, the arrows and `Ctrl` with a letter all reach it, so use **Back to dashboard** to leave. The zoom keys stay with the app.
+Opening an agent's pane puts the keyboard in its terminal, unless the terminal is read-only or the pane opens on its **Card** tab. While you type in an agent's terminal, keys go to the agent as in the TUI: `Escape`, `Tab`, `Shift+Tab`, the arrows and `Ctrl` with a letter all reach it. Press `Ctrl+D`, as in the TUI, to move the keyboard out of the terminal so the app's keys work, and `Ctrl+D` again to type; the agent does not receive it. **Back to dashboard** also leaves the pane. The zoom keys and `⌘K` stay with the app.
 
 For a new line without sending, press `Shift+Enter` or `Ctrl+J` (in Claude Code, OpenCode, Codex, Pi and Devin). `Ctrl+Enter` reaches the agent as is ([Shift+Enter or Ctrl+Enter sends the message](../troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message)).
 

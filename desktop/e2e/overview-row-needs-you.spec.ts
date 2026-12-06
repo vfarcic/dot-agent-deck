@@ -78,7 +78,8 @@ test.describe("a dashboard row's Needs you and keyboard open (issue #2454)", () 
    * Scenario: click the page above the table, press Tab until a row has focus,
    * and press Enter. The focused row is announced as "Open <name> agent", the
    * next Tab goes to that row's Close rather than to a second stop on the same
-   * row, and Enter on the row opens that agent's pane.
+   * row, and Enter on the row opens that agent's pane with the keyboard in its
+   * terminal.
    */
   test("Tab reaches each row once and Enter opens its pane", async ({ page }) => {
     await openCardsScene(page);
@@ -95,7 +96,10 @@ test.describe("a dashboard row's Needs you and keyboard open (issue #2454)", () 
     await page.keyboard.press("Enter");
     const overlay = page.getByTestId("agent-pane-overlay");
     await expect(overlay).toBeVisible();
-    await page.keyboard.press("Escape");
+    // Issue #2685 — the pane opens with the keyboard in the agent's terminal,
+    // where Escape is the agent's, so its own button closes it.
+    await expect(overlay.locator("textarea.xterm-helper-textarea")).toBeFocused();
+    await overlay.getByRole("button", { name: "Back to dashboard" }).click();
     await expect(overlay).toHaveCount(0);
 
     const second = rows(page).nth(1);

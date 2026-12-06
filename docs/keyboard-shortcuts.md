@@ -9,7 +9,7 @@ Everything on this page is the TUI's, except [Editing an agent's prompt](#editin
 - **Command mode**: keys drive the deck. The chip at the far left of the bottom bar reads ` COMMAND `, the focused pane is dimmed, and a `COMMAND MODE — Ctrl+D to type` banner shows briefly.
 - **Typing in a pane**: keys go to the program in the focused pane. The chip reads ` TYPING `.
 
-`Ctrl+D` switches between them; in command mode plain `d` does too. From command mode, `v` opens [copy mode](#copy-mode) (chip ` COPY `).
+`Ctrl+D` switches between them; in command mode plain `d` does too. In the desktop app, `Ctrl+D` likewise moves the keyboard out of an agent's terminal and back ([Keys typed into an agent's terminal](desktop/settings.md#keys-typed-into-an-agents-terminal)). From command mode, `v` opens [copy mode](#copy-mode) (chip ` COPY `).
 
 ## Mouse
 

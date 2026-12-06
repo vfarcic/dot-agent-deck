@@ -55,7 +55,7 @@ Use the name of the file you downloaded. A pass reports a verified attestation. 
 ### macOS
 
 1. Open the `.dmg` and drag DOT Deck (`Agent Deck.app`) to **Applications**.
-2. Launch DOT Deck from Applications, where it is listed under its bundle name, **Agent Deck**. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
+2. Launch DOT Deck from Applications; its file there is `Agent Deck.app`. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
 
 If macOS reports the app as damaged or from an unidentified developer:
 
@@ -73,7 +73,7 @@ curl -fsSL -O \
 sudo apt install ./dot-agent-deck-desktop-alpha-linux-amd64.deb
 ```
 
-`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package, `agent-deck`, adds DOT Deck to the application menu under the package's name, **Agent Deck**, and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the CLI). Launch it from the menu or with `dot-agent-deck-desktop`; remove it with `sudo apt remove agent-deck`.
+`apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package, `agent-deck`, adds **DOT Deck** to the application menu and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the CLI). Launch it from the menu or with `dot-agent-deck-desktop`; remove it with `sudo apt remove agent-deck`.
 
 ### How the desktop app gets a daemon
 

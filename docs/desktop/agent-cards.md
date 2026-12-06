@@ -57,7 +57,7 @@ Cards are all the same size; a line too long is cut short and hovering shows all
 - **Close** (**×**), which shows what is still pending and asks before closing the agent.
 - **Up to three action icons**, such as **Go ahead** and **Merge it**; **+N** opens the Card tab at all of them. An action placed **Only in the Card tab** has no icon.
 
-Hover an action icon, or `Tab` to it, to see its label, the exact text it sends, whether it asks first, and why it is disabled. A catalog action sends when pressed; an action that asks first, one the agent worded, or a text too long for the hover opens a [review](#review-before-sending). Click elsewhere on the card to open the agent's pane on its terminal. The agent's summary, progress, next step and other fields are in the Card tab.
+Hover an action icon, or `Tab` to it, to see its label, the exact text it sends, whether it asks first, and why it is disabled. A catalog action sends when pressed; an action that asks first, one the agent worded, or a text too long for the hover opens a [review](#review-before-sending). Click elsewhere on the card to open the agent's pane on its terminal, ready for you to type. The agent's summary, progress, next step and other fields are in the Card tab.
 
 **In the Table view**, a row whose card needs you shows an amber **Needs you** badge. The row's **⋯** menu has **Show card** and the action the agent most needs, which opens a review of exactly what it sends.
 
@@ -91,7 +91,7 @@ An agent's pane has a **Card** tab beside **Terminal**. Switching tabs does not 
 
 The tab updates while you look and never switches by itself. If the card or its daemon goes, it says the card is not available right now. A card whose agent has gone, such as an exited role, opens a read-only pane on its **Card** tab, without actions or **Close agent**.
 
-**Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` outside the terminal) move through the tree's order. The Card tab is in the desktop app only.
+**Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` outside the terminal) move through the tree's order. The pane opens with the keyboard in its terminal; press `Ctrl+D` to move it out, as in the TUI, and `Ctrl+D` again to type. The Card tab is in the desktop app only.
 
 ## Review before sending
 

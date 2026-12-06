@@ -15058,7 +15058,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** Fast (`src/inbox_engine_tests.rs`), the hub over an in-memory duplex and a real spool.
 - **Agent:** none.
 - **Asserts:** after a cleared first hand-out and its marked repeat, a commit receipt published for the first hand-out and then the repeat refused hands out no third copy, and the next read settles the message; with the first hand-out's lookup made Unknown instead, no third copy is handed out and the message is listed as uncertain; each message has exactly two attempts.
-- **Does not assert:** a real watcher.
+- **Does not assert:** a real watcher; a receipt published after a spool check that was itself made after the repeat's hand-out. The engine promises only that the next repeat waits for a check made after the hand-out, so such a check may clear the first hand-out, and a refused repeat is then followed by a third, marked copy. The test relies on `handout_ticking` making no check after the hand-out it waits for (issue #2638).
 - **Platform coverage:** all.
 
 ##### inbox/boundary/030 — A Pi extension from before the receipt stream is refused.
@@ -19254,7 +19254,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 
 ##### desktop/agent-cards/098 — The pane's header moves between agents, each on Terminal, and the keys stay the agent's in its terminal.
 - **Test:** Playwright `desktop/agent-cards/098 — …` in `desktop/e2e/agent-card-tab.spec.ts` (1440 px), against `cards=tree`, chromium and webkit.
-- **Asserts:** from bench's pane on its Card tab, Next agent shows another agent's pane on Terminal and Previous agent returns to bench on Terminal; Next needing you lands on an agent whose Card tab reads "Card, needs you" with its bell, on Terminal; with focus on the header, `[` and `]` move, on Terminal; Escape leaves the pane; with focus in the terminal, typing `]`, `[` and `n` reaches the agent's terminal input exactly (`][n`) and the pane stays on bench (PR #2491 decisions 2026-11-25 and 2026-11-26).
+- **Asserts:** from bench's pane on its Card tab, Next agent shows another agent's pane on Terminal and Previous agent returns to bench on Terminal; Next needing you lands on an agent whose Card tab reads "Card, needs you" with its bell, on Terminal; with focus on the header, `[` and `]` move, on Terminal; Escape leaves the pane; reopened from bench's card with no click and no focus call, the keyboard is in the terminal (issue #2685), so typing `]`, `[` and `n` reaches the agent's terminal input exactly (`][n`) and the pane stays on bench (PR #2491 decisions 2026-11-25 and 2026-11-26); then Ctrl+D sends the agent nothing and `]` moves the pane off bench (the maintainer's decision of 2026-12-06).
 - **Does not assert:** the order's wrap-around (`004`).
 
 ##### desktop/agent-cards/099 — The Table view's row menu opens the agent's pane on Terminal.
