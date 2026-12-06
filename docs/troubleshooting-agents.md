@@ -33,7 +33,7 @@ Hooks are how an agent tells the deck what it is doing: prompts, tool use, waiti
 
 | Agent | Detected when | What the deck writes |
 | --- | --- | --- |
-| Claude Code | `~/.claude/` exists | hook entries in `~/.claude/settings.json` for `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `PreCompact`, `SubagentStart` and `SubagentStop`, plus `StopFailure` when the installed Claude Code is 2.1.78 or newer |
+| Claude Code | `~/.claude/` exists | hook entries in `~/.claude/settings.json` for `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `PreCompact`, `SubagentStart` and `SubagentStop`, plus `StopFailure` and `PostToolUseFailure` when the installed Claude Code is 2.1.78 or newer, and `PermissionRequest` when it is 2.1.136 or newer |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/` (default `~/.config/opencode/`), `~/.opencode/` or `$OPENCODE_CONFIG_DIR` exists | the plugin `plugin/dot-agent-deck.js` in `$XDG_CONFIG_HOME/opencode/` (created if missing) and in `$OPENCODE_CONFIG_DIR` when that exists; `dot-agent-deck-tui.js` in `$XDG_CONFIG_HOME/opencode/` for OpenCode 1.x's interface; `plugins/dot-agent-deck-tui/` in OpenCode 2's configuration directory (`$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode/`) ([OpenCode 1.x and 2.x](installation.md#opencode-1x-and-2x)) |
 | Codex | `codex` is on the `PATH` | `hooks.json` in the Codex home (`$CODEX_HOME`, else `~/.codex`), and trust records for exactly those hooks in that home's `config.toml` |
 | Devin | `devin` is on the `PATH` | a `"hooks"` object in `$XDG_CONFIG_HOME/devin/config.json` (when `XDG_CONFIG_HOME` is an absolute path), else `~/.config/devin/config.json` |
@@ -44,7 +44,7 @@ Each hook runs `<path to dot-agent-deck> hook --agent <agent>`. On macOS and Lin
 
 What else to know about the install:
 
-- **Your own settings are kept.** The deck changes only entries it recognises as its own, including where your hook shares a rule with a deck entry. For Claude Code, an install also removes the deck's entries from hook types it no longer installs, such as `StopFailure` after Claude Code is downgraded below 2.1.78. Hooks an earlier release wrote are refreshed the next time the deck installs hooks.
+- **Your own settings are kept.** The deck changes only entries it recognises as its own, including where your hook shares a rule with a deck entry. For Claude Code, an install also removes the deck's entries from hook types it no longer installs, such as `StopFailure` and `PostToolUseFailure` after Claude Code is downgraded below 2.1.78. Hooks an earlier release wrote are refreshed the next time the deck installs hooks.
 - **The startup install is silent.** A problem is written to the log ([Enabling Debug Logs](troubleshooting.md#enabling-debug-logs)) and does not stop the deck. Run the install by hand ([Manual Management](#manual-management)) to see errors on your terminal.
 - **It runs when the daemon starts.** After you install an agent, or upgrade the desktop app from a version that did not install hooks, a daemon already running has not installed them: restart it ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)) or run [the manual install](#manual-management).
 - **A path with a backslash gets no hooks.** On macOS and Linux, a `dot-agent-deck` installed at a path that contains `\` gets no Claude Code, Codex, Devin or Antigravity hooks: the install fails with an error naming the path and leaves the agent's configuration as it was. Install `dot-agent-deck` at a path without one, then reinstall the hooks. The OpenCode plugin and the Pi extension install as usual there. An unsafe hook entry another copy left behind is fixed by the next install.
@@ -135,7 +135,7 @@ Once the hooks no longer call the old copy, the notice goes away within about a 
 - **A copy the agent's own settings do not name**, for example one a project's settings call: the notice goes away once that copy has sent nothing for about five minutes.
 - **No fix in the TUI**: a command too wide for the terminal is replaced by the upgrade-or-reinstall advice, and a terminal too narrow for either shows the notice without a fix. Widen the terminal, or use the desktop app.
 
-Pi is never named, because its extension runs the copy that started its pane.
+Pi is not named in this notice. Its extension runs the copy that started its pane, unless you point it at another copy with `DOT_AGENT_DECK_BIN`; for its own notice, see [A card says the deck integration is out of date, too old, or not connected](#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected).
 
 ### An agent's config file cannot be edited
 

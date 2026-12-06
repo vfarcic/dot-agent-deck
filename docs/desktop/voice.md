@@ -2,7 +2,7 @@
 
 The DOT Deck (`dot-agent-deck`) desktop app can be driven by voice: open screens and agents, switch daemons, fill in and submit the New agent dialog, stop agents (after you confirm on screen), dictate into an agent, answer the question an agent is waiting on, and hear a short spoken summary of each turn an agent finishes. Press **Voice off** at the bottom of the window to start listening. Voice control is a desktop-app feature: the TUI has no voice control.
 
-Voice needs two services, set in **Settings → Voice**: **Speech** turns your audio into text, and **Commands** turns that text into one of the app's commands. Read [What is sent where](#what-is-sent-where) before turning it on. Voice understands English: what you say is transcribed as English, whatever your accent.
+Voice needs two services, set in **Settings → Voice**: **Speech** turns your audio into text, and **Commands** turns that text into one of the app's commands. Read [What is sent where](#what-is-sent-where) before turning it on. Voice commands are English, and speech is transcribed as English unless you choose another language or **Auto-detect** in [Settings → Voice](#settings--voice), for dictating prompts in another language.
 
 The other voice pages:
 
@@ -39,7 +39,7 @@ What the app did with each thing you said appears in the row beside the Voice bu
 - **Larger text.** While voice is on, the row's text is larger, so you can read it from where you sit, and a long message wraps onto more lines instead of being cut off.
 - **The computer stays awake.** While voice is on, the app keeps the computer from going to sleep from inactivity, because speaking produces no keyboard or mouse input. The display can still turn off. On Linux this goes through systemd-logind; a desktop environment whose power manager ignores logind may still suspend.
 
-**Noise is ignored.** Sounds that are not speech, such as typing, a breath, a cough, a knock on the desk, a notification sound or other noise in the room, run and type nothing, and the row stays as it was. Speech from somewhere else is still speech: another person talking, or a television or video playing near the microphone, is heard as if you had said it. The Speech service sometimes answers a sound with words nobody said, such as a whole sentence for a cough; the app drops words that could not have come from the sound, and words such as "Thank you." added in the quiet after you stopped. A short sound can still come back as one or two words, such as "Mm" or "All right". More of this is caught with a Speech model that reports when each word was spoken, such as the default model on this machine, than with OpenAI's `gpt-transcribe` (the default when Speech is OpenAI) or its `gpt-4o` transcription models.
+**Noise is usually ignored.** Sounds that are not speech, such as typing, a breath, a cough, a knock on the desk, a notification sound or other noise in the room, usually run and type nothing, and the row stays as it was. Speech from somewhere else is still speech: another person talking, or a television or video playing near the microphone, is heard as if you had said it. The Speech service sometimes answers a sound with words nobody said, such as a whole sentence for a cough; the app drops words that could not have come from the sound, and words such as "Thank you." added in the quiet after you stopped. A short sound can still come back as one or two words, such as "Mm" or "All right". More of this is caught with a Speech model that reports when each word was spoken, such as the default model on this machine, than with OpenAI's `gpt-transcribe` (the default when Speech is OpenAI) or its `gpt-4o` transcription models.
 
 What you can do by voice, by screen:
 
@@ -162,7 +162,7 @@ The panel's values are stored in the `[voice]` table of the [settings file](sett
 | `speech` | `"auto"`, `"provider"` or `"system"` |
 | `[voice.read_aloud]` | `route` (`"auto"`, `"chat_audio"` or `"audio_speech"`), `model` and `voice`, the last two left out for the default |
 
-- An endpoint or model left out takes the chosen backend's value from the table above.
+- An endpoint or model left out takes the chosen backend's value from "The values each choice fills in" under [Settings → Voice](#settings--voice).
 - A `"local"` speech backend with an endpoint off this machine is refused, and the app then treats the whole file as unreadable.
 - **Retired OpenAI models.** OpenAI retires `gpt-5-mini` on 11 December 2026, so a Commands model of `gpt-5-mini` at `https://api.openai.com/v1/chat/completions`, which earlier versions filled in, uses `gpt-6-luna` instead, and the panel shows `gpt-6-luna`. OpenAI retires `whisper-1` on 26 February 2027, so a Speech model of `whisper-1` at `https://api.openai.com/v1/audio/transcriptions` uses `gpt-transcribe` instead, and the panel shows `gpt-transcribe`. At any other endpoint, such as a speech server on this machine, either model is used as written.
 - OpenAI's `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` retire on 26 February 2027 too and are used as written, so if your Speech model is one of them, change it to `gpt-transcribe` before then.
@@ -301,3 +301,43 @@ Moved: see [Reading Agents Aloud](voice-reading.md).
 ### Where the voice comes from
 
 Moved: see [Where the voice comes from](voice-reading.md#where-the-voice-comes-from).
+
+### Filtering directories
+
+Moved to [Voice Commands](voice-commands.md#filtering-directories).
+
+### Choosing by number
+
+Moved to [Voice Commands](voice-commands.md#choosing-by-number).
+
+### The Antigravity notice
+
+Moved to [Voice Commands](voice-commands.md#the-antigravity-notice).
+
+### Long lists are shown in pages
+
+Moved to [Voice Commands](voice-commands.md#long-lists-are-shown-in-pages).
+
+### When a command matches several things
+
+Moved to [Voice Commands](voice-commands.md#when-a-command-matches-several-things).
+
+### What is read where
+
+Moved to [Reading Agents Aloud](voice-reading.md#what-is-read-where).
+
+### How agents are named
+
+Moved to [Reading Agents Aloud](voice-reading.md#how-agents-are-named).
+
+### Turn it on
+
+Moved to [Turn reading on](voice-reading.md#turn-reading-on) in Reading Agents Aloud.
+
+### Stop the speech, or reading
+
+Moved to [Reading Agents Aloud](voice-reading.md#stop-the-speech-or-reading).
+
+### Which agents can be read
+
+Moved to [Reading Agents Aloud](voice-reading.md#which-agents-can-be-read).

@@ -180,22 +180,22 @@ description = "Hear a spoken summary of each finished agent turn, permission pro
 [[page]]
 slug = "troubleshooting"
 title = "Troubleshooting"
-description = "Symptoms, causes and fixes for common problems with logs, upgrades and version mismatches, panes and the dashboard, copy and paste, configuration, remotes and the desktop app, with links to the agent, message and orchestration troubleshooting pages."
+description = "Debug logs, daemon start and version-mismatch errors, upgrades, panes and the dashboard, copy and paste (OSC 52, tmux, macOS, Linux), settings with no effect, remotes and the desktop app. Agent, prompt-key, message and orchestration problems are on the three troubleshooting pages that follow."
 
 [[page]]
 slug = "troubleshooting-agents"
 title = "Troubleshooting agents, hooks and status"
-description = "Fix an agent that will not spawn, a card with no status or detail, hook install errors, and the Codex, OpenCode and Antigravity notices."
+description = "Fix an agent pane that fails to spawn (a bare claude, codex or opencode not found in PATH), a card stuck with no status or detail, hook install and hook errors, stale-hook and integration-out-of-date notices, and Codex, OpenCode and Antigravity problems."
 
 [[page]]
 slug = "troubleshooting-messages"
 title = "Troubleshooting agent input and messages"
-description = "Fix keys in an agent's prompt (Shift+Enter, editing shortcuts, input held) and deck messages that are not delivered, the doorbell and inbox fetch."
+description = "Fix keys in an agent's prompt (Shift+Enter or Ctrl+Enter sending instead of a new line, in tmux or another terminal; editing shortcuts; input held), deck messages that wait or are not delivered, the doorbell, and inbox fetch errors."
 
 [[page]]
 slug = "troubleshooting-orchestration"
 title = "Troubleshooting orchestrations and schedules"
-description = "Fix orchestration approvals, delegate, work-done and dispatch errors, saved reports, and schedules that do not run."
+description = "Fix an orchestration that is not approved, delegate, work-done, ack and dispatch errors (hook capability token, refused or unconfirmed reports), saved reports, and schedules that do not run or run on the wrong days or open the wrong thing."
 
 [[page]]
 slug = "license"

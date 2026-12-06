@@ -37,7 +37,7 @@ The deck does not send its own data over `grpc`. With the protocol set to `grpc`
 
 ### Where to set the variables
 
-The daemon reads these variables once, when it starts. A daemon that is already running keeps the environment it started with, so after setting or changing them, stop the daemon with `dot-agent-deck daemon stop` and let the next client start a new one. `daemon stop` refuses while agents are running; finish or close them first ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)).
+The daemon reads these variables once, when it starts. A daemon that is already running keeps the environment it started with, so after setting or changing them, stop the daemon with `dot-agent-deck daemon stop` and let the next client start a new one. Stopping ends the running agents: `daemon stop` goes ahead when they will come back with their conversation, and refuses while it holds live orchestration roles or agents that would start over or not come back, so finish or close those first ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)).
 
 **TUI.** Export the variables in the shell you start `dot-agent-deck` from, or in your shell profile. A TUI that starts a daemon passes its environment to it.
 
@@ -84,7 +84,7 @@ The deck's runs appear in a dataset named `dot-agent-deck` (or your `OTEL_SERVIC
 - `WHERE name = agent.run`, `GROUP BY deck.agent`, `VISUALIZE HEATMAP(duration_ms)` — how long runs take, per agent.
 - `WHERE name = agent.status AND deck.status in (thinking, working, compacting)`, `GROUP BY deck.run.id`, `VISUALIZE SUM(duration_ms)` — how long each run's agent actually worked (an `agent.run` span's own `duration_ms` is how long its pane lived, waiting and idle included). To put a pull request's cost next to it, find its runs with `WHERE name = agent.run AND deck.pr.numbers contains ,<number>,` and take their `deck.run.id`.
 - `WHERE name = agent.run`, `GROUP BY deck.role`, `VISUALIZE AVG(deck.interventions.count)` — which roles need you most.
-- `WHERE name = agent.status AND deck.status = blocked`, `GROUP BY host.name`, `VISUALIZE SUM(duration_ms)` — time spent waiting on a permission prompt, per machine.
+- `WHERE name = agent.status AND deck.status = waiting`, `GROUP BY host.name`, `VISUALIZE SUM(duration_ms)` — time spent waiting for your input, such as a permission prompt, per machine (`blocked` is time stopped by a provider's usage or credit limit).
 - `WHERE name = agent.operation AND deck.operation.end does-not-exist`, `GROUP BY deck.operation.commands`, `VISUALIZE SUM(duration_ms)` — where agents' shell time goes, for example `cargo test` against `cargo build`. Grouping by `deck.operation.commands` keeps `cargo fmt && cargo test` apart from a plain `cargo fmt`, and leaving out spans with `deck.operation.end` leaves out commands whose end the deck never saw.
 - `WHERE name = agent.ci AND deck.ci.result exists`, `GROUP BY deck.ci.result`, `VISUALIZE HEATMAP(duration_ms)` — how long CI takes on the pull requests agents open; compare two periods to see what a change to your CI setup did.
 - `WHERE name = agent.operation AND deck.operation.end does-not-exist`, `GROUP BY deck.role`, `VISUALIZE SUM(duration_ms)` — which roles spend the most time in shell commands. Status, operation and CI spans carry the run's agent, role and orchestration, so this needs no join to `agent.run`; when a run learned its agent from its hooks, take the agent from its `agent.run` span, joined on `deck.run.id`.
@@ -189,7 +189,7 @@ The deck adds nothing when your Codex configuration (`config.toml` in `CODEX_HOM
 
 Devin sends telemetry only when its user configuration names an endpoint, and it does not read `OTEL_RESOURCE_ATTRIBUTES`. So for each Devin run the deck writes a private copy of your Devin configuration (`config.json` under `$XDG_CONFIG_HOME/devin` or `~/.config/devin`) with an `otel` block added, and starts Devin with `--config` pointing at it. The block holds your endpoint, the run's resource attributes, and `disable_user_prompt_logging` and `disable_tool_logging` set to `true`, because Devin otherwise records prompts, responses and tool arguments. Devin then sends its events and metrics over `http/protobuf`, with your headers from `OTEL_EXPORTER_OTLP_HEADERS`; it sends no traces, so a traces-only endpoint gives Devin nothing to send. With `OTEL_LOGS_EXPORTER=none` the block names only the metrics endpoint, with `OTEL_METRICS_EXPORTER=none` only the events (logs) endpoint, and with both the run gets no block.
 
-The copy does not contain your OTLP header variables, but it holds whatever your Devin configuration holds. Only you can read it, and the deck removes it when the run ends (or, after a crash, when a daemon next starts). The deck reaches Devin the way it reaches [Codex](#codex), with the same limits, reading `XDG_CONFIG_HOME`, `HOME` and the exporter variables from the environment Devin really starts with: a script that sets `XDG_CONFIG_HOME=/other` before running `devin` gets a copy of `/other/devin/config.json`.
+The copy does not contain your OTLP header variables, but it holds whatever your Devin configuration holds. Only you can read it, and the deck removes it when the run ends (or, after a crash, when a daemon next starts after that Devin has exited). The deck reaches Devin the way it reaches [Codex](#codex), with the same limits, reading `XDG_CONFIG_HOME`, `HOME` and the exporter variables from the environment Devin really starts with: a script that sets `XDG_CONFIG_HOME=/other` before running `devin` gets a copy of `/other/devin/config.json`.
 
 If your Devin configuration already has an `otel` block, the deck keeps it as you wrote it, endpoint included, and adds only the resource attributes it lacks. **To keep Devin's telemetry off, put `"enabled": false` in that block.** Nothing is added either when Devin's arguments already pass `--config`, when `OTEL_SDK_DISABLED=true`, or when your protocol is `grpc`, and no new block is written for an endpoint with a `user:password@` part or a query string.
 
@@ -282,10 +282,87 @@ service:
 
 ## Turn it off
 
-Any one of these turns the deck's telemetry off, from the daemon's next start:
+`OTEL_SDK_DISABLED=true` turns all of the deck's telemetry off, from the daemon's next start. Narrower switches stop only the deck's spans:
 
 - unset `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`;
-- set `OTEL_SDK_DISABLED=true`;
 - set `OTEL_TRACES_EXPORTER=none`.
 
-With it off, the deck sends nothing and adds nothing to how it starts agents: no variables, no Codex or Devin additions, and the Pi extension stays quiet, so each agent's telemetry goes back to whatever you set yourself. (The deck's `telemetry/bin` directory stays on agents' `PATH`, but its programs only run the real agent.) An agent that reads the endpoint on its own, such as OpenCode, keeps sending while the endpoint is still set, so unsetting the endpoint is the way to stop everything. Then stop the daemon (`dot-agent-deck daemon stop`) so the next one starts without it.
+With only the spans off, the daemon's [warning and error log records](telemetry-reference.md#the-daemons-warnings-and-errors) are still sent while `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is set; set `OTEL_LOGS_EXPORTER=none` too, or use `OTEL_SDK_DISABLED=true`.
+
+With the spans off, the deck adds no telemetry to how it starts agents: no telemetry variables, no Codex or Devin additions, and the Pi extension stays quiet, so each agent's telemetry goes back to whatever you set yourself. (The deck's `telemetry/bin` directory stays first on agents' `PATH`, with a few bookkeeping variables the deck uses to restore conversations, but its programs only run the real agent.) An agent that reads the endpoint on its own, such as OpenCode, keeps sending while the endpoint is still set, so unsetting the endpoints (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` too, if you set it) is the way to stop everything. Then stop the daemon (`dot-agent-deck daemon stop`) so the next one starts without it.
+
+## Sections that moved to other pages
+
+These headings moved to other pages; each keeps a pointer here so older links still land.
+
+### Resource attributes (on everything the deck sends)
+
+Moved to [Telemetry Reference](telemetry-reference.md#resource-attributes-on-everything-the-deck-sends).
+
+### `agent.run`
+
+Moved to [Telemetry Reference](telemetry-reference.md#agentrun).
+
+### What a run used and how it ended
+
+Moved to [Telemetry Reference](telemetry-reference.md#what-a-run-used-and-how-it-ended).
+
+### `agent.status`
+
+Moved to [Telemetry Reference](telemetry-reference.md#agentstatus).
+
+### `agent.operation`
+
+Moved to [Telemetry Reference](telemetry-reference.md#agentoperation).
+
+### Why a command has no program
+
+Moved to [Telemetry Reference](telemetry-reference.md#why-a-command-has-no-program).
+
+### `agent.ci`
+
+Moved to [Telemetry Reference](telemetry-reference.md#agentci).
+
+### `agent.handoff`
+
+Moved to [Telemetry Reference](telemetry-reference.md#agenthandoff).
+
+### `agent.handoff.read`
+
+Moved to [Telemetry Reference](telemetry-reference.md#agenthandoffread).
+
+### `daemon.health`
+
+Moved to [Telemetry Reference](telemetry-reference.md#daemonhealth).
+
+### The daemon's warnings and errors
+
+Moved to [Telemetry Reference](telemetry-reference.md#the-daemons-warnings-and-errors).
+
+### Turn it on
+
+Moved to [Run the collector](telemetry-resources.md#run-the-collector) in CPU, Memory and Disk per Run.
+
+### Configuration
+
+Moved to [CPU, Memory and Disk per Run](telemetry-resources.md#configuration).
+
+### Read the figures
+
+Moved to [CPU, Memory and Disk per Run](telemetry-resources.md#read-the-figures).
+
+### What it misses, and what it costs
+
+Moved to [CPU, Memory and Disk per Run](telemetry-resources.md#what-it-misses-and-what-it-costs).
+
+### What it sends
+
+Moved to [CPU, Memory and Disk per Run](telemetry-resources.md#what-it-sends).
+
+### Whose processes
+
+Moved to [CPU, Memory and Disk per Run](telemetry-resources.md#whose-processes).
+
+### macOS
+
+Moved to [CPU, Memory and Disk per Run](telemetry-resources.md#macos).

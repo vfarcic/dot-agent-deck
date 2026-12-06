@@ -208,7 +208,7 @@ A Pi orchestrator is given its role when it starts, not again. Where the table s
 
 ## Context handoff and permissions
 
-A worker starts each task with no memory of your conversation with the orchestrator and no access to other workers' output. The task text, plus the worker's `prompt_template`, is everything it knows. Use the orchestrator's `prompt_template` to say how to delegate well: which files to reference, how to summarise earlier findings when chaining workers, what to include when retrying.
+A worker is not given your conversation with the orchestrator, nor other workers' results. A `clear = true` worker starts each task fresh, so the task text plus its `prompt_template` is everything it is told; a `clear = false` worker also keeps its own earlier tasks and conversation. Workers usually share the project directory, so a file another worker wrote there is readable when the task points to it. Use the orchestrator's `prompt_template` to say how to delegate well: which files to reference, how to summarise earlier findings when chaining workers, what to include when retrying.
 
 A reliable pattern is to give the orchestrator a tracking file (a spec, a PRD, a checklist) and tell it to keep it updated. Workers can be pointed at it, and an orchestrator whose context was compacted or restarted can read it to resume.
 
@@ -232,7 +232,7 @@ The deck keeps its hand-off files in `.dot-agent-deck/` inside the orchestration
 
 Clean-up:
 
-- When it writes an orchestrator context, the deck deletes `.md` files in this directory, other than the `inbox-message-*.md` copies, that were last modified more than 14 days ago. `DOT_AGENT_DECK_COORDINATION_RETENTION_DAYS` changes the number of days, and `0` turns this clean-up off. Do not keep your own files there.
+- When it writes an orchestrator context, the deck deletes `.md` files in this directory that were last modified more than 14 days ago, except the `inbox-message-*.md` copies, saved dispatch tasks (`dispatch-task-*.md`), hand-off briefs (`handoff-*.md`) and files whose name starts with a dot. `DOT_AGENT_DECK_COORDINATION_RETENTION_DAYS` changes the number of days, and `0` turns this clean-up off. Do not keep your own files there.
 - It also deletes an `orchestrator-context.md` there, whatever its age, even with the clean-up off. That file is no longer written or read, so a role command or prompt that reads it gets an old brief, or nothing; each orchestrator's context is the `orchestrator-context-<id>.md` its first message names.
 - A long message's file stays while the message waits to be received. A delegated task's file stays until the worker reports `work-done`, a newer task replaces it, or the worker exits. After that, and for any other message once it has been received or dropped, the file is kept for about a day. When many pile up, the deck removes the oldest sooner, but not within an hour of the message being received or the task ending. A restart keeps counting from when the message was received; a file still kept for a waiting message or an unfinished task when the deck stopped is kept for about a day from the restart. The schedule is the same in the TUI and the desktop app. Copy anything you want to keep into your own project files.
 
@@ -409,13 +409,9 @@ An orchestrator that runs `work-done` without `--done` reports to nobody; it sho
 
 ### The orchestrator is told a report was "unsolicited"
 
-A `work-done` the deck cannot match to a task the orchestrator delegated reaches it labelled as unsolicited, and `.dot-agent-deck/work-done-<role>.md` is not updated. Causes:
+Current releases no longer label a report that way. A `work-done` without `--task-id` reaches the orchestrator as `Worker <role> sent a note. This report names no task, so the deck marked no task complete …`, `.dot-agent-deck/work-done-<role>.md` is not updated, and the worker sees `Sent to the orchestrator as a note that completes no task. …`. If it finished a delegated task, have it run `work-done` again with the `--task-id` from its task.
 
-- you gave the worker a task directly by typing in its pane, and it reported again. Give tasks through the orchestrator instead;
-- the task never reached the worker (the orchestrator saw `⚠ delegated worker respawn failed` or `⚠ delegated worker never came up`);
-- the task was sent more than seven days ago;
-- `pane restart` dropped the task the worker owed.
-- the worker the task went to exited before reporting, and the report came from a different agent started in its pane since.
+A `work-done --task-id` the deck cannot match is refused and delivers nothing: a task it does not know or no longer remembers, one delegated to another worker, one replaced by `delegate --supersede` or cancelled by `pane restart`, or one that ended because its worker exited. [`work-done` is refused, pending or unconfirmed](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed) lists each message and what to do.
 
 ### The report went to a different file than `work-done-<role>.md`
 
@@ -439,3 +435,67 @@ Changes apply to the next task. Check that the file is in the orchestration's di
 - [Schedules](scheduled-tasks.md): start an orchestration on a timer
 - [Configuration](configuration.md): the rest of `.dot-agent-deck.toml`, global settings and environment variables
 - [Keyboard Shortcuts](keyboard-shortcuts.md): every TUI key
+
+## Sections that moved to other pages
+
+These headings moved to other pages; each keeps a pointer here so older links still land.
+
+### Where the file is read from
+
+Moved to [Orchestration configuration](orchestration-config.md#where-the-file-is-read-from).
+
+### Top-level keys
+
+Moved to [Orchestration configuration](orchestration-config.md#top-level-keys).
+
+### `[[orchestrations]]`
+
+Moved: see [`[[orchestrations]]`](orchestration-config.md#orchestrations) in Orchestration configuration.
+
+### `[[orchestrations.roles]]`
+
+Moved: see [`[[orchestrations.roles]]`](orchestration-config.md#orchestrationsroles) in Orchestration configuration.
+
+### Role library
+
+Moved to [Orchestration configuration](orchestration-config.md#role-library).
+
+### Example orchestrations
+
+Moved to [Orchestration configuration](orchestration-config.md#example-orchestrations).
+
+### Code review pipeline
+
+Moved to [Orchestration configuration](orchestration-config.md#code-review-pipeline).
+
+### TDD cycle
+
+Moved to [Orchestration configuration](orchestration-config.md#tdd-cycle).
+
+### How delegation works
+
+Moved to [Delegation and messages](orchestration-delegation.md#how-delegation-works).
+
+### Adding to a task in progress
+
+Moved to [Delegation and messages](orchestration-delegation.md#adding-to-a-task-in-progress).
+
+### A lost task is re-sent into the same worker
+
+Moved to [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app) in Message delivery.
+
+### Find the orchestrator
+
+Moved to [Delegation and messages](orchestration-delegation.md#find-the-orchestrator).
+
+### Send a message
+
+Moved to [Delegation and messages](orchestration-delegation.md#send-a-message).
+
+### What the orchestrator sees
+
+Moved to [Delegation and messages](orchestration-delegation.md#what-the-orchestrator-sees).
+
+### When it is refused
+
+Moved to [Delegation and messages](orchestration-delegation.md#when-it-is-refused).

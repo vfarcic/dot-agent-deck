@@ -4,9 +4,9 @@ DOT Deck (`dot-agent-deck`) troubleshooting starts from what you see, says what 
 
 This page covers logs, the daemon, upgrades, panes and the dashboard, copy and paste, configuration, remotes and the desktop app. Agent problems have pages of their own:
 
-- [Troubleshooting agents, hooks and status](troubleshooting-agents.md): an agent will not spawn, its card shows no status or detail, hook errors, and the Codex, OpenCode and Antigravity notices.
-- [Troubleshooting agent input and messages](troubleshooting-messages.md): Shift+Enter and editing shortcuts in an agent's prompt, `input held`, deck messages that are not delivered, the doorbell and `inbox fetch`.
-- [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md): approvals, `delegate`, `work-done` and `dispatch` errors, saved reports, and schedules that do not run.
+- [Troubleshooting agents, hooks and status](troubleshooting-agents.md): an agent pane fails to spawn (a bare `claude`, `codex` or `opencode` not found in `PATH`), its card shows no status or detail, hook errors, and the Codex, OpenCode and Antigravity notices.
+- [Troubleshooting agent input and messages](troubleshooting-messages.md): Shift+Enter or Ctrl+Enter sending the message instead of a new line (tmux and other terminals), editing shortcuts in an agent's prompt, `input held`, deck messages that are not delivered, the doorbell and `inbox fetch`.
+- [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md): approvals, `delegate`, `work-done`, `ack` and `dispatch` errors, saved reports, and schedules that do not run, run on the wrong days, or open the wrong thing.
 
 ## What the daemon is managing
 
@@ -131,7 +131,7 @@ The process listening on the deck's socket belongs to another user, so the deck 
 
 ## Hooks
 
-Moved: see [Hooks](troubleshooting-agents.md#hooks) in Troubleshooting agents, hooks and status. That page also has [Checking that hooks are installed](troubleshooting-agents.md#checking-that-hooks-are-installed), [A card says the deck integration is out of date, too old, or not connected](troubleshooting-agents.md#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected), [An OpenCode card says to add --standalone, to install the plugin, or to upgrade](troubleshooting-agents.md#an-opencode-card-says-to-add---standalone-to-install-the-plugin-or-to-upgrade), [Codex events not showing](troubleshooting-agents.md#codex-events-not-showing), [Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one) and [Codex as a role or worker: allow sandbox network access](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access).
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#hooks); its sections are listed under [Sections that moved to other pages](#sections-that-moved-to-other-pages).
 
 ## Spawning agents
 
@@ -192,7 +192,7 @@ When an upgrade changed the attach protocol, the new TUI cannot attach to the ol
 
 ## Orchestration and delegation
 
-Moved: see [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md), which covers [An orchestration is not approved](troubleshooting-orchestration.md#an-orchestration-is-not-approved), [`work-done`, `dispatch` or `delegate` fails with "refused: … hook capability token"](troubleshooting-orchestration.md#work-done-dispatch-or-delegate-fails-with-refused--hook-capability-token), [An orchestration stops being able to delegate](troubleshooting-orchestration.md#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-) and [`work-done` is refused, pending or unconfirmed](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed).
+Moved to [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md); its sections are listed under [Sections that moved to other pages](#sections-that-moved-to-other-pages).
 
 ### Saved results and reports
 
@@ -399,3 +399,159 @@ It tells apart two causes whose ssh error messages are identical: `AllowTcpForwa
   When the message says the app has not connected because it could misread what the daemon reports, the app also offers **Connect anyway**, which uses the daemon as it is until you quit the app; until then the app also accepts any other daemon it would refuse for that same reason, including one that replaces this daemon later. **Technical details** under the message shows the exact versions. If it still cannot connect, the daemon's card says why and what to do next.
 
 See [Daemons](desktop/daemons.md) for adding and testing daemons in the app.
+
+## Sections that moved to other pages
+
+These headings moved to other pages; each keeps a pointer here so older links still land.
+
+### Checking that hooks are installed
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#checking-that-hooks-are-installed).
+
+### A newly installed agent never changes status
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#a-newly-installed-agent-never-changes-status).
+
+### An Antigravity card shows a sign-in, never shows Needs Input, or shows no detail
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#an-antigravity-card-shows-a-sign-in-never-shows-needs-input-or-shows-no-detail).
+
+### A hook fails with `not found` and names a path you never typed
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#a-hook-fails-with-not-found-and-names-a-path-you-never-typed).
+
+### The deck says an agent's hooks run an older dot-agent-deck
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#the-deck-says-an-agents-hooks-run-an-older-dot-agent-deck).
+
+### An agent's config file cannot be edited
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#an-agents-config-file-cannot-be-edited).
+
+### A message says not delivered
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-message-says-not-delivered).
+
+### A message says delivery uncertain
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-message-says-delivery-uncertain).
+
+### A card says a message may not have reached the agent
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-card-says-a-message-may-not-have-reached-the-agent).
+
+### A card says the deck integration is out of date, too old, or not connected
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected).
+
+### An OpenCode card says to add --standalone, to install the plugin, or to upgrade
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#an-opencode-card-says-to-add---standalone-to-install-the-plugin-or-to-upgrade).
+
+### A card says messages may repeat or deck messages are paused
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-card-says-messages-may-repeat-or-deck-messages-are-paused).
+
+### Claude Code shows an error from the deck's hook
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#claude-code-shows-an-error-from-the-decks-hook).
+
+### Codex's deck hook or `inbox fetch` shows an error
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#codexs-deck-hook-or-inbox-fetch-shows-an-error).
+
+### An agent finishes an interrupted request before a delegated task
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#an-agent-finishes-an-interrupted-request-before-a-delegated-task).
+
+### An agent shows the doorbell instead of waking
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#an-agent-shows-the-doorbell-instead-of-waking).
+
+### Claude Code's empty input box reads as a draft
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#claude-codes-empty-input-box-reads-as-a-draft).
+
+### A card says `waiting for the agent to fetch it. Send it a prompt.`
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt).
+
+### The doorbell misbehaves after an agent update
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#the-doorbell-misbehaves-after-an-agent-update).
+
+### An inbox request is refused
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#an-inbox-request-is-refused).
+
+### Codex events not showing
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#codex-events-not-showing).
+
+### Two Codex panes report as one
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#two-codex-panes-report-as-one).
+
+### Codex as a role or worker: allow sandbox network access
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access).
+
+### Manual Management
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#manual-management).
+
+### A bare command like `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` fails to spawn
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
+
+### An orchestration is not approved
+
+Moved to [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md#an-orchestration-is-not-approved).
+
+### "DOT_AGENT_DECK_PANE_ID environment variable not set"
+
+Moved to [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md#dot_agent_deck_pane_id-environment-variable-not-set).
+
+### `work-done`, `dispatch` or `delegate` fails with "refused: … hook capability token"
+
+Moved to [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md#work-done-dispatch-or-delegate-fails-with-refused--hook-capability-token).
+
+### An agent's card stops updating, and the daemon log says `refused a status event`
+
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#an-agents-card-stops-updating-and-the-daemon-log-says-refused-a-status-event).
+
+### An orchestration stops being able to delegate: "the daemon holds no orchestration role for pane …"
+
+Moved to [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-).
+
+### `work-done` is refused, pending or unconfirmed
+
+Moved to [Troubleshooting orchestrations and schedules](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed).
+
+### Shift+Enter or Ctrl+Enter Sends the Message
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#shiftenter-or-ctrlenter-sends-the-message).
+
+### An editing shortcut does nothing in an agent's prompt
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#an-editing-shortcut-does-nothing-in-an-agents-prompt).
+
+### A card says `input held: …`
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-card-says-input-held-).
+
+### A Codex agent can hold your typing until it is replaced
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-codex-agent-can-hold-your-typing-until-it-is-replaced).
+
+### A Claude Code agent can hold your typing until it restarts
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-claude-code-agent-can-hold-your-typing-until-it-restarts).
+
+### Claude Code's input box is never checked
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#claude-codes-input-box-is-never-checked).
+
+### A Codex agent's card names its `editor` directory
+
+Moved to [Troubleshooting agent input and messages](troubleshooting-messages.md#a-codex-agents-card-names-its-editor-directory).

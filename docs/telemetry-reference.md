@@ -155,7 +155,7 @@ One `deck.model_usage` event per model the run used:
 
 | Attribute | Value |
 | --- | --- |
-| `gen_ai.response.model` | The model, such as `claude-haiku-4-5-20251001` or `gpt-5.4-mini`. Left out for a name the deck does not recognise as a known model's (a custom or local model, or a known name with your own prefix, path or suffix); its tokens are still sent. |
+| `gen_ai.response.model` | The model, such as `claude-haiku-4-5-20251001` or `gpt-5.4-mini`. Left out for a name the deck does not recognise as a known model's (a custom or local model, or a known name with your own prefix, path or suffix); its tokens are still sent. A private name that has the form of a public one, such as a known model followed by a date-shaped revision, is sent as written, so keep private content out of model names. |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` | That model's tokens. |
 | `deck.tokens.provenance`, `deck.tokens.unavailable_reason`, `deck.cost.microusd`, `deck.cost.provenance`, `deck.cost.unavailable_reason` | That model's provenance and cost estimate. |
 

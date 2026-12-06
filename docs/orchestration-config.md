@@ -10,7 +10,7 @@ The deck reads `.dot-agent-deck.toml` from the directory the orchestration is op
 
 When edits take effect:
 
-- A worker's `command`, `agent`, `prompt_template` and `clear` are re-read on every delegation, so an edit applies to that worker's next task without restarting anything.
+- A worker's `prompt_template` and `clear` are re-read on every delegation, so an edit applies to that worker's next task without restarting anything. An edited `command` or `agent` takes effect when the worker's agent next starts: on its next task for a `clear = true` worker, which starts afresh for each task, and for a `clear = false` worker, which keeps its running agent, only once you [restart it](orchestration.md#restarting-and-spawning-worker-panes) with `dot-agent-deck pane restart <role>`.
 - What the orchestrator knows (its own `prompt_template` and the workers' names and `description`s) is written into its context when the orchestration starts. To be sure the orchestrator sees an edit to those, start the orchestration again.
 - Role **names** are fixed when the orchestration starts. A running role keeps the name it was started with. A role you **add** to the file can be started into the running orchestration with [`dot-agent-deck pane spawn <role>`](orchestration.md#restarting-and-spawning-worker-panes); a role you **rename** is reachable under its new name only after you start the orchestration again.
 

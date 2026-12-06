@@ -61,7 +61,7 @@ A role "reaches no worker" when it is not in the file, when it is the orchestrat
 | The report was sent and no answer came back | non-zero | `The report may have been accepted; its result is unconfirmed. …` |
 | The deck daemon is older than this `dot-agent-deck` | non-zero | `Error: this deck daemon did not confirm it supports task work-done reports; nothing was reported. …` |
 
-Repeating a report with the same `--task-id` gets the first result back while the deck still remembers the task (until the daemon restarts), and the report is not delivered twice. [Troubleshooting](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed) explains each refusal.
+Repeating a report with the same `--task-id` gets the first result back while the deck still remembers the task (it remembers a bounded recent history, the last 256 tasks per orchestration, cleared when the daemon restarts), and the report is not delivered twice. [Troubleshooting](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed) explains each refusal.
 
 Completing a task with `--task-id` has been checked with real Claude Code, Codex, Pi and Antigravity workers, not yet with OpenCode or Devin. With those two, watch for `<role> completed task <id>` in the orchestrator's inbox; if it does not come, have the worker run `work-done` again with the `--task-id` from its task's instructions.
 

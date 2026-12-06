@@ -39,7 +39,7 @@ A command an agent runs to talk to the daemon fails, for example:
 Error: the daemon did not accept this work-done report: refused: this pane was issued a hook capability token and the message presented none. The usual cause is that the `dot-agent-deck` binary invoked in this pane is older than the daemon that spawned it; set DOT_AGENT_DECK_HOOK_PROVENANCE=warn on the daemon to accept it anyway. [missing_token]
 ```
 
-The daemon gives each agent it starts a token in that pane's environment, and these commands present it: `delegate`, `work-done`, `dispatch` (including `--list-targets`), `pane spawn`, `pane restart`, `inbox list`, `inbox fetch` and `ack` (`ack` always exits 0, so it never shows this error). The daemon refuses one that names a token-bearing pane without that pane's token. The bracketed code says which case you have:
+The daemon gives each agent it starts a token in that pane's environment, and these commands present it: `delegate`, `work-done`, `dispatch` (including `--list-targets`), `pane spawn`, `pane restart`, `inbox list`, `inbox fetch` and `ack` (`ack` reports a token refusal on stderr as `Could not confirm receipt with the deck (the deck refused it: …)` and still exits 0; it exits non-zero only for an id the deck has no message under for this agent). The daemon refuses one that names a token-bearing pane without that pane's token. The bracketed code says which case you have:
 
 | Code | Message | Cause | Fix |
 | --- | --- | --- | --- |
@@ -119,12 +119,12 @@ When the deck cannot write a dispatch's start or failure message to a file, it h
 
 Restarting the deck daemon clears it. Before you do, know what a restart costs:
 
-- A message the deck holds only in memory, because its file could not be written, is lost. Reports and results already saved are kept in [the saved-results directory](#saved-results-and-reports), but the restarted daemon does not deliver or list them.
+- A message the deck holds only in memory, because its file could not be written, is lost. Reports and results already saved are kept in [the saved-results directory](#saved-results-and-reports), and the restarted daemon lists the reports nobody received in [Interrupted work](interrupted-work.md#reports-nobody-received), where you can read them; it does not hand them to an agent that took the recipient's place.
 - Orchestration roles are held in memory only. `daemon stop` refuses while any are live and lists them ([An orchestration stops being able to delegate](#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)); `--force` stops it anyway and leaves those orchestrations unable to delegate. Let them finish first when you can.
 
 ## A schedule does not run, or opens the wrong thing
 
-Nothing opens at the scheduled time, or a run opens the whole team instead of one agent (or the reverse). Schedule problems are not shown in either client; the daemon writes them as `[scheduler]` lines to its output:
+Nothing opens at the scheduled time, or a run opens the whole team instead of one agent (or the reverse). Apart from a [run refused as not approved](scheduled-tasks.md#runs-refused-as-not-approved), which asks for approval in both clients and shows as `refused` in the TUI's Schedules manager and in `schedule list`, schedule problems are not shown in either client; the daemon writes them as `[scheduler]` lines to its output:
 
 ```bash
 grep '\[scheduler\]' ~/.local/state/dot-agent-deck/daemon.log | tail -20
