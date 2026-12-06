@@ -67,6 +67,8 @@ mod tests {
             any: vec![],
             none: vec![],
             regex: vec![],
+            case_sensitive: false,
+            forbidden_regex: vec![],
         }
     }
 

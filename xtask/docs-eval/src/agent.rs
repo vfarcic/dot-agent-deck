@@ -347,6 +347,27 @@ mod tests {
         assert!(access_only_login(&serde_json::json!({}), at(0), Duration::ZERO).is_err());
     }
 
+    /// Scenario: A freshly copied fake token is private, even if a stale destination was public.
+    #[cfg(unix)]
+    #[test]
+    fn copied_token_is_mode_0600_even_when_replacing_a_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".claude/.credentials.json");
+        write_login(tmp.path(), &doc(u64::MAX)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_login(tmp.path(), &doc(u64::MAX)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "copied token retained public permissions"
+        );
+    }
+
     #[test]
     fn the_agent_gets_read_only_tools_and_restricted_mode() {
         let args = claude_args("haiku", &prompt("how?", "https://deck.example"));

@@ -22,6 +22,40 @@ pub mod questions;
 pub mod report;
 pub mod transcript;
 
+#[cfg(test)]
+mod regression_tests;
+
+// Proposed seams for function-level regression tests. Production deliberately
+// remains unchanged for the RED handoff; the coder must implement and wire them.
+pub fn with_workspace<R, S, F>(
+    _base: &std::path::Path,
+    _checkout: &std::path::Path,
+    _out: &std::path::Path,
+    _keep_work: bool,
+    _resolve: R,
+    _seed: S,
+    _run: F,
+) -> Result<(), String>
+where
+    R: FnOnce() -> Result<std::path::PathBuf, String>,
+    S: FnOnce(&std::path::Path) -> Result<(), String>,
+    F: FnOnce(&std::path::Path, &std::path::Path, &std::path::Path) -> Result<(), String>,
+{
+    todo!("missing owned workspace and credential lifetime boundary")
+}
+
+pub fn write_and_check(
+    _report: &report::Report,
+    _out: &std::path::Path,
+    _require_score: Option<f64>,
+) -> Result<(), String> {
+    todo!("missing report persistence and failure status boundary")
+}
+
+pub fn check_work_mount(_path: &std::path::Path, _mountinfo: &str) -> Result<(), String> {
+    todo!("missing disk-backed work directory check")
+}
+
 use agent::AuthChoice;
 use report::{PageSize, QuestionResult, Report, RunInfo};
 use std::collections::VecDeque;
