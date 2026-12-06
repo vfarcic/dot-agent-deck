@@ -1,51 +1,50 @@
 use std::fs;
 use std::path::Path;
 
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use xtask_site::published_docs;
 
 /// Published pages say what the deck does now; the history behind a feature
 /// (its issue, pull request or PRD) belongs in `docs/develop/` or in git.
-/// Each entry is `(slug, text)`: a hit on that page whose line contains that
+/// Each entry is `(slug, text)`: a hit on that page whose prose contains that
 /// text is accepted. Keep it short and give each entry a reason. An entry that
 /// no longer matches anything fails the test, so the list cannot go stale.
 const ALLOWED: &[(&str, &str)] = &[];
 
-/// The prose of a Markdown page, with what a user sees or types verbatim
-/// removed: fenced code blocks, inline code spans (a PR badge such as
-/// `#1234 ⊙ ✓` is an example, not a reference) and link destinations (an
-/// anchor such as `(page.md#2-steps)`). Link text stays, so `[#164](…)` is
-/// still caught.
+/// The prose of a Markdown page as `(line, text)` pieces, parsed with the
+/// same CommonMark parser the site uses, so what a user sees or types verbatim
+/// is left out: fenced and indented code blocks (a four-backtick fence holding
+/// a three-backtick example included), code spans of any backtick count (a PR
+/// badge such as `#1234 ⊙ ✓` is an example, not a reference), link
+/// destinations (an anchor such as `(page.md#2-steps)`) and raw HTML. Link text
+/// stays, so `[#164](…)` is still caught.
 fn prose(markdown: &str) -> Vec<(usize, String)> {
-    let inline_code = Regex::new(r"`[^`\n]*`").unwrap();
-    let destination = Regex::new(r"\]\([^)\s]*\)").unwrap();
-    let mut in_fence = false;
-    let mut lines = Vec::new();
-    for (index, line) in markdown.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
+    let line_of = |offset: usize| markdown[..offset].matches('\n').count() + 1;
+    let mut in_code_block = 0usize;
+    let mut pieces = Vec::new();
+    for (event, range) in Parser::new_ext(markdown, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code_block += 1,
+            Event::End(TagEnd::CodeBlock) => in_code_block -= 1,
+            Event::Text(text) if in_code_block == 0 => {
+                pieces.push((line_of(range.start), text.into_string()));
+            }
+            _ => {}
         }
-        if in_fence {
-            continue;
-        }
-        let line = inline_code.replace_all(line, "");
-        let line = destination.replace_all(&line, "]");
-        lines.push((index + 1, line.into_owned()));
     }
-    lines
+    pieces
 }
 
 /// Every tracker reference in `markdown`'s prose: `#` followed by digits
-/// (not an HTML entity or part of a word) and the word PRD.
+/// (not part of a word) and the word PRD.
 fn references(markdown: &str) -> Vec<(usize, String, String)> {
-    let pattern = Regex::new(r"(?:^|[^\w&/#])(#\d+)\b|\b(PRDs?)\b").unwrap();
+    let pattern = Regex::new(r"(?:^|[^\w/#])(#\d+)\b|\b(PRDs?)\b").unwrap();
     let mut hits = Vec::new();
-    for (number, line) in prose(markdown) {
-        for captures in pattern.captures_iter(&line) {
+    for (number, text) in prose(markdown) {
+        for captures in pattern.captures_iter(&text) {
             let found = captures.get(1).or_else(|| captures.get(2)).unwrap();
-            hits.push((number, found.as_str().to_string(), line.clone()));
+            hits.push((number, found.as_str().to_string(), text.clone()));
         }
     }
     hits
@@ -122,17 +121,27 @@ fn tracker_reference_guard_skips_code_and_anchors() {
                 ```sh\n\
                 gh pr view #99 # PRD\n\
                 ```\n\
-                Entity &#123; and colour #fff and word a#1 stay.\n";
+                Entity &#123; and colour #fff and word a#1 stay.\n\
+                \n\
+                A doubled span ``a `#77` b`` is code.\n\
+                \n\
+                ````md\n\
+                ```\n\
+                #88 PRD\n\
+                ```\n\
+                ````\n\
+                After the fence, #42 is prose.\n";
     let error = check(&[("example", page)], &[]).unwrap_err();
     for expected in [
         "example:2: `#1234`",
         "example:2: `PRD`",
         "example:3: `#164`",
+        "example:17: `#42`",
         "docs/develop/",
     ] {
         assert!(error.contains(expected), "{error}");
     }
-    for unexpected in [":4:", ":6:", ":8:"] {
+    for unexpected in [":4:", ":6:", ":8:", ":10:", ":14:", "#77", "#88", "#99"] {
         assert!(!error.contains(unexpected), "{error}");
     }
     let clean = "# Page\nThe badge reads `#1234`.\n";

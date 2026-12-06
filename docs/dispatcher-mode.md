@@ -62,7 +62,7 @@ dot-agent-deck dispatch <name> --dir <path> --task-file <file> --orchestration '
 dot-agent-deck dispatch <name> --dir . --task-file <file> --orchestration '<orchestration-name>'
 ```
 
-`--dir .` is the directory the agent running the command is in. The unit starts there, on its checked-out branch with every file, committed or not. No worktree or branch is created, and closing the unit leaves the directory in place. The orchestrations on offer are that directory's (`dispatch --list-targets --dir <path>`).
+`--dir .` is the directory the agent running the command is in. The unit starts there, on its checked-out branch with every file, committed or not. No worktree or branch is created, and closing the unit leaves the directory in place, unless the directory is an earlier dispatched unit's worktree: that one is removed, when clean, once the last agent working in it closes (to keep it, close the earlier unit with the keep choice, such as `dot-agent-deck close <name> --keep-worktree`; see [Keep a worktree on purpose](closing-agents.md#keep-a-worktree-on-purpose)). The orchestrations on offer are that directory's (`dispatch --list-targets --dir <path>`).
 
 One unit works in a directory at a time: a `--dir` dispatch where other agents of the deck still run is refused and names them. A single agent running `dispatch --dir .` does not count against its own directory, so it can hand its work to a team where it stands.
 
@@ -112,7 +112,7 @@ Ask the user which they want before dispatching, then pass the matching flag.
 
 | What you see | What it means |
 |---|---|
-| `dot-agent-deck dispatch` exits 0 | The daemon accepted the request. Not yet that the unit started or got its task. |
+| `dot-agent-deck dispatch` exits 0 | The daemon accepted the request, or gave no answer the command could check (an older daemon, or none within 5 seconds); with `--agent` or `--command`, only an accepted request exits 0. Not yet that the unit started or got its task. |
 | A dispatcher turn beginning `dispatch: spawned isolated` | The worktree exists and the unit's agents started; it names the directory, branch and usually the commit. |
 | A turn beginning `dispatch: a unit you dispatched has completed` | The unit is reporting back, finished or stuck. Read the report. |
 | `Dispatched unit <name> ended (it exited / it was closed / it could not be restarted) without reporting.` | The unit stopped before reporting. Its branch and directory are as it left them. |
@@ -149,7 +149,7 @@ A lost report does not touch the unit's work: its files stay in its directory an
 
 Close a unit when you are done with it: its card or tab in a client, `dot-agent-deck close <name>` from a shell, or ask the dispatcher (*"close the units that have reported back"*). A unit that has not reported back, or is busy, is refused unless you add `--force` ([Closing Agents](closing-agents.md)).
 
-Closing removes the unit's worktree when it is clean, along with the files git ignores there. It is kept when it has uncommitted changes or holds other worktrees, and the close confirmation or `close` output says so. To keep it whatever its state, for example to upgrade the deck mid-run and continue, use **Keep the worktree** in the desktop app, **Close, keep worktree** in the TUI, or `dot-agent-deck close <name> --keep-worktree` ([Keep a worktree on purpose](closing-agents.md#keep-a-worktree-on-purpose)). A `--dir` unit's directory is left in place (`left in place`). Closing the dispatcher removes nothing, and its units keep running.
+Closing removes the unit's worktree when it is clean, along with the files git ignores there. It is kept when it has uncommitted changes or holds other worktrees, and the close confirmation or `close` output says so. To keep it whatever its state, for example to upgrade the deck mid-run and continue, use **Keep the worktree** in the desktop app, **Close, keep worktree** in the TUI, or `dot-agent-deck close <name> --keep-worktree` ([Keep a worktree on purpose](closing-agents.md#keep-a-worktree-on-purpose)). A `--dir` unit's directory is left in place (`left in place`), unless it is an earlier unit's worktree, which is removed, when clean, once the last agent in it closes. Closing the dispatcher removes nothing, and its units keep running.
 
 The branch `agent/dispatch-<name>` is kept, and dispatching the same name again is refused while it exists. Delete it when you are done with `git branch -D agent/dispatch-<name>`, or use another name. Units a daemon restart interrupted are listed in [Interrupted Work](interrupted-work.md), where **Reclaim** removes a worktree and keeps its branch.
 

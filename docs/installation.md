@@ -166,7 +166,7 @@ Install it into your user profile:
 nix profile install github:vfarcic/dot-agent-deck
 ```
 
-To pin a release, append its tag: `github:vfarcic/dot-agent-deck/<tag>`.
+To pin a release, append its tag: `github:vfarcic/dot-agent-deck/<tag>`. Tags from before the flake was added have no flake and fail to build.
 
 **As a flake input** (NixOS or home-manager):
 

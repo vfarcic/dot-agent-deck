@@ -19,7 +19,7 @@ These commands work only in a pane the deck started; anywhere else `delegate`, `
 |---|---|---|
 | `dot-agent-deck delegate --to <role> [--to <role> …] (--task <text> \| --task-file <path>) [--supersede]` | orchestrator | Sends a task to one or more workers. `--task-file` (at most 1 MiB; `-` reads stdin) is safest for text with quotes, `$` or newlines. `--supersede` sends even to a worker that still owes a `work-done`. |
 | `dot-agent-deck work-done [--task-id <id>] (--task <text> \| --task-file <path>) [--done]` | worker, or orchestrator with `--done` | Reports the task `--task-id` names. Without `--task-id` or `--done`, the report is a note that completes no task. The orchestrator's `--done` marks the whole orchestration complete, which in a dispatched unit reports to the dispatcher ([Dispatcher Mode](dispatcher-mode.md)). |
-| `dot-agent-deck ack <message-id>` | agent integration | Confirms a message. The integration normally does this itself. |
+| `dot-agent-deck ack <message-id>` | worker or agent integration | Confirms a message. The integration normally does this itself; acknowledge one yourself only after taking it with `inbox fetch`. |
 | `dot-agent-deck inbox list [--all] [--json]` | agent | Lists its messages and their states; `--all` shows an orchestrator its whole orchestration. |
 | `dot-agent-deck inbox fetch [--json]` | agent | Prints its waiting messages and confirms each one printed. |
 | `dot-agent-deck inbox send …` | any agent | Messages an orchestrator from outside its orchestration ([Messaging an orchestrator from outside](#messaging-an-orchestrator-from-outside)). |

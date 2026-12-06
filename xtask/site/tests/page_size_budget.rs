@@ -4,12 +4,13 @@ use std::path::Path;
 use xtask_site::{SiteConfig, build, published_docs};
 
 // Measured 2026-12-06 after the second trim, which cut rather than split: the
-// largest page, orchestration.md, was about 6,490 approximate tokens; 44 pages
-// totalled about 174,600 tokens (rounding each page). The caps leave about
-// 13-23% room. When a page reaches its cap, cut repetition and implementation
-// detail (into docs/develop/, CLAUDE.md rule 21) before splitting by user goal,
-// preserving old anchors; do not simply raise the cap. The total is a growth
-// budget, not a context-window fit.
+// largest page, desktop/daemons.md, was about 7,300 approximate tokens; 44
+// pages totalled about 177,200 tokens (rounding each page). The page and
+// total caps leave about 9% and 11% room. When a page reaches its cap, cut
+// repetition and implementation detail (into docs/develop/, CLAUDE.md rule
+// 21) before splitting by user goal, preserving old anchors; do not simply
+// raise the cap.
+// The total is a growth budget, not a context-window fit.
 const PAGE_TOKENS: usize = 8_000;
 const TOTAL_TOKENS: usize = 200_000;
 // The largest area bundle was orchestration: about 49,700 tokens including
