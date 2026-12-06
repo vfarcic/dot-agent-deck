@@ -134,11 +134,13 @@ pub fn deck_unavailable(dir: &str) -> String {
          log has the details). This attempt saved nothing new. The daemon does not recover from \
          this by itself: restart it to take reports again (dot-agent-deck daemon stop, then start \
          the deck; stopping the daemon also stops the agents it runs). dot-agent-deck daemon \
-         stop refuses while orchestration roles are live, and forcing it leaves those \
-         orchestrations unable to delegate: read 'The deck stopped taking reports or \
-         dispatches' in dot-agent-deck docs troubleshooting first. Reports it already saved stay \
-         in {dir}; after the restart they are kept there, but not delivered or listed. A restart \
-         also loses any dispatch result the deck holds only in memory."
+         stop refuses while orchestration roles that would not come back with their \
+         conversation are live, and forcing it leaves those orchestrations unable to delegate: \
+         read 'The deck stopped taking reports or \
+         dispatches' in dot-agent-deck docs troubleshooting-orchestration first. Reports it \
+         already saved stay in {dir}, also after the restart, and are not delivered; Interrupted \
+         work then lists the ones nobody received. A restart also loses any dispatch result the \
+         deck holds only in memory."
     )
 }
 
@@ -282,8 +284,8 @@ fn saved_for_recovery(report_id: Option<&str>) -> String {
     format!(
         "{saved} `dot-agent-deck interrupted list` can list a saved report with the work \
          that sent it, and `dot-agent-deck interrupted show <id>` shows it; so does Interrupted work \
-         in the TUI and the desktop app. `dot-agent-deck docs troubleshooting`, section \
-         \"Saved results and reports\", says where the file is."
+         in the TUI and the desktop app. `dot-agent-deck docs troubleshooting-orchestration`, \
+         section \"Saved results and reports\", says where the file is."
     )
 }
 
@@ -385,13 +387,46 @@ mod tests {
         }
     }
 
+    /// Issue #2664 (F2): the saved files stay in the directory, and Interrupted
+    /// work lists only the reports nobody received, not every saved file.
+    #[test]
+    fn deck_unavailable_says_interrupted_work_lists_the_reports_nobody_received() {
+        let text = deck_unavailable("/state/retained-reports");
+        assert!(
+            text.contains(
+                "Reports it already saved stay in /state/retained-reports, also after the \
+                 restart, and are not delivered; Interrupted work then lists the ones nobody \
+                 received."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("listed in Interrupted work"), "{text}");
+        assert!(
+            text.contains("'The deck stopped taking reports or dispatches' in dot-agent-deck docs troubleshooting-orchestration"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "dot-agent-deck daemon stop refuses while orchestration roles that would not \
+                 come back with their conversation are live, and forcing it leaves those \
+                 orchestrations unable to delegate"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("refuses while orchestration roles are live"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn recovered_reports_name_their_id_and_the_troubleshooting_section() {
         let tail = "the deck saved the report to a file, report 0123abcd. `dot-agent-deck \
                     interrupted list` can list a saved report with the work that sent it, and \
                     `dot-agent-deck interrupted show <id>` shows it; so does Interrupted work \
-                    in the TUI and the desktop app. `dot-agent-deck docs troubleshooting`, \
-                    section \"Saved results and reports\", says where the file is.";
+                    in the TUI and the desktop app. `dot-agent-deck docs \
+                    troubleshooting-orchestration`, section \"Saved results and reports\", \
+                    says where the file is.";
         let cases = [
             (
                 WorkDoneDisposition::Accepted,

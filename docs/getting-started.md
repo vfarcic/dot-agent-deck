@@ -1,6 +1,6 @@
 # Getting Started
 
-This page takes you from nothing to one agent running in the deck, then points to the features you set up next. The steps say how to check that they worked.
+This page takes you from nothing to one agent running in DOT Deck (`dot-agent-deck`): install it, run `dot-agent-deck`, and press `Ctrl+n` (or **New agent** in the desktop app) to start an agent. It then points to the features you set up next, and each step says how to check that it worked.
 
 ## How the pieces fit
 
@@ -8,7 +8,7 @@ This page takes you from nothing to one agent running in the deck, then points t
 - **The TUI** (`dot-agent-deck`) is a terminal client of that daemon. Quitting it can leave the agents running.
 - **The desktop app** (alpha) is a second client of the same daemon. An agent started from either client shows up in both. It covers the dashboard, starting agents, several daemons at once, settings and voice control; see [Desktop app](desktop/index.md). It can start a daemon itself; this guide starts with the TUI.
 
-The deck tracks the status of six agents: [Claude Code](https://www.anthropic.com/claude-code) (`claude`), [OpenCode](https://opencode.ai) (`opencode`), [Pi](https://github.com/earendil-works/pi) (`pi`), [Codex](https://github.com/openai/codex) (`codex`), [Devin](https://devin.ai) (`devin`) and Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`). A pane can run any other command too, without status tracking. Install and sign in to each agent yourself; for Antigravity, run `agy` once in a terminal outside the deck to finish its first-run screens and sign in ([Installation → Antigravity CLI](installation.md#antigravity-cli)).
+The deck tracks the status of six agents: [Claude Code](https://www.anthropic.com/claude-code) (`claude`), [OpenCode](https://opencode.ai) (`opencode`), [Pi](https://github.com/earendil-works/pi) (`pi`), [Codex](https://github.com/openai/codex) (`codex`), [Devin](https://devin.ai) (`devin`) and Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`). A pane can run any other command too, without status tracking. Install and sign in to each agent yourself; for Antigravity, run `agy` once in a terminal outside the deck to finish its first-run screens and sign in ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
 
 ## Step 1: Install
 
@@ -41,7 +41,7 @@ dot-agent-deck --version    # prints: dot-agent-deck <version>
 
 If this says `command not found` after the Linux download, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
 
-`dot-agent-deck docs` lists the documentation built into this binary, and `dot-agent-deck docs <topic>` prints a page, for example `dot-agent-deck docs orchestration`. That copy matches the installed version. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [agent-deck.devopstoolkit.ai/llms.txt](https://agent-deck.devopstoolkit.ai/llms.txt) instead, which follows the latest release rather than your installed version.
+`dot-agent-deck docs` lists the documentation built into this binary, and `dot-agent-deck docs <topic>` prints a page, for example `dot-agent-deck docs orchestration`. That copy matches the installed version. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [deck.devopstoolkit.ai/llms.txt](https://deck.devopstoolkit.ai/llms.txt) instead, which follows the latest release rather than your installed version.
 
 ## Step 2: Launch the deck
 
@@ -49,11 +49,11 @@ If this says `command not found` after the Linux download, add `export PATH="$HO
 dot-agent-deck
 ```
 
-On startup the deck installs its status hooks for the agents it detects (see [Installation → Agent hooks](installation.md#agent-hooks)) and restores your previous workspace, if you had one (see [Resuming Sessions](session-management.md#resuming-sessions)).
+On startup the deck installs its status hooks for the agents it detects (see [Agent Hooks](agent-hooks.md)) and restores your previous workspace, if you had one (see [Resuming Sessions](session-management.md#resuming-sessions)).
 
 **Check:** on a first run the TUI shows an empty dashboard reading `No active agents. Press Ctrl+n to create an agent.`, with a row of buttons along the bottom and a ` COMMAND ` chip at its left.
 
-**Desktop app instead:** install it ([Installation → Desktop app](installation.md#desktop-app)), keep a daemon running (the TUI above is enough; see [How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)) and open the desktop app of DOT Deck (`dot-agent-deck`): `Agent Deck.app` in Applications on macOS, or the `agent-deck` package's entry in the application menu on Linux. **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, with **Add a deck** below it for a deck on another machine. If it says **Daemon disconnected** with **Start daemon**, no daemon is running; press **Start daemon** and confirm.
+**Desktop app instead:** install it ([Installation → Desktop app](installation.md#desktop-app)), keep a daemon running (the TUI from this step is enough; see [How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)) and open the app: `Agent Deck.app` in Applications on macOS, or its entry in your desktop's app menu (`dot-agent-deck-desktop` from a terminal) on Linux. **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, with **Add a deck** below it for a deck on another machine. If it says **Daemon disconnected** with **Start daemon**, no daemon is running; press **Start daemon** and confirm.
 
 ## Step 3: Start an agent
 
@@ -69,7 +69,7 @@ On startup the deck installs its status hooks for the agents it detects (see [In
 2. Choose the daemon, browse to a directory and press **Use this directory**.
 3. Leave **Mode** on **No mode**, check **Name** and **Command** (pre-filled from `default_command` or your last command), and press **Create agent**. See [Desktop app → New agent](desktop/new-agent.md).
 
-**Check:** a card (TUI) or row (desktop) appears for the agent. After you give the agent a prompt, its status moves from **Idle** to **Thinking** or **Working**, in both clients. The TUI shows each agent as a card in a column on the left, with its status, directory and last prompt, beside the focused agent's terminal pane; the desktop app shows one row per agent under its daemon's section, with its status, name and uptime. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
+**Check:** a row (desktop) or card (TUI) appears for the agent. After you give the agent a prompt, its status moves from **Idle** to **Thinking** or **Working**, in both clients. The TUI shows each agent as a card in a column on the left, with its status, directory and last prompt, beside the focused agent's terminal pane; the desktop app shows one row per agent under its daemon's section, with its status, name and uptime. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
 
 ## Step 4: Type into the agent, and come back
 
@@ -95,11 +95,11 @@ On startup the deck installs its status hooks for the agents it detects (see [In
 
 ## How it runs
 
-The daemon outlives the TUI: detach, close the terminal or lose an ssh connection, and the agents keep running. Running `dot-agent-deck` again reattaches. Agents keep running until they exit by themselves or something stops them, for example closing them, quitting with **Stop**, `dot-agent-deck daemon stop --force`, restarting the daemon onto a new binary (the TUI asks first when agents are running; see [Upgrading](installation.md#upgrading)), or the machine shutting down. After a restart of the daemon, other than a reboot, the deck brings back on its own the agents it can, with their conversations where it can ([Interrupted Work](interrupted-work.md#what-comes-back-on-its-own)).
+The daemon outlives the TUI: detach, close the terminal or lose an ssh connection, and the agents keep running. Running `dot-agent-deck` again reattaches. Agents keep running until they exit by themselves or something stops them, for example closing them, quitting with **Stop**, `dot-agent-deck daemon stop --force`, restarting the daemon onto a new binary (the TUI asks first when agents are running; see [Upgrading](upgrading.md)), or the machine shutting down. After a restart of the daemon, other than a reboot, the deck brings back on its own the agents it can, with their conversations where it can ([Interrupted Work](interrupted-work.md#what-comes-back-on-its-own)).
 
 About 30 seconds after the last client disconnects, if no agent is running and no enabled schedule is registered, the daemon exits by itself. `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` sets that window in seconds (`0` keeps the daemon up until it is stopped). See [Configuration](configuration.md) for the other settings.
 
-Nothing starts the daemon after a reboot or a crash until you open the deck again. To keep it running on its own, for schedules or for a remote host, run it as a service with `dot-agent-deck daemon install`; see [Run the Daemon as a Service](daemon-service.md).
+After a reboot or a crash, the daemon stays down until a client starts it: running `dot-agent-deck`, or **Start daemon** in the desktop app. To keep it running on its own, for schedules or for a remote host, run it as a service with `dot-agent-deck daemon install`; see [Run the Daemon as a Service](daemon-service.md).
 
 ## Next steps
 

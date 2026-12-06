@@ -16,7 +16,7 @@
 //! deck message rather than typed into its pane, so every agent is told the
 //! same thing the same way, and typing does not change how the deck delivers
 //! to it afterwards. Devin takes deck messages only when asked to run
-//! `dot-agent-deck inbox fetch` (docs/orchestration.md, "Which agents wake for
+//! `dot-agent-deck inbox fetch` (docs/orchestration-delivery.md, "Which agents wake for
 //! messages"), so its scenario types that request into its pane after each
 //! message, as its user would.
 //!

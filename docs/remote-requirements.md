@@ -1,6 +1,6 @@
 # Remote Environment Requirements
 
-What a host must provide before `dot-agent-deck remote add` can register it, and what to set up so the deck keeps running there. The **host** is the machine that runs the daemon and the agents; **your laptop** is the machine you connect from. For registering and connecting see [Remote Environments](remote-environments.md); for bootstrap commands see [Remote Recipes](remote-recipes.md).
+What a host must provide before DOT Deck (`dot-agent-deck`) can register it with `dot-agent-deck remote add <name> <user@host>`, and what to set up so the deck keeps running there. The **host** is the machine that runs the daemon and the agents; **your laptop** is the machine you connect from. For registering and connecting see [Remote Environments](remote-environments.md); for bootstrap commands see [Remote Recipes](remote-recipes.md).
 
 ## Checklist
 
@@ -37,7 +37,7 @@ To identify the host, `remote add` reads only `uname -s -m`; it does not check t
 
 - An OpenSSH server reachable from your laptop (port 22 unless you pass `--port`). The daemon opens no network port of its own.
 - **Key-based login that needs no prompt.** `remote add`, `remote upgrade`, `remote doctor` and the checks `connect` makes before a session all run ssh with `BatchMode=yes`. A key with a passphrase must be loaded into `ssh-agent` on your laptop.
-- **The host key already in your `~/.ssh/known_hosts`.** Run `ssh <target> true` once and accept the key before `remote add`.
+- **A host key ssh can verify without asking.** With ssh's usual setting, which asks about a key it has not seen, run `ssh <target> true` once and accept the key before `remote add`. The CLI follows your ssh config, so a policy that accepts new keys on its own also works for it. The desktop app always makes ssh check the host key strictly, against the trust sources your ssh config sets up: its known-hosts files (a host certificate authority listed there included) or a `KnownHostsCommand`. It has no first-use acceptance: it never accepts a new key on its own (`StrictHostKeyChecking accept-new`), whatever your ssh config says, and **Test connection** lists the sources it checks against ([Daemons → Watch a daemon on another machine](desktop/daemons.md#watch-a-daemon-on-another-machine)).
 - **A login shell that prints nothing** on a non-interactive ssh command. `remote add` parses the output of commands it runs over ssh; a shell startup file that echoes text can make it fail with `Could not tell how dot-agent-deck is installed on the remote`.
 
 ### Software on the host
@@ -54,9 +54,9 @@ To identify the host, `remote add` reads only `uname -s -m`; it does not check t
   | Pi | `npm install -g @earendil-works/pi-coding-agent` (needs Node.js) |
   | Codex | `npm install -g @openai/codex` (needs Node.js) |
   | Devin | the vendor's install instructions; `devin` must end up on `PATH` |
-  | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`, then run `agy` once on the host, over `ssh`, to complete its first-run screens and sign in ([Antigravity CLI](installation.md#antigravity-cli)) |
+  | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`, then run `agy` once on the host, over `ssh`, to complete its first-run screens and sign in ([Antigravity CLI](agent-hooks.md#antigravity-cli)) |
 
-  The daemon reads `PATH` from your login shell when it starts (it runs `$SHELL` as an interactive login shell), so a directory added to `PATH` in `~/.bashrc` or `~/.zshrc` is found. If an agent still fails to start with a bare command, see [A bare command fails to spawn](troubleshooting.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
+  The daemon reads `PATH` from your login shell when it starts (it runs `$SHELL` as an interactive login shell), so a directory added to `PATH` in `~/.bashrc` or `~/.zshrc` is found. If an agent still fails to start with a bare command, see [A bare command fails to spawn](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
 
 - Optional: **`bash`, `timeout`, `head` and `od`**, used by `remote doctor`'s `ForwardBound` check for a reverse tunnel. Without them that check reports `UNKNOWN`. `remote doctor`'s `AllowTcpForwarding` and `ClientAliveInterval` checks run `sshd -T`, which usually needs root; without it they report `UNKNOWN`.
 - Optional: a container runtime, only if your agents run containers.
@@ -87,7 +87,7 @@ Disk is mostly the project's working tree and build caches. RAM grows with the n
 
 | What | Where on the host |
 |---|---|
-| The binary | `~/.local/bin/dot-agent-deck`, or `<homebrew prefix>/bin/dot-agent-deck` on a Homebrew host (see [Hosts where Homebrew installed the deck](remote-environments.md#hosts-where-homebrew-installed-the-deck)) |
+| The binary | `~/.local/bin/dot-agent-deck`, or `<homebrew prefix>/bin/dot-agent-deck` on a Homebrew host (see [Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)) |
 | Configuration | `~/.config/dot-agent-deck/` |
 | Claude Code hooks | `~/.claude/settings.json` |
 | Hook socket | `$DOT_AGENT_DECK_SOCKET` if set; else `$XDG_RUNTIME_DIR/dot-agent-deck.sock` if `XDG_RUNTIME_DIR` is set; else `dot-agent-deck-<uid>/hook.sock` in the temp directory (`$TMPDIR`, or `/tmp` when it is unset or empty) |
@@ -99,11 +99,11 @@ To see which attach socket a running daemon is using, run `dot-agent-deck daemon
 
 ### Keep the daemon running
 
-**Across disconnects.** The daemon that `connect` starts runs in its own session, detached from your ssh session, so it keeps running after you disconnect, as long as it has agents. That holds on a host with systemd-logind's default settings. If the host's `/etc/systemd/logind.conf` sets `KillUserProcesses=yes`, logind kills everything started from your ssh session when it ends, the daemon included; run the daemon as a systemd user service instead (below).
+**Across disconnects.** The daemon that `connect` starts runs in its own session, detached from your ssh session, so it keeps running after you disconnect, as long as it has agents. That holds on a host with systemd-logind's default settings. If the host's `/etc/systemd/logind.conf` sets `KillUserProcesses=yes`, logind kills everything started from your ssh session when it ends, the daemon included; run the daemon as a systemd user service instead (**Across reboots**, in this section).
 
-**With no agents.** A daemon exits about 30 seconds after its last client disconnects when it has no agents and no enabled schedules. That is fine for `connect`, which starts one when needed. The desktop app does not start one, so for it, and for schedules you want to fire while nobody is connected, run a daemon with the idle shutdown off (`DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0`). The service below runs it that way.
+**With no agents.** A daemon exits about 30 seconds after its last client disconnects when it has no agents and no enabled schedules. That is fine for `connect`, which starts one when needed, and for the desktop app, whose **Start daemon** starts one there after asking ([Daemons → Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)). Enabled schedules keep the daemon running with nobody connected, so they fire on their own; to have them fire again after a reboot or a crash, run the daemon as a service (**Across reboots**, in this section). To keep a daemon running even with no agents and no enabled schedules, turn the idle shutdown off with `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0`; the service set up with `daemon install` runs it that way.
 
-**Across reboots.** Agents do not survive a host reboot, and nothing starts the daemon again until the next `connect`. To have the host start it at boot and after a crash, run it as a service, on the host:
+**Across reboots.** Agents do not survive a host reboot, and the daemon does not start again until a client starts it: the next `connect`, or **Start daemon** in the desktop app. To have the host start it at boot and after a crash, run it as a service, on the host:
 
 ```bash
 ~/.local/bin/dot-agent-deck daemon install
@@ -186,6 +186,6 @@ sudo pmset -a disksleep 0
 ## What is not required
 
 - No inbound port besides ssh.
-- No particular cloud provider, hypervisor or provisioning tool. A machine that meets the requirements above can be anywhere, including on your desk.
+- No particular cloud provider, hypervisor or provisioning tool. A machine that meets the requirements on this page can be anywhere, including on your desk.
 - No file sync tool. Use git.
 - No reverse tunnel, unless the host needs to reach a network only your laptop can reach.

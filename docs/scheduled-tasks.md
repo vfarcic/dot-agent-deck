@@ -1,8 +1,10 @@
 # Schedules
 
-A schedule runs a prompt on a cron timetable: when it comes due, the deck opens a tab in the schedule's working directory, starts an agent there (or an orchestration, if that directory defines one) and sends it the prompt. To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues). This page shows how to create, check, change and troubleshoot schedules, and ends with a complete [reference](#reference) for the schedules file, the cron syntax and the `dot-agent-deck schedule` command.
+A schedule in DOT Deck (`dot-agent-deck`) runs a prompt on a cron timetable: when it comes due, the deck opens a tab in the schedule's working directory, starts an agent there (or an orchestration, if that directory defines one) and sends it the prompt. Create one with `dot-agent-deck schedule add --name <name> --cron "<cron>" --working-dir <dir> --command <agent> --prompt "<prompt>"`, or with the **schedule** mode of **New agent** in either client. This page shows how to create, check, change and troubleshoot schedules, and ends with a complete [reference](#reference) for the schedules file, the cron syntax and the `dot-agent-deck schedule` command.
 
-Schedules run inside the deck's daemon, not inside the TUI or the desktop app. Each daemon runs the schedules in the schedules file on its own machine (`~/.config/dot-agent-deck/schedules.toml` by default; see [The schedules file](#the-schedules-file)), and only while it is running; see [Keep schedules running](#keep-schedules-running).
+To have agents work through a repository's open issues, see [Work through a repository's open issues](#work-through-a-repositorys-open-issues).
+
+Schedules run inside the deck's daemon, not inside the desktop app or the TUI. Each daemon runs the schedules in the schedules file on its own machine (`~/.config/dot-agent-deck/schedules.toml` by default; see [The schedules file](#the-schedules-file)), and only while it is running; see [Keep schedules running](#keep-schedules-running).
 
 Which client can do what:
 
@@ -94,7 +96,7 @@ Each row shows the schedule's name, a status and its next run time. The statuses
 
 | Key / button | Action |
 |---|---|
-| `a` / **[Add a]** | Add a schedule through the authoring agent (see above). |
+| `a` / **[Add a]** | Add a schedule through the authoring agent ([Schedule a prompt with an authoring agent](#schedule-a-prompt-with-an-authoring-agent)). |
 | `Enter` / `e` / **[Edit e]** | Edit the selected schedule: the directory picker opens at its working directory, and the authoring agent starts with its current values and saves with `schedule update`. |
 | `d`, then `y` / **[Delete d]** | Delete the selected schedule after confirmation (`n` or `Esc` cancels). |
 | `r` / **[Run now r]** | Run the selected schedule now. The status line says `Ran schedule '<name>'`, `'<name>' already running — skipped`, or `Run-now failed: …`. |
@@ -108,14 +110,14 @@ The manager reads and writes the schedules file on the machine the TUI runs on.
 
 Without a `shape`, a run looks at the `.dot-agent-deck.toml` in the schedule's `working_dir` itself (parent directories are not searched):
 
-- If it defines an `[[orchestrations]]` block with at least one role, the run opens that directory's default orchestration (the one with `default = true`, otherwise the first one with roles; see [Which orchestration a schedule opens](orchestration.md#which-orchestration-a-schedule-opens)) and sends the prompt to its orchestrator as its task. The orchestrator knows its team and delegates to the other roles, as when you start the orchestration yourself. The schedule's `command` is not used. Every role starts with nobody at its pane, so an agent that asks whether to trust a folder the first time it runs there waits for an answer nobody gives: start each role's agent once in that directory yourself and accept, before the first scheduled run.
+- If it defines an `[[orchestrations]]` block with at least one role, the run opens that directory's default orchestration (the one with `default = true`, otherwise the first one with roles; see [Which orchestration a schedule opens](orchestration-config.md#which-orchestration-a-schedule-opens)) and sends the prompt to its orchestrator as its task. The orchestrator knows its team and delegates to the other roles, as when you start the orchestration yourself. The schedule's `command` is not used. Every role starts with nobody at its pane, so an agent that asks whether to trust a folder the first time it runs there waits for an answer nobody gives: start each role's agent once in that directory yourself and accept, before the first scheduled run.
 - Otherwise the run opens one agent running `command` and sends the prompt to it.
 
 Set `shape` to decide it yourself:
 
 | `shape` | What a run opens |
 |---|---|
-| *(unset)* | Decided from the directory, as above. `schedule list` shows `shape=config-derived`. |
+| *(unset)* | Decided from the directory's `.dot-agent-deck.toml`, as this section's list says. `schedule list` shows `shape=config-derived`. |
 | `single` | One agent running `command`, even where the directory defines orchestrations. Use it when the job needs the repository (its skills, its git remote) but not the team. |
 | `orchestration` | The directory's default orchestration. |
 | `orchestration:<name>` | The orchestration with that name. |
@@ -136,7 +138,7 @@ If a `shape` cannot be satisfied when the run comes due (the named orchestration
 
 An orchestration a run starts is named after the orchestration and its working directory, for example `team · my-repo`. The TUI shows that name on the run's tab, and the desktop app as the title of the run's group on the Dashboard. If another run of the same orchestration is still running in that directory, started by this schedule or another one, the new run gets the next free number instead (`team · my-repo · 2`, then `· 3`), so you can tell the runs apart in both clients. The run is never skipped because of its name.
 
-A run's prompt waits in the agent's inbox, including when the schedule reuses a tab. The TUI card and desktop tile show `✉N queued`, then `✉ delivered` after receipt, or `not delivered: …` with **Error** (desktop **error**) if delivery fails. Native delivery leaves your input box alone. When the doorbell is needed, it waits for an idle agent and a clear input box; it does not force submission after a timeout. See [Delivery in the TUI and desktop app](orchestration.md#delivery-in-the-tui-and-desktop-app).
+A run's prompt waits in the agent's inbox, including when the schedule reuses a tab. The desktop tile and TUI card show `✉N queued`, then `✉ delivered` after receipt, or `not delivered: …` with **Error** (desktop **error**) if delivery fails. Native delivery leaves your input box alone. When the doorbell is needed, it waits for an idle agent and a clear input box; it does not force submission after a timeout. See [Delivery in the TUI and desktop app](orchestration-delivery.md#delivery-in-the-tui-and-desktop-app).
 
 
 ## Work through a repository's open issues
@@ -161,11 +163,11 @@ dot-agent-deck schedule add \
 - The agent runs unattended, so allow it to run `gh` and `dot-agent-deck dispatch` without asking, or it waits for an answer nobody gives. A unit started as an orchestration also needs that orchestration [approved](project-trust.md) first.
 - Leave `new_tab_per_fire` at its default, so a run goes to the agent the previous run started while that agent is still running. The units report back to that agent.
 
-Each unit works in `../<repo>-dispatch-<name>` on the branch `agent/dispatch-<name>`, which is why the prompt above can skip an issue whose branch exists. See [Dispatcher Mode](dispatcher-mode.md) for checking that a unit started, hearing back from it, and [closing and cleaning up](dispatcher-mode.md#finish-up).
+Each unit works in `../<repo>-dispatch-<name>` on the branch `agent/dispatch-<name>`, which is why the sweep's prompt can skip an issue whose branch exists. See [Dispatcher Mode](dispatcher-mode.md) for checking that a unit started, hearing back from it, and [closing and cleaning up](dispatcher-mode.md#finish-up).
 
 ## Keep schedules running
 
-- **Closing the TUI or the desktop app does not stop schedules**, and the daemon keeps running while at least one enabled schedule exists.
+- **Closing the desktop app or the TUI does not stop schedules**, and the daemon keeps running while at least one enabled schedule exists.
 - **Nothing runs while the daemon is stopped.** A run whose time passed while the daemon was stopped, or while the machine was asleep for more than a minute, is not made up later.
 - **A reboot or a crash stops schedules until something starts the daemon again.** For schedules that must run without you opening the deck, run the daemon as a service with `dot-agent-deck daemon install`; it then starts at boot or login and after a crash. See [Run the Daemon as a Service](daemon-service.md).
 - **Stopping the daemon stops the agents it runs**, including those schedules started. When it starts again it brings back on its own the agents it can ([Interrupted Work](interrupted-work.md#what-comes-back-on-its-own)). `dot-agent-deck daemon stop` may refuse while agents that would not come back with their conversation are running, unless you pass `--force`. After a restart, the next run of each schedule opens a new tab.
@@ -178,7 +180,7 @@ Each unit works in `../<repo>-dispatch-<name>` on the branch `agent/dispatch-<na
 
 ### Where schedule errors are reported
 
-Apart from a [run refused as not approved](#runs-refused-as-not-approved), schedule problems are not shown in the TUI or the desktop app. The daemon writes one line per problem, each starting with `[scheduler]`, to its output. For a daemon the deck started in the background, that output is appended to `daemon.log` in the state directory: `$XDG_STATE_HOME/dot-agent-deck/daemon.log`, or `~/.local/state/dot-agent-deck/daemon.log` when `XDG_STATE_HOME` is unset (on Windows, `%LOCALAPPDATA%\dot-agent-deck\daemon.log`). `DOT_AGENT_DECK_STATE_DIR` moves it. For a daemon started with `dot-agent-deck daemon serve`, the lines go to that terminal.
+Apart from a [run refused as not approved](#runs-refused-as-not-approved), schedule problems are not shown in the desktop app or the TUI. The daemon writes one line per problem, each starting with `[scheduler]`, to its output. For a daemon the deck started in the background, that output is appended to `daemon.log` in the state directory: `$XDG_STATE_HOME/dot-agent-deck/daemon.log`, or `~/.local/state/dot-agent-deck/daemon.log` when `XDG_STATE_HOME` is unset (on Windows, `%LOCALAPPDATA%\dot-agent-deck\daemon.log`). `DOT_AGENT_DECK_STATE_DIR` moves it. For a daemon started with `dot-agent-deck daemon serve`, the lines go to that terminal.
 
 ```bash
 grep '\[scheduler\]' ~/.local/state/dot-agent-deck/daemon.log | tail -20
@@ -188,7 +190,7 @@ For more detail, see [Troubleshooting](troubleshooting.md#enabling-debug-logs).
 
 ### Runs refused as not approved
 
-A run that would start an orchestration, from its schedule or **Run now**, starts nothing when you have not approved that orchestration as its `.dot-agent-deck.toml` now reads: never approved, or its roles changed since. Instead, the deck asks you to approve it in the TUI and the desktop app attached to it, with the same **Review project commands** review the New Agent form shows, naming the scheduled task that asked. If no client is attached, the review appears when one attaches. Approve there, and the next fire, or `dot-agent-deck schedule run-now --name <name>`, starts it ([Answering the deck's request](project-trust.md#answering-the-decks-request)). If you deny it, the schedule's runs are refused without asking again until the text changes or the daemon restarts. The refusal is also reported:
+A run that would start an orchestration, from its schedule or **Run now**, starts nothing when you have not approved that orchestration as its `.dot-agent-deck.toml` now reads: never approved, or its roles changed since. Instead, the deck asks you to approve it in the desktop app and the TUI attached to it, with the same **Review project commands** review the New Agent form shows, naming the scheduled task that asked. If no client is attached, the review appears when one attaches. Approve there, and the next fire, or `dot-agent-deck schedule run-now --name <name>`, starts it ([Answering the deck's request](project-trust.md#answering-the-decks-request)). If you deny it, the schedule's runs are refused without asking again until the text changes or the daemon restarts. The refusal is also reported:
 
 - `dot-agent-deck schedule list` prints `last fire refused at <time>: <message>` beneath the schedule;
 - the TUI's [Schedules manager](#the-tuis-schedules-manager) shows the status `refused`, and the message while the schedule is selected;

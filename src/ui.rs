@@ -15707,10 +15707,32 @@ fn missing_saved_shells(
     saved: &[config::SavedPane],
     running: &[crate::embedded_pane::HydratedPane],
 ) -> HashSet<usize> {
-    let mut left: Vec<_> = running
-        .iter()
-        .filter(|pane| pane.tab_membership.is_none())
-        .collect();
+    missing_saved_shells_of(
+        saved,
+        running.iter().map(|pane| RunningPane {
+            cwd: pane.cwd.as_deref(),
+            display_name: pane.display_name.as_deref(),
+            agent_type: pane.agent_type.as_ref(),
+            in_tab: pane.tab_membership.is_some(),
+        }),
+    )
+}
+
+/// What [`missing_saved_shells_of`] reads of a pane the daemon runs, from a
+/// hydrated pane or from the agent record it was hydrated from.
+struct RunningPane<'a> {
+    cwd: Option<&'a str>,
+    display_name: Option<&'a str>,
+    agent_type: Option<&'a AgentType>,
+    in_tab: bool,
+}
+
+/// [`missing_saved_shells`] over any view of the running panes.
+fn missing_saved_shells_of<'a>(
+    saved: &[config::SavedPane],
+    running: impl Iterator<Item = RunningPane<'a>>,
+) -> HashSet<usize> {
+    let mut left: Vec<_> = running.filter(|pane| !pane.in_tab).collect();
     let mut missing: Vec<usize> = saved
         .iter()
         .enumerate()
@@ -15723,13 +15745,11 @@ fn missing_saved_shells(
         missing.retain(|index| {
             let pane = &saved[*index];
             let found = left.iter().position(|run| {
-                run.cwd.as_deref() == Some(pane.dir.as_str())
+                run.cwd == Some(pane.dir.as_str())
                     && if by_name {
-                        run.display_name.as_deref() == Some(pane.name.as_str())
+                        run.display_name == Some(pane.name.as_str())
                     } else {
-                        run.agent_type
-                            .as_ref()
-                            .is_none_or(|kind| *kind == AgentType::None)
+                        run.agent_type.is_none_or(|kind| *kind == AgentType::None)
                     }
             });
             match found {
@@ -15742,6 +15762,32 @@ fn missing_saved_shells(
         });
     }
     missing.into_iter().collect()
+}
+
+/// Issue #2645: [`missing_saved_shells`] against the agents a read made after
+/// startup hydration lists (`listed`), and against the panes startup
+/// hydration listed (`hydrated`) only when there was no such read. A saved
+/// shell that ended between the two is not running, so it starts, as one that
+/// had ended before hydration does; and one that started between them, a
+/// replacement opened by another client included, is running, so it is not
+/// started twice.
+fn missing_hydrated_shells(
+    saved: &[config::SavedPane],
+    hydrated: &[crate::embedded_pane::HydratedPane],
+    listed: Option<&[crate::agent_pty::AgentRecord]>,
+) -> HashSet<usize> {
+    let Some(listed) = listed else {
+        return missing_saved_shells(saved, hydrated);
+    };
+    missing_saved_shells_of(
+        saved,
+        listed.iter().map(|record| RunningPane {
+            cwd: record.cwd.as_deref(),
+            display_name: record.display_name.as_deref(),
+            agent_type: record.agent_type.as_ref(),
+            in_tab: record.tab_membership.is_some(),
+        }),
+    )
 }
 
 /// Journal/restore/212, 223: what [`relisted_running_panes`] learnt of the
@@ -17783,6 +17829,16 @@ mod saved_restore_tests {
         serde_json::from_value(serde_json::json!({"id": id, "rows": 24, "cols": 80})).unwrap()
     }
 
+    /// An agent record as a daemon lists it, with a name, a folder and an
+    /// agent type (`"none"` for a plain shell).
+    fn listed(id: &str, name: &str, dir: &str, kind: &str) -> crate::agent_pty::AgentRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "display_name": name, "cwd": dir, "agent_type": kind,
+            "rows": 24, "cols": 80,
+        }))
+        .unwrap()
+    }
+
     /// Review N2: an unread list starts every saved pane only for a daemon
     /// that said it does not restore on its own.
     #[test]
@@ -17968,6 +18024,61 @@ mod saved_restore_tests {
         // no missing shell.
         let back = pane("one", "/repo", Some(AgentType::ClaudeCode));
         assert_eq!(missing(&[back]), vec![2, 4]);
+    }
+
+    /// Issue #2645: a saved shell that startup hydration listed, and that
+    /// ended while the restore's status and the agents were read, is started
+    /// again; one the later read still lists is not, and with no later read
+    /// the startup listing decides.
+    #[test]
+    fn a_saved_shell_that_ended_during_the_restore_read_starts() {
+        // A workspace of shells only: its decision beside restored agents is
+        // `MissingShells`.
+        let workspace = session(&[saved("shell", "/repo", "")]);
+        let coder = pane("coder", "/repo", Some(AgentType::ClaudeCode));
+        let shell = pane("shell", "/repo", None);
+        let hydrated = [coder, shell];
+        // The later read: the restored agent runs, the shell has ended.
+        let mut last_read = None;
+        let restore = saved_restore_beside_agents(
+            &workspace,
+            || status("settled", &["coder"]),
+            || {
+                let read = vec![listed("coder", "coder", "/repo", "claude_code")];
+                last_read = Some(read.clone());
+                Some(read)
+            },
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+        let missing = |listed: Option<&[crate::agent_pty::AgentRecord]>| {
+            let mut missing: Vec<_> = missing_hydrated_shells(&workspace.panes, &hydrated, listed)
+                .into_iter()
+                .collect();
+            missing.sort_unstable();
+            missing
+        };
+        assert_eq!(
+            missing(last_read.as_deref()),
+            vec![0],
+            "the shell ended before the decision, so it starts"
+        );
+        // Control: a shell the later read still lists is running.
+        let coder = listed("coder", "coder", "/repo", "claude_code");
+        assert_eq!(
+            missing(Some(&[
+                coder.clone(),
+                listed("shell", "shell", "/repo", "none")
+            ])),
+            Vec::<usize>::new()
+        );
+        // Greptile, PR #2684: a replacement under a new id that the later
+        // read lists is the saved shell, so it does not start beside it.
+        assert_eq!(
+            missing(Some(&[coder, listed("9", "shell", "/repo", "none")])),
+            Vec::<usize>::new()
+        );
+        // Control: with no later read, the startup listing decides.
+        assert_eq!(missing(None), Vec::<usize>::new());
     }
 }
 
@@ -20206,19 +20317,24 @@ pub fn run_tui(
     // by pane, each agent the restore claimed skipped, so saved shells and
     // other panes come back too.
     let mut preread: Option<(config::SavedSession, SavedRestore)> = None;
+    // Issue #2645: the last agents that decision read, newer than startup
+    // hydration's listing, so a saved shell that ended in between starts.
+    let mut agents_read: Option<Vec<crate::agent_pty::AgentRecord>> = None;
     if !apply_snapshot && !matches!(relist, RunningRelist::Unknown) {
         let saved = config::SavedSession::load();
         if let Some(deferral) = saved_restore_beside_agents(&saved, ask_saved_restore, || {
             let client = crate::daemon_client::DaemonClient::new(
                 crate::endpoint_resolve::client_attach_socket_path(),
             );
-            tokio::runtime::Handle::try_current()
+            let read = tokio::runtime::Handle::try_current()
                 .ok()?
                 .block_on(async {
                     tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
                 })
                 .ok()?
-                .ok()
+                .ok()?;
+            agents_read = Some(read.clone());
+            Some(read)
         }) {
             apply_snapshot = true;
             preread = Some((saved, deferral));
@@ -20261,7 +20377,11 @@ pub fn run_tui(
                     startup_listing,
                     list_running_agents,
                 ) {
-                    RunningRelist::Hydrated => missing_saved_shells(&saved.panes, &hydrated_panes),
+                    RunningRelist::Hydrated => missing_hydrated_shells(
+                        &saved.panes,
+                        &hydrated_panes,
+                        agents_read.as_deref(),
+                    ),
                     RunningRelist::Listed(running) => missing_saved_shells(&saved.panes, &running),
                     // Journal/restore/223: unknown is not "none runs".
                     // Journal/restore/258: and the saved shells it did not
