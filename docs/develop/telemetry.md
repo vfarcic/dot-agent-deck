@@ -1,6 +1,6 @@
 # Telemetry internals
 
-How the deck's OpenTelemetry export (PRD #1741) decides two things the user page, [`docs/telemetry.md`](../telemetry.md), describes only by their result: what an `agent.operation` span says about a shell command, and which `codex` or `devin` the `PATH` shim adds to.
+How the deck's OpenTelemetry export (PRD #1741) decides two things the user pages, [`docs/telemetry.md`](../telemetry.md) and the [Telemetry Reference](../telemetry-reference.md), describe only by their result: what an `agent.operation` span says about a shell command, and which `codex` or `devin` the `PATH` shim adds to.
 
 The design and measurements of the separate resource collector (PRD #1859) are in [The per-run resource collector](#the-per-run-resource-collector-prd-1859).
 
@@ -79,7 +79,7 @@ A maintainer box sends its telemetry through a local relay: an OpenTelemetry Col
 
 ## Usage and how a run ended (PRD #1858)
 
-PRD #1858 adds to each run's `agent.run` span what the run consumed — tokens per model, the share of a plan's allowance, cost as an estimate — and how the agent's own turn ended, each value with its provenance. This section is the design and how it is wired; the user page's [What a run used and how it ended](../telemetry.md#what-a-run-used-and-how-it-ended) says what a user sees. The record, the readers and the export mapping are `src/telemetry/accounting.rs` and `src/telemetry/accounting/`; the record's work-item and roll-up halves (PRD #633's prototype, for #1860) are not called yet and compile with `dead_code` allowed outside tests. The evidence behind the field list is PRD #633's discovery record, [Execution accounting](execution-accounting.md).
+PRD #1858 adds to each run's `agent.run` span what the run consumed — tokens per model, the share of a plan's allowance, cost as an estimate — and how the agent's own turn ended, each value with its provenance. This section is the design and how it is wired; the user page's [What a run used and how it ended](../telemetry-reference.md#what-a-run-used-and-how-it-ended) says what a user sees. The record, the readers and the export mapping are `src/telemetry/accounting.rs` and `src/telemetry/accounting/`; the record's work-item and roll-up halves (PRD #633's prototype, for #1860) are not called yet and compile with `dead_code` allowed outside tests. The evidence behind the field list is PRD #633's discovery record, [Execution accounting](execution-accounting.md).
 
 ### Where each value comes from
 
@@ -245,7 +245,7 @@ The deterministic half — an idle poll reads and parses nothing, an appended li
 
 ## The per-run resource collector (PRD #1859)
 
-`dot-agent-deck-collector` is the second binary of the root package (`src/bin/dot-agent-deck-collector.rs`), with its pure-data core in `src/telemetry/collector/`. It is a separate process that reads `/proc`: nothing in the daemon, the protocol, the spawn path or either client knows it exists. The user page's [CPU, memory and disk per run](../telemetry.md#cpu-memory-and-disk-per-run) says what it sends and how to run it; this section is the design and the measurements behind it.
+`dot-agent-deck-collector` is the second binary of the root package (`src/bin/dot-agent-deck-collector.rs`), with its pure-data core in `src/telemetry/collector/`. It is a separate process that reads `/proc`: nothing in the daemon, the protocol, the spawn path or either client knows it exists. The user page's [CPU, Memory and Disk per Run](../telemetry-resources.md) says what it sends and how to run it; this section is the design and the measurements behind it.
 
 ### Design
 
@@ -335,3 +335,67 @@ The ingest command queue (`mpsc::unbounded_channel`) predates this and is not bo
 **Coverage.** `telemetry/otlp/038`–`042` drive both through the real binary. Exporter-queue overflow is covered only in-crate (`dropped_spans_are_counted_exactly_across_health_samples`, a two-slot undrained queue); a binary-level overflow is unverified: the OTLP receiver the e2e tests use answers at once and cannot hold the exporter back, so no e2e test fills the queue deterministically.
 
 **Not done.** The daemon's warnings and errors as OTLP logs, and attach latency, which would need a call in the attach handler in `src/daemon_protocol.rs`.
+
+## Behaviour detail moved off the user pages (issue #2664)
+
+Issue #2664 split the user page into [`docs/telemetry.md`](../telemetry.md), the [Telemetry Reference](../telemetry-reference.md) and [CPU, Memory and Disk per Run](../telemetry-resources.md), and condensed them to what a user does, sees and configures. The finer points of behaviour those pages used to spell out are kept here, so a maintainer changing the code knows what was promised.
+
+### The trace exporter's connection
+
+- **`Retry-After`.** A `Retry-After` the backend sends as a number of seconds can lengthen a retry's pause but never shorten it: the exporter waits for whichever is longer, so even `Retry-After: 0` does not bring back-to-back retries. One sent as an HTTP date is ignored, and the usual backoff applies.
+- **The final flush.** When the daemon stops, the exporter sends what it still holds for at most a few seconds, and less when `dot-agent-deck daemon stop` is stopping slow agents, so that the command itself does not time out. Spans left over are dropped and counted in the `telemetry: the final flush ran out of time; spans dropped` line.
+
+### `agent.run` attributes
+
+- **`vcs.ref.head.name`** is read with a quarter-second budget: when the repository's files do not answer in time, the attribute is left out, so a slow disk never holds up an agent's start.
+- **`deck.work.id`** is present even when the deck cannot keep its history of the work it ran; it is absent only when id generation itself fails because the system's random number source does.
+- **`gen_ai.response.model`.** A name of the user's own that has exactly the form of a published model's name, such as a known model followed by a date, is sent as it is; any other unrecognised name (a path or prefix in front, a suffix such as an address after) is left out while its tokens are still sent.
+
+### Interventions
+
+- An unmarked paste (no bracketed paste) arrives exactly like fast typing and counts as `text`.
+- A marked paste that never sends its end marker counts as finished after 30 seconds with no input; anything after that is counted on its own.
+- Claude Code's reminder that it is waiting for the next prompt arrives after a turn ends and is not a question, so input after it is classified by what was typed, not as `answer`.
+
+### `daemon.health` latencies
+
+- **Hook latency** is measured from the moment the agent's hook stamped the report, by the agent's own clock, to the moment the deck received it, so it is a best estimate; a report stamped later than the deck received it counts as no delay.
+- **Sampling.** In an interval with more than 4,096 reports (hook or attach), the median and the 95th percentile are estimated from a random sample of 4,096; the count and the maximum are exact. The percentiles are absent when the count is `0`, so an average over time is not pulled down by quiet intervals.
+- **Attach latency** is measured by the daemon, from taking the request to having sent the pane's current screen, so it leaves out the time the request took to reach the daemon and the time the client took to draw the screen.
+
+### The daemon's log records
+
+- `code.file.path` is left out for a file outside the deck's own source, because such a path names the machine the binary was built on.
+- A warning from a library that logs through Rust's `log` crate carries `deck.log.target` `log` and no file or line, because those are only in its message.
+- When warnings arrive faster than they can be sent, the extra ones are dropped and counted, and the next batch carries one record with `deck.telemetry.logs.dropped`. The daemon does not wait for a send.
+
+### The `PATH` shim as the user sees it
+
+The mechanism is in [Which `codex` and `devin` the shim adds to](#which-codex-and-devin-the-shim-adds-to). What the user page used to say about its observable behaviour:
+
+- With telemetry off, the programs in `telemetry/bin` run the real agent with the user's arguments unchanged, add no telemetry settings and send nothing; they set a few variables of the deck's own, which tell the deck the agent was started through them.
+- With telemetry on, the shim runs the real agent (the next one on `PATH`) with the user's arguments unchanged; the program's exit status, signals and terminal are its own. If anything goes wrong while deciding what to add, the agent starts without the additions.
+- A Codex started from inside another Codex that the shim started is left as it is, and so is a Devin started from inside another such Devin (the loop guard).
+
+### Devin's configuration copy
+
+The copy lives in a directory of the deck's state directory that only the user can enter, and the deck refuses to write it when that directory is a symlink or belongs to someone else. Each Devin started gets its own file, and all of a run's files are removed when the run ends; leftovers from a crashed daemon are swept as [Leftover Devin configurations](#leftover-devin-configurations) describes.
+
+### The collector
+
+- **Sends whose answer is unclear.** A send the backend accepts but whose answer does not arrive whole within the timeout and the sampling interval, or is larger than 64 KiB, counts as failed, because the collector cannot tell whether the backend rejected part of it; the backend may still have kept that sample, so an ended run's final figures can reach it twice.
+- **A partial rejection** releases the held terminal reports: the backend kept the rest of that send, so the ended runs' final figures that went with it are not sent again.
+- **At a stop**, the collector sends the sample it was taking, if any, and one last sample, waiting up to 5 seconds for disk walks already running; sending counts toward the same 10-second limit.
+- **Mount detection.** Where the collector cannot tell whether a directory inside a worktree is a mount point, such as in a container without `/proc` that also refuses the system calls it uses for that, it leaves the directory out and marks the figure incomplete.
+- **The walk's 10-minute limit** is checked between one filesystem call and the next, so a filesystem that stops answering can hold a walk longer. The largest worktree measured while building the collector, 99 GB in 117,000 entries, took 27 seconds.
+- **Unreadable processes.** A process that hides itself from inspection (`prctl(PR_SET_DUMPABLE, 0)`, as `ssh-agent` and some password managers do) keeps its last known run; failing that it takes the run of its parent when visible, else it is unattributed.
+
+### What each `deck.telemetry.schema_version` changed
+
+The Telemetry Reference states the current value of `deck.telemetry.schema_version` and tells the user to compare data within one version; the history behind each value is kept here. [`telemetry-analysis.md`](telemetry-analysis.md) has the measurements behind versions `4` and `5`.
+
+| Version | Changed |
+| --- | --- |
+| `3` | Every `agent.status`, `agent.operation` and `agent.ci` span and every event on a run carries the run's agent, and its role for an orchestration role, as the deck knew them when it sent it. `agent.ci` spans and `deck.ci.change` events are sent once per pull request instead of once per run watching it, so compare CI counts within one version. `deck.agent` can come from the agent's hooks. `deck.pr.number` keeps the last pull request the run saw. `deck.intervention.kind` says what you did instead of always `input`, and `deck.interventions.count` includes voice answers the deck passes to the agent without typing them. |
+| `4` | `deck.instructions.commit` changes only when `CLAUDE.md`, `AGENTS.md` or Markdown under `.claude/skills` changes (under `3`, any file under `.claude/skills`), so compare instruction versions within one schema version. |
+| `5` | A shell command the agent never reported the end of ends when the agent's turn ends (`deck.operation.end` `turn_end` or `interrupted`) instead of at the run's end, so `run_end` counts and summed command time from `4` or older are not comparable with `5`. |

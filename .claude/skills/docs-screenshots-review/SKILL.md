@@ -57,9 +57,19 @@ grep -niE 'agent[[:space:]]+deck' <the files you changed> \
 
 and rewrite every hit. The `sed` removes only the allowed names, not the whole line, so a bare name on the same line as `Agent Deck.app` is still reported, and `-i` catches any capitalisation. It reads one line at a time, so a name broken across two lines escapes it: read the diff too. What the `sed` lets through is the desktop app's bundle (`Agent Deck.app`), the volume its disk image mounts and the release's file names, which keep that name until the maintainer decides how to migrate it; text that points the user at one of them names it exactly. The landing page's own test (`xtask/site/tests/landing_page_metadata.rs`) fails on the bare name there, so this grep matters most for `docs/`.
 
+## 2b. Review the writing and size budget
+
+For each changed user page, check CLAUDE.md rule 21 alongside the both-clients and naming checks:
+
+- Start with a 2–3 sentence summary for people saying what the feature does and the one command or click that starts it.
+- Read sections on their own: name the command, setting and context they need, replacing "see above" references.
+- Check for lines longer than about 1,000 characters. Shorten prose or split it into focused paragraphs, keeping each paragraph on one line (CLAUDE.md rule 10); do not hard-wrap it to meet the limit.
+- Run `DAD_REMOTE_EXEC=local cargo nextest run -p xtask-site --test page_size_budget`. Its page, total and generated-bundle token budgets live in `xtask/site/tests/page_size_budget.rs`; move implementation detail to `docs/develop/` or split by user goal when a page outgrows them, rather than raising the caps.
+- Run `DAD_REMOTE_EXEC=local cargo nextest run -p xtask-site --test legacy_anchors`. Keep moved sections' old anchors as `###` pointer headings with their original text under `## Sections that moved to other pages`, followed by links to the new sections (the existing voice page uses `## Sections that moved to other voice pages`). Add a page-level redirect when a page URL moves; the redirect alone does not preserve heading anchors. The baseline and guard are in `xtask/site/tests/legacy_anchors.rs`.
+
 ## 3. Report
 
-Say in your report which of the two pages' images you regenerated, or that the change alters none of them, and whether the naming check found anything.
+Say in your report which of the two pages' images you regenerated, or that the change alters none of them, whether the naming and writing checks found anything, and the size-budget and legacy-anchor test results.
 
 ## Why a skill and not a hook
 

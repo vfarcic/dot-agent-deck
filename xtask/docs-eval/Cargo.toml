@@ -1,0 +1,38 @@
+[package]
+name = "xtask-docs-eval"
+version = "0.0.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+# Issue #2664: `cargo xtask docs-eval` asks a cheap model (Claude Haiku) a fixed,
+# committed set of user questions (`questions.toml`) with only the branch's
+# built docs site in front of it, and grades each answer mechanically. It runs
+# a real agent on the developer's own credential, so it is local-only like lane
+# 2 (CLAUDE.md rule 5): no workflow runs it. Dispatched through the
+# `xtask-linkage-check` multiplexer; `docs/develop/docs-eval.md` is the
+# maintainer page.
+
+[lib]
+name = "xtask_docs_eval"
+path = "src/lib.rs"
+
+[dependencies]
+# Every crate below is already in Cargo.lock at the same major version (the
+# root package declares serde, serde_json, toml, regex, chrono and libc), so this
+# member adds no crate to the lock file.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.0"
+# The site build: the eval grades the branch's docs as the site publishes them,
+# built in-process from `docs/published.toml`.
+xtask-site = { path = "../site" }
+
+# Killing a timed-out run's whole process group (kill(2) with a negative pid).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

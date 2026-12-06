@@ -448,8 +448,8 @@ fn route_003_exited_bound_agent_is_undeliverable_and_notifies_sender() {
              report to a file, report {report}. `dot-agent-deck interrupted list` can list a \
              saved report with the work that sent it, and `dot-agent-deck interrupted show <id>` \
              shows it; so does Interrupted work in the TUI and the desktop app. \
-             `dot-agent-deck docs troubleshooting`, section \"Saved results and reports\", says \
-             where the file is.\n"
+             `dot-agent-deck docs troubleshooting-orchestration`, section \"Saved results and \
+             reports\", says where the file is.\n"
         )
     );
     route::no_messages(&daemon, &successor, Duration::from_millis(500));

@@ -4,6 +4,8 @@ members = [
     "desktop/src-tauri",
     "xtask/cross-version",
     "xtask/docs",
+    # Issue #2664: `cargo xtask docs-eval`, the local-only docs eval.
+    "xtask/docs-eval",
     "xtask/linkage-check",
     "xtask/screenshots",
     "xtask/site",

@@ -73,7 +73,7 @@ The variable only helps once the agent's config holds the new form, and a releas
 ./target/debug/dot-agent-deck hooks install --agent codex    # and/or opencode, devin
 ```
 
-Run it outside the sandbox, from an ordinary shell of this checkout. It writes the **installed** binary's path behind the wrapper, never the `target/` build (PRD #381's resolver: `~/.local/bin/dot-agent-deck` if it exists, else the first `dot-agent-deck` on `PATH`), and it rewrites each existing deck entry in place rather than adding one beside it. Check that the path it wrote is the install you expect with the `grep` commands in [Troubleshooting › Checking that hooks are installed](../troubleshooting.md#checking-that-hooks-are-installed). A release that includes PRD #1497 does the same with its own `hooks install`.
+Run it outside the sandbox, from an ordinary shell of this checkout. It writes the **installed** binary's path behind the wrapper, never the `target/` build (PRD #381's resolver: `~/.local/bin/dot-agent-deck` if it exists, else the first `dot-agent-deck` on `PATH`), and it rewrites each existing deck entry in place rather than adding one beside it. Check that the path it wrote is the install you expect with the `grep` commands in [Troubleshooting › Checking that hooks are installed](../troubleshooting-agents.md#checking-that-hooks-are-installed). A release that includes PRD #1497 does the same with its own `hooks install`.
 
 The sandbox daemon also re-installs at startup, and that migrates an entry on its own when the entry already names the install the build resolves to; an entry naming a different live install is kept as it is, so the explicit command above is the one to rely on.
 

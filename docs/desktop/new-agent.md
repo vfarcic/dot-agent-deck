@@ -1,12 +1,12 @@
 # New Agent
 
-**New agent** starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, or an agent that helps you write a schedule. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start.
+**New agent**, in the desktop app of DOT Deck (`dot-agent-deck`), starts something on a daemon: a single agent, an orchestration from a project's `.dot-agent-deck.toml`, a dispatcher, or an agent that helps you write a schedule. Press **New agent** at the top of the Dashboard, choose a daemon and a directory, and press **Create agent**. It is the desktop counterpart of the TUI's `Ctrl+n` form and offers the same kinds of start.
 
 ## Start an agent
 
 1. On the [Dashboard](dashboard.md), press **New agent** at the top, or `Ctrl+N` / `⌘N` (not while an agent pane is open or a text field has focus). A daemon section's own **New agent** button does the same with that daemon already chosen.
-2. Under **Daemon**, choose the daemon the agent should run on (below).
-3. Under **Directory**, browse to the directory the agent should work in and press **Use this directory**, or `Space` (below).
+2. Under **Daemon**, choose the daemon the agent should run on ([Daemon](#daemon)).
+3. Under **Directory**, browse to the directory the agent should work in and press **Use this directory**, or `Space` ([Directory](#directory)).
 4. In the form, leave **Mode** on **No mode**, check **Name**, and type the agent's **Command**, for example `claude`.
 5. Press **Create agent**.
 
@@ -18,7 +18,7 @@ If you have not approved that orchestration yet, or its roles changed since you 
 
 ## Daemon
 
-The daemons that can take a new agent are listed, each with a tag saying whether it is **LOCAL** or **REMOTE**. A daemon that cannot take one right now, for example because it is not connected or is a different version from this app, is not listed here; the dashboard shows it with the reason and what you can do about it. When exactly one daemon can take an agent, it is chosen for you. If none can, or no daemon is configured, the dialog says so in one line instead of showing a list. Keys: `j` / `k` or the arrow keys move, `Enter` chooses. If you ask for a daemon by voice that cannot take a new agent, the app says which one and why, for example "“build box” can't take a new agent: it is older than this app."
+The daemons that can take a new agent are listed, each with a tag saying whether it is **LOCAL** or **REMOTE**. A daemon that cannot take one right now is not listed here: one that is not connected, one the app refused as incompatible and you have not accepted with **Connect anyway**, or one that cannot list directories. A daemon of another version that the app accepts, or that you accepted with **Connect anyway**, is listed; the dashboard shows it with the reason and what you can do about it. When exactly one daemon can take an agent, it is chosen for you. If none can, or no daemon is configured, the dialog says so in one line instead of showing a list. Keys: `j` / `k` or the arrow keys move, `Enter` chooses. If you ask for a daemon by voice that cannot take a new agent, the app says which one and why, for example "“build box” can't take a new agent: it is older than this app."
 
 ## Directory
 
@@ -61,12 +61,12 @@ If a project defines two orchestrations with the same name, both chips are shown
 
 **Name** names the agent, or the orchestration run. It is pre-filled with the directory's name. For an orchestration, a name a live orchestration already uses on that daemon is refused, and if the directory already runs an orchestration on that daemon you are warned that the two share its role files and working tree.
 
-**Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). It is pre-filled from the chosen daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started from a New agent form on that daemon, in this app or in the TUI. Each daemon remembers its own, so it survives restarting the app or the daemon. A daemon from a release before this one does not remember it: there the field is pre-filled with the command this app last started an agent with on that daemon since the app was opened. Left empty:
+**Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). It is pre-filled from the chosen daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started from a New agent form on that daemon, in this app or in the TUI. Each daemon remembers its own, so it survives restarting the app or the daemon. A daemon from an older release that does not remember it is handled by the app: there the field is pre-filled with the command this app last started an agent with on that daemon since the app was opened. Left empty:
 
 - with **No mode**, it starts the daemon's default shell;
 - with **schedule** or **dispatcher**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
 
-With [voice](voice.md#setting-the-command) on, you can also say "set the command to" followed by the command. That only fills the field; the agent starts when you press **Create agent** or say "start it".
+With [voice](voice-commands.md#setting-the-command) on, you can also say "set the command to" followed by the command. That only fills the field; the agent starts when you press **Create agent** or say "start it".
 
 ## Closing and discarding
 
@@ -82,4 +82,4 @@ Closing the dialog (`Escape`, `q`, the close button, or a click outside it) keep
 | No `Orch:` chip for a project | The chosen directory is not the one holding `.dot-agent-deck.toml`, or the file has an error; the form shows the daemon's reason when it has one. [Orchestration](../orchestration.md) covers the file. |
 | "This deck's daemon is older than this app and cannot show the review…" after **Activate orchestration** | The daemon is from an older release, so the app starts no orchestration on it. Upgrade that daemon, or approve on its host with the command in the message and start from the TUI there ([Approving Project Commands](../project-trust.md#a-daemon-from-an-older-release)). |
 | An error under the form after **Create agent** | The daemon refused the start; the message says why, and **Detail** shows the full text. |
-| The agent starts but its status never leaves **RUNNING** | Its hooks are not reporting; see [Troubleshooting → Hooks](../troubleshooting.md#hooks). |
+| The agent starts but its status never leaves **RUNNING** | Its hooks are not reporting; see [Troubleshooting → Hooks](../troubleshooting-agents.md#hooks). |
