@@ -47,7 +47,7 @@ The desktop app's shortcuts cannot be customised, and the TUI's command-mode key
 | `Ctrl+D` | An agent's terminal | Moves the keyboard out of the terminal, so the app's keys (`Escape`, `Tab`, `[` `]` `n`, `?`) work again; the agent does not receive it |
 | `Ctrl+D` | An agent pane, or the app after `Ctrl+D` left a terminal | Puts the keyboard back in that terminal |
 | `Escape` | Agent pane, when you are not typing in its terminal (a pane opens with you typing; press `Ctrl+D` first) | Closes the pane and returns to the Dashboard |
-| `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows | An agent's terminal, with text selected | Copies the selected text. Plain `Ctrl+C` otherwise interrupts the agent |
+| `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows | An agent's terminal, with text selected | Copies the selected text. On Windows, `Ctrl+C` then clears the selection, so a second press interrupts the agent; plain `Ctrl+C` otherwise interrupts it |
 | `Escape` | Settings | Closes Settings |
 | `Escape` | New agent | Clears the directory filter; otherwise closes the dialog, keeping a draft |
 | `Ctrl` / `⌘` with `=`, `+`, `-`, `0` | Everywhere | Zoom ([Zoom](#zoom)) |
