@@ -49884,10 +49884,15 @@ mod tests {
                 "{kind:?}: the TUI and the daemon must compose byte-identical seeds"
             );
         }
+        // Issue #2663 (the maintainer's decision of 2026-12-06): `add-deck` is
+        // the one kind the TUI does not offer.
         assert_eq!(
-            cases.map(|(_, kind)| kind),
-            AuthoringKind::ALL,
-            "every kind the daemon can compose has a TUI option checked here"
+            cases.map(|(_, kind)| kind).to_vec(),
+            AuthoringKind::ALL
+                .into_iter()
+                .filter(|kind| *kind != AuthoringKind::AddDeck)
+                .collect::<Vec<_>>(),
+            "every kind the daemon can compose, but add-deck, has a TUI option checked here"
         );
     }
 

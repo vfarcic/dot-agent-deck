@@ -1418,6 +1418,11 @@ mod tests {
                 ("close", "closeTopmost", vec![]),
                 ("open_settings", "openSettings", vec!["deck", "overview"]),
                 ("add_daemon", "addDaemon", vec!["deck", "overview"]),
+                (
+                    "add_deck_with_agent",
+                    "addDeckWithAgent",
+                    vec!["deck", "overview"]
+                ),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
                 (
                     "show_dashboard_counters",
@@ -2701,6 +2706,7 @@ mod tests {
                 "close",
                 "open_settings",
                 "add_daemon",
+                "add_deck_with_agent",
                 "switch_deck",
                 "voice_off",
                 "list_commands",
@@ -2738,6 +2744,7 @@ mod tests {
                 "close",
                 "open_settings",
                 "add_daemon",
+                "add_deck_with_agent",
                 "show_host_metrics",
                 "show_dashboard_counters",
                 "show_interrupted_work",
@@ -3762,7 +3769,18 @@ mod tests {
             .filter(|row| row.params.iter().any(|param| param.kind == command_text))
             .map(|row| row.id.as_str())
             .collect();
-        assert_eq!(takes_command_text, vec!["set_new_agent_command"]);
+        // Issue #2663: `add_deck_with_agent` takes the user's words for an
+        // agent's NAME, which the dialog resolves against the installed agents
+        // and never runs; it sets no Command field.
+        assert_eq!(
+            takes_command_text,
+            vec!["add_deck_with_agent", "set_new_agent_command"]
+        );
+        let add_deck = table.row("add_deck_with_agent").expect("present");
+        assert_eq!(add_deck.invoke, "addDeckWithAgent");
+        assert!(add_deck.requires.is_empty(), "{:?}", add_deck.requires);
+        assert_eq!(add_deck.params.len(), 1);
+        assert_eq!(add_deck.params[0].name, "agent");
         let row = table.row("set_new_agent_command").expect("present");
         assert_ne!(row.invoke, "startNewAgent");
         assert!(

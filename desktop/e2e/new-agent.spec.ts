@@ -152,7 +152,8 @@ test.describe("the New agent flow", () => {
   /**
    * Scenario (PRD #1223 M7): on the fleet, open New agent and choose the
    * remote deck. Use its home directory
-   * with Space. The Mode row offers the two authoring agents; move to
+   * with Space. The Mode row offers the three authoring agents (`add a deck`
+   * since issue #2663, which the fixture deck advertises); move to
    * `schedule` with the arrow keys, clear the prefilled Command and
    * Start. The blank Command resolves to `claude` rather than the daemon's
    * default shell, and the new authoring agent's pane opens over the overview.
@@ -169,7 +170,7 @@ test.describe("the New agent flow", () => {
 
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "schedule", "dispatcher"]);
+    await expect(modes).toHaveText(["No mode", "schedule", "dispatcher", "add a deck"]);
     await page.getByTestId("new-agent-mode-none").focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
@@ -210,7 +211,7 @@ test.describe("the New agent flow", () => {
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     await expect(page.getByTestId("new-agent-name")).toHaveValue("demo-project");
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "Orch: demo-loop", "schedule", "dispatcher"]);
+    await expect(modes).toHaveText(["No mode", "Orch: demo-loop", "schedule", "dispatcher", "add a deck"]);
     await page.getByTestId("new-agent-mode-none").focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("new-agent-mode-orch:demo-loop")).toHaveAttribute("aria-pressed", "true");
@@ -291,7 +292,7 @@ test.describe("the New agent flow", () => {
 
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "Orch: solo-loop", "Orch: twin-loop", "Orch: twin-loop", "schedule", "dispatcher"]);
+    await expect(modes).toHaveText(["No mode", "Orch: solo-loop", "Orch: twin-loop", "Orch: twin-loop", "schedule", "dispatcher", "add a deck"]);
     await expect(page.getByTestId("new-agent-mode-ambiguous-0")).toBeDisabled();
     await expect(page.getByTestId("new-agent-mode-ambiguous-1")).toBeDisabled();
     await expect(page.getByTestId("new-agent-orchestration-ambiguous")).toHaveText("This project defines more than one orchestration named twin-loop; rename one to activate it here.");
@@ -322,7 +323,7 @@ test.describe("the New agent flow", () => {
     await page.keyboard.press(" ");
 
     await expect(page.getByTestId("new-agent-orchestrations-withheld")).toContainText("configured commands");
-    await expect(page.getByTestId("new-agent-modes").getByRole("button")).toHaveText(["No mode", "schedule", "dispatcher"]);
+    await expect(page.getByTestId("new-agent-modes").getByRole("button")).toHaveText(["No mode", "schedule", "dispatcher", "add a deck"]);
   });
 
   /**

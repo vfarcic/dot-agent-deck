@@ -22,8 +22,13 @@
 //!    OpenSSH expands neither `~` nor an environment variable on the remote side
 //!    of `-L`, and the far host's `XDG_RUNTIME_DIR` and uid are not knowable
 //!    from here. So this probe asks, over the round trip it is making anyway —
-//!    see `remote_tunnel::REMOTE_SOCKET_PROBE` — and hands the answer back for
-//!    the panel to write into the row, so the next connection needs no probe.
+//!    see `remote_tunnel::REMOTE_SOCKET_PROBE` — and, once a daemon has
+//!    answered the handshake at that path (issue #2663,
+//!    `dot_agent_deck::remote_test::socket_to_record`, the rule `remote test`
+//!    records by), hands it back for the panel to write into the row, so the
+//!    next connection needs no probe. Discovery's fallback rungs print a
+//!    computed path even when nothing listens there, so a path no daemon
+//!    answered at is not handed back.
 //!    **The write-back is the webview's**, deliberately: `useDesktopSettings`
 //!    already serialises the document's read-modify-write, and a second writer
 //!    in Rust would race it. Since [#828](https://github.com/vfarcic/dot-agent-deck/issues/828)
@@ -70,79 +75,10 @@ use crate::settings::{
     ALL_SELECTION_TOKEN, DesktopSettings, EndpointId, LOCAL_SELECTION_TOKEN, RemoteEndpointSettings,
 };
 
-/// What a `Test connection` found, as one named state.
-///
-/// Ordered as the probe reaches them: the things that stop it before it leaves
-/// this machine, then the ssh hop, then the deck at the other end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndpointTestState {
-    /// The selection names a deck this document no longer holds — a row the
-    /// user removed, or a token a newer build wrote. `SelectionFallback::UnknownDeck`.
-    UnknownDeck,
-    /// No `ssh` program was found at any of the standard absolute locations.
-    /// Nothing about the endpoint is wrong; this machine has no client.
-    SshUnavailable,
-    /// The row has no remote socket path and discovery could not produce one.
-    /// `SelectionFallback::NoRemoteSocket`, and the state the panel turns into
-    /// "not configured yet — press Test connection".
-    NoRemoteSocket,
-    /// ssh could not reach the host at all: refused, unresolvable, no route, or
-    /// timed out.
-    HostUnreachable,
-    /// The host's key is not in this machine's `known_hosts`, or has changed.
-    /// Carries the run-`ssh`-once remedy, built from the endpoint the tunnel
-    /// actually uses — bastion and port included.
-    HostKeyUnverified,
-    /// ssh reached the host and was refused: no usable key, wrong user.
-    AuthFailed,
-    /// ssh authenticated and something else about the transport failed — a
-    /// forward that would not bind, a config that would not write, a child that
-    /// died saying something this build cannot name.
-    TransportFailed,
-    /// The ssh connection is up and nothing is listening on the remote socket
-    /// path: the tunnel came up but no forwarded socket appeared, or the far
-    /// end closed it. Usually "the deck is not running over there".
-    DeckNotAnswering,
-    /// A daemon answered and refused the `Hello` itself.
-    HandshakeRefused,
-    /// A daemon answered and the wire versions disagree. The two numbers are in
-    /// the report; this is the one state no override can reach.
-    ProtocolRefused,
-    /// The wire agreed and the two builds' DECLARED CONTRACT BREAKS did not, so
-    /// a compatibility break somebody wrote down sits between them (issue #801).
-    ///
-    /// Not a stamp comparison, which is what this state used to be: the stamps
-    /// are reported beside it and are not what was measured.
-    ContractDiffers,
-    /// The deck answered and this build can talk to it.
-    Reachable,
-}
-
-impl EndpointTestState {
-    /// Whether this state means the deck can be used right now.
-    ///
-    /// `ContractDiffers` is deliberately **not** ok, for either deck kind. The
-    /// protocol agreed, so it is overridable on the connection screen — but an
-    /// override is a judgement the user makes there, and not something a green
-    /// tick here should pre-empt.
-    ///
-    /// **This used to take a `StampPolicy` and answer differently per kind**
-    /// (PRD #741 M8): a *stamp* difference against a remote deck was noise the
-    /// user could not act on, so a probe reporting "unusable" for a deck the
-    /// banner was about to connect to would have been two screens disagreeing
-    /// about one daemon. Issue #801 removed the stamp from the classification
-    /// entirely, so there is no longer a stamp-difference state to be lenient
-    /// about; what is left is a declared break, which is not noise for a deck of
-    /// either kind. The two screens still agree, because the banner refuses this
-    /// one too.
-    ///
-    /// The message says what differs either way — the verdict changed, the
-    /// disclosure did not.
-    pub fn is_ok(self) -> bool {
-        matches!(self, Self::Reachable)
-    }
-}
+/// What a `Test connection` found, as one named state. Moved to the main
+/// crate with its classifiers (issue #2663), so `dot-agent-deck remote test`
+/// and this panel classify with one copy; the serde names are unchanged.
+pub use dot_agent_deck::remote_test::EndpointTestState;
 
 /// What a `Test connection` reports back.
 ///
@@ -192,9 +128,10 @@ pub struct EndpointTestReport {
     /// ssh's own words, scrubbed. Absent when there were none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// The remote attach socket path this probe learned, when it learned one.
-    /// The panel writes it into the row; see the module docs for why the
-    /// write-back is not made here.
+    /// The remote attach socket path this probe learned, when it learned one
+    /// AND a daemon answered the handshake at it (issue #2663). The panel
+    /// writes it into the row; see the module docs for why the write-back is
+    /// not made here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovered_socket: Option<String>,
     /// Whether [`Self::forwards`] and [`Self::known_hosts`] are answers or
@@ -280,6 +217,12 @@ pub(crate) fn state_from_handshake(info: &HandshakeInfo) -> EndpointTestState {
     if info.status == ConnectionStatus::Connected && info.error.is_none() {
         return EndpointTestState::Reachable;
     }
+    // A refused Hello is named before its protocol number is read: a refusal
+    // such as `AttachResponse::err("busy")` carries none, or another one, and
+    // `remote test` calls it HandshakeRefused either way (issue #2663).
+    if info.hello_refused {
+        return EndpointTestState::HandshakeRefused;
+    }
     if info.build_stamp_mismatch_only {
         return EndpointTestState::ContractDiffers;
     }
@@ -289,88 +232,22 @@ pub(crate) fn state_from_handshake(info: &HandshakeInfo) -> EndpointTestState {
     EndpointTestState::HandshakeRefused
 }
 
-/// Classify a transport failure into one of the named states, with the remedy
-/// where there is one (PRD #741 M10).
-///
-/// Pure over the error, so every arm is reachable from a test without an ssh
-/// binary, a network or a credential — which matters because these are exactly
-/// the states the browser tiers cannot see at all.
+/// Classify a transport failure into one of the named states (PRD #741 M10).
+/// The main crate's, shared with `remote test` (issue #2663).
 #[cfg(unix)]
-pub(crate) fn state_from_tunnel_error(
-    error: &dot_agent_deck::remote_tunnel::TunnelError,
-) -> (EndpointTestState, Option<String>) {
-    use dot_agent_deck::remote::SshError;
-    use dot_agent_deck::remote_tunnel::TunnelError;
-    match error {
-        TunnelError::SshNotFound { .. } | TunnelError::SshPathNotAbsolute { .. } => {
-            (EndpointTestState::SshUnavailable, None)
-        }
-        // The ssh connection came up and the forward did not. Either nothing is
-        // listening on the remote socket path, or the path is wrong — both of
-        // which are things about the deck over there rather than about ssh.
-        TunnelError::ForwardTimeout { .. } | TunnelError::ForwardFailed { .. } => {
-            (EndpointTestState::DeckNotAnswering, None)
-        }
-        TunnelError::Ssh { source, .. } => match source {
-            SshError::HostKeyVerificationFailed { remedy, .. } => (
-                EndpointTestState::HostKeyUnverified,
-                Some(remedy.to_string()),
-            ),
-            SshError::ConnectionRefused { .. } => (EndpointTestState::HostUnreachable, None),
-            SshError::AuthFailed { .. } => (EndpointTestState::AuthFailed, None),
-            SshError::Io { .. } | SshError::Other { .. } => {
-                (EndpointTestState::TransportFailed, None)
-            }
-        },
-        // Everything else is this machine failing to prepare a tunnel: a socket
-        // path the OS or ssh could not use, a config that would not write, a
-        // spawn that failed. None of it says anything about the far host.
-        _ => (EndpointTestState::TransportFailed, None),
-    }
-}
+pub(crate) use dot_agent_deck::remote_test::state_from_tunnel_error;
 
-/// One sentence per state, in the user's terms and naming the deck.
-///
-/// Written here rather than in the panel because the vocabulary is this crate's
-/// — protocol versions, build stamps, forwarded sockets — and because a state
-/// whose sentence lives beside its classification cannot drift from it.
+/// One sentence per state, in the user's terms and naming the deck: the main
+/// crate's sentences (issue #2663), spoken as "this app", with the sentence
+/// `daemon_bridge`'s classifier wrote for a refused handshake when there is
+/// one.
 fn message_for(state: EndpointTestState, deck: &str, info: Option<&HandshakeInfo>) -> String {
-    match state {
-        EndpointTestState::Reachable => format!("{deck} answered and is compatible with this app."),
-        EndpointTestState::ContractDiffers => info
-            .and_then(|info| info.error.clone())
-            .unwrap_or_else(|| {
-                format!("{deck} answered, but it is a different version from this app, so the app has not connected: it could misread some of what that daemon reports.")
-            }),
-        EndpointTestState::ProtocolRefused => info
-            .and_then(|info| info.error.clone())
-            .unwrap_or_else(|| format!("{deck} answered, but it is a different version from this app and the two cannot work together.")),
-        EndpointTestState::HandshakeRefused => info
-            .and_then(|info| info.error.clone())
-            .unwrap_or_else(|| format!("{deck} turned this app away.")),
-        EndpointTestState::DeckNotAnswering => format!(
-            "The ssh connection to {deck} works, but nothing is listening on its daemon socket over there. Start DOT Deck on that machine, then test again."
-        ),
-        EndpointTestState::HostUnreachable => {
-            format!("ssh could not reach {deck}.")
-        }
-        EndpointTestState::HostKeyUnverified => format!(
-            "This machine has not verified {deck}'s host key. Run the command below once in a terminal, then test again."
-        ),
-        EndpointTestState::AuthFailed => {
-            format!("ssh reached {deck} and the login was refused. Check the user and the key.")
-        }
-        EndpointTestState::TransportFailed => format!("The ssh tunnel to {deck} could not be established."),
-        EndpointTestState::SshUnavailable => {
-            "No ssh program was found on this machine, so no remote daemon can be reached. Install an OpenSSH client.".to_string()
-        }
-        EndpointTestState::NoRemoteSocket => format!(
-            "{deck} has no daemon socket path yet, and this test could not discover one."
-        ),
-        EndpointTestState::UnknownDeck => {
-            "That daemon is no longer in this settings document.".to_string()
-        }
-    }
+    dot_agent_deck::remote_test::message_for(
+        state,
+        deck,
+        info.and_then(|info| info.error.as_deref()),
+        dot_agent_deck::remote_test::Speaker::App,
+    )
 }
 
 /// Fill a report's handshake half from a classified `Hello`.
@@ -581,11 +458,15 @@ async fn test_remote(
     report.forwards = disclosure.forwards;
     report.known_hosts = disclosure.known_hosts;
 
+    // Issue #2663: what discovery learned is held here and reported for the
+    // panel to write back only once a daemon has answered at it (see the end
+    // of this function); the early returns below report none.
+    let mut discovered = None;
     let socket = match row.socket.clone() {
         Some(socket) => socket,
         None => match discover_socket(&ssh, &destination).await {
             Ok(socket) => {
-                report.discovered_socket = Some(socket.as_str().to_string());
+                discovered = Some(socket.as_str().to_string());
                 socket
             }
             Err(failure) => {
@@ -636,9 +517,19 @@ async fn test_remote(
             report.message = message_for(report.state, &deck, None);
         }
     }
+    report.discovered_socket = socket_to_report(discovered, report.state);
 
     release_if_not_observed(tunnels, &endpoint).await;
     report
+}
+
+/// Issue #2663: the discovered socket the report hands the panel to write
+/// back — only when a daemon answered the handshake at it, whatever its
+/// verdict. `remote test`'s rule, through the same function, so the CLI and
+/// the app record the same paths.
+#[cfg(unix)]
+fn socket_to_report(discovered: Option<String>, state: EndpointTestState) -> Option<String> {
+    dot_agent_deck::remote_test::socket_to_record(discovered, state)
 }
 
 /// Give a probe's transport back unless the app is actually using it
@@ -694,15 +585,14 @@ pub(crate) async fn release_if_not_observed(tunnels: &EndpointTunnels, endpoint:
     }
 }
 
-/// Why discovery could not produce a socket path.
+/// Why discovery could not produce a socket path: the main crate's, with
+/// its detail scrubbed again for this panel.
 #[cfg(unix)]
-struct DiscoveryFailure {
-    state: EndpointTestState,
-    remedy: Option<String>,
-    detail: Option<String>,
-}
+use dot_agent_deck::remote_test::DiscoveryFailure;
 
-/// Ask the far host where its deck listens.
+/// Ask the far host where its deck listens: the main crate's
+/// [`dot_agent_deck::remote_test::discover_socket`], shared with `remote
+/// test` (issue #2663), on a blocking worker.
 ///
 /// One ssh exec, bounded in time and in captured bytes by `run_probe`. A
 /// non-zero exit or unparsable output is *not* folded into a generic failure:
@@ -713,86 +603,26 @@ async fn discover_socket(
     ssh: &dot_agent_deck::remote_tunnel::SshProgram,
     destination: &dot_agent_deck::remote_tunnel::SshDestination,
 ) -> Result<dot_agent_deck::remote_tunnel::RemoteSocketPath, DiscoveryFailure> {
-    use dot_agent_deck::remote_tunnel::{
-        ProbeConfig, REMOTE_SOCKET_PROBE, RemoteSocketPath, remote_command_args, run_probe,
-    };
-
     let probe_ssh = ssh.clone();
     let probe_destination = destination.clone();
     let probe = tokio::task::spawn_blocking(move || {
-        let config = ProbeConfig::create()?;
-        let args = remote_command_args(&probe_destination, config.path(), REMOTE_SOCKET_PROBE);
-        run_probe(&probe_ssh, &args)
+        dot_agent_deck::remote_test::discover_socket(&probe_ssh, &probe_destination)
     })
     .await;
-
-    let output = match probe {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
-            let (state, remedy) = state_from_tunnel_error(&error);
-            return Err(DiscoveryFailure {
-                state,
-                remedy,
-                detail: Some(safe_display_text(error.to_string())),
-            });
-        }
-        Err(error) => {
-            return Err(DiscoveryFailure {
-                state: EndpointTestState::TransportFailed,
-                remedy: None,
-                detail: Some(safe_display_text(format!(
-                    "the discovery probe task failed: {error}"
-                ))),
-            });
-        }
-    };
-
-    if output.status == Some(0) && !output.truncated {
-        // The probe prints exactly one line. Anything else — a login banner, a
-        // shell that echoes — means the value cannot be trusted, so the LAST
-        // non-empty line is taken and then validated by the same deserializer a
-        // hand-edited document goes through.
-        if let Some(path) = output
-            .stdout
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            && let Ok(socket) = RemoteSocketPath::parse(path)
-        {
-            return Ok(socket);
-        }
+    match probe {
+        Ok(Ok(socket)) => Ok(socket),
+        Ok(Err(failure)) => Err(DiscoveryFailure {
+            detail: failure.detail.map(safe_display_text),
+            ..failure
+        }),
+        Err(error) => Err(DiscoveryFailure {
+            state: EndpointTestState::TransportFailed,
+            remedy: None,
+            detail: Some(safe_display_text(format!(
+                "the discovery probe task failed: {error}"
+            ))),
+        }),
     }
-
-    // Nothing usable came back. Classify what ssh said rather than reporting
-    // "discovery failed", because the reason is almost always the connection.
-    let target = destination.ssh_target();
-    let classified = dot_agent_deck::remote::classify_ssh_error_with_remedy(
-        &target,
-        &output.stderr,
-        &destination.host_key_remedy(),
-    );
-    let detail = output.stderr_text();
-    let detail = (!detail.is_empty()).then(|| safe_display_text(detail));
-    let (state, remedy) =
-        state_from_tunnel_error(&dot_agent_deck::remote_tunnel::TunnelError::Ssh {
-            deck: destination.describe(),
-            source: classified,
-        });
-    // `classify_ssh_error` folds anything it cannot name into `Other`, which
-    // lands on `TransportFailed`. For a probe that connected and simply printed
-    // nothing useful, the honest state is the one the PRD names: the row has no
-    // socket path and this run could not learn one.
-    let state = if state == EndpointTestState::TransportFailed && output.stderr.trim().is_empty() {
-        EndpointTestState::NoRemoteSocket
-    } else {
-        state
-    };
-    Err(DiscoveryFailure {
-        state,
-        remedy,
-        detail,
-    })
 }
 
 /// What one `ssh -G` run disclosed about the resolved configuration.
@@ -911,6 +741,69 @@ mod tests {
         reply
     }
 
+    /// Issue #2663: `dot-agent-deck remote test` classifies a `Hello` with the
+    /// main crate's `state_from_hello`, and this panel through
+    /// `daemon_bridge`'s classifier. Over the same replies the two must name
+    /// the same state, or the CLI and the app would disagree about one daemon.
+    /// Scenario: Both clients receive the same successful and refused Hello
+    /// replies, including a busy refusal with an absent or different version.
+    /// They report the same verdict, with every refused Hello HandshakeRefused.
+    #[test]
+    fn state_from_hello_agrees_with_classify_handshake() {
+        let build = dot_agent_deck::build_id::local_build_id();
+        let mut refused = hello_with_build(Some(&build));
+        refused.ok = false;
+        refused.error = Some("busy".into());
+        let mut other_protocol = hello_with_build(Some(&build));
+        other_protocol.server_version = Some(PROTOCOL_VERSION + 1);
+        let mut no_protocol = hello_with_build(Some(&build));
+        no_protocol.server_version = None;
+        let mut undeclared = hello_with_build(Some(&build));
+        undeclared.contract_breaks = None;
+        let cases = [
+            hello_with_build(Some(&build)),
+            hello_with_build(Some("0.1.0-gdeadbee")),
+            hello_one_break_behind(Some(&build)),
+            refused,
+            other_protocol,
+            no_protocol,
+            undeclared,
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for response in &cases {
+            let app = state_from_handshake(&info(response, &build));
+            assert_eq!(
+                dot_agent_deck::remote_test::state_from_hello(response),
+                app,
+                "the CLI and the app disagree about {response:?}"
+            );
+            seen.insert(format!("{app:?}"));
+        }
+        assert_eq!(
+            seen.len(),
+            4,
+            "the fixtures must reach all four handshake states: {seen:?}"
+        );
+
+        let refused_without_version = AttachResponse::err("busy");
+        let mut refused_other_version = AttachResponse::err("busy");
+        refused_other_version.server_version = Some(PROTOCOL_VERSION + 1);
+        let refused = [refused_without_version, refused_other_version];
+        let cli = refused
+            .iter()
+            .map(dot_agent_deck::remote_test::state_from_hello)
+            .collect::<Vec<_>>();
+        let app = refused
+            .iter()
+            .map(|response| state_from_handshake(&info(response, &build)))
+            .collect::<Vec<_>>();
+        assert_eq!(cli, vec![EndpointTestState::HandshakeRefused; 2]);
+        assert_eq!(
+            app, cli,
+            "both clients must report HandshakeRefused for a busy Hello, whether its version is absent or different"
+        );
+    }
+
     /// PRD #741 final audit **F4**: the handshake sentence and the daemon's own
     /// build stamp are the two fields that carry the REMOTE daemon's
     /// unvalidated `build_version`, and `safe_message` (category `Cc`) lets the
@@ -958,49 +851,6 @@ mod tests {
             report.daemon_build_version.as_deref() == Some("0.38.0-g5a56361drowssap"),
             "scrubbing must strip the control and keep the rest: {:?}",
             report.daemon_build_version
-        );
-    }
-
-    /// PRD #741 final audit **F3**: classify the TYPED tunnel error, never the
-    /// flattened string. `SshError`'s `detail` is `scrub_remote_text`-ed, and
-    /// stripping can only CREATE matches the raw bytes lacked — so a peer that
-    /// writes `Host key verification fai\x01led.` onto the local client's stderr
-    /// must not be able to promote an unrelated failure into a host-key verdict
-    /// carrying a copy-paste `ssh` remedy.
-    ///
-    /// `#[cfg(unix)]` because `state_from_tunnel_error` is: the tunnel is
-    /// Unix-only, so on Windows there is no such function to call.
-    #[cfg(unix)]
-    #[test]
-    fn a_scrubbed_detail_cannot_promote_a_failure_into_a_host_key_verdict() {
-        use dot_agent_deck::remote::SshError;
-        use dot_agent_deck::remote_tunnel::TunnelError;
-
-        // What the flattening produced: the raw bytes classified as `Other`,
-        // and the scrubbed copy inside the message reading as the host-key
-        // sentence.
-        let error = TunnelError::Ssh {
-            deck: "deploy@build-box".into(),
-            source: SshError::Other {
-                target: "build-box".into(),
-                detail: "Host key verification failed.".into(),
-            },
-        };
-
-        let (state, remedy) = state_from_tunnel_error(&error);
-
-        assert_eq!(
-            state,
-            EndpointTestState::TransportFailed,
-            "the typed verdict is `Other`, so the report must not claim a host-key failure"
-        );
-        assert!(
-            remedy.is_none(),
-            "a remedy the user would paste into a terminal must follow the typed verdict"
-        );
-        assert!(
-            error.to_string().contains("Host key verification failed."),
-            "the flattened string is exactly what a substring classifier would have matched"
         );
     }
 
@@ -1125,85 +975,6 @@ mod tests {
         assert_eq!(
             state_from_handshake(&info(&response, "0.39.0-gabc1234")),
             EndpointTestState::HandshakeRefused
-        );
-    }
-
-    /// Every transport failure this build can meet maps to a distinct state,
-    /// and the host-key one keeps its remedy — which is the whole reason that
-    /// state exists separately from "auth failed".
-    #[cfg(unix)]
-    #[test]
-    fn each_transport_failure_is_a_distinct_named_state() {
-        use dot_agent_deck::remote::SshError;
-        use dot_agent_deck::remote_tunnel::TunnelError;
-
-        let deck = "deploy@build-box".to_string();
-        let ssh = |source| TunnelError::Ssh {
-            deck: deck.clone(),
-            source,
-        };
-
-        let (state, remedy) = state_from_tunnel_error(&ssh(SshError::HostKeyVerificationFailed {
-            target: deck.clone(),
-            remedy: "ssh -J bastion -p 2222 deploy@build-box".into(),
-        }));
-        assert_eq!(state, EndpointTestState::HostKeyUnverified);
-        assert_eq!(
-            remedy.as_deref(),
-            Some("ssh -J bastion -p 2222 deploy@build-box"),
-            "the remedy must name the endpoint the tunnel uses — bastion and port included (M5 \
-             audit A5)"
-        );
-
-        assert_eq!(
-            state_from_tunnel_error(&ssh(SshError::ConnectionRefused {
-                host: "build-box".into(),
-                port: 22,
-                detail: String::new(),
-            }))
-            .0,
-            EndpointTestState::HostUnreachable
-        );
-        assert_eq!(
-            state_from_tunnel_error(&ssh(SshError::AuthFailed {
-                target: deck.clone(),
-                detail: String::new(),
-            }))
-            .0,
-            EndpointTestState::AuthFailed
-        );
-        assert_eq!(
-            state_from_tunnel_error(&ssh(SshError::Other {
-                target: deck.clone(),
-                detail: String::new(),
-            }))
-            .0,
-            EndpointTestState::TransportFailed
-        );
-        assert_eq!(
-            state_from_tunnel_error(&TunnelError::ForwardTimeout {
-                deck: deck.clone(),
-                secs: 10,
-                remote: "/run/user/1000/dot-agent-deck-attach.sock".into(),
-            })
-            .0,
-            EndpointTestState::DeckNotAnswering,
-            "an ssh connection that came up with no forward is the deck being down, not ssh \
-             failing"
-        );
-        assert_eq!(
-            state_from_tunnel_error(&TunnelError::SshNotFound {
-                searched: "/usr/bin/ssh".into(),
-            })
-            .0,
-            EndpointTestState::SshUnavailable
-        );
-        assert_eq!(
-            state_from_tunnel_error(&TunnelError::SocketPathHasColon {
-                path: "/tmp/a:b.sock".into(),
-            })
-            .0,
-            EndpointTestState::TransportFailed
         );
     }
 
@@ -1622,5 +1393,45 @@ mod tests {
         );
 
         crate::dto::apply_settings_selection(&DesktopSettings::default());
+    }
+
+    /// Issue #2663: Test connection hands a discovered socket back for the
+    /// panel to save only when a daemon answered the handshake at it —
+    /// whatever its verdict, classified here by the app's own handshake
+    /// classifier — and never when nothing answered there.
+    #[cfg(unix)]
+    #[test]
+    fn a_discovered_socket_is_reported_only_after_a_daemon_answered() {
+        let discovered = || Some("/run/user/1000/dot-agent-deck/attach.sock".to_string());
+        let mut refused = hello_with_build(None);
+        refused.ok = false;
+        refused.error = Some("busy".to_string());
+        let mut other_protocol = hello_with_build(None);
+        other_protocol.server_version = Some(PROTOCOL_VERSION + 1);
+        for (reply, expected) in [
+            (hello_with_build(None), EndpointTestState::Reachable),
+            (other_protocol, EndpointTestState::ProtocolRefused),
+            (refused, EndpointTestState::HandshakeRefused),
+        ] {
+            let state = state_from_handshake(&info(&reply, "local-build"));
+            assert_eq!(state, expected);
+            assert_eq!(
+                socket_to_report(discovered(), state),
+                discovered(),
+                "{state:?}"
+            );
+        }
+        assert_eq!(
+            socket_to_report(discovered(), EndpointTestState::ContractDiffers),
+            discovered()
+        );
+        for state in [
+            EndpointTestState::DeckNotAnswering,
+            EndpointTestState::TransportFailed,
+            EndpointTestState::HostUnreachable,
+            EndpointTestState::AuthFailed,
+        ] {
+            assert_eq!(socket_to_report(discovered(), state), None, "{state:?}");
+        }
     }
 }

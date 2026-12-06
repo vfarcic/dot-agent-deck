@@ -628,29 +628,63 @@ report      = "Opening settings."
 asks_to     = "open settings"
 try_saying  = "open settings"
 
-# PRD #2274 — the Add a daemon dialog, by voice. The Daemon selector's "Add a
-# daemon…" entry and the empty-agents note's "Add a daemon" button dispatch the
-# same registry entry (`addDaemon`), so this row exposes those clicks rather
-# than a second route to the form. A user may still call a daemon a deck
-# (`docs/develop/glossary.md`), so the description names both words.
+# Issue #2663 — Add a deck, by voice (PRD #2274's add_daemon row, which opened
+# the Add a daemon form until then). The Dashboard's "Add a deck" button and the
+# Daemon selector's "Add a deck…" entry dispatch the same registry entry
+# (`addDaemon`), so this row exposes those clicks rather than a second route. A
+# user may still call a daemon a deck (`docs/develop/glossary.md`), so the
+# description names both words. The id stays `add_daemon` so a model or a
+# user's habit trained on it keeps working.
 #
 # `screens` is `open_settings`'s, for the same reason: the selector sits on the
 # deck and on the overview, and not on the agent screen, whose rail and top bar
-# sit inert behind the modal pane. Opening the dialog stores nothing; the user
-# fills the form in and confirms it there.
+# sit inert behind the modal pane. It stores no setting; the agent it starts
+# registers the deck with `remote add` once the user has answered its
+# questions in its pane.
 [[commands]]
 id          = "add_daemon"
-description = """Open the Add a daemon form, to add a daemon on another machine (also called a deck, a
-remote, a server or a box) so its agents show on this dashboard. Use when the user asks to add,
-connect or set up another daemon, deck, machine or remote. This only opens the form — the user fills
-in the host and confirms it there. It is not `switch_deck`, which changes which daemon is shown, and
-not `open_settings`."""
+description = """Add a deck (a daemon) on another machine (also called a remote, a server or a box) so
+its agents show on this dashboard: start the agent that installs the deck there and registers it,
+which then asks the user for the address, the user and a name in its own pane. It starts at once
+with this machine's default command or its one installed agent, and otherwise opens a short picker
+of the installed agents. Use when the user asks to add, connect or set up another daemon, deck,
+machine or remote and names no agent to do it (naming one is `add_deck_with_agent`). It is not
+`switch_deck`, which changes which daemon is shown, and not `open_settings`."""
 invoke      = "addDaemon"
 screens     = ["deck", "overview"]
-unavailable_hint = "a daemon is added from the dashboard once the agent's pane is closed"
-report      = "Opening the Add a daemon form."
-asks_to     = "add a daemon"
+unavailable_hint = "a deck is added from the dashboard once the agent's pane is closed"
+report      = "Adding a deck."
+asks_to     = "add a deck"
 try_saying  = "add a deck"
+
+# Issue #2663 — Add a deck with the agent the user names, so a voice-only user
+# can pick the agent that Add a deck's picker offers without touching it. It
+# follows `set_new_agent_command`: the model locates the agent's name in the
+# sentence and `command_text` holds it to the transcript. The app never runs
+# those words: the dialog resolves them against the agents the local daemon
+# reports INSTALLED and starts that agent's registered command, through the
+# same start the picker's Start makes (this machine's daemon, the add-deck
+# kind, the home directory). A name that is not an installed agent opens the
+# picker with a sentence saying so, rather than starting something else.
+[[commands]]
+id          = "add_deck_with_agent"
+description = """Add a deck (a daemon) on another machine using the agent the user names to do it:
+start that agent, briefed to install the deck there and register it. Use for add a deck using
+codex, add a deck with claude, set up another machine with pi, use opencode to add a remote. Set
+`agent` to the agent's name exactly as the user said it, copied from their own words and nothing
+else: never answer with an agent they did not name. When the user names no agent, it is
+`add_daemon`. It is not `choose_agent_type`, which fills the New agent form's Command, and not
+`switch_deck`."""
+invoke      = "addDeckWithAgent"
+screens     = ["deck", "overview"]
+unavailable_hint = "a deck is added from the dashboard once the agent's pane is closed"
+report      = "Adding a deck using {agent}."
+asks_to     = "add a deck using a named agent"
+try_saying  = "add a deck using {agent}"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "command_text"
 
 # PR #1672 — the Host button beside each daemon's name on the agent dashboard
 # (PRD #1258), by voice. The button dispatches through the same registry entry

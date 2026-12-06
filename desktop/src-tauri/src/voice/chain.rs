@@ -297,7 +297,11 @@ const SINGLE_VALUED: &[&str] = &[
 /// Command): the same row twice is two values for one field, which no step
 /// order can run and a numbered choice cannot be answered by voice for
 /// (Greptile on PR #2417), so it is refused.
-const TEXT_VALUED: &[&str] = &["name_new_agent", "set_new_agent_command"];
+const TEXT_VALUED: &[&str] = &[
+    "name_new_agent",
+    "set_new_agent_command",
+    "add_deck_with_agent",
+];
 
 /// Apply rules 1–5 to `top_action` and its `steps`, as answered for
 /// `transcript`.

@@ -51,7 +51,7 @@ If this says `command not found` after the Linux download, add `export PATH="$HO
 
 ## Step 2: Launch the deck
 
-**Desktop app:** open the app: DOT Deck (`Agent Deck.app`) in Applications on macOS, or **DOT Deck** in your desktop's app menu (`dot-agent-deck-desktop` from a terminal) on Linux. It needs a daemon: if none is running, it says **Daemon disconnected** with **Start daemon**; press **Start daemon** and confirm, or run the TUI below ([How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)). **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, plus **Add a daemon** while this machine is the only daemon you have added.
+**Desktop app:** open the app: DOT Deck (`Agent Deck.app`) in Applications on macOS, or **DOT Deck** in your desktop's app menu (`dot-agent-deck-desktop` from a terminal) on Linux. It needs a daemon: if none is running, it says **Daemon disconnected** with **Start daemon**; press **Start daemon** and confirm, or run the TUI below ([How the desktop app gets a daemon](installation.md#how-the-desktop-app-gets-a-daemon)). **Check:** the Dashboard says **No agents are running yet** and offers **New agent**, with **Add a deck** below it for a deck on another machine.
 
 **TUI:**
 

@@ -9416,6 +9416,87 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 ### Starting a deck daemon (issue #1490)
 
+#### remote/setup
+
+##### remote/setup/001 — Remote setup starts a local add-deck agent in HOME.
+- **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** synthetic inbox-reading command; no credential.
+- **Asserts:** `remote setup --command` succeeds against a sandbox daemon, reports where the started agent can be found, creates one pane with `authoring_kind: add-deck` in HOME despite invocation elsewhere, and posts one remote-add briefing.
+- **Does not assert:** default-command fallback or real remote installation.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/002 — Remote setup explains a missing local daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with no daemon listening on the isolated socket, `remote setup` fails and names the daemon and the need to start or connect to it.
+- **Does not assert:** recovering a stopped daemon or parsing a particular error sentence.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/003 — A real Haiku briefed to add a deck registers and tests a real ssh host.
+- **Layer:** L2 PTY-attached TUI, lane 2 (`tests/e2e_add_deck_live.rs`); the test host is a real OpenSSH `sshd` the test starts as the current user on a loopback port, with a throwaway host key and authorized key, and a sandbox `daemon serve` the host's sessions advertise through `DOT_AGENT_DECK_ATTACH_SOCKET`; its forwarding is limited to local forwards to that daemon's socket (`PermitOpen`), and the install probe's Homebrew prefixes are pointed at paths that do not exist; the sshd runs under a supervisor that kills it by its pid when the test drops it, when the test process dies, or after the deck's lifetime, and the daemon is stopped by its process group. The host intercepts the deck's own CLI calls (by PATH stubs and environment); it is not a sandbox against an arbitrary command the agent runs over `ssh`, which runs as the developer's uid and could name a real tool by absolute path.
+- **Agent:** Claude Code (Haiku, interactive; imported credentials, onboarding and cwd trust seeded; `--allowedTools` limited to `dot-agent-deck`, `ssh` and Read).
+- **Asserts:** `remote setup --command` run against the daemon the TUI is attached to starts an `authoring_kind: add-deck` pane running interactive Claude, whose `add a deck` card the TUI shows and `1` opens; Haiku takes the briefing from its inbox and asks for the machine; after the user types the address, port, login and a unique name into the pane and asks for no service, `remote list` shows a row for that name with the given `user@127.0.0.1:port` and a version (not `unmanaged`), the host's session log shows the download step and `hooks install` with the deck installed in the host's `~/.local/bin`, the install probe was rewritten with every Homebrew prefix it names, and the row records `install = "local-bin"` and no other binary (so a Homebrew dot-agent-deck on the test machine was not adopted); the deck's event stream shows the agent running `remote test <name>`, which records the sandbox daemon's socket in the row, and `remote test` run by the test then reports `Reachable`; no `daemon install` ran on the host and no session called the PATH's `systemctl`, `loginctl`, `launchctl` or `sudo` stubs.
+- **Does not assert:** a real release download (the host's `curl` copies the build under test), `remote add --service` (the host's `env -i` session has a redirected `XDG_RUNTIME_DIR` and refusing service-manager stubs on PATH, so the deck's own service-install calls would not reach the developer's real user manager), `remote test`'s verdict line or Haiku's wording in the pane (Claude Code folds command output, and the report's wording varies), `remote doctor`, the desktop's button or picker, other agents, or containment of commands the agent runs by absolute path or with its own runtime/D-Bus environment.
+- **Platform coverage:** mac+linux (Unix, needs `sshd`, `ssh` and `ssh-keygen`; skips without them); credentials required locally, never run in CI.
+
+##### remote/setup/004 — A rejected options query is not reported as a missing daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket peer answers Hello and rejects NewAgentOptions as busy.
+- **Asserts:** setup exits unsuccessfully, explains that the daemon could not answer and does not claim that no daemon is running.
+- **Does not assert:** recovery or exact sentence wording.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/005 — A lost start reply is reported as an unconfirmed start.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket peer answers options and drops the connection after receiving StartAgent.
+- **Asserts:** setup reports that the start cannot be confirmed, directs the user to the Dashboard or list before retrying and does not claim that nothing started.
+- **Does not assert:** whether the peer actually created an agent or exact sentence wording.
+- **Platform coverage:** mac+linux.
+
+##### remote/setup/006 — An older daemon is sent no add-deck start.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** none; a socket proxy in front of a sandbox daemon removes `add-deck` from its advertised authoring kinds, as a release from before Add a deck advertises.
+- **Asserts:** setup exits unsuccessfully, says the daemon is too old and must be upgraded and that nothing was started, after asking for the daemon's options; the proxy sees no `start-agent` request and no request carrying `add-deck`, and the daemon runs no agent.
+- **Does not assert:** an actual released older binary, a protocol version mismatch, or exact sentence wording.
+- **Platform coverage:** mac+linux.
+
+#### remote/test
+
+##### remote/test/001 — Testing a reachable remote saves its discovered socket.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; synthetic SSH forwards to a sandbox daemon.
+- **Asserts:** `remote test` reports Reachable, exits 0, identifies Dashboard availability, records the discovered socket in the isolated registry and reaps SSH.
+- **Does not assert:** real SSH authentication or desktop rendering.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/002 — An unanswered remote socket is not saved.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; synthetic SSH forwards to an absent socket.
+- **Asserts:** `remote test` reports DeckNotAnswering, exits 1, preserves the registry byte for byte and reaps SSH.
+- **Does not assert:** network failures or discovery returning no path.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/003 — An incompatible daemon is refused while its socket is saved.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; synthetic SSH rewrites the sandbox daemon's Hello protocol version.
+- **Asserts:** `remote test` reports ProtocolRefused, exits 1, omits Dashboard success, saves the socket where a daemon answered and reaps SSH.
+- **Does not assert:** contract-break or handshake-refusal classifications.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/004 — An unknown remote is rejected before SSH runs.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none.
+- **Asserts:** an unknown name exits 2, appears in the diagnostic, starts no SSH process and leaves the registry unchanged.
+- **Does not assert:** unreadable registries or unusable saved rows.
+- **Platform coverage:** mac+linux.
+
+##### remote/test/005 — A leaked SSH stand-in ends itself once nothing is above it.
+- **Layer:** L2 CLI fixture, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the synthetic SSH is started in forwarding mode from a shell that exits once the stand-in is listening.
+- **Asserts:** the stand-in starts listening, then ends by itself shortly after its parent is gone, so the other `remote/test` cases need no cleanup that signals a pid from the stand-in's log.
+- **Does not assert:** the stand-in's absolute lifetime cap, or that `remote test` itself reaps its tunnel (`001`–`003` do).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/start
 
 ##### remote/start/001 — A stopped remote daemon starts at its configured socket.
@@ -12394,8 +12475,8 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### newagent/options/001 — `NewAgentOptions` reports daemon-host configuration, registry order, feature state and capabilities.
 - **Layer:** L2 lane 1 (two headless `daemon serve` processes driven over their attach sockets, one with `DOT_AGENT_DECK_EXPERIMENTAL=1` and one without; no PTY or TUI surface).
 - **Agent:** none. The reply projects the compiled registry as data but starts no agent and spends no credential.
-- **Asserts:** both daemons read a distinctive `DashboardConfig.default_command` from a test-owned file selected through `DOT_AGENT_DECK_CONFIG`; `agents` is non-empty and exactly projects `agent_registry::ALL` in registry order as `{ id, display_name, default_command }`, including `claude` with command `claude`; `experimental` is false when the launch variable is absent and true when it is `1`; `authoring_kinds` is present as an array whose entries are strings; the live `Hello` capability set includes `list-directories`, `list-directories-options` (issue #1240) and `new-agent-options`.
-- **Does not assert:** the contents of `authoring_kinds`, which `newagent/authoring/001` pins as the three supported authoring kinds; authoring seed delivery (`newagent/authoring/001`–`002`); desktop fallback behaviour against a daemon missing either capability; any agent binary's availability on PATH; the desktop form's rendering and selection rules.
+- **Asserts:** both daemons read a distinctive `DashboardConfig.default_command` from a test-owned file selected through `DOT_AGENT_DECK_CONFIG`; `agents` is non-empty and exactly projects `agent_registry::ALL` in registry order as `{ id, display_name, default_command }`, `display_name` being the registry's prose name (`Claude Code`, not the card label `ClaudeCode`, issue #2663), including `claude` with command `claude`; the reply carries no `experimental` field under either launch (issue #222); `authoring_kinds` is exactly `schedule`, `dispatcher`, `add-deck` (issue #2663); `installed_agents`, when present, is a list of distinct `agents` ids in registry order; the live `Hello` capability set includes `list-directories`, `list-directories-options` (issue #1240) and `new-agent-options`.
+- **Does not assert:** which agents `installed_agents` lists, which depends on the daemon host's PATH; authoring seed delivery (`newagent/authoring/001`–`002`); desktop fallback behaviour against a daemon missing either capability; any agent binary's availability on PATH; the desktop form's rendering and selection rules.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — `DaemonProc` binds Unix-domain sockets).
 
 ##### newagent/options/002 — `NewAgentOptions` serves a usable `default_dir` canonicalised and omits an unusable one.
@@ -12405,12 +12486,21 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Does not assert:** an unreadable (`0o000`) directory, a file, or a control character in the path (unit-tested in `new_agent_options`); the desktop browser opening at the served path or falling back to home (`NewAgentDialog.test.tsx`); `config set default_dir` (unit-tested in `config`).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — `DaemonProc` binds Unix-domain sockets and the fixture uses a Unix symlink).
 
+#### newagent/installed
+
+##### newagent/installed/001 — New Agent options detect installed agents from the daemon's HOME and PATH.
+- **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
+- **Agent:** fake Codex and Pi executables; no credential.
+- **Asserts:** a Claude configuration directory and fake executable `codex` and `pi` yield exactly `claude`, `codex`, and `pi` in `installed_agents`; a clean HOME and agent-free PATH omit the optional field.
+- **Does not assert:** login state, OpenCode, Devin or Antigravity detection, or desktop selection.
+- **Platform coverage:** mac+linux.
+
 #### newagent/authoring
 
 ##### newagent/authoring/001 — Every authoring kind posts the TUI's seed text once and is capability-advertised.
 - **Layer:** L2 lane 1 (one headless `daemon serve` driven over its attach and hook sockets; raw JSON pins `authoring_kind`'s desktop-facing wire independently of the typed client helper).
 - **Agent:** synthetic `claude` stand-ins that emit genuine `SessionStart` hooks and then hand their pane to the shared profiled agent (`tests/common/lib.rs`, `PROFILED_AGENT`, in raw mode under the e2e stand-in profile), which logs every line submitted after readiness; no credential.
-- **Asserts:** `StartAgent` with each of `schedule` and `dispatcher` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. `NewAgentOptions.authoring_kinds` lists all three values in order, and `Hello.capabilities` contains `authoring-kind`.
+- **Asserts:** `StartAgent` with each of `schedule`, `dispatcher`, and `add-deck` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. The compiled authoring registry and `NewAgentOptions.authoring_kinds` list these three values in order, and `Hello.capabilities` contains `authoring-kind`.
 - **Does not assert:** desktop chip rendering or experimental filtering; real-agent interpretation of the seed (`newagent/live/001` owns that later lane-2 surface).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — the daemon, hook and PTY harness uses Unix-domain sockets and Unix PTYs).
 
@@ -19453,6 +19543,71 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Agent:** fixture agent record.
 - **Asserts:** a tile with `AgentSession.restoreWarning` (the desktop projection of `restore_warning`) shows the same sentence as the TUI; absent/removed warnings show no sentence.
 - **Does not assert:** wire-to-desktop state conversion, bypass detection, or native rendering.
+- **Platform coverage:** jsdom on Node.
+
+### Add a deck desktop regression coverage (issue #2663)
+
+##### desktop/add-deck/001 — StrictMode replay preserves successful dialog dismissal.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime.
+- **Asserts:** choosing an installed agent under StrictMode starts it once locally in HOME and closes the Add a deck dialog after success.
+- **Does not assert:** a native webview or a live daemon.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/002 — A failed start under StrictMode remains recoverable.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime.
+- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog; a refused start of the configured launcher or of the single installed agent, made without asking, shows the refusal over the agent picker with Other…, and the agent chosen there starts; opened again, the same start is tried first, and when it is refused again the picker has the agent that last started pre-selected.
+- **Does not assert:** a native webview or a live daemon.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/003 — Voice names the installed agent when no default is configured.
+- **Layer:** desktop jsdom Vitest and embedded voice-table contract (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; resolved speech is synthetic.
+- **Asserts:** a resolved named-agent add-deck voice action starts exactly one matching local agent in HOME, directly or after an earlier add-deck voice action opened the picker; another named request during an outstanding start starts no second agent; the command table advertises the action, phrase and agent parameter.
+- **Does not assert:** a microphone, model phrase matching or native speech recognition.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/004 — Add a deck sends credential prompts to the user's own terminal.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime.
+- **Asserts:** the Add a deck dialog's explanation says a password or `sudo` prompt is a command the agent gives the user to run in their own terminal, and never asks for one to be typed into the pane.
+- **Does not assert:** the briefing itself (`authoring_seeds`' unit tests pin it) or a live agent.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/005 — A deck registered outside the app appears in the Daemon selector without a restart.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckSelector.test.tsx`).
+- **Agent:** none; synthetic runtime whose `subscribeDeckList` the test fires.
+- **Asserts:** with the app open on This machine, a `desktop://deck-list-changed` document carrying a new remote deck lists that deck in the Daemon selector, by its address, and leaves the selection on This machine.
+- **Does not assert:** the backend poll of `remotes.toml` (`deck_list_watch`'s unit tests), the overview's fleet groups, which the backend's snapshot drives, or a native webview.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/006 — A deck-list event is ordered with the window's own saves.
+- **Layer:** desktop jsdom Vitest (`desktop/src/hooks/useDesktopSettings.test.ts`).
+- **Agent:** none; deferred saves, settings reads and listener registration the test settles by hand.
+- **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save gives way to that save's reply when it succeeds, and is held for that save rather than dropped: when the save, or a deck rename, fails without a disk document the event's deck list and selection are shown as the disk holds them, so its deck appears, while the failed edit's other sections, such as appearance, stay on screen unsaved and are carried into the next save (Qodo, PR #2676); the failed edit's deck change is dropped rather than merged, and the next save's base holds the disk deck list unmodified, so a failed removal of a deck does not remove a same-named deck re-added at another host, a deck the failed save added is not sent, and a disk document with no deck section shows no remote decks and the local selection (auditor review R23); a save that succeeds after the held event was read, but is superseded by a deck rename and so not shown, is what the window falls back to when that rename is refused, by revision, so the saved appearance choice stays on screen beside the event's deck rather than the older event's (auditor review R25); a shown deck-list event clears an older read's unreadable-file warning, and such a warning answered after it is not shown; an older document delivered after a completed save does not undo that save; an older initial settings reply completes loading and supplies the file path without hiding a deck delivered by a newer event; a newer initial reply that is not shown because the user already edited does not make that edit's save reply, or a partial save's disk document, look older, so what the save merged in still appears; the bridge does not drop a deck-list event because a load stamped after it was answered (`desktop/src/lib/bridge.test.ts`); settings load from the first read, taken at once, even when registering the listener never finishes; once the listener is registered the settings are read again, so a deck announced before registration is still shown; that second read answering late with an older revision does not hide a newer deck-list event; when the two reads answer in the reverse of the order they were sent, the one with the newer revision is shown, whichever answers last; an older read's unreadable-file warning answered after a newer healthy read does not return, and a newer healthy read answered after an older unreadable one clears it; the subscription ends on unmount.
+- **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/007 — The picker names each agent as the product is written.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime, and a read of `src/agent_registry.rs`.
+- **Asserts:** with Claude Code, Codex and OpenCode installed, the picker's buttons read exactly `Claude Code`, `Codex`, `OpenCode` and `Other…`; the desktop fixture's agent registry carries the same id and display name for every agent as the Rust registry's `display_name`, and Claude Code's has its space.
+- **Does not assert:** the daemon's projection onto the wire (`new_agent_options`' unit tests pin it), or a native webview.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/008 — An add-a-deck agent carries the same name from every door.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/NewAgentDialog.test.tsx`).
+- **Agent:** none; synthetic runtime, and a read of `src/remote_setup.rs`.
+- **Asserts:** `ADD_DECK_AGENT_NAME` equals `remote_setup::DISPLAY_NAME` (`add a deck`), the name `remote setup` gives its agent; the Add a deck button starts its agent with that display name; in New agent, choosing the `add a deck` chip with the Name untouched sets the Name to `add a deck`, No mode restores the folder's name, and the start sends `add a deck` with the directory chosen as its cwd.
+- **Does not assert:** `remote setup` itself (`remote/setup/001` covers it), or a native webview. The TUI offers no add a deck start.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/009 — A refused rename stays visible when its deck's field leaves the screen.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/EndpointsPanel.test.tsx`).
+- **Agent:** none; a stubbed settings bridge whose `renameDeck` the test settles by hand, and documents handed to the panel as the app's settings hook would.
+- **Asserts:** with deck A listed and This machine selected, the user selects A, renames it, and a deck list from disk then puts the selection back on This machine while A stays listed; when the rename is refused, its sentence is shown above the form although A's Daemon name field is no longer on screen, and choosing a deck retires it (auditor review R25, PR #2676).
+- **Does not assert:** the settings hook's own fallback to the disk deck list (`desktop/add-deck/006`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
 ## Desktop native driver scenarios

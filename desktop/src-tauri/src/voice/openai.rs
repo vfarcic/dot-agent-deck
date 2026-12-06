@@ -346,6 +346,7 @@ mod tests {
                 "close",
                 "open_settings",
                 "add_daemon",
+                "add_deck_with_agent",
                 "show_host_metrics",
                 "show_dashboard_counters",
                 "show_interrupted_work",

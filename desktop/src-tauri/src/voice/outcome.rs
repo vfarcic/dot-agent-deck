@@ -2582,8 +2582,10 @@ impl Unmet {
             nothing_matched,
         };
         match self {
-            Unmet::NoMatch => unresolved(spec.kind.unresolved_phrase(spoken)),
-            Unmet::WithheldChoice(label) => unresolved(spec.kind.unresolved_phrase(&label)),
+            Unmet::NoMatch => unresolved(unresolved_phrase_for(row, spec.kind, spoken)),
+            Unmet::WithheldChoice(label) => {
+                unresolved(unresolved_phrase_for(row, spec.kind, &label))
+            }
             Unmet::Ambiguous(candidates) => {
                 let matches = labels_of(&candidates);
                 VoiceOutcome::ParamAmbiguous {
@@ -4991,7 +4993,24 @@ fn missing_phrase_for(kind: ParamKind, row: &CommandRow) -> &'static str {
     if kind == ParamKind::OverviewMode && !row.offers_fleet_view {
         return "I could not tell whether you wanted the table or the cards";
     }
+    if kind == ParamKind::CommandText && row.id == ADD_DECK_WITH_AGENT_ROW {
+        return "I could not tell which agent you named, so no deck is being added";
+    }
     kind.missing_phrase()
+}
+
+/// Issue #2663: the row whose `command_text` is an agent's NAME, which the
+/// dialog resolves against the installed agents, rather than the Command
+/// field's text — so its refusals talk about the agent, not the command.
+const ADD_DECK_WITH_AGENT_ROW: &str = "add_deck_with_agent";
+
+/// The unresolved sentence for `spec` on `row`: [`ParamKind::unresolved_phrase`],
+/// except where the row gives the kind another meaning.
+fn unresolved_phrase_for(row: &CommandRow, kind: ParamKind, spoken: &str) -> String {
+    if kind == ParamKind::CommandText && row.id == ADD_DECK_WITH_AGENT_ROW {
+        return format!("you did not say \u{201c}{spoken}\u{201d}, so no deck is being added");
+    }
+    kind.unresolved_phrase(spoken)
 }
 
 impl ParamKind {
@@ -12607,6 +12626,105 @@ mod tests {
         let outcome = run_form(&resolver, Screen::Overview, Some(&form), said).await;
         assert!(
             matches!(outcome, VoiceOutcome::ParamUnresolved { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    // -- Add a deck with a named agent (issue #2663) -------------------------
+
+    /// Scenario: on the Dashboard, with no New agent dialog open, the user says
+    /// "add a deck using codex". The add-deck row dispatches with the agent's
+    /// name exactly as the user said it — the dialog then resolves it against
+    /// the installed agents — and the report names it.
+    #[tokio::test]
+    async fn voice_outcome_add_deck_with_agent_dispatches_the_name_the_user_said() {
+        for (said, model_value, expected) in [
+            ("add a deck using codex", "codex", "codex"),
+            ("Add a deck with Claude Code.", "Claude Code", "Claude Code"),
+            ("add a deck using pi", "pi.", "pi"),
+        ] {
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new("add_deck_with_agent").with_param("agent", model_value),
+            );
+            let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+            let VoiceOutcome::Dispatch {
+                action,
+                invoke,
+                params,
+                sentence,
+                ..
+            } = outcome
+            else {
+                panic!("{said}: a dispatch, got {outcome:?}");
+            };
+            assert_eq!(action, "add_deck_with_agent");
+            assert_eq!(invoke, "addDeckWithAgent");
+            assert_eq!(params.len(), 1, "{params:?}");
+            assert_eq!(params[0].name, "agent");
+            assert_eq!(params[0].kind.as_str(), "command_text");
+            assert_eq!(params[0].value, expected, "{said}");
+            assert_eq!(sentence, format!("Adding a deck using {expected}."));
+        }
+    }
+
+    /// Scenario: the model answers an agent the user never named. Nothing is
+    /// dispatched, so no agent starts, and the sentence says the user did not
+    /// say it and that no deck is being added.
+    #[tokio::test]
+    async fn voice_outcome_add_deck_with_agent_refuses_an_agent_the_user_did_not_name() {
+        let said = "add a deck using codex";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("add_deck_with_agent").with_param("agent", "claude"),
+        );
+        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ParamUnresolved { action, param, .. }
+                if action == "add_deck_with_agent" && param == "agent"),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            outcome.sentence(),
+            format!(
+                "Heard: \u{201c}{said}\u{201d} — you did not say \u{201c}claude\u{201d}, so no \
+                 deck is being added."
+            )
+        );
+    }
+
+    /// Scenario: the model picks the named-agent row and supplies no agent;
+    /// nothing starts and the sentence asks about the agent, not a command.
+    #[tokio::test]
+    async fn voice_outcome_add_deck_with_agent_without_an_agent_is_missing() {
+        let said = "add a deck using";
+        let resolver =
+            StubResolver::new().answering(said, IntentAnswer::new("add_deck_with_agent"));
+        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ParamMissing { action, param, .. }
+                if action == "add_deck_with_agent" && param == "agent"),
+            "{outcome:?}"
+        );
+        assert!(
+            outcome.sentence().contains("which agent you named"),
+            "{}",
+            outcome.sentence()
+        );
+    }
+
+    /// Scenario: behind an open agent pane the named-agent row is not
+    /// callable, as Add a deck is not: the row's hint, not a start.
+    #[tokio::test]
+    async fn voice_outcome_add_deck_with_agent_is_unavailable_on_the_agent_screen() {
+        let said = "add a deck using codex";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("add_deck_with_agent").with_param("agent", "codex"),
+        );
+        let outcome = run_form(&resolver, Screen::Agent, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Unavailable { .. }),
             "{outcome:?}"
         );
     }
