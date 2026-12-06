@@ -57,7 +57,7 @@ export const ADD_DECK_KIND = "add-deck";
 export const ADD_DECK_AGENT_NAME = "add a deck";
 
 /** Where the installation docs are published. */
-export const INSTALL_DOCS_URL = "https://agent-deck.devopstoolkit.ai/docs/installation";
+export const INSTALL_DOCS_URL = "https://deck.devopstoolkit.ai/docs/installation/";
 
 /** The `localStorage` key for the agent last chosen in the picker. */
 const ADD_DECK_AGENT_STORAGE_KEY = "dot-agent-deck.add-deck.agent";

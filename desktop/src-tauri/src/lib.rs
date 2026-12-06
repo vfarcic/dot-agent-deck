@@ -3514,7 +3514,7 @@ async fn list_directories_on(
 
 /// Issue #2663: the installation docs, which Add a deck's "no supported agent"
 /// note links to. A fixed address, so nothing the webview sends becomes one.
-const INSTALL_DOCS_URL: &str = "https://agent-deck.devopstoolkit.ai/docs/installation";
+const INSTALL_DOCS_URL: &str = "https://deck.devopstoolkit.ai/docs/installation/";
 
 /// Open [`INSTALL_DOCS_URL`] in the user's browser. Answers the sentence to
 /// show when no browser could be started, and nothing when one was.
