@@ -38,7 +38,7 @@ On every launch the TUI performs a build-version handshake with the daemon (PRD 
 
 ## Orphaned orchestration roles
 
-The role maps live in daemon memory only; [`daemon-teardown-paths.md`](daemon-teardown-paths.md) covers the teardown paths and their disclosure. Restoring the maps from disk on restart was considered and rejected: a restart kills the PTYs the daemon owned, so most panes in such a file would be dead, and a restored entry pointing at a dead pane would turn an honest refusal into a delegate that routes into nothing. The failure is expensive because it surfaces only when someone next delegates, which for an orchestrator can be hours into a run; that is why the card is marked `orphaned` (TUI only today) and why `daemon stop` refuses while roles are live (issue #770).
+The role maps live in daemon memory only; [`daemon-teardown-paths.md`](daemon-teardown-paths.md) covers the teardown paths and their disclosure. Restoring the maps from disk on restart was considered and rejected: a restart kills the PTYs the daemon owned, so most panes in such a file would be dead, and a restored entry pointing at a dead pane would turn an honest refusal into a delegate that routes into nothing. PRD #1790 Stage 4 registers a role again only for an agent the restart brought back and confirmed in its seat, from its launch record ([`agent-restore.md`](agent-restore.md#teams-stage-4)), which avoids that. The failure is expensive because it surfaces only when someone next delegates, which for an orchestrator can be hours into a run; that is why the card is marked `orphaned` (TUI only today) and why `daemon stop` refuses while roles are live that would not come back with their conversation (issue #770).
 
 ## Pane reconnect and give-up
 

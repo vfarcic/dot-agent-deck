@@ -142,6 +142,45 @@ describe("the agent tile's header (issue #2001)", () => {
     expect(onRename).toHaveBeenCalledExactlyOnceWith("7", "reviewer", "header-process-a");
   });
 
+  /// Scenario: Press the pencil on an agent named "Payment API review", delete the whole name and press Enter, then do the same with only spaces and press the Save button; each time the deck is asked to clear that agent's name, as an empty Rename does in the TUI.
+  it("clears the agent's name when the rename field is saved empty", () => {
+    const onRename = vi.fn(async () => {});
+    render(<AgentTile agent={liveAgent({ displayName: "Payment API review" })} presentation="tile" showDetails={false} mode="live"
+      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
+      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rename Payment API review" }));
+    let field = screen.getByRole("textbox", { name: "Rename Payment API review" });
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(onRename).toHaveBeenLastCalledWith("7", "", "header-process-a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename Payment API review" }));
+    field = screen.getByRole("textbox", { name: "Rename Payment API review" });
+    fireEvent.change(field, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Payment API review name" }));
+    expect(onRename).toHaveBeenCalledTimes(2);
+    expect(onRename).toHaveBeenLastCalledWith("7", "", "header-process-a");
+  });
+
+  /// Scenario: Press the pencil on an agent named "reviewer" and press Enter without changing the name; the deck is asked nothing.
+  it("asks nothing when the name is saved unchanged", () => {
+    const onRename = vi.fn(async () => {});
+    render(<AgentTile agent={liveAgent({ displayName: "reviewer" })} presentation="tile" showDetails={false} mode="live"
+      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
+      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rename reviewer" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename reviewer" }), { key: "Enter" });
+    expect(onRename).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: An agent whose name was cleared in the TUI is listed again with no name; its tile is titled with its agent type, the default, rather than left blank.
+  it("titles an agent whose name was cleared with its default", () => {
+    const card = tile(liveAgent({ displayName: undefined }));
+    expect(within(card).getByRole("heading", { level: 2 })).toHaveTextContent(/^Claude code$/);
+  });
+
   /// Scenario: An orchestration's coder role is on the deck with voice number 3; a screen reader names its tile "3. team / coder" and its controls after "team / coder", the way its title reads, not after its role alone.
   it("names the tile and its controls the way the title reads", () => {
     const card = tile(liveAgent({

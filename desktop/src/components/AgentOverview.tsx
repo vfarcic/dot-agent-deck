@@ -39,7 +39,7 @@ import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
 import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
-import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
+import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_COVERED, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
@@ -874,6 +874,17 @@ export function modalOpen(): boolean {
  */
 function modalOtherThanInterruptedOpen(): boolean {
   return [...document.querySelectorAll("[aria-modal='true']")].some((modal) => !modal.classList.contains("interrupted-dialog"));
+}
+
+/**
+ * PR #2660 review (Qodo) — whether a modal other than the voice panel's own
+ * numbered choice is open over the dashboard, read when a spoken command is
+ * dispatched rather than when it was worked out: a stop or upgrade
+ * confirmation that opened during the round trip still covers the dashboard.
+ * The choice is how a spoken command is picked, so it never blocks one.
+ */
+function modalOtherThanVoiceChoiceOpen(): boolean {
+  return [...document.querySelectorAll("[aria-modal='true']")].some((modal) => !modal.classList.contains("voice-choice"));
 }
 
 /**
@@ -1841,8 +1852,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
          the open dialog's reclaim and dismissals, while the runtime offers
          it; withheld while the New agent dialog is open over the dashboard. */
       ...(interrupted && !newAgent ? { showInterruptedWork, hideInterruptedWork, interruptedDialog } : {}),
-      /* PRD #1790 decision D4 — Send saved task, while the runtime offers it. */
-      ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask } : {}),
+      /* PRD #1790 decision D4 — Send saved task, while the runtime offers it.
+         PR #2660 review (Qodo): refused while a dialog is open over the
+         dashboard, as its `T` key is, read at the dispatch, so an answer
+         worked out before a stop or upgrade confirmation opened sends
+         nothing behind it. */
+      ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask: (target?: SavedTaskTarget) => (modalOtherThanVoiceChoiceOpen() ? SAVED_TASK_COVERED : sendSavedTask(target)) } : {}),
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
       ...(cards.shown ? cards.voice : {}),

@@ -2070,6 +2070,7 @@ type DesktopRunActionDto =
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
+  /** An empty `displayName` clears the agent's name. */
   | { type: "rename_agent"; agentId: string; displayName: string; incarnation?: string }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }
   | { type: "detach_terminal"; sessionId: string }
@@ -3019,14 +3020,13 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  * PRD #1790 — `forecast=1` on the `upgrade` preview: the restart question
  * says what becomes of each agent, as a daemon with automatic restore does.
  * An agent the deck can resume comes back with its conversation, one it
- * cannot starts over, and an orchestration's role or a pane with no agent
- * does not come back.
+ * cannot starts over, and a pane with no agent does not come back. A team
+ * member is forecast like any other agent.
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
-  /* An orchestration's roles do not come back on their own yet. */
-  if (agent.inOrchestration || agent.tab.kind === "orchestration") return { kind: "none", reason: "orchestration-later" };
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+  /* PRD #1790 Stage 4: an orchestration's roles come back in their team like any other agent. */
   /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
   if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
   const agentType = agent.agentType;
@@ -3959,8 +3959,8 @@ class FixtureDeckBridge implements DeckBridge {
     const asked = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("interrupted");
     const restorable = asked === "restore" || asked === "restore-long";
     /* PRD #1790 — `interrupted=auto-held` (the deck held its automatic restore after a crash loop) and `interrupted=auto-started-over` (it started a unit over and holds its saved task). */
-    /* `interrupted=auto-docs` is the same over the `docs` state's agents, for the docs screenshots. */
-    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : undefined;
+    /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, for the docs screenshots. */
+    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : undefined;
     return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic);
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
@@ -4240,7 +4240,7 @@ class FixtureDeckBridge implements DeckBridge {
       // action at all (PRD #745 M8).
       this.snapshot.stages = this.snapshot.stages.map((stage) => stage.id === action.stageId ? { ...stage, status: "active", attempt: stage.attempt === undefined ? undefined : stage.attempt + 1 } : stage);
     } else if (action.type === "rename_agent") {
-      this.snapshot.agents = this.snapshot.agents.map((agent) => agent.id === action.agentId ? { ...agent, displayName: action.displayName } : agent);
+      this.snapshot.agents = this.snapshot.agents.map((agent) => agent.id === action.agentId ? { ...agent, displayName: action.displayName || agent.role } : agent);
     } else if (action.type === "advance_fixture") {
       this.fixtureStep = (this.fixtureStep + 1) % 3;
       if (this.fixtureStep === 1) {

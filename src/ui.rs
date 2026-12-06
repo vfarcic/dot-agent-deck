@@ -1708,6 +1708,37 @@ const SUBMIT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(15
 /// setup's pane-spawn burst into a single trailing write.
 const SNAPSHOT_COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(750);
 
+/// The throttle window the session coalescer starts with:
+/// [`SNAPSHOT_COALESCE_INTERVAL`], or in an e2e build the milliseconds
+/// `DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS` names, so lane 1 can hold a
+/// change unsaved until the deck leaves (`session/save/006`).
+fn snapshot_coalesce_interval() -> std::time::Duration {
+    #[cfg(feature = "e2e")]
+    if let Some(ms) = std::env::var("DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    SNAPSHOT_COALESCE_INTERVAL
+}
+
+/// The render loop's wait for terminal input: [`crossterm::event::poll`], or
+/// in an e2e build an I/O error while the file
+/// `DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR` names exists, so lane 1 can take
+/// the loop's terminal-error exit (`session/save/006`).
+fn poll_terminal_input(timeout: std::time::Duration) -> std::io::Result<bool> {
+    #[cfg(feature = "e2e")]
+    if let Some(path) = std::env::var_os("DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR")
+        && std::path::Path::new(&path).exists()
+    {
+        return Err(std::io::Error::other(
+            "terminal input failed (injected by DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR)",
+        ));
+    }
+    crossterm::event::poll(timeout)
+}
+
 /// Pure policy: does this `SessionStatus` observation for an orchestrator
 /// start-role pane warrant re-asserting the remit pointer? `Compacting` is
 /// the only status the daemon ever derives from `EventType::Compacting`
@@ -1948,6 +1979,27 @@ struct PendingTrustRestore {
 /// forgotten with the tab without its author doing anything.
 #[derive(Debug, Default)]
 struct OrchestrationTabUi {
+    /// PR #2660 fix20, fix22: this tab stands for a saved team of its own
+    /// rather than for one of [`UiState::held_saved_team_restores`]: it was
+    /// open when that list was made ([`mark_own_saved_team_tabs`]), and so is
+    /// the saved team it was rebuilt or started again from or no saved team
+    /// at all, or it was opened again later from its own saved entry
+    /// ([`restore_orchestration_tab`]). Such a tab neither leaves a held team
+    /// of the same identity out of a save nor consumes one when it closes;
+    /// any other live tab stands for one held team, one for one. Kept on the
+    /// tab rather than on its start-role pane (fix22, fix20 audit B2), so a
+    /// start role that stops while another role runs on, or a new pane for
+    /// it, leaves the tab standing for its own team.
+    own_saved_team: bool,
+    /// PRD #1790 Stage 4: which saved team this tab is
+    /// ([`SavedTeamIdentity`]), recorded when the tab is opened, restored or
+    /// rebuilt from the daemon ([`remember_tab_team`]) and kept for as long
+    /// as the tab lives. Only the start role's pane carries a saved snapshot,
+    /// and a snapshot flush prunes it as soon as that role has stopped, so
+    /// this, not the pane metadata, is what a later clean close reads to
+    /// consume a held saved team of it ([`consume_saved_teams_of_closed_tab`],
+    /// `journal/restore/231`).
+    teams: Vec<SavedTeamIdentity>,
     /// The start-role prompt in the tab's `orchestrator_prompt` has been
     /// handed to the start role's inbox (`finalize_orchestrator_prompt`); a
     /// re-arm clears it so the prompt it puts back is posted.
@@ -2066,6 +2118,48 @@ struct UiState {
     /// each stays in the saved session unchanged ([`keep_held_trust_restores`]),
     /// so the next start asks about it again.
     declined_trust_restores: Vec<config::SavedPane>,
+    /// PRD #1790 Stage 4: the saved orchestrations this run carries forward
+    /// from the saved session it started with ([`carried_saved_teams`]):
+    /// every one it did not start again, did not hand to the trust prompt,
+    /// and did not find the daemon holding. That includes one the startup
+    /// restore held back because the daemon's answer could not tell whether
+    /// it brings it back ([`SavedTeamVerdict::Unknown`]), and one this run
+    /// never decided about at all (a warm attach, or a start that restored
+    /// only missing shells). Nothing of one is started and its prompt is not
+    /// sent; like [`Self::declined_trust_restores`], each stays in the saved
+    /// session unchanged ([`keep_held_trust_restores`]), left out of a save
+    /// while a live tab of the same team (project, configuration and title)
+    /// is saved instead, and dropped when the person closes that tab
+    /// ([`consume_saved_teams_of_closed_tab`]), one held team per tab (PR
+    /// #2660 fix20; a tab that stands for its own saved team,
+    /// [`OrchestrationTabUi::own_saved_team`], stands for none of these). So a
+    /// later start whose daemon
+    /// can say it does not have the team starts it from its saved layout.
+    held_saved_team_restores: Vec<config::SavedPane>,
+    /// Journal/restore/258: the saved session's panes outside an
+    /// orchestration that a start held back because what the daemon runs
+    /// could not be listed ([`RunningRelist::Unknown`]): this run never saw
+    /// them, so it neither started them nor let the person close them. Like
+    /// [`Self::held_saved_team_restores`], each stays in the saved session
+    /// unchanged ([`keep_held_trust_restores`]), so a later start whose
+    /// listing works decides about it. A live pane this run keeps a record
+    /// of ([`Self::pane_metadata`]) with the same folder, name and command
+    /// takes one entry off this list, one for one: one the person opens from
+    /// the New agent form ([`adopt_opened_plain_pane`]), and one startup
+    /// hydration rebuilt that the render loop finds on the daemon process the
+    /// event stream is on ([`hand_over_held_saved_panes`]). From then on that
+    /// pane's record alone stands for it, so closing the pane drops it and
+    /// renaming it saves the new name only. A pane this run keeps no record
+    /// of, such as one opened in the desktop app, from the Interrupted list,
+    /// by a schedule or the CLI, takes no entry (journal/restore/269, 270,
+    /// 275-277): the entry stays held and is saved once, as it was.
+    held_unlisted_saved_panes: Vec<config::SavedPane>,
+    /// Journal/restore/268: the panes [`hand_over_held_saved_panes`] or
+    /// [`adopt_opened_plain_pane`] has matched against
+    /// [`Self::held_unlisted_saved_panes`] already, each matched once, so a
+    /// pane renamed later to look like a held entry does not take it. A pane
+    /// leaves it with its record ([`UiState::forget_held_pane_match`]).
+    held_handover_seen: HashSet<String>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
     /// once ([`poll_trust_requests`]).
@@ -2198,6 +2292,24 @@ struct UiState {
     /// refuses after the call returned can be taken back
     /// ([`EmbeddedPaneController::take_rename_refusals`]).
     renamed_from: HashMap<String, (String, Option<String>, Option<String>)>,
+    /// PR #2660 fix37 (fix30 audit S30): per pane id, the daemon label its
+    /// cards took while the pane here was attached to another agent or daemon
+    /// process, so the pane refused it ([`apply_daemon_label`]). Applied to
+    /// the pane once it is attached to that label's agent as that process
+    /// accepted it ([`retry_refused_labels`]); replaced by a newer label for
+    /// the pane, set aside by a rename made here ([`Self::held_labels`]), and
+    /// dropped once its cards no longer hold its name.
+    refused_labels: HashMap<String, RefusedLabel>,
+    /// PR #2660 fix47: per pane id, the waiting label ([`Self::refused_labels`])
+    /// a rename shown here set aside while the deck has not answered it
+    /// ([`commit_rename`]). Not retried meanwhile, so a reattach cannot put
+    /// it over the name shown. Dropped when a rename of the pane is kept
+    /// (confirmed, or failed for a reason other than the deck having
+    /// restarted or having no name) or a newer label for the pane arrives
+    /// ([`apply_daemon_label`]); put back to wait again when the deck refuses
+    /// the pane's renames because it restarted or has no name, and they are
+    /// taken back ([`take_back_rename`]).
+    held_labels: HashMap<String, RefusedLabel>,
     /// Issue #308: maps pane_id → the agent type its config DECLARED
     /// (`agent = "…"` on the role), for panes that made a declaration.
     ///
@@ -2943,6 +3055,9 @@ impl UiState {
             trust_prompt: None,
             pending_trust_restores: std::collections::VecDeque::new(),
             declined_trust_restores: Vec::new(),
+            held_saved_team_restores: Vec::new(),
+            held_unlisted_saved_panes: Vec::new(),
+            held_handover_seen: HashSet::new(),
             trust_requests_seen: std::collections::BTreeSet::new(),
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
@@ -2978,6 +3093,8 @@ impl UiState {
             deck_attention_hits: Vec::new(),
             pending_reveal: None,
             renamed_from: HashMap::new(),
+            refused_labels: HashMap::new(),
+            held_labels: HashMap::new(),
             pane_declared_agent: HashMap::new(),
             ended_role_slots: HashMap::new(),
             pane_metadata: HashMap::new(),
@@ -3032,7 +3149,7 @@ impl UiState {
             scheduled_refusals: Default::default(),
             scheduled_refusals_read_at: None,
             last_pane_keystroke_at: None,
-            session_coalescer: config::SnapshotCoalescer::new(SNAPSHOT_COALESCE_INTERVAL),
+            session_coalescer: config::SnapshotCoalescer::new(snapshot_coalesce_interval()),
             session_epoch: std::time::Instant::now(),
             session_focus: None,
             // PRD #196: restored from the persisted session in `run_tui` before
@@ -3068,6 +3185,13 @@ impl UiState {
     /// collapses to one or two writes.
     fn mark_session_dirty(&mut self) {
         self.session_coalescer.mark_dirty();
+    }
+
+    /// Journal/restore/268: the record of the pane `pane_id` is gone (the
+    /// pane closed, or a restart took it), so a pane later recorded under the
+    /// same id is matched against the held saved panes anew.
+    fn forget_held_pane_match(&mut self, pane_id: &str) {
+        self.held_handover_seen.remove(pane_id);
     }
 
     /// PRD #196 — commit the candidate captured at form-submit
@@ -4086,10 +4210,51 @@ const STARTUP_HYDRATION_LISTINGS: usize = 2;
 #[cfg(test)]
 fn current_startup_hydration(
     state: &crate::state::SharedState,
-    list: impl FnMut() -> Vec<HydratedPane>,
+    mut list: impl FnMut() -> Vec<HydratedPane>,
     forget: impl FnMut(&HydratedPane),
 ) -> Vec<HydratedPane> {
-    commit_startup_hydration(state, list, forget, |_| (), |_, _, ()| ())
+    commit_startup_hydration(state, move || Some(list()), forget, |_| (), |_, _, ()| ())
+        .into_panes()
+}
+
+/// What startup hydration's listing came to ([`commit_startup_hydration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupListing {
+    /// A listing of the event stream's process was committed (an empty one
+    /// included: that daemon runs nothing), or there was none to take.
+    Committed,
+    /// Every listing came from a process the stream had moved past
+    /// (journal/restore/244).
+    Dropped,
+    /// The listing failed or timed out (PR #2660 review, Qodo,
+    /// journal/restore/252).
+    Failed,
+}
+
+/// [`commit_startup_hydration`]'s answer.
+#[derive(Debug)]
+enum StartupHydration {
+    Committed(Vec<HydratedPane>),
+    Dropped,
+    Failed,
+}
+
+impl StartupHydration {
+    fn listing(&self) -> StartupListing {
+        match self {
+            Self::Committed(_) => StartupListing::Committed,
+            Self::Dropped => StartupListing::Dropped,
+            Self::Failed => StartupListing::Failed,
+        }
+    }
+
+    /// The panes hydrated: none unless a listing was committed.
+    fn into_panes(self) -> Vec<HydratedPane> {
+        match self {
+            Self::Committed(panes) => panes,
+            Self::Dropped | Self::Failed => Vec::new(),
+        }
+    }
 }
 
 /// Journal/restore/211, 212: [`current_startup_hydration`] as one transaction.
@@ -4103,24 +4268,36 @@ fn current_startup_hydration(
 /// with nothing of it written, or after, and the restart's own cleanup removes
 /// what `commit` wrote: the cards, and with them the role placements on their
 /// panes. `commit` must take no lock on the state itself.
+///
+/// [`StartupHydration::Dropped`] when every listing was dropped (PR #2660
+/// review, Greptile, journal/restore/244), and [`StartupHydration::Failed`]
+/// when `list` answers `None`, a listing that failed or timed out (PR #2660
+/// review, Qodo, journal/restore/252): nothing was hydrated, and what runs is
+/// not known, which is not the same as nothing running. A failed listing is
+/// not asked again here.
 fn commit_startup_hydration<P>(
     state: &crate::state::SharedState,
-    mut list: impl FnMut() -> Vec<HydratedPane>,
+    mut list: impl FnMut() -> Option<Vec<HydratedPane>>,
     mut forget: impl FnMut(&HydratedPane),
     mut prepare: impl FnMut(&[HydratedPane]) -> P,
     mut commit: impl FnMut(&mut crate::state::AppState, &[HydratedPane], P),
-) -> Vec<HydratedPane> {
+) -> StartupHydration {
     let superseded = |st: &crate::state::AppState, hydrated: &[HydratedPane]| {
         hydrated.iter().any(|h| hydrated_listing_superseded(st, h))
     };
     for _ in 0..STARTUP_HYDRATION_LISTINGS {
-        let hydrated = list();
+        let Some(hydrated) = list() else {
+            tracing::warn!(
+                "hydration: the daemon's agents could not be listed; what it runs is not known"
+            );
+            return StartupHydration::Failed;
+        };
         if !superseded(&state.blocking_read(), &hydrated) {
             let prepared = prepare(&hydrated);
             let mut st = state.blocking_write();
             if !superseded(&st, &hydrated) {
                 commit(&mut st, &hydrated, prepared);
-                return hydrated;
+                return StartupHydration::Committed(hydrated);
             }
         }
         tracing::info!(
@@ -4129,7 +4306,7 @@ fn commit_startup_hydration<P>(
         );
         hydrated.iter().for_each(&mut forget);
     }
-    Vec::new()
+    StartupHydration::Dropped
 }
 
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
@@ -5193,6 +5370,10 @@ fn apply_pane_closure(
         return;
     }
     let was_focused = pane.focused_pane_id().as_deref() == Some(pane_id);
+    // PRD #1790 Stage 4: a start role that stopped on its own takes the
+    // tab's only saved-team snapshot with it; the tab keeps which team it is,
+    // so the person's later close of the rest still consumes a held one.
+    remember_orchestration_tab_teams(ui, tab_manager);
     let forgot_attachment = pane.forget_pane(pane_id);
     let tab_outcome = tab_manager.forget_externally_closed_pane(pane_id);
     if tab_outcome
@@ -5254,6 +5435,7 @@ fn apply_pane_closure(
         }
     }
     ui.pane_metadata.remove(pane_id);
+    ui.forget_held_pane_match(pane_id);
     ui.pane_declared_agent.remove(pane_id);
     ui.pane_display_names.remove(pane_id);
     ui.pane_names.remove(pane_id);
@@ -5271,6 +5453,85 @@ fn apply_pane_closure(
         ));
     }
     ui.mark_session_dirty();
+}
+
+/// What the render loop's restart cleanup ([`process_restart_drops`]) drops,
+/// read from the state and the pane controller before it drops anything
+/// ([`plan_restart_cleanup`]).
+struct RestartCleanup {
+    /// The cards on a pane lost to the restart that go with it, by key.
+    lost_cards: Vec<String>,
+    /// The local panes whose attachments go, in order: each lost to the
+    /// restart, and each a dropped card was attached through.
+    panes: Vec<String>,
+    /// The panes whose records go: saved metadata, declared agent and names.
+    records: HashSet<String>,
+}
+
+/// Journal/restore/278, 280, 281: what the restart cleanup drops for `drops`,
+/// the cards the event subscriber queued, and for `lost_panes`, the panes the
+/// controller reports lost to a restart. [`process_restart_drops`] takes the
+/// queue and plans from it under one write lock, then drops what the plan
+/// names; a save made before the cleanup leaves out the
+/// [`RestartCleanup::records`] of the queue as it stands when the save reads
+/// it ([`panes_left_to_restart_cleanup`]).
+fn plan_restart_cleanup(
+    st: &AppState,
+    drops: &[crate::state::RestartDroppedCard],
+    pane: &dyn PaneController,
+    lost_panes: &[(String, Option<crate::daemon_client::Incarnation>)],
+) -> RestartCleanup {
+    let mut lost_cards = Vec::new();
+    let mut panes: Vec<String> = Vec::new();
+    // The pane and process of each card the cleanup drops: those the event
+    // subscriber queued, then those on a lost pane.
+    let mut dropped: Vec<(Option<&str>, &crate::daemon_client::Incarnation)> = drops
+        .iter()
+        .map(|card| (card.pane_id.as_deref(), &card.incarnation))
+        .collect();
+    for (pane_id, attached_on) in lost_panes {
+        panes.push(pane_id.clone());
+        // A card on the lost pane that the subscriber kept — learned from no
+        // named process — or that is still the lost attachment's own is
+        // that agent's card, and goes with it.
+        for (key, card) in st.sessions.iter().filter(|(_, card)| {
+            card.pane_id.as_deref() == Some(pane_id.as_str())
+                && (card.incarnation.is_unnamed()
+                    || attached_on
+                        .as_ref()
+                        .is_some_and(|process| card.incarnation.same_process(process)))
+        }) {
+            lost_cards.push(key.clone());
+            dropped.push((card.pane_id.as_deref(), &card.incarnation));
+        }
+    }
+    // A dropped card's own process's pane under its pane id goes with it.
+    for (pane_id, process) in &dropped {
+        if let Some(pane_id) = pane_id
+            && !panes.iter().any(|p| p == pane_id)
+            && pane
+                .pane_incarnation(pane_id)
+                .is_some_and(|attached| process.same_process(&attached))
+        {
+            panes.push((*pane_id).to_string());
+        }
+    }
+    // A local pane still under the id after the drop is the restarted deck's
+    // (or a newer one's), and keeps its own.
+    let records = panes
+        .iter()
+        .map(String::as_str)
+        .chain(dropped.iter().filter_map(|(pane_id, _)| *pane_id))
+        .filter(|pane_id| {
+            panes.iter().any(|p| p == pane_id) || pane.pane_agent_id(pane_id).is_none()
+        })
+        .map(str::to_string)
+        .collect();
+    RestartCleanup {
+        lost_cards,
+        panes,
+        records,
+    }
 }
 
 /// PRD #1666 part 2 (G-fix7c): the render-thread half of a deck restart — drop
@@ -5306,29 +5567,19 @@ fn process_restart_drops(
     if lost_panes.is_empty() && state.blocking_read().pending_restart_drops.is_empty() {
         return;
     }
-    let mut dropped = state.blocking_write().take_restart_drops();
-    // The local panes to drop: each lost to the restart, and each a dropped
-    // card was attached through — its own process's pane under its pane id.
-    let mut panes: Vec<String> = Vec::new();
-    for (pane_id, attached_on) in &lost_panes {
-        panes.push(pane_id.clone());
-        // A card on the lost pane that the subscriber kept — learned from no
-        // named process — or that is still the lost attachment's own is
-        // that agent's card, and goes with it.
+    // Journal/restore/281: the queue is taken, and planned from, under one
+    // write lock, so a card the subscriber queues meanwhile waits for the
+    // next cleanup pass rather than being taken without its pane and
+    // record.
+    let (dropped, panes, records) = {
         let mut st = state.blocking_write();
-        let cards: Vec<String> = st
-            .sessions
-            .iter()
-            .filter(|(_, card)| {
-                card.pane_id.as_deref() == Some(pane_id.as_str())
-                    && (card.incarnation.is_unnamed()
-                        || attached_on
-                            .as_ref()
-                            .is_some_and(|process| card.incarnation.same_process(process)))
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in cards {
+        let mut dropped = st.take_restart_drops();
+        let RestartCleanup {
+            lost_cards,
+            panes,
+            records,
+        } = plan_restart_cleanup(&st, &dropped, pane, &lost_panes);
+        for key in lost_cards {
             if let Some(card) = st.sessions.remove(&key) {
                 dropped.push(crate::state::RestartDroppedCard {
                     key,
@@ -5341,17 +5592,8 @@ fn process_restart_drops(
                 });
             }
         }
-    }
-    for card in &dropped {
-        if let Some(pane_id) = card.pane_id.as_deref()
-            && !panes.iter().any(|p| p == pane_id)
-            && pane
-                .pane_incarnation(pane_id)
-                .is_some_and(|process| card.incarnation.same_process(&process))
-        {
-            panes.push(pane_id.to_string());
-        }
-    }
+        (dropped, panes, records)
+    };
 
     // Name each agent before its tab slot and names go — once per process and
     // pane, or per process and card key for a card with no pane
@@ -5476,18 +5718,9 @@ fn process_restart_drops(
             }
         }
     }
-    let dropped_panes: HashSet<&str> = panes
-        .iter()
-        .map(String::as_str)
-        .chain(dropped.iter().filter_map(|card| card.pane_id.as_deref()))
-        .collect();
-    // A local pane still under the id after the drop is the restarted deck's,
-    // and keeps its own.
-    for pane_id in dropped_panes
-        .into_iter()
-        .filter(|p| pane.pane_agent_id(p).is_none())
-    {
+    for pane_id in &records {
         ui.pane_metadata.remove(pane_id);
+        ui.forget_held_pane_match(pane_id);
         ui.pane_declared_agent.remove(pane_id);
         ui.pane_display_names.remove(pane_id);
         ui.pane_names.remove(pane_id);
@@ -6108,6 +6341,9 @@ fn surface_one_orchestration(
         Some(orch_idx),
     ) {
         Ok((tab_index, _)) => {
+            // PRD #1790 Stage 4: the tab records which team it is, from what
+            // the daemon recorded for its roles.
+            remember_tab_team(ui, tab_manager, tab_index);
             // Issue #1395 item 1: re-arm this tab from the file its coordinator
             // was started with, as a hydrated or `Ctrl+n` tab does.
             adopt_surfaced_context_path(tab_manager, tab_index, &bucket);
@@ -11152,9 +11388,10 @@ fn rename_commit_value(key: KeyEvent, rename_text: &str) -> Option<String> {
 /// PRD #1666 part 2 (G-fix6): put back the dashboard names `pane_id` had
 /// before its last rename, which the deck refused after the rename was shown.
 /// PRD #1666 part 2 (G-fix7): bring the dashboard's names for a pane in line
-/// with the deck's answer to one of its renames. A refusal with no rename of
-/// the pane left unanswered takes the names back; one with a rename still
-/// unanswered waits for it. A confirmation while another is unanswered makes
+/// with the deck's answer to one of its renames. A refusal because the deck
+/// restarted or has no name, with no rename of the pane left unanswered,
+/// takes the names back; one with a rename still unanswered waits for it.
+/// Any other answer keeps the rename, and while another is unanswered makes
 /// its label the one a later refusal goes back to; [`commit_rename`] keeps the
 /// way back across overlapping renames rather than recording each optimistic
 /// name as the next one's.
@@ -11163,9 +11400,14 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
         None if answer.last => take_back_rename(ui, &answer.pane_id),
         None => {}
         Some(_) if answer.last => {
+            // fix47: a kept rename (confirmed, or failed for a reason other
+            // than the deck having restarted or having no name) is newer
+            // than a label it set aside.
+            ui.held_labels.remove(&answer.pane_id);
             ui.renamed_from.remove(&answer.pane_id);
         }
         Some(label) => {
+            ui.held_labels.remove(&answer.pane_id);
             if let Some(entry) = ui.renamed_from.get_mut(&answer.pane_id) {
                 let label = (!label.is_empty()).then_some(label);
                 entry.1 = label.clone();
@@ -11175,7 +11417,238 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
     }
 }
 
+/// PR #2660 fix24: put the display name the daemon now holds for an agent,
+/// set through it by any client ([`crate::event::BroadcastMsg::AgentLabel`]),
+/// on that agent's cards, as a rename made here would
+/// ([`apply_rename_outcome`]), with no call back to the daemon. The saved
+/// workspace follows it: its pane names are read from `pane_display_names`,
+/// and a clear empties the pane's saved name too ([`forget_saved_name`]). A
+/// name a rename could not have set ([`RenameOutcome::Rejected`]) is ignored;
+/// a cleared one gives the card its default name back. Where the pane takes
+/// it, it is also the name an unanswered rename of this pane goes back to if
+/// the deck refuses that rename because it restarted or has no name: the deck
+/// holds it.
+///
+/// PR #2660 fix26: `from` is the daemon process that sent the label.
+///
+/// fix30: renamed by card identity alone. Under the state lock, the cards of
+/// that agent learned from that process, whether or not this TUI opened the
+/// agent's terminal ([`crate::state::AppState::apply_agent_label`], which
+/// also drops a label from a process the stream has since moved past). Then,
+/// for each pane one of those cards is on, the pane's own name, as a
+/// check-and-set: renamed only while the pane is still attached here to that
+/// agent as that process accepted it, checked under the controller's lock at
+/// the moment of the write ([`EmbeddedPaneController::rename_from_daemon`]).
+/// The pane's dashboard and saved names follow only a pane whose card was
+/// renamed and whose own rename, where the pane is here, was not refused.
+/// The state lock is released before any controller lock is taken.
+///
+/// fix37 (fix30 audit S30): where the pane refuses the label, its renamed
+/// cards' own dashboard names (`display_names`, keyed by card) take it at
+/// once, and the label is kept for the pane ([`UiState::refused_labels`]) and
+/// given to it, by the same check-and-set, once the pane is attached to that
+/// agent ([`retry_refused_labels`]): the pane's title, dashboard and saved
+/// names catch up when the pane reattaches to the card's agent.
+fn apply_daemon_label(
+    ui: &mut UiState,
+    embedded: Option<&EmbeddedPaneController>,
+    state: &SharedState,
+    label: &crate::event::AgentLabelUpdate,
+    from: &crate::daemon_client::Incarnation,
+) {
+    let name = match RenameOutcome::applied(label.display_name.as_deref().unwrap_or_default()) {
+        RenameOutcome::Applied(name) => Some(name),
+        RenameOutcome::Cleared => None,
+        RenameOutcome::Rejected => return,
+    };
+    let cards = state
+        .blocking_write()
+        .apply_agent_label(label, from, name.as_deref());
+    for (pane_id, cards) in cards_by_pane(&cards) {
+        // fix37: this label is the pane's newest, so one still waiting for
+        // the pane is superseded, applied here or not.
+        ui.refused_labels.remove(pane_id);
+        ui.held_labels.remove(pane_id);
+        let refused = embedded.is_some_and(|embedded| {
+            embedded.rename_from_daemon(pane_id, label, from, name.as_deref())
+                == crate::embedded_pane::DaemonRename::Refused
+        });
+        if refused {
+            // The cards are the label's agent's and took it: their own
+            // dashboard name follows now. The pane's names, its title and
+            // saved name, wait for the pane to be attached to that agent.
+            for sid in &cards {
+                set_name(&mut ui.display_names, sid, name.as_deref());
+            }
+            ui.refused_labels.insert(
+                pane_id.to_string(),
+                RefusedLabel {
+                    label: label.clone(),
+                    from: from.clone(),
+                    name: name.clone(),
+                    cards: cards.iter().map(|sid| sid.to_string()).collect(),
+                },
+            );
+        } else {
+            apply_pane_label(ui, &cards, pane_id, name.clone());
+        }
+    }
+}
+
+/// The render loop's pass over the names set through the daemon: each label
+/// queued since the last frame ([`apply_daemon_label`]).
+fn sync_daemon_labels(
+    ui: &mut UiState,
+    embedded: Option<&EmbeddedPaneController>,
+    state: &SharedState,
+) {
+    let labels = state.blocking_write().take_agent_labels();
+    for (label, from) in labels {
+        apply_daemon_label(ui, embedded, state, &label, &from);
+    }
+    if let Some(embedded) = embedded {
+        retry_refused_labels(ui, embedded, state);
+    }
+}
+
+/// PR #2660 fix37: a label [`apply_daemon_label`] gave a pane's cards but the
+/// pane refused, waiting in [`UiState::refused_labels`].
+#[derive(Debug, Clone)]
+struct RefusedLabel {
+    label: crate::event::AgentLabelUpdate,
+    from: crate::daemon_client::Incarnation,
+    /// What the label resolves to: a name, or `None` for a clear.
+    name: Option<String>,
+    /// The session ids of the pane's cards that hold it, as last read
+    /// ([`crate::state::AppState::cards_holding_label`]).
+    cards: Vec<String>,
+}
+
+/// PR #2660 fix37 (fix30 audit S30): give each pane whose label was refused
+/// ([`UiState::refused_labels`]) that label once the pane is attached to the
+/// label's agent, as the daemon process that sent it accepted it: the same
+/// check-and-set [`apply_daemon_label`] makes
+/// ([`EmbeddedPaneController::rename_from_daemon`]), so a pane attached to any
+/// other agent is still left as it is. A label waits only while a card of its
+/// agent, from its process, is on the pane holding its name, read again each
+/// time ([`crate::state::AppState::cards_holding_label`]), so a card re-keyed
+/// in between still counts; one whose pane is gone, or whose cards have since
+/// been renamed or dropped, is forgotten.
+fn retry_refused_labels(ui: &mut UiState, embedded: &EmbeddedPaneController, state: &SharedState) {
+    if ui.refused_labels.is_empty() {
+        return;
+    }
+    let pending = std::mem::take(&mut ui.refused_labels);
+    let current: Vec<(String, RefusedLabel)> = {
+        let app = state.blocking_read();
+        pending
+            .into_iter()
+            .filter_map(|(pane_id, mut waiting)| {
+                waiting.cards = app.cards_holding_label(
+                    &waiting.label,
+                    &waiting.from,
+                    &pane_id,
+                    waiting.name.as_deref(),
+                );
+                (!waiting.cards.is_empty()).then_some((pane_id, waiting))
+            })
+            .collect()
+    };
+    // The state lock is released before any controller lock is taken.
+    for (pane_id, waiting) in current {
+        match embedded.rename_from_daemon(
+            &pane_id,
+            &waiting.label,
+            &waiting.from,
+            waiting.name.as_deref(),
+        ) {
+            crate::embedded_pane::DaemonRename::Renamed => {
+                let cards: Vec<&str> = waiting.cards.iter().map(String::as_str).collect();
+                apply_pane_label(ui, &cards, &pane_id, waiting.name.clone());
+            }
+            crate::embedded_pane::DaemonRename::Refused => {
+                ui.refused_labels.insert(pane_id, waiting);
+            }
+            crate::embedded_pane::DaemonRename::NoSuchPane => {}
+        }
+    }
+}
+
+/// [`apply_daemon_label`]'s renamed cards, `(session id, pane id)`, grouped by
+/// pane.
+fn cards_by_pane(cards: &[(String, String)]) -> Vec<(&str, Vec<&str>)> {
+    let mut panes: Vec<&str> = cards.iter().map(|(_, pane)| pane.as_str()).collect();
+    panes.sort_unstable();
+    panes.dedup();
+    panes
+        .into_iter()
+        .map(|pane| {
+            let sids = cards
+                .iter()
+                .filter(|(_, p)| p == pane)
+                .map(|(sid, _)| sid.as_str())
+                .collect();
+            (pane, sids)
+        })
+        .collect()
+}
+
+/// [`apply_daemon_label`]'s change to the dashboard's names for `pane_id`,
+/// whose cards are the sessions `cards`.
+fn apply_pane_label(ui: &mut UiState, cards: &[&str], pane_id: &str, name: Option<String>) {
+    let mut changed = false;
+    for sid in cards {
+        changed |= set_name(&mut ui.display_names, sid, name.as_deref());
+    }
+    changed |= set_name(&mut ui.pane_display_names, pane_id, name.as_deref());
+    if name.is_none() {
+        changed |= forget_saved_name(ui, pane_id);
+    }
+    // A name still waiting for this pane's card is superseded too.
+    if ui.pane_names.contains_key(pane_id) {
+        set_name(&mut ui.pane_names, pane_id, name.as_deref());
+    }
+    if let Some(entry) = ui.renamed_from.get_mut(pane_id) {
+        entry.1 = name.clone();
+        entry.2 = name;
+    }
+    if changed {
+        ui.mark_session_dirty();
+    }
+}
+
+/// Set or clear `key`'s name in `names`; whether it changed.
+fn set_name(names: &mut HashMap<String, String>, key: &str, name: Option<&str>) -> bool {
+    match name {
+        Some(name) if names.get(key).map(String::as_str) != Some(name) => {
+            names.insert(key.to_string(), name.to_string());
+            true
+        }
+        Some(_) => false,
+        None => names.remove(key).is_some(),
+    }
+}
+
+/// PR #2660 fix28 (fix26 audit F1): empty the name pane `pane_id` is saved
+/// under. A save copies a pane's name from `pane_display_names` into its
+/// record only while the map has one, so a name taken off the map stays in
+/// the record, and a restore would bring it back. Whether it changed.
+fn forget_saved_name(ui: &mut UiState, pane_id: &str) -> bool {
+    match ui.pane_metadata.get_mut(pane_id) {
+        Some(saved) if !saved.name.is_empty() => {
+            saved.name.clear();
+            true
+        }
+        _ => false,
+    }
+}
+
 fn take_back_rename(ui: &mut UiState, pane_id: &str) {
+    // PR #2660 fix47: a label the refused renames set aside waits for the
+    // pane again, unless a newer one is already waiting.
+    if let Some(held) = ui.held_labels.remove(pane_id) {
+        ui.refused_labels.entry(pane_id.to_string()).or_insert(held);
+    }
     let Some((sid, display, pane_display)) = ui.renamed_from.remove(pane_id) else {
         return;
     };
@@ -11185,8 +11658,13 @@ fn take_back_rename(ui: &mut UiState, pane_id: &str) {
     };
     match pane_display {
         Some(name) => ui.pane_display_names.insert(pane_id.to_string(), name),
-        None => ui.pane_display_names.remove(pane_id),
+        None => {
+            forget_saved_name(ui, pane_id);
+            ui.pane_display_names.remove(pane_id)
+        }
     };
+    // A save may already hold the refused name.
+    ui.mark_session_dirty();
 }
 
 /// Apply a [`RenameOutcome`] returned by `PaneController::rename_pane`
@@ -11206,24 +11684,26 @@ fn take_back_rename(ui: &mut UiState, pane_id: &str) {
 /// * `Cleared` — remove the entry from both maps so the card
 ///   falls back to the agent_id-based default; matches the
 ///   controller's `display_name: None` clear on the daemon side.
+///   PR #2660 fix28: the pane's saved name is emptied too
+///   ([`forget_saved_name`]).
 /// * `Rejected` — leave both maps untouched; the prior label
 ///   stays visible because the controller refused to mutate
 ///   anything.
-fn apply_rename_outcome(
-    display_names: &mut HashMap<String, String>,
-    pane_display_names: &mut HashMap<String, String>,
-    session_id: &str,
-    pane_id: &str,
-    outcome: RenameOutcome,
-) {
+///
+/// `Applied` and `Cleared` mark the saved workspace for a write.
+fn apply_rename_outcome(ui: &mut UiState, session_id: &str, pane_id: &str, outcome: RenameOutcome) {
     match outcome {
         RenameOutcome::Applied(name) => {
-            display_names.insert(session_id.to_string(), name.clone());
-            pane_display_names.insert(pane_id.to_string(), name);
+            ui.display_names
+                .insert(session_id.to_string(), name.clone());
+            ui.pane_display_names.insert(pane_id.to_string(), name);
+            ui.mark_session_dirty();
         }
         RenameOutcome::Cleared => {
-            display_names.remove(session_id);
-            pane_display_names.remove(pane_id);
+            ui.display_names.remove(session_id);
+            ui.pane_display_names.remove(pane_id);
+            forget_saved_name(ui, pane_id);
+            ui.mark_session_dirty();
         }
         RenameOutcome::Rejected => {
             // No-op by design. Re-asserting the prior label would
@@ -12390,8 +12870,34 @@ fn close_tab_by_index(
     tab_manager: &mut TabManager,
     keep_worktree: bool,
 ) {
+    // PRD #1790 Stage 4: which team this tab is, as its panes are saved and
+    // as the tab has remembered it, so a carried saved orchestration of it is
+    // consumed by the person's close — also by a clean retry after an earlier
+    // close stopped the start role, which alone carries the snapshot.
+    remember_orchestration_tab_teams(ui, tab_manager);
+    let closing_teams: Vec<SavedTeamIdentity> = match tab_manager.tabs().get(idx) {
+        // PR #2660 fix20, fix22: a tab that stands for its own saved team
+        // consumes none held, whatever has become of its start role.
+        Some(Tab::Orchestration { id, .. })
+            if ui
+                .orchestration_tabs
+                .get(id)
+                .is_some_and(|tab| tab.own_saved_team) =>
+        {
+            Vec::new()
+        }
+        Some(Tab::Orchestration { id, .. }) => ui
+            .orchestration_tabs
+            .get(id)
+            .map(|tab| tab.teams.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
     match tab_manager.close_tab_with(idx, keep_worktree) {
         Ok(outcome) => {
+            if outcome.is_clean() {
+                consume_saved_teams_of_closed_tab(ui, &closing_teams);
+            }
             let mut st = state.blocking_write();
             for id in &outcome.closed {
                 st.unregister_pane(id);
@@ -12651,6 +13157,19 @@ fn commit_rename(
     {
         match pane.rename_pane(pane_id, new_name) {
             Ok(outcome) => {
+                // PR #2660 fix37/fix45/fix47: a rename accepted here is only
+                // shown: the deck has yet to answer it, and may refuse it
+                // because it restarted or has no name. So a label still
+                // waiting for the pane is set aside rather than retried, which
+                // would put it over the name shown, and comes back if the deck
+                // refuses the rename that way ([`settle_rename`]). A
+                // rejected or failed rename changed nothing, so the waiting
+                // label stays where it is.
+                if matches!(outcome, RenameOutcome::Applied(_) | RenameOutcome::Cleared)
+                    && let Some(waiting) = ui.refused_labels.remove(pane_id.as_str())
+                {
+                    ui.held_labels.insert(pane_id.clone(), waiting);
+                }
                 // G-fix7: the names from before the first rename the deck has
                 // not answered yet, not the optimistic name of that rename.
                 let previous = (
@@ -12659,13 +13178,7 @@ fn commit_rename(
                     ui.pane_display_names.get(pane_id).cloned(),
                 );
                 ui.renamed_from.entry(pane_id.clone()).or_insert(previous);
-                apply_rename_outcome(
-                    &mut ui.display_names,
-                    &mut ui.pane_display_names,
-                    sid,
-                    pane_id,
-                    outcome,
-                )
+                apply_rename_outcome(ui, sid, pane_id, outcome)
             }
             Err(e) => {
                 tracing::debug!(
@@ -12930,6 +13443,7 @@ fn dispatch_action(
                             st.unregister_pane(&pane_id);
                             drop(st);
                             ui.pane_metadata.remove(&pane_id);
+                            ui.forget_held_pane_match(&pane_id);
                             ui.pane_declared_agent.remove(&pane_id);
                             ui.status_message = Some((
                                 format!("Closed agent {pane_id}"),
@@ -13581,6 +14095,10 @@ fn dispatch_action(
                                     }),
                                 },
                             );
+                            // PRD #1790 Stage 4: the tab records which team
+                            // it is now, while its start role carries the
+                            // snapshot (`journal/restore/231`).
+                            remember_tab_team(ui, tab_manager, tab_idx);
                             // PRD #89 M1.2 — opening an orchestration tab is a
                             // meaningful state change; keep the snapshot fresh.
                             ui.mark_session_dirty();
@@ -13735,8 +14253,9 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            ui.pane_metadata.insert(
-                                new_id.clone(),
+                            adopt_opened_plain_pane(
+                                ui,
+                                &new_id,
                                 config::SavedPane {
                                     dir: dir_str.clone(),
                                     name: req.name.clone(),
@@ -14270,6 +14789,12 @@ fn dispatch_action(
                 }
             };
             if !proceed {
+                // PRD #1790 Stage 4: the approval could not be recorded, so a
+                // held saved team the prompt was shown for is kept for a
+                // later start, rather than lost with the prompt.
+                if let TrustPromptPurpose::Restore(pending) = prompt.purpose {
+                    ui.held_saved_team_restores.push(pending.saved_pane);
+                }
                 return Flow::Continue;
             }
             match prompt.purpose {
@@ -14435,10 +14960,19 @@ fn dispatch_action(
 /// PRD #1885: add to `session` every saved orchestration the startup restore
 /// held back for approval — still waiting for its prompt, open in it, or
 /// declined — exactly as it was saved, so a save made before it is approved
-/// does not drop it and the next start asks about it again. One whose
-/// orchestration (the same project and config name) is open in a live tab, and
-/// so is already saved from that tab, is left out rather than restored twice.
-fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
+/// does not drop it and the next start asks about it again. PRD #1790 Stage
+/// 4: so is every saved orchestration held back because the daemon could not
+/// say whether it brings it back ([`UiState::held_saved_team_restores`]), so
+/// the next start decides about it again. One whose
+/// orchestration is open in a live tab ([`saved_team_identity`]: the same
+/// project, config name and title), and so is already saved from that tab,
+/// is left out rather than restored twice: one per such tab, and none for a
+/// tab that stands for a saved team of its own (PR #2660 fix20).
+fn keep_held_trust_restores(
+    ui: &UiState,
+    own: &HashSet<String>,
+    session: &mut config::SavedSession,
+) {
     let open = ui
         .trust_prompt
         .as_ref()
@@ -14446,25 +14980,401 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
             TrustPromptPurpose::Restore(pending) => Some(&pending.saved_pane),
             TrustPromptPurpose::Open { .. } | TrustPromptPurpose::Request { .. } => None,
         });
+    // PR #2660 fix20: one live tab stands for one held team. The live
+    // orchestrations the session saves, less those saved from a pane of a
+    // tab that stands for its own saved team (`own`,
+    // [`own_saved_team_role_panes`]), each leave out one held team of the
+    // same identity, and no more.
+    let mut standing: Vec<(&str, &str, &str)> = session
+        .panes
+        .iter()
+        .filter_map(|live| live.orchestration.as_ref().map(saved_team_identity))
+        .collect();
+    for (pane_id, meta) in &ui.pane_metadata {
+        if own.contains(pane_id)
+            && let Some(orch) = meta.orchestration.as_ref()
+        {
+            take_one(&mut standing, &saved_team_identity(orch));
+        }
+    }
     let held: Vec<config::SavedPane> = ui
         .pending_trust_restores
         .iter()
         .map(|pending| &pending.saved_pane)
         .chain(open)
         .chain(&ui.declined_trust_restores)
+        .chain(&ui.held_saved_team_restores)
         .filter(|held| {
-            let Some(orch) = held.orchestration.as_ref() else {
-                return true;
-            };
-            !session.panes.iter().any(|live| {
-                live.orchestration.as_ref().is_some_and(|o| {
-                    o.project_path == orch.project_path && o.config_name == orch.config_name
-                })
-            })
+            held.orchestration
+                .as_ref()
+                .is_none_or(|orch| !take_one(&mut standing, &saved_team_identity(orch)))
         })
         .cloned()
         .collect();
     session.panes.extend(held);
+    // Journal/restore/258: a carried pane a recorded live pane took over left
+    // this list then ([`adopt_opened_plain_pane`],
+    // [`hand_over_held_saved_panes`]), so that pane's record alone is saved
+    // for it. Any other stays here and is saved once, as it was.
+    session
+        .panes
+        .extend(ui.held_unlisted_saved_panes.iter().cloned());
+}
+
+/// Record the pane the person just opened from the New agent form, so a
+/// session save keeps it. Journal/restore/260-262: when it is a pane this
+/// run holds unseen ([`UiState::held_unlisted_saved_panes`]) — the same
+/// folder, name (as its card shows it) and command — one held entry is
+/// handed over to it and leaves the list, so from now on the live pane
+/// alone stands for it: closing it drops it, renaming it saves the new name
+/// only, and a second identical held entry stays held.
+fn adopt_opened_plain_pane(ui: &mut UiState, pane_id: &str, meta: config::SavedPane) {
+    if !ui.held_unlisted_saved_panes.is_empty() {
+        let shown = pane_as_saved(ui, pane_id, &meta);
+        take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+        ui.held_handover_seen.insert(pane_id.to_owned());
+    }
+    ui.pane_metadata.insert(pane_id.to_owned(), meta);
+}
+
+/// Journal/restore/258: hold back `saved`, the saved panes a start could not
+/// decide about because what the daemon runs could not be listed.
+/// Journal/restore/268: nothing is handed over here. A pane already on
+/// screen may be one startup hydration rebuilt from a daemon process the
+/// stream has since moved past, which the render loop's restart cleanup
+/// drops, so the render loop hands entries over once that cleanup has run
+/// ([`hand_over_held_saved_panes`]).
+fn hold_unlisted_saved_panes<'a>(
+    ui: &mut UiState,
+    saved: impl IntoIterator<Item = &'a config::SavedPane>,
+) {
+    ui.held_unlisted_saved_panes = saved.into_iter().cloned().collect();
+}
+
+/// Journal/restore/263, 268: hand each pane held unseen
+/// ([`UiState::held_unlisted_saved_panes`]) over to a live pane this run
+/// keeps a record of ([`UiState::pane_metadata`]) that a save writes as it
+/// ([`same_plain_pane`]), one for one, so that record is saved for the entry
+/// from then on. Such a pane is one opened from the New agent form or rebuilt
+/// by startup hydration, with a card outside every orchestration tab that
+/// was not learned from a named daemon process the event stream has moved
+/// past, and that is not among `left_to_cleanup`, the panes the restart
+/// cleanup is yet to drop ([`panes_left_to_restart_cleanup`]): a pane that
+/// cleanup drops takes no entry (journal/restore/268). Each pane is matched
+/// once, the first time it is seen ([`UiState::held_handover_seen`]). A pane
+/// with no record takes no entry, whatever its card shows
+/// (journal/restore/269, 270, 275-277).
+fn hand_over_held_saved_panes(
+    ui: &mut UiState,
+    st: &AppState,
+    tab_manager: &TabManager,
+    left_to_cleanup: &HashSet<String>,
+) {
+    if ui.held_unlisted_saved_panes.is_empty() {
+        return;
+    }
+    let mut panes: Vec<&str> = st
+        .sessions
+        .values()
+        .filter(|card| !incarnation_superseded(st, &card.incarnation))
+        .filter_map(|card| card.pane_id.as_deref())
+        .filter(|pane_id| {
+            ui.pane_metadata.contains_key(*pane_id)
+                && !ui.held_handover_seen.contains(*pane_id)
+                && !left_to_cleanup.contains(*pane_id)
+                && tab_manager.tab_index_for_pane(pane_id).is_none()
+        })
+        .collect();
+    panes.sort_unstable();
+    panes.dedup();
+    let mut taken = false;
+    for pane_id in panes {
+        let shown = pane_as_saved(ui, pane_id, &ui.pane_metadata[pane_id]);
+        taken |= take_one_matching(&mut ui.held_unlisted_saved_panes, &shown);
+        ui.held_handover_seen.insert(pane_id.to_owned());
+    }
+    if taken {
+        ui.mark_session_dirty();
+    }
+}
+
+/// The pane `pane_id` as a session save writes it: its recorded metadata
+/// under the name its card shows ([`config::SavedSession::snapshot`]).
+fn pane_as_saved(ui: &UiState, pane_id: &str, meta: &config::SavedPane) -> config::SavedPane {
+    let mut shown = meta.clone();
+    if let Some(name) = ui.pane_display_names.get(pane_id) {
+        shown.name = name.clone();
+    }
+    shown
+}
+
+/// Remove the first of `held` that [`same_plain_pane`] matches with `live`,
+/// so one live pane stands for one held entry; whether there was one.
+fn take_one_matching(held: &mut Vec<config::SavedPane>, live: &config::SavedPane) -> bool {
+    match held.iter().position(|entry| same_plain_pane(live, entry)) {
+        Some(index) => {
+            held.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Remove one of `pool` equal to `item`; whether there was one.
+fn take_one<T: PartialEq>(pool: &mut Vec<T>, item: &T) -> bool {
+    match pool.iter().position(|entry| entry == item) {
+        Some(index) => {
+            pool.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Journal/restore/258: two saved panes outside an orchestration that name
+/// the same folder, name and command.
+fn same_plain_pane(a: &config::SavedPane, b: &config::SavedPane) -> bool {
+    a.orchestration.is_none()
+        && b.orchestration.is_none()
+        && a.dir == b.dir
+        && a.name == b.name
+        && a.command == b.command
+}
+
+/// PRD #1790 Stage 4: what tells two saved orchestration tabs apart — the
+/// project the orchestration was resolved from, its configuration's name,
+/// and its title (`display_title`, else the configuration's name), so two
+/// instances of one configuration in one project, titled apart, are two.
+fn saved_team_identity(snap: &config::OrchestrationSnapshot) -> (&str, &str, &str) {
+    let title = snap
+        .display_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or(snap.config_name.as_str());
+    (snap.project_path.as_str(), snap.config_name.as_str(), title)
+}
+
+/// PRD #1790 Stage 4: [`saved_team_identity`], owned, so an orchestration
+/// tab keeps it ([`OrchestrationTabUi::teams`]) after the pane metadata it
+/// came from is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavedTeamIdentity {
+    project: String,
+    config_name: String,
+    title: String,
+}
+
+impl SavedTeamIdentity {
+    fn of(snap: &config::OrchestrationSnapshot) -> Self {
+        let (project, config_name, title) = saved_team_identity(snap);
+        Self {
+            project: project.to_owned(),
+            config_name: config_name.to_owned(),
+            title: title.to_owned(),
+        }
+    }
+
+    /// The identity an orchestration tab shows by itself: its folder, its
+    /// configuration's name and its title. For a tab opened from the
+    /// New agent form or restored from the saved session these are what its
+    /// start role's snapshot records; for one rebuilt from the daemon they
+    /// are what the daemon recorded when the team was started.
+    fn of_tab(tab: &Tab) -> Option<Self> {
+        match tab {
+            Tab::Orchestration {
+                name, cwd, config, ..
+            } => Some(Self {
+                project: cwd.clone(),
+                config_name: config.name.clone(),
+                title: name.clone(),
+            }),
+            Tab::Dashboard { .. } => None,
+        }
+    }
+
+    fn is(&self, snap: &config::OrchestrationSnapshot) -> bool {
+        saved_team_identity(snap)
+            == (
+                self.project.as_str(),
+                self.config_name.as_str(),
+                self.title.as_str(),
+            )
+    }
+}
+
+/// PRD #1790 Stage 4: the saved orchestrations of `saved` this run carries
+/// forward ([`UiState::held_saved_team_restores`]): each one but those at an
+/// index in `decided` (started again, handed to the trust prompt, left to
+/// the daemon, or refused) and those the daemon is known to hold — rebuilt
+/// from its panes into one of `tabs`, the titles and folders of the
+/// orchestration tabs the daemon brought back ([`saved_orchestration_rebuilt`]).
+/// `tabs` must not include one the startup restore opened from the saved
+/// session: that proves only its own entry was started again, which
+/// `decided` already records, and not another entry under the same title.
+///
+/// PR #2660 fix20: one tab holds one saved team. Two saved teams alike (one
+/// project, configuration and title) with one such tab open: one is the
+/// tab's, the other is carried.
+fn carried_saved_teams<'a>(
+    saved: &[config::SavedPane],
+    decided: &HashSet<usize>,
+    tabs: impl IntoIterator<Item = OpenTeamTab<'a>>,
+) -> Vec<config::SavedPane> {
+    let mut unclaimed: Vec<OpenTeamTab<'a>> = tabs.into_iter().collect();
+    saved
+        .iter()
+        .enumerate()
+        .filter(|(index, pane)| {
+            pane.orchestration.as_ref().is_some_and(|snap| {
+                !decided.contains(index) && !claim_rebuilt_tab(snap, &pane.dir, &mut unclaimed)
+            })
+        })
+        .map(|(_, pane)| pane.clone())
+        .collect()
+}
+
+/// PR #2660 fix20: [`saved_orchestration_rebuilt`] one for one. Takes the
+/// first of `unclaimed` that shows the saved team `snap`, saved from `dir`,
+/// out of the list, so it holds no second saved team alike; whether there
+/// was one.
+fn claim_rebuilt_tab(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    unclaimed: &mut Vec<OpenTeamTab<'_>>,
+) -> bool {
+    match unclaimed
+        .iter()
+        .position(|tab| saved_orchestration_rebuilt(snap, dir, std::iter::once(*tab)))
+    {
+        Some(index) => {
+            unclaimed.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// PR #2660 fix20, fix22: mark every orchestration tab open now as
+/// standing for its own saved team ([`OrchestrationTabUi::own_saved_team`]),
+/// when the carried list is made: each such tab is the saved team it was
+/// rebuilt or started again from, which the carry has already accounted
+/// for, or no saved team.
+fn mark_own_saved_team_tabs(ui: &mut UiState, tab_manager: &TabManager) {
+    for tab in tab_manager.tabs() {
+        if let Tab::Orchestration { id, .. } = tab {
+            ui.orch_tab(*id).own_saved_team = true;
+        }
+    }
+}
+
+/// PR #2660 fix22: the role panes running now in the tabs that stand for
+/// their own saved team ([`OrchestrationTabUi::own_saved_team`]), whichever
+/// of them carries the tab's saved snapshot, for
+/// [`keep_held_trust_restores`].
+fn own_saved_team_role_panes(ui: &UiState, tab_manager: &TabManager) -> HashSet<String> {
+    tab_manager
+        .tabs()
+        .iter()
+        .filter_map(|tab| match tab {
+            Tab::Orchestration {
+                id, role_pane_ids, ..
+            } if ui
+                .orchestration_tabs
+                .get(id)
+                .is_some_and(|tab| tab.own_saved_team) =>
+            {
+                Some(role_pane_ids.iter().filter(|pane| !pane.is_empty()))
+            }
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// PRD #1790 Stage 4: an open orchestration tab as
+/// [`saved_orchestration_rebuilt`] reads it: its title, its folder and its
+/// configuration's name.
+type OpenTeamTab<'a> = (&'a str, &'a str, &'a str);
+
+/// The open orchestration tabs' titles, folders and configuration names, as
+/// [`saved_orchestration_rebuilt`] reads them. A tab rebuilt from the daemon
+/// carries the configuration name the daemon recorded for its roles
+/// (`resolve_orch_config_for_hydration` keeps it when it synthesises the
+/// config), so it has one even when this machine has no copy of the
+/// project's configuration.
+fn open_orchestration_tabs(
+    tab_manager: &TabManager,
+) -> impl Iterator<Item = OpenTeamTab<'_>> + Clone {
+    tab_manager.tabs().iter().filter_map(|tab| match tab {
+        Tab::Orchestration {
+            name, cwd, config, ..
+        } => Some((name.as_str(), cwd.as_str(), config.name.as_str())),
+        Tab::Dashboard { .. } => None,
+    })
+}
+
+/// PRD #1790 Stage 4: record on the orchestration tab at `tab_index` which
+/// saved team it is ([`OrchestrationTabUi::teams`]): the identity the tab
+/// shows ([`SavedTeamIdentity::of_tab`]) and that of each saved snapshot its
+/// role panes carry now. Called when the tab is opened, restored from the
+/// saved session or rebuilt from the daemon, so no ordering of a later pane
+/// closure against a snapshot flush, which prunes a stopped start role's
+/// metadata, can lose it (`journal/restore/231`).
+fn remember_tab_team(ui: &mut UiState, tab_manager: &TabManager, tab_index: usize) {
+    let Some(tab) = tab_manager.tabs().get(tab_index) else {
+        return;
+    };
+    let Tab::Orchestration {
+        id, role_pane_ids, ..
+    } = tab
+    else {
+        return;
+    };
+    let identities: Vec<SavedTeamIdentity> = SavedTeamIdentity::of_tab(tab)
+        .into_iter()
+        .chain(role_pane_ids.iter().filter_map(|pane_id| {
+            ui.pane_metadata
+                .get(pane_id)?
+                .orchestration
+                .as_ref()
+                .map(SavedTeamIdentity::of)
+        }))
+        .collect();
+    let teams = &mut ui.orch_tab(*id).teams;
+    for identity in identities {
+        if !teams.contains(&identity) {
+            teams.push(identity);
+        }
+    }
+}
+
+/// PRD #1790 Stage 4: [`remember_tab_team`] for every open orchestration
+/// tab. Each tab already recorded its team when it opened; this also picks
+/// up a snapshot whose title changed since, before a role pane's metadata
+/// can go: a close the person asked for ([`close_tab_by_index`]) and a pane
+/// the daemon reported gone ([`apply_pane_closure`]).
+fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) {
+    for tab_index in 0..tab_manager.tabs().len() {
+        remember_tab_team(ui, tab_manager, tab_index);
+    }
+}
+
+/// PRD #1790 Stage 4: the person closed an orchestration tab that was the
+/// saved teams `closed`; a carried saved orchestration of the same team
+/// ([`saved_team_identity`]) goes with it, so a later start does not start
+/// again what the person closed. PR #2660 fix20: one, as the tab left one
+/// out of a save ([`keep_held_trust_restores`]); a second alike stays held.
+/// The caller passes nothing for a tab that stands for a saved team of its
+/// own ([`OrchestrationTabUi::own_saved_team`]).
+fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[SavedTeamIdentity]) {
+    if let Some(index) = ui.held_saved_team_restores.iter().position(|held| {
+        held.orchestration
+            .as_ref()
+            .is_some_and(|snap| closed.iter().any(|live| live.is(snap)))
+    }) {
+        ui.held_saved_team_restores.remove(index);
+    }
 }
 
 /// PRD #89 M1.2 — flush the saved-session snapshot to disk when the coalescer
@@ -14474,24 +15384,19 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
 /// without writing on every keystroke. Mirrors the pre-teardown snapshot block
 /// (build from the live panes, clear when empty), then records the write so the
 /// throttle re-arms.
-fn flush_session_snapshot_if_due(ui: &mut UiState, state: &SharedState, tab_manager: &TabManager) {
+fn flush_session_snapshot_if_due(
+    ui: &mut UiState,
+    state: &SharedState,
+    pane: &dyn PaneController,
+    tab_manager: &TabManager,
+) {
     let now = ui.session_epoch.elapsed();
     if !ui.session_coalescer.is_due(now) {
         return;
     }
-    let live_panes = state.blocking_read().managed_pane_ids.clone();
-    // Issue #929: record which roles each orchestration is running now.
-    tab_manager.record_started_roles(&mut ui.pane_metadata, &live_panes);
-    let mut session =
-        config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, &live_panes);
-    // PRD #196: overlay the runtime last-command onto the live-pane snapshot so
-    // it persists across restarts (the snapshot builder only knows panes).
-    session.last_command = ui.last_command.clone();
-    // Issue #949: same overlay for the user's position — tab state, which the
-    // pane-derived snapshot builder cannot know. `track_session_focus` keeps
-    // `ui.session_focus` current and is what marked this write dirty.
-    session.focus = ui.session_focus.clone();
-    keep_held_trust_restores(ui, &mut session);
+    // Issue #949: `track_session_focus` keeps `ui.session_focus` current and
+    // is what marked this write dirty.
+    let session = build_session_snapshot(ui, state, pane, tab_manager);
     // PRD #89 review-fix F10: only mark the write as done (clearing the dirty
     // flag via `record_write`) when the persist actually SUCCEEDED. On a
     // transient disk error we leave the coalescer dirty so the next loop
@@ -14533,6 +15438,121 @@ fn flush_session_snapshot_if_due(ui: &mut UiState, state: &SharedState, tab_mana
             }
         }
     }
+}
+
+/// The session a save writes now, built the one way both saves build it —
+/// the coalesced save ([`flush_session_snapshot_if_due`]) and the final save
+/// on the way out ([`final_session_snapshot`]), which a clean detach on a
+/// terminal hangup writes too: the
+/// held saved panes handed over first ([`hand_over_held_saved_panes`]), the
+/// live panes less those whose records the restart cleanup will drop
+/// ([`panes_left_to_restart_cleanup`]), the last command and position, then
+/// what this run holds for later ([`keep_held_trust_restores`]).
+fn build_session_snapshot(
+    ui: &mut UiState,
+    state: &SharedState,
+    pane: &dyn PaneController,
+    tab_manager: &TabManager,
+) -> config::SavedSession {
+    // Journal/restore/278, 280, 281, 282: a frame's save runs before that
+    // frame's restart cleanup. The panes whose records the cleanup would drop
+    // for the cards queued now and the panes lost now are left out, and no
+    // others. They, the hand-over and the live panes are read under one read
+    // lock, so a card the event subscriber drops and queues meanwhile is
+    // either still live in this read or already queued in it; a card queued
+    // after this read is the next save's to leave out, and the save on the
+    // way out looks again ([`final_session_snapshot`]). Each record is set
+    // aside rather than dropped, so the cleanup decides.
+    let (stale, live_panes) = {
+        let st = state.blocking_read();
+        let stale = panes_left_to_restart_cleanup(&st, pane);
+        // Journal/restore/268: such a pane takes no held saved pane either.
+        hand_over_held_saved_panes(ui, &st, tab_manager, &stale);
+        (stale, st.managed_pane_ids.clone())
+    };
+    // Issue #929: record which roles each orchestration is running now.
+    tab_manager.record_started_roles(&mut ui.pane_metadata, &live_panes);
+    let set_aside: Vec<(String, config::SavedPane)> = stale
+        .iter()
+        .filter_map(|pane_id| ui.pane_metadata.remove_entry(pane_id))
+        .collect();
+    let mut session =
+        config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, &live_panes);
+    ui.pane_metadata.extend(
+        set_aside
+            .into_iter()
+            .filter(|(pane_id, _)| live_panes.contains(pane_id)),
+    );
+    // PRD #196: overlay the runtime last-command onto the live-pane snapshot so
+    // it persists across restarts (the snapshot builder only knows panes).
+    session.last_command = ui.last_command.clone();
+    // Issue #949: same overlay for the user's position — tab state, which the
+    // pane-derived snapshot builder cannot know.
+    session.focus = ui.session_focus.clone();
+    let own = own_saved_team_role_panes(ui, tab_manager);
+    keep_held_trust_restores(ui, &own, &mut session);
+    session
+}
+
+/// How many times the save on the way out runs the restart cleanup and
+/// builds its session before it writes what it has ([`final_session_snapshot`]).
+const FINAL_SAVE_ATTEMPTS: usize = 3;
+
+/// Journal/restore/282: the session the save on the way out writes — on a
+/// quit, a detach, a clean detach on a terminal hangup, and a terminal I/O
+/// error that ends the render loop alike. No frame follows that save, so no
+/// later restart cleanup or save settles what it writes: it runs the restart
+/// cleanup ([`process_restart_drops`]) first, reads the position
+/// ([`track_session_focus`]), builds the session
+/// ([`build_session_snapshot`]), and then checks whether the controller
+/// reports a pane lost or the event subscriber has queued a card; when
+/// either holds, it runs all of it again, up to [`FINAL_SAVE_ATTEMPTS`]
+/// times. The session returned leaves out the panes whose records the
+/// cleanup would drop for the cards queued and the panes lost when that
+/// build read the state. Two cases stay in it: the last attempt's session is
+/// returned even when the check after it found a card queued or a pane lost
+/// during that build, and a card queued or a pane lost after the check is
+/// not seen by this save at all. The state lock is not held while the
+/// session is written to disk.
+fn final_session_snapshot(
+    ui: &mut UiState,
+    state: &SharedState,
+    pane: &dyn PaneController,
+    tab_manager: &mut TabManager,
+) -> config::SavedSession {
+    let mut attempt = 1;
+    loop {
+        process_restart_drops(state, pane, tab_manager, ui);
+        // Issue #949 / journal/restore/284: the position is read after the
+        // cleanup, so it names no tab or pane the cleanup just dropped.
+        track_session_focus(ui, tab_manager);
+        let session = build_session_snapshot(ui, state, pane, tab_manager);
+        // Journal/restore/283: the controller first, then the queue. Only this
+        // thread takes the queue, so an empty queue now means it was empty
+        // when the controller answered too: one view, without asking the
+        // controller under the state lock.
+        let lost = !pane.panes_lost_to_restart().is_empty();
+        let settled = !lost && state.blocking_read().pending_restart_drops.is_empty();
+        if settled || attempt == FINAL_SAVE_ATTEMPTS {
+            return session;
+        }
+        attempt += 1;
+    }
+}
+
+/// Journal/restore/278, 280, 281: the panes whose records the render loop's
+/// restart cleanup ([`process_restart_drops`]) would drop for the cards
+/// queued in `st` and the panes the controller reports lost now, by the plan
+/// that cleanup runs ([`plan_restart_cleanup`]). Empty when neither holds
+/// anything to drop.
+fn panes_left_to_restart_cleanup(st: &AppState, pane: &dyn PaneController) -> HashSet<String> {
+    plan_restart_cleanup(
+        st,
+        &st.pending_restart_drops,
+        pane,
+        &pane.panes_lost_to_restart(),
+    )
+    .records
 }
 
 /// Issue #949 — keep [`UiState::session_focus`] current and mark the
@@ -14743,7 +15763,10 @@ enum RunningRelist {
 /// Journal/restore/212: the panes the daemon runs now, for a saved-workspace
 /// decision made after startup hydration committed `hydrated`.
 /// [`RunningRelist::Hydrated`] while that listing is still the event stream's
-/// process's view. Once the stream has moved to another process
+/// process's view; never when `listing` says startup hydration dropped every
+/// listing it read (journal/restore/244), since an empty `hydrated` then says
+/// nothing about what runs, and [`RunningRelist::Unknown`], with no re-list,
+/// when its listing failed or timed out (journal/restore/252). Once the stream has moved to another process
 /// ([`hydrated_listing_superseded`]), what that listing says ran describes no
 /// pane of the process the saved workspace would be restored onto, so `list`
 /// reads the daemon again and a listing from the stream's process is the view;
@@ -14754,6 +15777,7 @@ enum RunningRelist {
 fn relisted_running_panes(
     state: &SharedState,
     hydrated: &[HydratedPane],
+    listing: StartupListing,
     mut list: impl FnMut() -> Option<(
         Vec<crate::agent_pty::AgentRecord>,
         crate::daemon_client::Incarnation,
@@ -14763,8 +15787,15 @@ fn relisted_running_panes(
         let st = state.blocking_read();
         listing.iter().any(|h| hydrated_listing_superseded(&st, h))
     };
-    if !superseded(hydrated) {
-        return RunningRelist::Hydrated;
+    match listing {
+        StartupListing::Failed => {
+            tracing::warn!(
+                "saved workspace: the startup listing of the daemon's agents failed; starting none of it"
+            );
+            return RunningRelist::Unknown;
+        }
+        StartupListing::Committed if !superseded(hydrated) => return RunningRelist::Hydrated,
+        StartupListing::Committed | StartupListing::Dropped => {}
     }
     for _ in 0..STARTUP_HYDRATION_LISTINGS {
         let Some((records, incarnation)) = list() else {
@@ -15032,10 +16063,1705 @@ fn daemon_auto_restores() -> Option<bool> {
         .map(|caps| caps.supports(crate::daemon_protocol::CAP_AUTO_RESTORE))
 }
 
+/// PRD #1790 Stage 4: what the attached daemon says of the saved teams it
+/// brings back itself ([`daemon_listed_teams`]).
+enum TeamListing {
+    /// It said it does not restore teams (a daemon from a deck version
+    /// before it did): the saved layout is the only way a team comes back.
+    NotRestored,
+    /// It restores teams, and this is its interrupted work list.
+    Listed(Box<crate::interrupted_work::InterruptedList>),
+    /// It could not be asked, or its list could not be read within
+    /// [`SAVED_RESTORE_LIST_TIMEOUT`]: it may hold any saved team.
+    Unknown,
+}
+
+/// PRD #1790 Stage 4: the attached daemon's interrupted work list, when it
+/// restores teams ([`crate::daemon_protocol::CAP_RESTORE_TEAMS`]).
+fn daemon_listed_teams() -> TeamListing {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return TeamListing::Unknown;
+    };
+    let client = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    )
+    .with_protocol_gate();
+    handle.block_on(async {
+        tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, async {
+            let Ok(caps) = client.capabilities().await else {
+                return TeamListing::Unknown;
+            };
+            if !caps.supports(crate::daemon_protocol::CAP_RESTORE_TEAMS) {
+                return TeamListing::NotRestored;
+            }
+            match client.list_interrupted_work(false, None).await {
+                Ok(crate::daemon_client::GatedQuery::Answered(list)) => {
+                    TeamListing::Listed(Box::new(list))
+                }
+                Ok(crate::daemon_client::GatedQuery::Unsupported) | Err(_) => TeamListing::Unknown,
+            }
+        })
+        .await
+        .unwrap_or(TeamListing::Unknown)
+    })
+}
+
+/// PRD #1790 Stage 4: whether one of `tabs`, the open orchestration tabs'
+/// titles, folders and configuration names ([`open_orchestration_tabs`]), is
+/// the saved orchestration tab `snap`, saved from `dir`, rebuilt from the
+/// daemon's panes. A tab is matched by its folder, its configuration's name
+/// and its title, as the saved tab is (`display_title`, else its
+/// configuration's name), so two instances of one configuration in one
+/// folder, titled apart, are told apart, and so is another configuration
+/// in that folder under the same title (`journal/restore/232`).
+fn saved_orchestration_rebuilt<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    mut tabs: impl Iterator<Item = OpenTeamTab<'a>>,
+) -> bool {
+    let (_, config_name, title) = saved_team_identity(snap);
+    tabs.any(|(name, cwd, config)| name == title && cwd == dir && config == config_name)
+}
+
+/// PRD #1790 Stage 4: what a daemon that restores teams says of one saved
+/// orchestration tab ([`saved_team_verdict`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedTeamVerdict {
+    /// The daemon brought the team back, or still lists it: it is left to
+    /// the daemon.
+    LeftToDaemon,
+    /// The daemon's list is complete for the team and does not show it: it
+    /// starts again from its saved layout.
+    Absent,
+    /// The list could not be read, or does not show enough to tell: the team
+    /// is held back, with a warning, since the daemon may hold it.
+    Unknown,
+}
+
+/// PRD #1790 Stage 4: whether the saved orchestration tab `snap`, saved from
+/// `dir`, is left to a daemon that restores teams rather than started again
+/// from its saved layout with its prompt sent again. It is when the daemon
+/// brought the team back ([`saved_orchestration_rebuilt`]); and when its list
+/// (`listed`) still shows it in Interrupted work, as an orchestration of
+/// that configuration name in that folder or as a dispatched unit in that
+/// folder, from where it comes back with its conversation, unless none of its
+/// members can come back in its seat ([`RestoreReason::RoleSeatUnknown`]),
+/// which only the saved layout starts again.
+///
+/// The answer is [`SavedTeamVerdict::Unknown`] when the list could not be read
+/// (`None`), and when it is not provably complete for this team: it says it
+/// is incomplete or omitted items, or an item that may be this team omitted
+/// members, was cut, or has a member whose folder it could not read.
+///
+/// [`RestoreReason::RoleSeatUnknown`]: crate::interrupted_work::RestoreReason::RoleSeatUnknown
+fn saved_team_verdict<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>>,
+    listed: Option<&crate::interrupted_work::InterruptedList>,
+) -> SavedTeamVerdict {
+    saved_team_verdict_claiming(snap, dir, tabs, listed, &[], &mut HashSet::new())
+}
+
+/// PR #2660 fix24 (fix22 audit S1): what a listed item that may be the saved
+/// team `snap`, saved from `dir`, is to the tabs the daemon rebuilt in that
+/// folder ([`item_of_rebuilt_tab`]). A team the daemon brought partly back
+/// has both a tab and an item, for its unreturned roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListedTeamTab {
+    /// No rebuilt tab is its team: the item is a team of its own.
+    None,
+    /// It is the team of a rebuilt tab that does not show `snap` (another
+    /// title or configuration): it says nothing of `snap`.
+    Other,
+    /// It is the team of a rebuilt tab that shows `snap`, which another
+    /// saved tab alike took: no answer for this one.
+    Alike,
+    /// It may be a rebuilt tab's team: an orchestration instance is missing
+    /// on one side (a daemon or a launch record from before it was listed).
+    Unsure,
+}
+
+/// PR #2660 fix24: [`ListedTeamTab`] for `item`, by the orchestration
+/// instance its roles' launch records name and the one `rebuilt`'s roles
+/// carry. Roles whose seat is unknown are left out, as the verdict leaves
+/// them out.
+fn item_of_rebuilt_tab(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    item: &crate::interrupted_work::InterruptedItem,
+    rebuilt: &[DaemonTeamTab<'_>],
+) -> ListedTeamTab {
+    use crate::interrupted_work::{RestoreReason, RestoreVerdict};
+    let here: Vec<&DaemonTeamTab<'_>> = rebuilt
+        .iter()
+        .filter(|((_, cwd, _), _)| *cwd == dir)
+        .collect();
+    if here.is_empty() {
+        return ListedTeamTab::None;
+    }
+    let instances: Vec<Option<&str>> = item
+        .agents
+        .iter()
+        .filter(|agent| {
+            agent.restore
+                != (RestoreVerdict::NotRestorable {
+                    reason: RestoreReason::RoleSeatUnknown,
+                })
+        })
+        .map(|agent| agent.orchestration_id.as_deref())
+        .collect();
+    if let Some((tab, _)) = here
+        .iter()
+        .find(|(_, tab_id)| tab_id.is_some() && instances.contains(tab_id))
+    {
+        return if saved_orchestration_rebuilt(snap, dir, std::iter::once(*tab)) {
+            ListedTeamTab::Alike
+        } else {
+            ListedTeamTab::Other
+        };
+    }
+    if instances.is_empty()
+        || item.agents_omitted > 0
+        || instances.contains(&None)
+        || here.iter().any(|(_, tab_id)| tab_id.is_none())
+    {
+        ListedTeamTab::Unsure
+    } else {
+        ListedTeamTab::None
+    }
+}
+
+/// [`saved_team_verdict`], one for one across the saved tabs of one start
+/// (PR #2660 fix22, fix20 audit S1): `claimed` holds the items of `listed`
+/// an earlier saved tab was left to, and a listed item that shows this team
+/// is claimed for it. An item another saved tab claimed is no answer for
+/// this one, so a second saved tab alike with no item of its own is held
+/// ([`SavedTeamVerdict::Unknown`]), and carried, rather than left to the
+/// daemon with the first.
+///
+/// PR #2660 fix24 (fix22 audit S1): nor is the item of a team whose tab the
+/// daemon rebuilt (`rebuilt`, claimed or not): a team brought partly back is
+/// one team, so its tab and its listed roles stand for one saved tab
+/// between them. An item that cannot be told apart from such a tab's
+/// ([`ListedTeamTab::Unsure`]) holds this saved tab rather than taking it.
+fn saved_team_verdict_claiming<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>>,
+    listed: Option<&crate::interrupted_work::InterruptedList>,
+    rebuilt: &[DaemonTeamTab<'_>],
+    claimed: &mut HashSet<crate::work_journal::WorkId>,
+) -> SavedTeamVerdict {
+    use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
+    if saved_orchestration_rebuilt(snap, dir, tabs) {
+        return SavedTeamVerdict::LeftToDaemon;
+    }
+    let Some(list) = listed else {
+        return SavedTeamVerdict::Unknown;
+    };
+    let config_name = snap.config_name.as_str();
+    let mut unsure = list.incomplete || list.omitted > 0;
+    for item in &list.items {
+        // Whether the item is this team by name, and whether it may be.
+        let (named, may_be_named) = match item.kind {
+            ItemKind::Orchestration => {
+                let exact = item.name.as_deref() == Some(config_name);
+                let may = exact
+                    || match item.name.as_deref() {
+                        None => true,
+                        Some(name) => item.cut && config_name.starts_with(name),
+                    };
+                (exact && !item.cut, may)
+            }
+            // A dispatched unit's worktree is its own.
+            ItemKind::Unit => (!item.cut, true),
+            ItemKind::Agent => (false, false),
+        };
+        if !may_be_named {
+            continue;
+        }
+        let of_tab = item_of_rebuilt_tab(snap, dir, item, rebuilt);
+        match of_tab {
+            ListedTeamTab::Other => continue,
+            ListedTeamTab::Alike => {
+                unsure = true;
+                continue;
+            }
+            ListedTeamTab::None | ListedTeamTab::Unsure => {}
+        }
+        for agent in &item.agents {
+            if agent.restore
+                == (RestoreVerdict::NotRestorable {
+                    reason: RestoreReason::RoleSeatUnknown,
+                })
+            {
+                continue;
+            }
+            match agent.folder.as_deref() {
+                Some(folder) if folder == dir && named => {
+                    if of_tab == ListedTeamTab::None && claimed.insert(item.id.clone()) {
+                        return SavedTeamVerdict::LeftToDaemon;
+                    }
+                    // Another saved tab's, or perhaps a rebuilt tab's:
+                    // says nothing of whether the daemon holds this one.
+                    unsure = true;
+                    break;
+                }
+                Some(folder) if folder == dir || (item.cut && dir.starts_with(folder)) => {
+                    unsure = true;
+                }
+                Some(_) => {}
+                None => unsure = true,
+            }
+        }
+        if item.agents_omitted > 0 {
+            unsure = true;
+        }
+    }
+    if unsure {
+        SavedTeamVerdict::Unknown
+    } else {
+        SavedTeamVerdict::Absent
+    }
+}
+
+/// PR #2660 fix20, fix22: decides, for each saved orchestration tab of a
+/// cold start in turn, whether the attached daemon holds it, one for one: a
+/// tab the daemon rebuilt is left one saved team ([`claim_rebuilt_tab`]),
+/// and so is each team the daemon's list shows, by its item
+/// ([`saved_team_verdict_claiming`]).
+struct SavedTeamDecider<'a> {
+    unclaimed: Vec<OpenTeamTab<'a>>,
+    /// Every tab the daemon rebuilt, claimed or not, with its instance.
+    rebuilt: Vec<DaemonTeamTab<'a>>,
+    listed: &'a TeamListing,
+    claimed_items: HashSet<crate::work_journal::WorkId>,
+}
+
+/// PR #2660 fix24: an orchestration tab rebuilt from the daemon's panes
+/// ([`OpenTeamTab`]) and the orchestration instance its roles carry
+/// (`orchestration_id`), `None` when it has none.
+type DaemonTeamTab<'a> = (OpenTeamTab<'a>, Option<&'a str>);
+
+impl<'a> SavedTeamDecider<'a> {
+    fn new(tabs: impl IntoIterator<Item = DaemonTeamTab<'a>>, listed: &'a TeamListing) -> Self {
+        let rebuilt: Vec<DaemonTeamTab<'a>> = tabs.into_iter().collect();
+        Self {
+            unclaimed: rebuilt.iter().map(|(tab, _)| *tab).collect(),
+            rebuilt,
+            listed,
+            claimed_items: HashSet::new(),
+        }
+    }
+
+    /// The verdict on the saved orchestration tab `snap`, saved from `dir`.
+    fn verdict(&mut self, snap: &config::OrchestrationSnapshot, dir: &str) -> SavedTeamVerdict {
+        if claim_rebuilt_tab(snap, dir, &mut self.unclaimed) {
+            return SavedTeamVerdict::LeftToDaemon;
+        }
+        match self.listed {
+            TeamListing::NotRestored => SavedTeamVerdict::Absent,
+            TeamListing::Listed(list) => saved_team_verdict_claiming(
+                snap,
+                dir,
+                std::iter::empty(),
+                Some(list),
+                &self.rebuilt,
+                &mut self.claimed_items,
+            ),
+            TeamListing::Unknown => saved_team_verdict(snap, dir, std::iter::empty(), None),
+        }
+    }
+
+    /// The daemon's tabs no saved team was left to.
+    fn unclaimed_tabs(&self) -> impl Iterator<Item = OpenTeamTab<'a>> + '_ {
+        self.unclaimed.iter().copied()
+    }
+}
+
+/// PRD #1790 Stage 4: whether the saved orchestration tab `snap` is not
+/// started again from its saved layout: [`saved_team_verdict`] is anything
+/// but [`SavedTeamVerdict::Absent`].
+#[cfg(test)]
+fn saved_orchestration_left_to_daemon<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    tabs: impl Iterator<Item = OpenTeamTab<'a>>,
+    listed: Option<&crate::interrupted_work::InterruptedList>,
+) -> bool {
+    saved_team_verdict(snap, dir, tabs, listed) != SavedTeamVerdict::Absent
+}
+
+/// PRD #1790 Stage 4: the status line naming the saved teams `held` that the
+/// startup restore held back ([`SavedTeamVerdict::Unknown`]), shown in the
+/// running session; the full warning for each is printed on exit too.
+fn held_saved_teams_status(held: &[String]) -> Option<String> {
+    let names = held
+        .iter()
+        .map(|title| format!("'{title}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match held.len() {
+        0 => None,
+        1 => Some(format!(
+            "Orchestration {names} was not started again: look for it in Interrupted work \
+             (details are printed on exit)"
+        )),
+        _ => Some(format!(
+            "Orchestrations {names} were not started again: look for them in Interrupted \
+             work (details are printed on exit)"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod saved_restore_tests {
     use super::*;
+    use spec::spec;
     use std::cell::Cell;
+
+    /// Scenario: A saved team has no live tab and the daemon's listing fails or times out. The restore decision must hold the team back rather than replaying its saved prompt without a person's Resume.
+    #[spec("journal/restore/195")]
+    #[test]
+    fn journal_restore_195_an_unavailable_team_list_does_not_authorize_replay() {
+        assert!(
+            saved_orchestration_left_to_daemon(
+                &team_snapshot(),
+                "/work/team",
+                std::iter::empty(),
+                None,
+            ),
+            "a failed or timed-out daemon list must hold saved work back, not replay its prompt"
+        );
+    }
+
+    /// Scenario: A saved orchestration is still listed by the daemon as a dispatched unit. Its saved prompt must remain held just as it would for a directly launched orchestration.
+    #[spec("journal/restore/195")]
+    #[test]
+    fn journal_restore_195_a_listed_team_unit_is_not_replayed() {
+        let mut list = listed_team(None);
+        list.items[0].kind = crate::interrupted_work::ItemKind::Unit;
+        assert!(
+            saved_orchestration_left_to_daemon(
+                &team_snapshot(),
+                "/work/team",
+                std::iter::empty(),
+                Some(&list),
+            ),
+            "a listed dispatched team must not be replayed from its saved layout"
+        );
+    }
+
+    /// Scenario: A restored team tab uses the person's display title instead of its configuration name. Matching that live title and folder must suppress saved-team replay even after its old interrupted row is gone.
+    #[spec("journal/restore/199")]
+    #[test]
+    fn journal_restore_199_a_live_display_title_prevents_saved_team_replay() {
+        let mut snap = team_snapshot();
+        snap.display_title = Some("Release review".into());
+        assert!(
+            saved_orchestration_left_to_daemon(
+                &snap,
+                "/work/team",
+                [("Release review", "/work/team", "team")].into_iter(),
+                Some(&crate::interrupted_work::InterruptedList::default()),
+            ),
+            "the hydrated tab's display title must identify the already restored team"
+        );
+    }
+
+    /// Scenario: The deck starts cold with two saved tabs of one team alike (same folder, configuration and title), each with its own task, and the daemon's Interrupted work list shows the team once. One saved tab is left to the daemon's listed team; the other is held and kept in the saved session, rather than also being left to that one listed team and lost.
+    #[spec("journal/restore/274")]
+    #[test]
+    fn journal_restore_274_one_listed_team_stands_for_one_of_two_alike_saved_teams() {
+        let saved_team = |prompt: &str| {
+            let mut snap = team_snapshot();
+            snap.orchestrator_prompt = prompt.into();
+            config::SavedPane {
+                dir: "/work/team".into(),
+                name: "orchestrator".into(),
+                command: "echo orch".into(),
+                mode: None,
+                orchestration: Some(snap),
+            }
+        };
+        let saved = vec![saved_team("task A"), saved_team("task B")];
+        // The verdicts a cold start gives the saved tabs in turn, and what it
+        // carries forward.
+        let decide = |listing: &TeamListing| {
+            let mut decider = SavedTeamDecider::new(std::iter::empty(), listing);
+            let mut decided = HashSet::new();
+            let mut verdicts = Vec::new();
+            for (index, pane) in saved.iter().enumerate() {
+                let verdict = decider.verdict(pane.orchestration.as_ref().unwrap(), &pane.dir);
+                if verdict != SavedTeamVerdict::Unknown {
+                    decided.insert(index);
+                }
+                verdicts.push(verdict);
+            }
+            let carried: Vec<String> =
+                carried_saved_teams(&saved, &decided, decider.unclaimed_tabs())
+                    .iter()
+                    .map(|pane| {
+                        pane.orchestration
+                            .as_ref()
+                            .unwrap()
+                            .orchestrator_prompt
+                            .clone()
+                    })
+                    .collect();
+            (verdicts, carried)
+        };
+        let once = TeamListing::Listed(Box::new(listed_team(None)));
+        assert_eq!(
+            decide(&once),
+            (
+                vec![SavedTeamVerdict::LeftToDaemon, SavedTeamVerdict::Unknown],
+                vec!["task B".to_string()]
+            ),
+            "one listed team stands for one saved tab; the other is held and carried"
+        );
+        // Control: the list shows the team twice, as two items.
+        let mut twice = listed_team(None);
+        let mut second = twice.items[0].clone();
+        second.id =
+            serde_json::from_value(serde_json::json!("w-abcdefgh-0000000000000002")).unwrap();
+        twice.items.push(second);
+        assert_eq!(
+            decide(&TeamListing::Listed(Box::new(twice))),
+            (
+                vec![
+                    SavedTeamVerdict::LeftToDaemon,
+                    SavedTeamVerdict::LeftToDaemon
+                ],
+                Vec::<String>::new()
+            ),
+            "two listed teams stand for both saved tabs"
+        );
+    }
+
+    /// Scenario: The deck starts cold with two saved tabs of one team alike, each with its own task, while the daemon brought one team partly back: its tab is open and its unreturned role is still listed in Interrupted work. One saved tab is left to that team; the other is held and kept in the saved session, rather than being left to the same team's listed role.
+    #[spec("journal/restore/279")]
+    #[test]
+    fn journal_restore_279_a_partly_restored_team_stands_for_one_of_two_alike_saved_teams() {
+        let saved_team = |prompt: &str| {
+            let mut snap = team_snapshot();
+            snap.orchestrator_prompt = prompt.into();
+            config::SavedPane {
+                dir: "/work/team".into(),
+                name: "orchestrator".into(),
+                command: "echo orch".into(),
+                mode: None,
+                orchestration: Some(snap),
+            }
+        };
+        let saved = vec![saved_team("task A"), saved_team("task B")];
+        // The team the daemon brought partly back: its tab, under the
+        // instance its roles were started with, and its listed item.
+        let decide = |listing: &TeamListing| {
+            let mut decider =
+                SavedTeamDecider::new([(("team", "/work/team", "team"), Some("orch-x"))], listing);
+            let mut decided = HashSet::new();
+            let mut verdicts = Vec::new();
+            for (index, pane) in saved.iter().enumerate() {
+                let verdict = decider.verdict(pane.orchestration.as_ref().unwrap(), &pane.dir);
+                if verdict != SavedTeamVerdict::Unknown {
+                    decided.insert(index);
+                }
+                verdicts.push(verdict);
+            }
+            let carried: Vec<String> =
+                carried_saved_teams(&saved, &decided, decider.unclaimed_tabs())
+                    .iter()
+                    .map(|pane| {
+                        pane.orchestration
+                            .as_ref()
+                            .unwrap()
+                            .orchestrator_prompt
+                            .clone()
+                    })
+                    .collect();
+            (verdicts, carried)
+        };
+        // The listed item, its unreturned role naming `instance`.
+        let listed = |instance: Option<&str>| {
+            let mut list = listed_team(None);
+            list.items[0].agents[0].orchestration_id = instance.map(str::to_owned);
+            TeamListing::Listed(Box::new(list))
+        };
+        let held = (
+            vec![SavedTeamVerdict::LeftToDaemon, SavedTeamVerdict::Unknown],
+            vec!["task B".to_string()],
+        );
+        assert_eq!(
+            decide(&listed(Some("orch-x"))),
+            held,
+            "the partly restored team's tab and its listed role are one team: it stands for \
+             one saved tab, and the other is held and carried with its own task"
+        );
+        assert_eq!(
+            decide(&listed(None)),
+            held,
+            "a listed role that does not say which team it served may be the open tab's: the \
+             second saved tab is held, not left to it"
+        );
+        // Control: the listed team is another one, fully interrupted.
+        assert_eq!(
+            decide(&listed(Some("orch-y"))),
+            (
+                vec![
+                    SavedTeamVerdict::LeftToDaemon,
+                    SavedTeamVerdict::LeftToDaemon
+                ],
+                Vec::<String>::new()
+            ),
+            "a listed team of another instance stands for the second saved tab"
+        );
+    }
+
+    /// PR #2660 fix24: a name set through the daemon by another client
+    /// retitles every card of its pane and the pane's saved name, replaces a
+    /// name still waiting for the card and the one an unanswered rename would
+    /// go back to, and marks the saved workspace for a write; a cleared name
+    /// gives the cards their default back; the same name again changes
+    /// nothing.
+    #[test]
+    fn a_daemon_label_retitles_the_cards_of_its_pane() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.display_names.insert("s1".into(), "old".into());
+        ui.display_names.insert("other".into(), "other".into());
+        ui.pane_display_names.insert("p1".into(), "old".into());
+        ui.pane_names.insert("p1".into(), "pending".into());
+        ui.renamed_from.insert(
+            "p1".into(),
+            ("s1".into(), Some("older".into()), Some("older".into())),
+        );
+        apply_pane_label(&mut ui, &["s1", "s2"], "p1", Some("new".into()));
+        assert_eq!(ui.display_names["s1"], "new");
+        assert_eq!(ui.display_names["s2"], "new");
+        assert_eq!(ui.display_names["other"], "other");
+        assert_eq!(ui.pane_display_names["p1"], "new");
+        assert_eq!(ui.pane_names["p1"], "new");
+        assert_eq!(
+            ui.renamed_from["p1"],
+            ("s1".into(), Some("new".into()), Some("new".into()))
+        );
+        assert!(ui.session_coalescer.is_due(std::time::Duration::ZERO));
+        ui.session_coalescer.record_write(std::time::Duration::ZERO);
+        apply_pane_label(&mut ui, &["s1", "s2"], "p1", Some("new".into()));
+        assert!(
+            !ui.session_coalescer
+                .is_due(std::time::Duration::from_secs(3600)),
+            "the same name again changes nothing"
+        );
+        apply_pane_label(&mut ui, &["s1", "s2"], "p1", None);
+        assert!(!ui.display_names.contains_key("s1"));
+        assert!(!ui.display_names.contains_key("s2"));
+        assert!(!ui.pane_display_names.contains_key("p1"));
+        assert!(!ui.pane_names.contains_key("p1"));
+        assert_eq!(ui.renamed_from["p1"], ("s1".into(), None, None));
+        assert!(
+            ui.session_coalescer
+                .is_due(std::time::Duration::from_secs(3600))
+        );
+    }
+
+    /// PR #2660 fix28 (fix26 audit F2, the render loop's half): the pane
+    /// attached here is still agent 1's when agent 1's label, from daemon
+    /// process P, is applied, but the pane's card, learned from P, already
+    /// names agent 2. Neither the card, nor the pane's dashboard and saved
+    /// name, nor the pane's own name takes agent 1's label. fix30: nor once
+    /// the card names no agent (the attachment is no longer followed).
+    /// Control: once the card names agent 1, the label reaches all three.
+    #[test]
+    fn a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card() {
+        use crate::daemon_client::Incarnation;
+        let daemon = Incarnation::from(Some("one-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(daemon.clone()));
+        let mut app = AppState::default();
+        app.seed_hydrated_session_learned(
+            "p1".into(),
+            None,
+            None,
+            Some("2".into()),
+            None,
+            daemon.clone(),
+        );
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_display_names
+            .insert("p1".into(), "agent-two".into());
+        let label = crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-agents-name".into()),
+        };
+
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.is_none()),
+            "agent 2's card keeps its name"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("agent-two"),
+            "the pane's dashboard and saved name stays agent 2's"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+        for card in state.blocking_write().sessions.values_mut() {
+            card.agent_id = None;
+        }
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("agent-two"),
+            "a card that names no agent does not let the attachment rename the pane"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+        for card in state.blocking_write().sessions.values_mut() {
+            card.agent_id = Some("1".into());
+        }
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &daemon);
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.as_deref() == Some("old-agents-name"))
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("old-agents-name")
+        );
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some("old-agents-name")
+        );
+    }
+
+    /// The daemon's card-surfacing start for `agent` on `pane`, as the
+    /// stream carries it: the card names no agent of its own, only the start.
+    fn surfacing_start(pane: &str, agent: &str) -> crate::event::AgentEvent {
+        use crate::event::{AgentEvent, AgentType, EventType};
+        AgentEvent {
+            session_id: crate::state::placeholder_session_id(pane),
+            agent_type: AgentType::None,
+            event_type: EventType::SessionStart,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: chrono::Utc::now(),
+            user_prompt: None,
+            metadata: HashMap::from([
+                (
+                    crate::event::SESSION_START_ORIGIN_METADATA_KEY.into(),
+                    crate::event::CARD_SURFACE_SESSION_START_ORIGIN.into(),
+                ),
+                (
+                    crate::event::SURFACED_AGENT_ID_METADATA_KEY.into(),
+                    agent.to_string(),
+                ),
+            ]),
+            pane_id: Some(pane.into()),
+            agent_id: None,
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+        }
+    }
+
+    /// PR #2660 fix30 (fix28 audit B1): the pane here is still attached to
+    /// agent 1 when the daemon has already surfaced agent 2 on it, a card
+    /// with no agent id of its own. Agent 1's label, from the same daemon
+    /// process, renames neither that card, nor the pane's dashboard and saved
+    /// name, nor the pane's own name. Control: once the pane is attached to
+    /// agent 2, agent 2's label renames all three.
+    #[test]
+    fn a_stale_attachment_renames_no_card_the_daemon_surfaced_for_another_agent() {
+        use crate::daemon_client::Incarnation;
+        let daemon = Incarnation::from(Some("one-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(daemon.clone()));
+        let mut app = AppState::default();
+        app.learn_stream_incarnation(daemon.clone());
+        app.apply_event(surfacing_start("p1", "2"));
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_display_names
+            .insert("p1".into(), "agent-two".into());
+        let label = |agent: &str, name: &str| crate::event::AgentLabelUpdate {
+            agent_id: agent.into(),
+            pane_id: Some("p1".into()),
+            display_name: Some(name.into()),
+        };
+
+        apply_daemon_label(
+            &mut ui,
+            Some(&embedded),
+            &state,
+            &label("1", "old-name"),
+            &daemon,
+        );
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.as_deref() != Some("old-name")),
+            "agent 2's surfaced card took agent 1's label"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("agent-two"),
+            "the pane's dashboard and saved name stays agent 2's"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+        embedded.insert_attached_pane_for_tests("p1", "2", Some(daemon.clone()));
+        apply_daemon_label(
+            &mut ui,
+            Some(&embedded),
+            &state,
+            &label("2", "successor-name"),
+            &daemon,
+        );
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.as_deref() == Some("successor-name"))
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("successor-name")
+        );
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some("successor-name")
+        );
+    }
+
+    /// PR #2660 fix30 (fix28 audit S1): agent 1's label from daemon process P
+    /// was taken off the queue, then the stream moved to P's successor Q,
+    /// whose agent 2 has a card on the same pane id, while the pane here is
+    /// still attached to P's agent 1. The label renames neither Q's card, nor
+    /// the pane's dashboard and saved name, nor the pane's own name.
+    #[test]
+    fn a_drained_label_from_a_replaced_process_renames_nothing_of_its_successor() {
+        use crate::daemon_client::Incarnation;
+        let old = Incarnation::from(Some("old-process".to_string()));
+        let new = Incarnation::from(Some("new-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(old.clone()));
+        let mut app = AppState::default();
+        app.learn_stream_incarnation(old.clone());
+        app.queue_agent_label(crate::event::AgentLabelUpdate {
+            agent_id: "1".into(),
+            pane_id: Some("p1".into()),
+            display_name: Some("old-name".into()),
+        });
+        let (label, from) = app.take_agent_labels().pop().unwrap();
+        app.learn_stream_incarnation(new.clone());
+        app.seed_hydrated_session_learned("p1".into(), None, None, Some("2".into()), None, new);
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_display_names
+            .insert("p1".into(), "successor".into());
+
+        apply_daemon_label(&mut ui, Some(&embedded), &state, &label, &from);
+        assert!(
+            state
+                .blocking_read()
+                .sessions
+                .values()
+                .all(|card| card.display_name.is_none()),
+            "the successor's card took the replaced process's label"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            Some("successor"),
+            "the pane's dashboard and saved name took the replaced process's label"
+        );
+        assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+    }
+
+    /// Fix37's fixture: pane `p1` here is still attached to agent 1 of
+    /// daemon process P, its card, learned from P, already names agent 2, and
+    /// the dashboard, the saved workspace and the pane's title all call it
+    /// `old-name`. Returns the card's session id with the rest.
+    fn successor_card_before_reattach() -> (
+        UiState,
+        EmbeddedPaneController,
+        SharedState,
+        String,
+        crate::daemon_client::Incarnation,
+    ) {
+        use crate::daemon_client::Incarnation;
+        let daemon = Incarnation::from(Some("one-process".to_string()));
+        let embedded = EmbeddedPaneController::for_render_only_tests();
+        embedded.insert_attached_pane_for_tests("p1", "1", Some(daemon.clone()));
+        let mut app = AppState::default();
+        app.learn_stream_incarnation(daemon.clone());
+        app.seed_hydrated_session_learned(
+            "p1".into(),
+            None,
+            None,
+            Some("2".into()),
+            None,
+            daemon.clone(),
+        );
+        let sid = app.sessions.keys().next().unwrap().clone();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.display_names.insert(sid.clone(), "old-name".into());
+        ui.pane_display_names.insert("p1".into(), "old-name".into());
+        ui.pane_metadata.insert(
+            "p1".into(),
+            config::SavedPane {
+                dir: "/work".into(),
+                name: "old-name".into(),
+                command: "sleep 600".into(),
+                mode: None,
+                orchestration: None,
+            },
+        );
+        (ui, embedded, state, sid, daemon)
+    }
+
+    /// The name the saved workspace would write pane `p1` under.
+    fn saved_p1_name(ui: &mut UiState) -> String {
+        let live: HashSet<String> = ["p1".to_string()].into();
+        config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, &live).panes
+            [0]
+        .name
+        .clone()
+    }
+
+    /// Queue agent `agent`'s label `name` on pane `p1`, from the stream's
+    /// process, and run the render loop's pass over labels.
+    fn deliver_p1_label(
+        ui: &mut UiState,
+        embedded: &EmbeddedPaneController,
+        state: &SharedState,
+        agent: &str,
+        name: Option<&str>,
+    ) {
+        state
+            .blocking_write()
+            .queue_agent_label(crate::event::AgentLabelUpdate {
+                agent_id: agent.into(),
+                pane_id: Some("p1".into()),
+                display_name: name.map(str::to_string),
+            });
+        sync_daemon_labels(ui, Some(embedded), state);
+    }
+
+    /// Scenario: A successor's label or cleared name reaches its card before its pane reattaches. A rejected, failed or optimistically applied local rename later refused by the daemon must leave that label available for the pane's dashboard name, saved name, title and workspace write after reattachment; a confirmed local rename or clear supersedes it.
+    #[test]
+    fn a_label_refused_before_its_pane_reattaches_is_applied_once_it_does() {
+        // The local outcome and daemon answer are synthetic; settlement,
+        // take-back, label delivery and reattachment use production paths.
+        struct LocalRename(&'static str);
+        impl PaneController for LocalRename {
+            fn focus_pane(&self, id: &str) -> Result<(), PaneError> {
+                SeamPanes.focus_pane(id)
+            }
+            fn close_pane(&self, id: &str) -> Result<(), PaneError> {
+                SeamPanes.close_pane(id)
+            }
+            fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, PaneError> {
+                SeamPanes.list_panes()
+            }
+            fn resize_pane(
+                &self,
+                id: &str,
+                direction: crate::pane::PaneDirection,
+                amount: u16,
+            ) -> Result<(), PaneError> {
+                SeamPanes.resize_pane(id, direction, amount)
+            }
+            fn rename_pane(&self, _id: &str, name: &str) -> Result<RenameOutcome, PaneError> {
+                match self.0 {
+                    "error" => Err(PaneError::CommandFailed("fixture rename failed".into())),
+                    _ => Ok(RenameOutcome::applied(name)),
+                }
+            }
+            fn write_to_pane(&self, id: &str, text: &str) -> Result<(), PaneError> {
+                SeamPanes.write_to_pane(id, text)
+            }
+            fn name(&self) -> &str {
+                "local-rename-answer"
+            }
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
+        let mut missed_names = Vec::new();
+        for local in [
+            "none",
+            "accepted",
+            "cleared",
+            "rejected",
+            "error",
+            "taken-back",
+            "clear-taken-back",
+        ] {
+            for name in [Some("successor-renamed"), None] {
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", name);
+                assert_eq!(
+                    state.blocking_read().sessions[&sid].display_name.as_deref(),
+                    name,
+                    "the card takes its own agent's label"
+                );
+                assert_eq!(
+                    ui.display_names.get(&sid).map(String::as_str),
+                    name,
+                    "{name:?}: the card shows its own agent's label at once"
+                );
+                assert_eq!(
+                    ui.pane_display_names.get("p1").map(String::as_str),
+                    Some("old-name"),
+                    "the pane attached to agent 1 refuses agent 2's label"
+                );
+                assert_eq!(saved_p1_name(&mut ui), "old-name");
+                assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+
+                if local != "none" {
+                    let snapshot = state.blocking_read().clone();
+                    let new_name = match local {
+                        "rejected" => "invalid\u{1b}name",
+                        "cleared" | "clear-taken-back" => "  ",
+                        _ => "local-name",
+                    };
+                    commit_rename(
+                        new_name,
+                        &mut ui,
+                        &LocalRename(local),
+                        &snapshot,
+                        Some(&sid),
+                    );
+                    if matches!(
+                        local,
+                        "accepted" | "cleared" | "taken-back" | "clear-taken-back"
+                    ) {
+                        let confirmed = matches!(local, "accepted" | "cleared");
+                        let expected = (!new_name.trim().is_empty()).then_some(new_name.trim());
+                        assert_eq!(
+                            ui.pane_display_names.get("p1").map(String::as_str),
+                            expected,
+                            "{local}: the rename is shown optimistically before the daemon answers"
+                        );
+                        // This is the render-loop answer delivered after an
+                        // identity refusal (DaemonRestarted/DaemonUnnamed),
+                        // or a confirmation for the accepted controls.
+                        settle_rename(
+                            &mut ui,
+                            crate::embedded_pane::RenameSettled {
+                                pane_id: "p1".into(),
+                                label: confirmed.then(|| new_name.trim().to_string()),
+                                last: true,
+                            },
+                        );
+                        if !confirmed {
+                            assert_eq!(ui.display_names.get(&sid).map(String::as_str), name);
+                            assert_eq!(
+                                ui.pane_display_names.get("p1").map(String::as_str),
+                                Some("old-name"),
+                                "{local}: the refused optimistic rename is taken back"
+                            );
+                        }
+                    }
+                }
+                ui.session_coalescer.record_write(std::time::Duration::ZERO);
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
+                sync_daemon_labels(&mut ui, Some(&embedded), &state);
+
+                if matches!(local, "accepted" | "cleared") {
+                    let expected = (local == "accepted").then_some("local-name");
+                    assert_eq!(ui.display_names.get(&sid).map(String::as_str), expected);
+                    assert_eq!(
+                        ui.pane_display_names.get("p1").map(String::as_str),
+                        expected
+                    );
+                    assert_eq!(saved_p1_name(&mut ui), expected.unwrap_or_default());
+                    // A stale pending label must not reach the pane later either.
+                    assert_eq!(embedded.pane_name_for_tests("p1").as_deref(), Some("p1"));
+                    continue;
+                }
+
+                assert_eq!(
+                    ui.display_names.get(&sid).map(String::as_str),
+                    name,
+                    "{name:?}: the card's dashboard name after the reattach"
+                );
+                let dashboard = ui.pane_display_names.get("p1").cloned();
+                let saved = saved_p1_name(&mut ui);
+                let title = embedded.pane_name_for_tests("p1");
+                let due = ui
+                    .session_coalescer
+                    .is_due(std::time::Duration::from_secs(3600));
+                if dashboard.as_deref() != name
+                    || saved != name.unwrap_or_default()
+                    || title.as_deref() != Some(name.unwrap_or_default())
+                    || !due
+                {
+                    missed_names.push(format!(
+                    "{local} local rename, daemon label {name:?}: expected dashboard {name:?}, saved/title {:?}, pending workspace write; got dashboard {dashboard:?}, saved {saved:?}, title {title:?}, write due {due}",
+                    name.unwrap_or_default()
+                ));
+                }
+            }
+        }
+        assert!(
+            missed_names.is_empty(),
+            "a refused daemon label must survive a rejected, failed or taken-back local rename and reach its reattached pane:\n{}",
+            missed_names.join("\n")
+        );
+    }
+
+    fn assert_p1_names(
+        ui: &mut UiState,
+        embedded: &EmbeddedPaneController,
+        sid: &str,
+        name: Option<&str>,
+        why: &str,
+    ) {
+        assert_eq!(
+            ui.display_names.get(sid).map(String::as_str),
+            name,
+            "{why}: card dashboard name"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            name,
+            "{why}: pane dashboard name"
+        );
+        assert_eq!(
+            saved_p1_name(ui),
+            name.unwrap_or_default(),
+            "{why}: saved name"
+        );
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some(name.unwrap_or_default()),
+            "{why}: pane title"
+        );
+    }
+
+    /// Scenario: A successor's label waits while its pane still belongs to the predecessor, and the user renames or clears it locally. Reattaching and syncing before the daemon answers must keep the user's dashboard, saved name and title; a later refusal restores the waiting named or cleared label.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn rename_005_a_held_label_waits_through_reattach_until_the_local_rename_is_refused() {
+        for local in ["local-name", "  "] {
+            for waiting in [Some("successor-renamed"), None] {
+                let context = format!("local {local:?}, waiting {waiting:?}");
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+                let snapshot = state.blocking_read().clone();
+                // This controller's render-only runtime is never polled: the
+                // real optimistic rename updates the title, and its answer
+                // is supplied below without a daemon or background race.
+                commit_rename(local, &mut ui, &embedded, &snapshot, Some(&sid));
+                let expected = (!local.trim().is_empty()).then_some(local.trim());
+                assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+                ui.session_coalescer.record_write(std::time::Duration::ZERO);
+                for _ in 0..2 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+                    assert!(
+                        !ui.session_coalescer
+                            .is_due(std::time::Duration::from_secs(3600)),
+                        "{context}: syncing the held label must not schedule an overwrite"
+                    );
+                }
+
+                settle_rename(
+                    &mut ui,
+                    crate::embedded_pane::RenameSettled {
+                        pane_id: "p1".into(),
+                        label: None,
+                        last: true,
+                    },
+                );
+                for _ in 0..2 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, waiting, &context);
+                }
+                assert!(
+                    ui.session_coalescer
+                        .is_due(std::time::Duration::from_secs(3600))
+                );
+            }
+        }
+    }
+
+    /// Scenario: The user renames or clears a pane while its successor's named or cleared label waits, then the pane reattaches before the answer. Confirming the local rename keeps its dashboard, saved name and title through subsequent label syncs.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn rename_005_a_held_label_is_superseded_when_the_local_rename_is_kept_after_reattach() {
+        for local in ["local-name", "  "] {
+            for waiting in [Some("successor-renamed"), None] {
+                let context = format!("local {local:?}, waiting {waiting:?}");
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+                let snapshot = state.blocking_read().clone();
+                commit_rename(local, &mut ui, &embedded, &snapshot, Some(&sid));
+                let expected = (!local.trim().is_empty()).then_some(local.trim());
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+                sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+
+                settle_rename(
+                    &mut ui,
+                    crate::embedded_pane::RenameSettled {
+                        pane_id: "p1".into(),
+                        label: Some(local.trim().to_string()),
+                        last: true,
+                    },
+                );
+                for _ in 0..3 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+                }
+            }
+        }
+    }
+
+    /// Scenario: Two local renames overlap while a successor's named or cleared label waits. When the daemon keeps the first rename and refuses the second, the dashboard and saved name return to the first, and reattachment and further syncs do not bring back the waiting label.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn rename_005_a_held_label_stays_superseded_when_an_overlapping_kept_rename_is_restored() {
+        for waiting in [Some("successor-renamed"), None] {
+            let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+            deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+            let snapshot = state.blocking_read().clone();
+            commit_rename("first-local", &mut ui, &embedded, &snapshot, Some(&sid));
+            commit_rename("second-local", &mut ui, &embedded, &snapshot, Some(&sid));
+            assert_p1_names(
+                &mut ui,
+                &embedded,
+                &sid,
+                Some("second-local"),
+                "both unanswered",
+            );
+            settle_rename(
+                &mut ui,
+                crate::embedded_pane::RenameSettled {
+                    pane_id: "p1".into(),
+                    label: Some("first-local".into()),
+                    last: false,
+                },
+            );
+            assert_p1_names(
+                &mut ui,
+                &embedded,
+                &sid,
+                Some("second-local"),
+                "second unanswered",
+            );
+            settle_rename(
+                &mut ui,
+                crate::embedded_pane::RenameSettled {
+                    pane_id: "p1".into(),
+                    label: None,
+                    last: true,
+                },
+            );
+            embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+            for _ in 0..3 {
+                sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                assert_eq!(
+                    ui.display_names.get(&sid).map(String::as_str),
+                    Some("first-local")
+                );
+                assert_eq!(
+                    ui.pane_display_names.get("p1").map(String::as_str),
+                    Some("first-local")
+                );
+                assert_eq!(saved_p1_name(&mut ui), "first-local");
+            }
+        }
+    }
+
+    /// Scenario: A successor sends a newer named or cleared label while an older label is held by an unanswered local rename. Refusing that rename and reattaching the pane must put the newer label on the dashboard, saved name and title, including after further syncs.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn rename_005_a_newer_daemon_label_supersedes_a_held_label_before_a_rename_refusal() {
+        for waiting in [Some("older-successor"), None] {
+            for newer in [Some("newer-successor"), None] {
+                let context = format!("waiting {waiting:?}, newer {newer:?}");
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+                let snapshot = state.blocking_read().clone();
+                commit_rename("local-name", &mut ui, &embedded, &snapshot, Some(&sid));
+                deliver_p1_label(&mut ui, &embedded, &state, "2", newer);
+                assert_eq!(ui.display_names.get(&sid).map(String::as_str), newer);
+                assert_eq!(
+                    ui.pane_display_names.get("p1").map(String::as_str),
+                    Some("local-name")
+                );
+                assert_eq!(saved_p1_name(&mut ui), "local-name");
+                assert_eq!(
+                    embedded.pane_name_for_tests("p1").as_deref(),
+                    Some("local-name")
+                );
+                settle_rename(
+                    &mut ui,
+                    crate::embedded_pane::RenameSettled {
+                        pane_id: "p1".into(),
+                        label: None,
+                        last: true,
+                    },
+                );
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+                for _ in 0..3 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, newer, &context);
+                }
+            }
+        }
+    }
+
+    /// PR #2660 fix37: a label the pane refused waits only for the agent and
+    /// daemon process it came from. A pane reattached to another agent, or to
+    /// the same agent id under another process, keeps its names; a newer label
+    /// for the pane replaces the waiting one; a card that no longer holds the
+    /// waiting name, or is gone, drops it.
+    #[test]
+    fn a_refused_label_waits_only_for_its_own_agent_and_card() {
+        use crate::daemon_client::Incarnation;
+        let unchanged = |ui: &mut UiState, embedded: &EmbeddedPaneController, why: &str| {
+            assert_eq!(
+                ui.pane_display_names.get("p1").map(String::as_str),
+                Some("old-name"),
+                "{why}"
+            );
+            assert_eq!(saved_p1_name(ui), "old-name", "{why}");
+            assert_eq!(
+                embedded.pane_name_for_tests("p1").as_deref(),
+                Some("p1"),
+                "{why}"
+            );
+        };
+
+        let (mut ui, embedded, state, _, daemon) = successor_card_before_reattach();
+        deliver_p1_label(&mut ui, &embedded, &state, "2", Some("successor-renamed"));
+        embedded.reattach_pane_for_tests("p1", "3", Some(daemon.clone()));
+        sync_daemon_labels(&mut ui, Some(&embedded), &state);
+        unchanged(
+            &mut ui,
+            &embedded,
+            "a pane on agent 3 takes agent 2's label",
+        );
+        let other = Incarnation::from(Some("another-process".to_string()));
+        embedded.reattach_pane_for_tests("p1", "2", Some(other));
+        sync_daemon_labels(&mut ui, Some(&embedded), &state);
+        unchanged(
+            &mut ui,
+            &embedded,
+            "agent 2 of another process takes the label",
+        );
+
+        // A newer label for the pane replaces the one waiting.
+        let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+        deliver_p1_label(&mut ui, &embedded, &state, "2", Some("first"));
+        deliver_p1_label(&mut ui, &embedded, &state, "2", Some("second"));
+        embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
+        sync_daemon_labels(&mut ui, Some(&embedded), &state);
+        assert_eq!(
+            ui.display_names.get(&sid).map(String::as_str),
+            Some("second")
+        );
+        assert_eq!(saved_p1_name(&mut ui), "second");
+
+        // The card no longer holds the waiting name.
+        let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+        deliver_p1_label(&mut ui, &embedded, &state, "2", Some("successor-renamed"));
+        state
+            .blocking_write()
+            .sessions
+            .get_mut(&sid)
+            .unwrap()
+            .display_name = Some("renamed-since".into());
+        embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
+        sync_daemon_labels(&mut ui, Some(&embedded), &state);
+        unchanged(
+            &mut ui,
+            &embedded,
+            "a card renamed since keeps the label out",
+        );
+
+        // The card is re-keyed to the agent's own session in between: the
+        // label still reaches the pane, and the card under its new key.
+        let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+        deliver_p1_label(&mut ui, &embedded, &state, "2", Some("successor-renamed"));
+        {
+            let mut app = state.blocking_write();
+            let card = app.sessions.remove(&sid).unwrap();
+            app.sessions.insert("agent-two-session".into(), card);
+        }
+        embedded.reattach_pane_for_tests("p1", "2", Some(daemon.clone()));
+        sync_daemon_labels(&mut ui, Some(&embedded), &state);
+        assert_eq!(
+            ui.display_names
+                .get("agent-two-session")
+                .map(String::as_str),
+            Some("successor-renamed")
+        );
+        assert_eq!(saved_p1_name(&mut ui), "successor-renamed");
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some("successor-renamed")
+        );
+
+        // The card is gone.
+        let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+        deliver_p1_label(&mut ui, &embedded, &state, "2", Some("successor-renamed"));
+        state.blocking_write().sessions.remove(&sid);
+        embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+        sync_daemon_labels(&mut ui, Some(&embedded), &state);
+        unchanged(&mut ui, &embedded, "a gone card's label reaches its pane");
+    }
+
+    /// PR #2660 fix28 (fix26 audit F1): a name cleared, here or by another
+    /// client, is cleared from the record the saved workspace writes the pane
+    /// from too, so a save after it does not keep, and a restore later bring
+    /// back, the name the pane had before.
+    #[test]
+    fn a_cleared_name_leaves_the_saved_pane_without_it() {
+        let saved = |name: &str| config::SavedPane {
+            dir: "/work".into(),
+            name: name.into(),
+            command: "sleep 600".into(),
+            mode: None,
+            orchestration: None,
+        };
+        let live: HashSet<String> = ["p1".to_string()].into();
+        let saved_name = |ui: &mut UiState| {
+            config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, &live)
+                .panes[0]
+                .name
+                .clone()
+        };
+
+        // Another client clears the name.
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_metadata.insert("p1".into(), saved("typed-name"));
+        apply_pane_label(&mut ui, &["s1"], "p1", Some("remote-name".into()));
+        assert_eq!(saved_name(&mut ui), "remote-name");
+        apply_pane_label(&mut ui, &["s1"], "p1", None);
+        assert_eq!(saved_name(&mut ui), "", "a remote clear");
+
+        // The person clears it here.
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_metadata.insert("p1".into(), saved("typed-name"));
+        ui.display_names.insert("s1".into(), "typed-name".into());
+        ui.pane_display_names
+            .insert("p1".into(), "typed-name".into());
+        assert_eq!(saved_name(&mut ui), "typed-name");
+        apply_rename_outcome(&mut ui, "s1", "p1", RenameOutcome::Cleared);
+        assert!(!ui.display_names.contains_key("s1"));
+        assert_eq!(saved_name(&mut ui), "", "a local clear");
+
+        // A refused rename goes back to no name: the saved pane follows.
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.pane_metadata.insert("p1".into(), saved(""));
+        ui.renamed_from
+            .insert("p1".into(), ("s1".into(), None, None));
+        apply_rename_outcome(
+            &mut ui,
+            "s1",
+            "p1",
+            RenameOutcome::Applied("optimistic".into()),
+        );
+        assert_eq!(saved_name(&mut ui), "optimistic");
+        take_back_rename(&mut ui, "p1");
+        assert_eq!(saved_name(&mut ui), "", "a refused rename taken back");
+    }
+
+    fn team_snapshot() -> config::OrchestrationSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "config_name": "team", "project_path": "/work/team",
+        }))
+        .unwrap()
+    }
+
+    fn listed_team(reason: Option<&str>) -> crate::interrupted_work::InterruptedList {
+        let restore = match reason {
+            None => serde_json::json!({"kind": "resume"}),
+            Some(reason) => serde_json::json!({"kind": "none", "reason": reason}),
+        };
+        serde_json::from_value(serde_json::json!({
+            "items": [{
+                "id": "w-abcdefgh-0000000000000001", "kind": "orchestration", "name": "team",
+                "last_entry": {"kind": "attempt_ended", "ts_ms": 1},
+                "agents": [{"attempt": "run/1", "folder": "/work/team", "restore": restore}],
+            }],
+            "incomplete": false, "omitted": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_list_not_complete_for_the_saved_team_holds_it_back() {
+        use crate::interrupted_work::InterruptedList;
+        let snap = team_snapshot();
+        let verdict = |list: &InterruptedList| {
+            saved_team_verdict(&snap, "/work/team", std::iter::empty(), Some(list))
+        };
+        let absent = |edit: &dyn Fn(&mut InterruptedList)| {
+            let mut list = listed_team(None);
+            list.items[0].agents[0].folder = Some("/other".into());
+            edit(&mut list);
+            verdict(&list)
+        };
+        assert_eq!(absent(&|_| {}), SavedTeamVerdict::Absent);
+        assert_eq!(verdict(&listed_team(None)), SavedTeamVerdict::LeftToDaemon);
+        assert_eq!(absent(&|l| l.incomplete = true), SavedTeamVerdict::Unknown);
+        assert_eq!(absent(&|l| l.omitted = 1), SavedTeamVerdict::Unknown);
+        assert_eq!(
+            absent(&|l| l.items[0].agents_omitted = 1),
+            SavedTeamVerdict::Unknown
+        );
+        assert_eq!(
+            absent(&|l| l.items[0].agents[0].folder = None),
+            SavedTeamVerdict::Unknown
+        );
+        // A cut name that may be this team's, with a member in its folder.
+        let mut cut = listed_team(None);
+        cut.items[0].name = Some("tea".into());
+        cut.items[0].cut = true;
+        assert_eq!(verdict(&cut), SavedTeamVerdict::Unknown);
+        // Another team's omitted members say nothing of this one.
+        assert_eq!(
+            absent(&|l| {
+                l.items[0].name = Some("other".into());
+                l.items[0].agents_omitted = 1;
+            }),
+            SavedTeamVerdict::Absent
+        );
+        assert_eq!(
+            saved_team_verdict(&snap, "/work/team", std::iter::empty(), None),
+            SavedTeamVerdict::Unknown
+        );
+        assert!(
+            held_saved_teams_status(&["Release review".into()])
+                .is_some_and(|status| status.contains("'Release review' was not started again"))
+        );
+        assert_eq!(held_saved_teams_status(&[]), None);
+    }
+
+    #[test]
+    fn a_saved_team_the_daemon_brought_back_or_lists_is_not_started_again() {
+        let snap = team_snapshot();
+        let empty = crate::interrupted_work::InterruptedList::default();
+        assert!(!saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            std::iter::empty(),
+            Some(&empty)
+        ));
+        assert!(saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            [("team", "/work/team", "team")].into_iter(),
+            Some(&empty)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            [
+                ("team", "/work/other", "team"),
+                ("other", "/work/team", "team")
+            ]
+            .into_iter(),
+            Some(&empty)
+        ));
+        let listed = listed_team(None);
+        assert!(saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            std::iter::empty(),
+            Some(&listed)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/elsewhere",
+            std::iter::empty(),
+            Some(&listed)
+        ));
+        let unseated = listed_team(Some("role-seat-unknown"));
+        assert!(
+            !saved_orchestration_left_to_daemon(
+                &snap,
+                "/work/team",
+                std::iter::empty(),
+                Some(&unseated)
+            ),
+            "a team that cannot come back in its seats is started from the saved layout"
+        );
+    }
+
+    /// Audit I4: two instances of one configuration in one folder, titled
+    /// apart, are matched to their tabs by title, the one brought back
+    /// standing for itself only; an untitled one goes by its configuration's
+    /// name.
+    #[test]
+    fn independently_titled_instances_are_told_apart() {
+        let titled = |title: &str| {
+            let mut snap = team_snapshot();
+            snap.display_title = Some(title.into());
+            snap
+        };
+        let empty = crate::interrupted_work::InterruptedList::default();
+        let tabs = || [("First", "/work/team", "team")].into_iter();
+        assert!(saved_orchestration_left_to_daemon(
+            &titled("First"),
+            "/work/team",
+            tabs(),
+            Some(&empty)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &titled("Second"),
+            "/work/team",
+            tabs(),
+            Some(&empty)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &team_snapshot(),
+            "/work/team",
+            tabs(),
+            Some(&empty)
+        ));
+        assert!(saved_orchestration_rebuilt(
+            &team_snapshot(),
+            "/work/team",
+            [("team", "/work/team", "team")].into_iter()
+        ));
+    }
+
+    /// Scenario: a daemon tab of another configuration in the same folder,
+    /// under the saved tab's title, is not the saved team; one of the saved
+    /// configuration is.
+    #[test]
+    fn a_same_titled_tab_of_another_configuration_is_not_the_saved_team() {
+        let mut snap = team_snapshot();
+        snap.display_title = Some("Work".into());
+        assert!(!saved_orchestration_rebuilt(
+            &snap,
+            "/work/team",
+            [("Work", "/work/team", "other")].into_iter()
+        ));
+        assert!(saved_orchestration_rebuilt(
+            &snap,
+            "/work/team",
+            [("Work", "/work/team", "team")].into_iter()
+        ));
+    }
+
+    /// Scenario: resolving a saved orchestration against its project fails
+    /// in each way it can. A folder that cannot be resolved and a
+    /// configuration file that is missing or cannot be read or parsed keep
+    /// the team for a later start; a configuration that was read and no
+    /// longer has the team, changed roles, and folders that disagree drop it.
+    #[test]
+    fn restore_resolve_errors_carry_only_what_may_go_away() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let path = project.path().to_str().unwrap().to_owned();
+        let config = project.path().join(crate::project_config::CONFIG_FILE_NAME);
+        let snap = config::OrchestrationSnapshot {
+            version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+            roles: vec!["orchestrator".into()],
+            start_role_index: 0,
+            orchestrator_prompt: String::new(),
+            config_name: "team".into(),
+            project_path: path.clone(),
+            started_role_indices: vec![0],
+            display_title: None,
+        };
+        let resolve = |snap: &config::OrchestrationSnapshot, dir: &str| {
+            resolve_orchestration_for_restore(snap, dir).map(|_| ())
+        };
+        let team = |role: &str| {
+            format!(
+                "[[orchestrations]]\nname = 'team'\n[[orchestrations.roles]]\nname = '{role}'\n\
+                 command = 'echo'\n"
+            )
+        };
+
+        let missing = resolve(&snap, &path).unwrap_err();
+        assert!(matches!(missing, RestoreResolveError::ConfigMissing(_)) && missing.carries());
+
+        std::fs::write(&config, "[[orchestrations]\ninvalid = [\n").unwrap();
+        let unparsed = resolve(&snap, &path).unwrap_err();
+        assert!(
+            matches!(
+                &unparsed,
+                RestoreResolveError::ConfigUnreadable { error, .. }
+                    if matches!(**error, crate::project_config::ProjectConfigError::Parse { .. })
+            ) && unparsed.carries(),
+            "{unparsed}"
+        );
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        let unread = resolve(&snap, &path).unwrap_err();
+        assert!(
+            matches!(
+                &unread,
+                RestoreResolveError::ConfigUnreadable { error, .. }
+                    if matches!(**error, crate::project_config::ProjectConfigError::Io { .. })
+            ) && unread.carries(),
+            "{unread}"
+        );
+        std::fs::remove_dir(&config).unwrap();
+
+        let mut gone = snap.clone();
+        gone.project_path = project.path().join("gone").to_str().unwrap().to_owned();
+        let unresolvable = resolve(&gone, &gone.project_path.clone()).unwrap_err();
+        assert!(matches!(unresolvable, RestoreResolveError::Unresolvable(_)));
+        assert!(unresolvable.carries());
+
+        std::fs::write(&config, "# the team was removed\n").unwrap();
+        assert!(!resolve(&snap, &path).unwrap_err().carries(), "removed");
+        std::fs::write(&config, team("coder")).unwrap();
+        assert!(
+            !resolve(&snap, &path).unwrap_err().carries(),
+            "roles changed"
+        );
+        std::fs::write(&config, team("orchestrator")).unwrap();
+        assert!(resolve(&snap, &path).is_ok());
+        let elsewhere = other.path().to_str().unwrap();
+        assert!(
+            !resolve(&snap, elsewhere).unwrap_err().carries(),
+            "folders disagree"
+        );
+        let mut past_end = snap.clone();
+        past_end.start_role_index = 1;
+        past_end.roles = vec!["orchestrator".into()];
+        assert!(
+            !resolve(&past_end, &path).unwrap_err().carries(),
+            "start index"
+        );
+    }
 
     fn status(phase: &str, starting: &[&str]) -> SavedRestore {
         SavedRestore::Defer(
@@ -15299,6 +18025,29 @@ pub fn saved_restore_deferral_from(
     Ok(Some((list, launches)))
 }
 
+/// PRD #1790 Stage 4: why [`restore_orchestration_tab`] did not rebuild a
+/// saved orchestration's tab, and whether any of its roles started, or may
+/// have started, first (their commands may have run; closing their panes is
+/// attempted, not guaranteed).
+#[derive(Debug)]
+struct RebuildFailure {
+    message: String,
+    started_any: bool,
+}
+
+/// PRD #1790 Stage 4: the warning for a saved team whose rebuild failed
+/// after part of it had started, or may have (audit 7), which drops it from
+/// the saved session so a later start does not run that part again
+/// (`journal/restore/233`, `238`, `239`).
+fn partly_started_rebuild_warning(team: &str, failure: &RebuildFailure) -> String {
+    crate::untrusted_text::escape_control_and_bidi(&format!(
+        "Warning: orchestration '{team}' was not restored, and was removed from your saved \
+         session: part of it had started, or may have started, before its rebuild failed ({}). \
+         Start it again yourself if you still need it.",
+        failure.message
+    ))
+}
+
 /// PRD #89 M2b.3 — rebuild one saved orchestration tab on the daemon-empty
 /// restore path: the orchestrator and role panes in saved order, the saved
 /// prompt replayed to the start role, the start cursor. Answers the tab's
@@ -15320,7 +18069,7 @@ fn restore_orchestration_tab(
     orch_snap: &config::OrchestrationSnapshot,
     orch_config: &OrchestrationConfig,
     saved_start_idx: usize,
-) -> Result<usize, String> {
+) -> Result<usize, RebuildFailure> {
     // All roles share spawn dims: the whole pane column (PRD #312).
     // Mirrors the live new-pane path.
     let spawn_dims = orchestration_role_pane_dims(
@@ -15363,7 +18112,10 @@ fn restore_orchestration_tab(
             // the snapshot was saved; an old snapshot, every role.
             &orch_snap.roles_to_start_on_restore(orch_config.roles.len()),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| RebuildFailure {
+            started_any: e.started_any(),
+            message: e.to_string(),
+        })?;
     // Snapshot each role pane's daemon agent_id before
     // the placeholder insert so the strict-equality
     // reuse guard accepts each role agent's first
@@ -15451,6 +18203,14 @@ fn restore_orchestration_tab(
     // cursor on the same pane that carries the block.
     ui.pane_metadata
         .insert(role_pane_ids[saved_start_idx].clone(), saved_pane.clone());
+    // PR #2660 fix20, fix22: the tab is the saved team it was opened from,
+    // not one held alike.
+    if let Some(Tab::Orchestration { id, .. }) = tab_manager.tabs().get(tab_idx) {
+        ui.orch_tab(*id).own_saved_team = true;
+    }
+    // PRD #1790 Stage 4: the tab records which team it is now
+    // (`journal/restore/231`).
+    remember_tab_team(ui, tab_manager, tab_idx);
     Ok(tab_idx)
 }
 
@@ -15623,10 +18383,19 @@ fn restore_held_orchestration(
             std::time::Instant::now(),
         ));
     };
+    // PRD #1790 Stage 4: a refusal that may go away by itself keeps the
+    // saved team in the saved session, as the startup restore does; nothing
+    // of it was started.
+    let carry = |ui: &mut UiState| ui.held_saved_team_restores.push(saved_pane.clone());
     let (orch_config, saved_start_idx) =
         match resolve_orchestration_for_restore(orch_snap, &saved_pane.dir) {
             Ok(resolved) => resolved,
-            Err(reason) => return not_restored(ui, reason),
+            Err(reason) => {
+                if reason.carries() {
+                    carry(ui);
+                }
+                return not_restored(ui, reason.to_string());
+            }
         };
     match restore_trust_gate(pane, saved_pane, orch_snap, &orch_config) {
         crate::trust_prompt::Gate::Open(config) => match restore_orchestration_tab(
@@ -15643,7 +18412,23 @@ fn restore_held_orchestration(
             Ok(tab_idx) => {
                 tab_manager.switch_to(tab_idx);
             }
-            Err(e) => not_restored(ui, e),
+            Err(failure) if failure.started_any => {
+                // PRD #1790 Stage 4: part of it started, or may have (audit
+                // 7), and its commands may have run, so it is dropped rather
+                // than started again.
+                let warning = partly_started_rebuild_warning(&orch_snap.config_name, &failure);
+                ui.session_warnings.push(warning.clone());
+                ui.status_message = Some((warning, std::time::Instant::now()));
+            }
+            Err(failure) => {
+                // PRD #1790 Stage 4: a start the deck knows ran no agent's
+                // command (the daemon answered `spawned: false`, or the start
+                // was never sent) may succeed later, so the saved team stays
+                // in the saved session, as one whose rebuild failed during the
+                // startup restore does.
+                carry(ui);
+                not_restored(ui, failure.message);
+            }
         },
         crate::trust_prompt::Gate::Prompt(view) => {
             let held = PendingTrustRestore {
@@ -15652,7 +18437,10 @@ fn restore_held_orchestration(
             };
             open_trust_prompt(ui, view, TrustPromptPurpose::Restore(held));
         }
-        crate::trust_prompt::Gate::Refuse(why) => not_restored(ui, why),
+        crate::trust_prompt::Gate::Refuse(why) => {
+            carry(ui);
+            not_restored(ui, why);
+        }
     }
 }
 
@@ -15796,6 +18584,56 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
 /// not recorded, before a request's review is tried again.
 const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// PRD #1790 Stage 4: why [`resolve_orchestration_for_restore`] could not
+/// resolve a saved orchestration, sorted by whether a later start may
+/// succeed ([`Self::carries`]).
+#[derive(Debug)]
+enum RestoreResolveError {
+    /// `project_path` or the saved folder cannot be canonicalized now.
+    Unresolvable(String),
+    /// The project has no configuration file now.
+    ConfigMissing(String),
+    /// The configuration file could not be read or parsed.
+    ConfigUnreadable {
+        orchestration: String,
+        project: String,
+        error: Box<crate::project_config::ProjectConfigError>,
+    },
+    /// A configuration that was read no longer has the team as it was saved
+    /// (renamed or removed, its roles changed, or no role at the saved start
+    /// index), or the saved folders resolve to two different places.
+    Drift(String),
+}
+
+impl RestoreResolveError {
+    /// Whether the refusal may go away by itself, so a held saved team is
+    /// kept for a later start: a folder or configuration file that is
+    /// missing or unreadable now. A configuration that was read and no
+    /// longer has the team, and two folders that disagree, are final.
+    fn carries(&self) -> bool {
+        !matches!(self, Self::Drift(_))
+    }
+}
+
+impl std::fmt::Display for RestoreResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unresolvable(reason) | Self::ConfigMissing(reason) | Self::Drift(reason) => {
+                f.write_str(reason)
+            }
+            Self::ConfigUnreadable {
+                orchestration,
+                project,
+                error,
+            } => write!(
+                f,
+                "orchestration '{orchestration}' could not be resolved — failed to load project \
+                 config from {project}: {error}"
+            ),
+        }
+    }
+}
+
 /// PRD #89 M2b.3 — re-resolve the `OrchestrationConfig` for a snapshot's
 /// orchestration metadata on the daemon-empty restore path.
 ///
@@ -15811,6 +18649,9 @@ const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from
 /// On `Err`, the caller surfaces the reason via `session_warnings` and leaves
 /// the orchestration unrestored (never a half-broken orchestration tab, and,
 /// since PRD #1885, never a plain pane running its saved command unchecked).
+/// PRD #1790 Stage 4: the error says whether the refusal may go away by
+/// itself ([`RestoreResolveError::carries`]), so a held saved team is kept
+/// for a later start or dropped.
 ///
 /// On `Ok`, returns the resolved config AND the validated start-role index to
 /// honor (the SAVED cursor, bounds-checked — PRD #89 review-fix F2/F3), so the
@@ -15819,7 +18660,7 @@ const TRUST_REQUEST_RETRY_AFTER: std::time::Duration = std::time::Duration::from
 fn resolve_orchestration_for_restore(
     snap: &config::OrchestrationSnapshot,
     saved_dir: &str,
-) -> Result<(OrchestrationConfig, usize), String> {
+) -> Result<(OrchestrationConfig, usize), RestoreResolveError> {
     // PRD #89 review-fix F1 (security): the snapshot's `project_path` and the
     // saved pane's `dir` are written EQUAL on capture; a divergence only happens
     // via a tampered `session.toml`. Re-resolving — and auto-running — the
@@ -15829,41 +18670,46 @@ fn resolve_orchestration_for_restore(
     // longer resolves) is treated as drift -> left unrestored, so the
     // planted config is never executed.
     let project_dir = std::path::Path::new(&snap.project_path);
+    // PRD #1790 Stage 4: a folder that cannot be resolved now may be back
+    // later (an unmounted drive, a moved checkout).
     let canon_project = project_dir.canonicalize().map_err(|e| {
-        format!(
+        RestoreResolveError::Unresolvable(format!(
             "orchestration '{}' project_path {} could not be resolved: {e}",
             snap.config_name, snap.project_path
-        )
+        ))
     })?;
     let canon_saved = std::path::Path::new(saved_dir)
         .canonicalize()
         .map_err(|e| {
-            format!(
+            RestoreResolveError::Unresolvable(format!(
                 "orchestration '{}' saved dir {saved_dir} could not be resolved: {e}",
                 snap.config_name
-            )
+            ))
         })?;
+    // Two folders that both resolve and differ are never retried: a later
+    // start would face the same planted config.
     if canon_project != canon_saved {
-        return Err(format!(
+        return Err(RestoreResolveError::Drift(format!(
             "orchestration '{}' project_path {} does not match saved pane dir {saved_dir} — \
              refusing to re-resolve a divergent config",
             snap.config_name, snap.project_path
-        ));
+        )));
     }
 
     let cfg = match load_project_config(&canon_project) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {
-            return Err(format!(
+            return Err(RestoreResolveError::ConfigMissing(format!(
                 "orchestration '{}' not found — no project config in {}",
                 snap.config_name, snap.project_path
-            ));
+            )));
         }
-        Err(e) => {
-            return Err(format!(
-                "orchestration '{}' could not be resolved — failed to load project config from {}: {e}",
-                snap.config_name, snap.project_path
-            ));
+        Err(error) => {
+            return Err(RestoreResolveError::ConfigUnreadable {
+                orchestration: snap.config_name.clone(),
+                project: snap.project_path.clone(),
+                error: Box::new(error),
+            });
         }
     };
     let orch = cfg
@@ -15871,10 +18717,10 @@ fn resolve_orchestration_for_restore(
         .into_iter()
         .find(|o| o.name == snap.config_name)
         .ok_or_else(|| {
-            format!(
+            RestoreResolveError::Drift(format!(
                 "orchestration '{}' not found in {} (renamed or removed)",
                 snap.config_name, snap.project_path
-            )
+            ))
         })?;
     // Drift guard: the saved role set must still match the resolved config's
     // roles (same names, same order). A renamed/removed/reordered/added role
@@ -15883,12 +18729,12 @@ fn resolve_orchestration_for_restore(
     let current_roles: Vec<&str> = orch.roles.iter().map(|r| r.name.as_str()).collect();
     let saved_roles: Vec<&str> = snap.roles.iter().map(String::as_str).collect();
     if current_roles != saved_roles {
-        return Err(format!(
+        return Err(RestoreResolveError::Drift(format!(
             "orchestration '{}' role set changed (saved [{}], now [{}])",
             snap.config_name,
             saved_roles.join(", "),
             current_roles.join(", "),
-        ));
+        )));
     }
     // PRD #89 review-fix F2 (robustness): bounds-check the SAVED start cursor
     // against the re-resolved role set. `load_project_config` runs no
@@ -15899,12 +18745,12 @@ fn resolve_orchestration_for_restore(
     // every index of an empty role set — as drift, so the caller leaves it
     // unrestored instead of panicking.
     if snap.start_role_index >= orch.roles.len() {
-        return Err(format!(
+        return Err(RestoreResolveError::Drift(format!(
             "orchestration '{}' has no role at saved start index {} (role count {})",
             snap.config_name,
             snap.start_role_index,
             orch.roles.len()
-        ));
+        )));
     }
     // PRD #89 review-fix F3: honor the SAVED start cursor (now validated in
     // range) instead of recomputing it from the live config's `start` flags, so
@@ -15973,19 +18819,22 @@ fn pop_keyboard_enhancement() {
 }
 
 /// PRD #227 M2: RAII pairing for [`push_keyboard_enhancement`], so the pop
-/// happens on *every* way out of [`run_tui`] rather than only the one that
-/// reaches the explicit teardown.
+/// also happens on the ways out of [`run_tui`] that do not reach the explicit
+/// teardown.
 ///
-/// The teardown at the end of `run_tui` still pops explicitly, because the
-/// ORDER of the escape sequences there is deliberate — the pop must precede
-/// `ratatui::restore()`. But the event loop between the push and that teardown
-/// propagates I/O errors with `?`: a failed `terminal.draw`, `event::read`, or
-/// `event::poll` returns early and skips every line below it, teardown
-/// included. A leaked push is not cosmetic like a leaked mouse-capture — it
-/// outlives the process and corrupts key delivery in the shell the user is
-/// dropped back into. This guard's `Drop` covers the normal return, the
-/// `?`-error returns, and an unwinding panic, which is what makes the
-/// changelog's unconditional "popped on exit, so it cannot leak" wording true.
+/// The teardown at the end of `run_tui` pops explicitly, because the ORDER of
+/// the escape sequences there is deliberate — the pop must precede
+/// `ratatui::restore()`. A terminal I/O error in the event loop (a failed
+/// `terminal.draw`, `event::read` or `event::poll`) reaches that teardown: the
+/// loop runs in a closure, so its `?` ends the closure, and the final save and
+/// the teardown run before the error is returned (fix31). This `Drop` is the
+/// backstop for what skips the teardown, which is an unwinding panic: `run_tui`
+/// has no early return between the push and the loop. A leaked push is not
+/// cosmetic like a leaked mouse-capture — it outlives the process and corrupts
+/// key delivery in the shell the user is dropped back into.
+///
+/// It does not cover the hangup watchdog's forced exit: `std::process::exit`
+/// runs no `Drop`, and by then the terminal it would write to is gone.
 ///
 /// It is also the backstop for the one path the panic hook deliberately skips:
 /// the hook returns early while `in_guarded_parser_feed()` (it must not tear
@@ -16040,17 +18889,18 @@ impl Drop for KeyboardEnhancementGuard {
 ///
 /// **Issue #1162 — the [`ratatui::restore()`] is inside that same test-and-clear
 /// rather than beside it.** #1141 put the three modes behind this guard and left
-/// the restore at the explicit teardown, which the event loop's `?` returns jump
-/// straight past — so an I/O error dropped the user into a shell still in raw
+/// the restore at the explicit teardown, which the event loop's `?` returns
+/// jumped straight past before fix31 ran the loop in a closure that reaches
+/// that teardown — so an I/O error dropped the user into a shell still in raw
 /// mode and still on the alternate screen, with their scrollback replaced by the
 /// TUI's last frame and no echo on the prompt. That is a worse end state than
 /// the mode leak #1141 was filed about and it is reached by exactly the same
 /// paths, so it belongs to the same flag: one clear, one restore, whichever
 /// combination of teardown paths runs. The ORDER the explicit teardown
 /// established is preserved inside `disable` — mode disables first, restore
-/// after — and the keyboard-enhancement pop still precedes both, on the error
-/// path because [`KeyboardEnhancementGuard`] is declared later and so drops
-/// first.
+/// after — and the keyboard-enhancement pop still precedes both, on a path that
+/// skips the explicit teardown because [`KeyboardEnhancementGuard`] is declared
+/// later and so drops first.
 #[derive(Clone)]
 struct TerminalModes {
     on: Arc<std::sync::atomic::AtomicBool>,
@@ -16153,19 +19003,34 @@ impl TerminalModes {
 }
 
 /// RAII half of [`TerminalModes`], for the same reason
-/// [`KeyboardEnhancementGuard`] exists: `run_tui`'s event loop returns early
-/// with `?` on a failed `terminal.draw`, `event::poll` or `event::read`, which
-/// skips its explicit teardown. This guard's `Drop` turns the modes off on
-/// those returns, and on an unwinding panic the hook did not already cover.
+/// [`KeyboardEnhancementGuard`] exists: a backstop that turns the modes off and
+/// hands the terminal back on a way out that bypasses the explicit teardown at
+/// the end of `run_tui`.
 ///
-/// The explicit teardown still calls [`TerminalModes::disable`] itself, because
-/// the ORDER there is deliberate — after the keyboard-enhancement pop, and
-/// before issue #576's session-warning flush, which needs the terminal already
-/// handed back. Once it has, the `Drop` writes nothing and restores nothing.
+/// One such way out is a startup error. [`TerminalModes::enable`] builds this
+/// guard before it writes the enable sequences, so when that write fails, its
+/// `?` returns an ordinary `Err` and drops the guard, which writes the
+/// disables; no panic is involved. Another is a panic that unwinds out of
+/// startup or the event loop, such as `wide_glyph_backend::init`'s when the
+/// terminal cannot be set up. There the panic hook `enter_tui_terminal`
+/// installs may already have called [`TerminalModes::disable`] (it does unless
+/// [`tui_panic_hook`]'s contained-panic policy returned early), in which case
+/// this `Drop` finds the flag cleared and writes nothing.
 ///
-/// Issue #1162: because `disable` now also restores, this `Drop` is what puts
-/// the user's shell back on the main screen and out of raw mode on the `?`
-/// returns — the half #1141 left outside the guard.
+/// A terminal I/O error in the event loop (a failed `terminal.draw`,
+/// `event::poll` or `event::read`) does not take such a way out: the loop runs
+/// in a closure, so its `?` reaches the final save and the explicit teardown
+/// (fix31). The hangup watchdog's forced exit (`std::process::exit`) runs no
+/// `Drop` at all, so this guard does not cover it.
+///
+/// The explicit teardown calls [`TerminalModes::disable`] itself, because the
+/// ORDER there is deliberate — after the keyboard-enhancement pop, and before
+/// issue #576's session-warning flush, which needs the terminal already handed
+/// back. Once it has, the `Drop` writes nothing and restores nothing.
+///
+/// Issue #1162: because `disable` now also restores, when this `Drop` is the
+/// path that clears the flag it is also what puts the user's shell back on the
+/// main screen and out of raw mode — the half #1141 left outside the guard.
 struct TerminalModesGuard<W: std::io::Write> {
     modes: TerminalModes,
     out: W,
@@ -16626,11 +19491,14 @@ fn enter_tui_terminal() -> std::io::Result<(
     // terminal does not report focus, input stands in.
     //
     // Returned as an RAII guard, for the reason `run_tui` holds
-    // `_keyboard_enhancement` as one: the event loop returns early via `?` on
-    // any terminal I/O error, which would skip the explicit teardown and leave
-    // all three modes on in the user's shell. `run_tui` binds it before
-    // `_keyboard_enhancement`, so on those returns it drops after it — the
-    // same order as the explicit teardown.
+    // `_keyboard_enhancement` as one: it is the backstop for a way out that
+    // bypasses the explicit teardown, such as this `enable`'s own write error.
+    // On a panic, including `init`'s below when the terminal cannot be set up,
+    // the hook above may already have turned the modes off before the guard
+    // drops. A terminal I/O error in the event loop reaches the explicit
+    // teardown (fix31). `run_tui` binds this guard before
+    // `_keyboard_enhancement`, so on a skipped-teardown exit it drops after
+    // it — the same order as the explicit teardown.
     let terminal_modes = terminal_modes.enable(std::io::stdout())?;
 
     let terminal = crate::wide_glyph_backend::init();
@@ -16650,11 +19518,11 @@ pub fn run_tui(
     // enhanced keyboard protocol now — before the event loop starts polling,
     // since the support probe reads the terminal's reply off stdin itself.
     //
-    // Held as an RAII guard, NOT a bare call: the event loop below returns early
-    // via `?` on any terminal I/O error, which would skip the explicit
-    // `pop_keyboard_enhancement()` in the teardown and leak the enhanced mode
-    // into the user's shell. The guard's `Drop` pops on that path (and on an
-    // unwind); the explicit teardown pop stays because it must run BEFORE
+    // Held as an RAII guard, NOT a bare call: a panic unwinds past the explicit
+    // `pop_keyboard_enhancement()` in the teardown, and would leak the enhanced
+    // mode into the user's shell. The guard's `Drop` pops on that path (a
+    // terminal error in the event loop reaches the teardown since fix31); the
+    // explicit teardown pop stays because it must run BEFORE
     // `ratatui::restore()`, and the pop is idempotent so the two never conflict.
     // Bound to a NAMED binding — `let _ = …` would drop it immediately and pop
     // the flag before the event loop ever runs.
@@ -16712,7 +19580,7 @@ pub fn run_tui(
     // native clipboard, once opened at the first copy, lives as long as the
     // deck does (X11/Wayland serve a copy from the process that made it).
     let mut clipboard = crate::clipboard::SystemClipboard::new(copy_to_clipboard_osc52);
-    let startup_hook_status = surface_startup_hook_note(&mut ui, startup_hooks);
+    let mut startup_hook_status = surface_startup_hook_note(&mut ui, startup_hooks);
     // PRD #196: restore the persisted global last-command so the new-pane form
     // can seed from it from the very first spawn of the session. Loaded
     // UNCONDITIONALLY — independent of the snapshot-restore gate below (which only
@@ -16788,6 +19656,11 @@ pub fn run_tui(
     let mut daemon_pane_ids: HashSet<String> = HashSet::new();
     // PRD #1790 review F4: what the daemon ran then, for `missing_saved_shells`.
     let mut hydrated_panes: Vec<crate::embedded_pane::HydratedPane> = Vec::new();
+    // PR #2660 review (Greptile, Qodo): whether startup hydration committed a
+    // listing; when every listing came from a daemon process the event stream
+    // had moved past, or the listing failed or timed out, `hydrated_panes`
+    // being empty says nothing about what runs.
+    let mut startup_listing = StartupListing::Committed;
 
     // PRD #76 M2.x / M2.11: in external-daemon mode the daemon may already
     // own live agents from a previous TUI session (the user ssh-disconnected
@@ -17170,6 +20043,9 @@ pub fn run_tui(
                         if first_orchestration_tab_index.is_none() {
                             first_orchestration_tab_index = Some(tab_index);
                         }
+                        // PRD #1790 Stage 4: the tab records which team it
+                        // is, from what the daemon recorded for its roles.
+                        remember_tab_team(&mut ui, &tab_manager, tab_index);
                         // Issue #1395 item 1: re-arm this tab from the file
                         // its coordinator was started with, as a Ctrl+n tab
                         // does.
@@ -17274,6 +20150,8 @@ pub fn run_tui(
             prepare,
             commit,
         );
+        startup_listing = hydrated.listing();
+        let hydrated = hydrated.into_panes();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
         // Let startup-recovery tests change the subscriber's process after
@@ -17305,7 +20183,16 @@ pub fn run_tui(
     // when the deck restarted after hydration committed its listing.
     // Journal/restore/223: a re-list that could not be read leaves what runs
     // unknown, so nothing of the saved workspace is replayed on it.
-    let relist = relisted_running_panes(&state, &hydrated_panes, list_running_agents);
+    // Journal/restore/244: so does startup hydration that dropped every
+    // listing it read, unless a re-list of the stream's process can be had.
+    // Journal/restore/252: and startup hydration whose listing failed or timed
+    // out, with no re-list.
+    let relist = relisted_running_panes(
+        &state,
+        &hydrated_panes,
+        startup_listing,
+        list_running_agents,
+    );
     let mut apply_snapshot = match &relist {
         RunningRelist::Hydrated => should_apply_snapshot(&state.blocking_read()),
         RunningRelist::Listed(running) => running.is_empty(),
@@ -17368,12 +20255,26 @@ pub fn run_tui(
             // Journal/restore/212: decided from the stream's process's view
             // as it is now, not from a listing of a process it moved past.
             Some(
-                match relisted_running_panes(&state, &hydrated_panes, list_running_agents) {
+                match relisted_running_panes(
+                    &state,
+                    &hydrated_panes,
+                    startup_listing,
+                    list_running_agents,
+                ) {
                     RunningRelist::Hydrated => missing_saved_shells(&saved.panes, &hydrated_panes),
                     RunningRelist::Listed(running) => missing_saved_shells(&saved.panes, &running),
                     // Journal/restore/223: unknown is not "none runs".
+                    // Journal/restore/258: and the saved shells it did not
+                    // start stay in the saved session.
                     RunningRelist::Unknown => {
                         surface_saved_workspace_unknown(&mut ui);
+                        hold_unlisted_saved_panes(
+                            &mut ui,
+                            saved.panes.iter().filter(|pane| {
+                                pane.orchestration.is_none()
+                                    && crate::auto_restore::plain_shell(Some(&pane.command))
+                            }),
+                        );
                         HashSet::new()
                     }
                 },
@@ -17381,6 +20282,57 @@ pub fn run_tui(
         } else {
             None
         };
+        // PRD #1790 Stage 4: a daemon that restores teams brings saved
+        // orchestrations back itself, so their tabs are asked about first
+        // ([`saved_orchestration_left_to_daemon`]).
+        let listed_teams = if saved.panes.iter().any(|pane| pane.orchestration.is_some()) {
+            daemon_listed_teams()
+        } else {
+            TeamListing::NotRestored
+        };
+        // The saved teams held back because the daemon's answer could not
+        // tell whether it brings them back: named in the running session's
+        // status line once the loop is done, and printed on exit.
+        let mut held_saved_teams: Vec<String> = Vec::new();
+        // The saved orchestrations this run decided about: every other one
+        // is carried forward ([`carried_saved_teams`]).
+        let mut decided_saved_teams: HashSet<usize> = HashSet::new();
+        // The orchestration tabs open before this loop: the daemon's, which
+        // alone prove it holds a saved team. A tab this loop opens proves only
+        // that its own saved entry (by index, in `decided_saved_teams`) was
+        // started again, not that another entry under the same title was.
+        // PR #2660 fix24: each with the orchestration instance its roles
+        // carry, which tells its own listed roles from another team's.
+        let daemon_tabs: Vec<(String, String, String, Option<String>)> = tab_manager
+            .tabs()
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Orchestration {
+                    name,
+                    cwd,
+                    config,
+                    orchestration_id,
+                    ..
+                } => Some((
+                    name.clone(),
+                    cwd.clone(),
+                    config.name.clone(),
+                    orchestration_id.clone(),
+                )),
+                Tab::Dashboard { .. } => None,
+            })
+            .collect();
+        let daemon_tabs = || {
+            daemon_tabs.iter().map(|(name, cwd, config, instance)| {
+                (
+                    (name.as_str(), cwd.as_str(), config.as_str()),
+                    instance.as_deref(),
+                )
+            })
+        };
+        // PR #2660 fix20, fix22, fix24: each of them, and each team the
+        // daemon's list shows, is left one saved team ([`SavedTeamDecider`]).
+        let mut decider = SavedTeamDecider::new(daemon_tabs(), &listed_teams);
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -17389,12 +20341,18 @@ pub fn run_tui(
             {
                 continue;
             }
+            // Decided about from here on, unless it is carried below.
+            decided_saved_teams.insert(index);
             let dir = std::path::Path::new(&saved_pane.dir);
             if !dir.is_dir() {
                 ui.session_warnings.push(format!(
                     "Warning: skipping pane '{}' — directory {} not found",
                     saved_pane.name, saved_pane.dir
                 ));
+                // A missing folder may come back (an unmounted drive, a
+                // moved checkout): a saved team is carried, so a later start
+                // decides about it again.
+                decided_saved_teams.remove(&index);
                 continue;
             }
             // PRD #89 M2b.3 — orchestration-tab restore on the daemon-empty
@@ -17410,6 +20368,34 @@ pub fn run_tui(
             // path REPLAYS the saved `orchestrator_prompt` to the start role —
             // there is no live agent with the prompt already in scrollback.
             if let Some(ref orch_snap) = saved_pane.orchestration {
+                match decider.verdict(orch_snap, &saved_pane.dir) {
+                    SavedTeamVerdict::LeftToDaemon => continue,
+                    SavedTeamVerdict::Unknown => {
+                        let title = crate::untrusted_text::escape_control_and_bidi(
+                            orch_snap
+                                .display_title
+                                .as_deref()
+                                .filter(|title| !title.is_empty())
+                                .unwrap_or(&orch_snap.config_name),
+                        );
+                        let why = if matches!(listed_teams, TeamListing::Unknown) {
+                            "the deck could not ask the daemon whether it is bringing it back"
+                        } else {
+                            "the daemon's list of interrupted work was not complete enough \
+                             to tell whether it is bringing it back"
+                        };
+                        ui.session_warnings.push(format!(
+                            "Warning: orchestration '{title}' was not started again: {why}. \
+                             Look for it in Interrupted work; if it is not there, start it \
+                             again."
+                        ));
+                        held_saved_teams.push(title);
+                        // Carried forward, so a later start decides again.
+                        decided_saved_teams.remove(&index);
+                        continue;
+                    }
+                    SavedTeamVerdict::Absent => {}
+                }
                 match resolve_orchestration_for_restore(orch_snap, &saved_pane.dir) {
                     Ok((orch_config, saved_start_idx)) => {
                         let frame_area = terminal.get_frame().area();
@@ -17436,6 +20422,14 @@ pub fn run_tui(
                                             orch_snap.config_name
                                         )),
                                     );
+                                    // PRD #1790 Stage 4: every refusal here
+                                    // may go away by itself — the config
+                                    // changed while it was read, an older
+                                    // daemon has no matching approval yet,
+                                    // the approval store or the daemon's
+                                    // answer could not be read — and nothing
+                                    // was started, so the team is carried.
+                                    decided_saved_teams.remove(&index);
                                     continue;
                                 }
                             };
@@ -17456,14 +20450,32 @@ pub fn run_tui(
                                 }
                                 continue;
                             }
-                            Err(e) => {
+                            Err(failure) if failure.started_any => {
+                                // Part of the team started, or may have,
+                                // and its commands may have run: it stays
+                                // decided, and is dropped, so a later start
+                                // does not run them again
+                                // (`journal/restore/233`, `238`, `239`).
+                                ui.session_warnings.push(partly_started_rebuild_warning(
+                                    &orch_snap.config_name,
+                                    &failure,
+                                ));
+                                continue;
+                            }
+                            Err(failure) => {
                                 ui.session_warnings.push(
                                     crate::untrusted_text::escape_control_and_bidi(&format!(
-                                        "Warning: failed to rebuild orchestration '{}': {e}; \
+                                        "Warning: failed to rebuild orchestration '{}': {}; \
                                          it was not restored",
-                                        orch_snap.config_name
+                                        orch_snap.config_name, failure.message
                                     )),
                                 );
+                                // A start the deck knows ran no agent's
+                                // command (`spawned: false`, or never sent)
+                                // may succeed later: the team is carried, so
+                                // a later start decides about it again
+                                // (`journal/restore/230`).
+                                decided_saved_teams.remove(&index);
                                 continue;
                             }
                         }
@@ -17478,6 +20490,15 @@ pub fn run_tui(
                                 "Warning: {reason}; orchestration '{}' was not restored",
                                 orch_snap.config_name
                             )));
+                        // PRD #1790 Stage 4: a folder or configuration file
+                        // that is missing or unreadable now may be back
+                        // later, so the team is carried; a configuration
+                        // that was read and no longer has it as saved, or
+                        // folders that disagree, drop it
+                        // (`journal/restore/234`, `235`, `237`).
+                        if reason.carries() {
+                            decided_saved_teams.remove(&index);
+                        }
                         continue;
                     }
                 }
@@ -17621,6 +20642,19 @@ pub fn run_tui(
                 }
             }
         }
+        // PRD #1790 Stage 4: every saved orchestration this start did not
+        // decide about stays in the saved session, unless a tab the daemon
+        // brought back before the loop shows it holds it.
+        ui.held_saved_team_restores =
+            carried_saved_teams(&saved.panes, &decided_saved_teams, decider.unclaimed_tabs());
+        mark_own_saved_team_tabs(&mut ui, &tab_manager);
+        // PRD #1790 Stage 4: the saved teams held back are named in the
+        // running session, not only on exit; the first frame restarts the
+        // status line's clock, as it does the startup hook note's.
+        if let Some(status) = held_saved_teams_status(&held_saved_teams) {
+            ui.status_message = Some((status.clone(), std::time::Instant::now()));
+            startup_hook_status = Some(status);
+        }
         // PRD #111 / CodeRabbit PR #114: land on the orchestration tab
         // chosen by the hydration block above (if any) instead of always
         // snapping back to the dashboard. `preferred_start_tab` defaults to
@@ -17646,6 +20680,30 @@ pub fn run_tui(
             }
         }
         ui.selected_index = Some(0);
+    } else {
+        // PRD #1790 Stage 4: a start that applies none of the saved session
+        // (a warm attach, or one that cannot tell what the daemon runs)
+        // decides about none of its saved orchestrations, so each the daemon
+        // is not known to hold stays in the saved session.
+        let saved = config::SavedSession::load();
+        ui.held_saved_team_restores = carried_saved_teams(
+            &saved.panes,
+            &HashSet::new(),
+            open_orchestration_tabs(&tab_manager),
+        );
+        mark_own_saved_team_tabs(&mut ui, &tab_manager);
+        // Journal/restore/258: one that cannot tell what the daemon runs saw
+        // none of the saved panes either, so a quit or a save in this run
+        // does not erase them.
+        if matches!(relist, RunningRelist::Unknown) {
+            hold_unlisted_saved_panes(
+                &mut ui,
+                saved
+                    .panes
+                    .iter()
+                    .filter(|pane| pane.orchestration.is_none()),
+            );
+        }
     }
 
     // Issue #949 — put the user back where they were. Runs AFTER both restore
@@ -17690,979 +20748,945 @@ pub fn run_tui(
     ui.session_focus = tab_manager.capture_focus_snapshot();
     restart_startup_hook_note(&mut ui, startup_hook_status.as_deref());
 
-    'outer: loop {
-        // Issue #1138: the clean half of the hangup response. The watchdog
-        // thread sets this, and leaving by the same `break 'outer` a quit takes
-        // means the session snapshot below is written — so an ssh link dropping
-        // costs the user their terminal but not their pane layout. A `return
-        // Err` here would have skipped that save, which is the whole reason
-        // this is a break and not an error.
-        //
-        // Deliberately the DETACH shape rather than a shutdown: the agents keep
-        // running and the daemon reads the dropped attach sockets as a detach
-        // (PRD #93 Phase 2), which is what a user whose terminal died wants to
-        // come back to.
-        //
-        // Unreachable once the loop is wedged in `crossterm::event::poll`
-        // below, which is why the watchdog also ends the process on its own —
-        // this is the better outcome, not the guaranteed one.
-        if hung_up.load(std::sync::atomic::Ordering::SeqCst) {
-            // Acknowledge before leaving: that is what buys the teardown below
-            // the watchdog's patience instead of its shorter ack window.
-            unwinding.store(true, std::sync::atomic::Ordering::SeqCst);
-            tracing::info!("terminal hung up; detaching cleanly");
-            break 'outer;
-        }
+    // Fix31 (audit E29): the render loop runs in a closure, so a terminal
+    // I/O error its `?`s return leaves it the way a quit does: through the
+    // save on the way out and the teardown below, and the error is returned
+    // after them. A failed save is reported among the session warnings and
+    // does not replace the loop's error.
+    let render_loop_result = (|| -> std::io::Result<()> {
+        'outer: loop {
+            // Issue #1138: the clean half of the hangup response. The watchdog
+            // thread sets this, and leaving by the same `break 'outer` a quit takes
+            // means the session snapshot below is written — so an ssh link dropping
+            // costs the user their terminal but not their pane layout. An error
+            // reaches that save too now (fix31), but would report a hangup as a
+            // failure, so this is a break and not an error.
+            //
+            // Deliberately the DETACH shape rather than a shutdown: the agents keep
+            // running and the daemon reads the dropped attach sockets as a detach
+            // (PRD #93 Phase 2), which is what a user whose terminal died wants to
+            // come back to.
+            //
+            // Unreachable once the loop is wedged in `crossterm::event::poll`
+            // below, which is why the watchdog also ends the process on its own —
+            // this is the better outcome, not the guaranteed one.
+            if hung_up.load(std::sync::atomic::Ordering::SeqCst) {
+                // Acknowledge before leaving: that is what buys the teardown below
+                // the watchdog's patience instead of its shorter ack window.
+                unwinding.store(true, std::sync::atomic::Ordering::SeqCst);
+                tracing::info!("terminal hung up; detaching cleanly");
+                break 'outer;
+            }
 
-        // Expire stale status messages
-        if let Some((_, created)) = &ui.status_message
-            && created.elapsed() > STATUS_MESSAGE_TTL
-        {
-            ui.status_message = None;
-        }
+            // Expire stale status messages
+            if let Some((_, created)) = &ui.status_message
+                && created.elapsed() > STATUS_MESSAGE_TTL
+            {
+                ui.status_message = None;
+            }
 
-        refresh_schedule_refusals_if_due(&mut ui, std::time::Instant::now(), schedule_refusals);
+            refresh_schedule_refusals_if_due(&mut ui, std::time::Instant::now(), schedule_refusals);
 
-        // Issue #949 — notice a moved position (active tab / focused pane) and
-        // mark the snapshot dirty, so the flush below has something to write.
-        // Before the flush, not after: otherwise the move is a frame late every
-        // time and a detach on the same frame records the previous position.
-        track_session_focus(&mut ui, &tab_manager);
-        // PRD #89 M1.2/M1.3 — keep the saved-session snapshot continuously
-        // fresh: if a meaningful state change / detach marked it dirty and the
-        // coalescer's throttle window has elapsed, flush it to disk now. This
-        // runs every iteration (including the 16ms idle ticks below), so the
-        // trailing write of a coalesced burst lands without further input.
-        flush_session_snapshot_if_due(&mut ui, &state, &tab_manager);
+            // Issue #949 — notice a moved position (active tab / focused pane) and
+            // mark the snapshot dirty, so the flush below has something to write.
+            // Before the flush, not after: otherwise the move is a frame late every
+            // time and a detach on the same frame records the previous position.
+            track_session_focus(&mut ui, &tab_manager);
+            // PRD #89 M1.2/M1.3 — keep the saved-session snapshot continuously
+            // fresh: if a meaningful state change / detach marked it dirty and the
+            // coalescer's throttle window has elapsed, flush it to disk now. This
+            // runs every iteration (including the 16ms idle ticks below), so the
+            // trailing write of a coalesced burst lands without further input.
+            flush_session_snapshot_if_due(&mut ui, &state, pane.as_ref(), &tab_manager);
 
-        // Build live tabs for any orchestrations the daemon spawned
-        // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
-        // derivation below so a freshly-surfaced tab paints this same frame.
-        process_pending_orchestration_surfaces(&state, &pane, &mut tab_manager, &mut ui);
-        // PRD #1223: drop panes the daemon announced as stopped by another
-        // client — after the surfaces, so a tab a pending surface still has to
-        // build or grow is never judged empty before it exists.
-        process_pending_pane_closures(&state, pane.as_ref(), &mut tab_manager, &mut ui);
-        // PRD #1666 part 2 (G-fix7c): drop what a deck restart took, before the
-        // snapshot below derives this frame's selection and names.
-        process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
-        // Issue #1965: a role whose agent exited says which role and why.
-        drain_ended_roles(&state, &mut ui);
-        prune_ended_roles(&mut ui, &tab_manager, pane.as_ref());
-        // Issue #717: report a dispatched worktree the daemon actually left
-        // on disk. Queued by the event subscriber, drained here because the
-        // status line is `UiState`.
-        drain_worktree_kept(&state, &mut ui);
-        // PRD #1401: how the latest `o` launch settled, from the thread that
-        // watches the browser.
-        drain_pull_request_launch(&state, &mut ui);
-
-        let mut snapshot = state.blocking_read().clone();
-        // A restart the subscriber applied since the drop above is dropped
-        // before this frame reads a key or pane id it may reuse.
-        while !snapshot.pending_restart_drops.is_empty() {
+            // Build live tabs for any orchestrations the daemon spawned
+            // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
+            // derivation below so a freshly-surfaced tab paints this same frame.
+            process_pending_orchestration_surfaces(&state, &pane, &mut tab_manager, &mut ui);
+            // PRD #1223: drop panes the daemon announced as stopped by another
+            // client — after the surfaces, so a tab a pending surface still has to
+            // build or grow is never judged empty before it exists.
+            process_pending_pane_closures(&state, pane.as_ref(), &mut tab_manager, &mut ui);
+            // PRD #1666 part 2 (G-fix7c): drop what a deck restart took, before the
+            // snapshot below derives this frame's selection and names.
             process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
-            snapshot = state.blocking_read().clone();
-        }
+            // Issue #1965: a role whose agent exited says which role and why.
+            drain_ended_roles(&state, &mut ui);
+            prune_ended_roles(&mut ui, &tab_manager, pane.as_ref());
+            // Issue #717: report a dispatched worktree the daemon actually left
+            // on disk. Queued by the event subscriber, drained here because the
+            // status line is `UiState`.
+            drain_worktree_kept(&state, &mut ui);
+            // PRD #1401: how the latest `o` launch settled, from the thread that
+            // watches the browser.
+            drain_pull_request_launch(&state, &mut ui);
 
-        // Issue #1635: the latest release check, and the result of an
-        // upgrade the dialog started.
-        sync_upgrade_state(&mut ui, &snapshot, &state);
-        // PRD #1790 stage 2: fetch the interrupted work once per daemon
-        // process the event stream is attached to, and take the answers that
-        // arrived.
-        interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
-        interrupted_work_view::drain(&mut ui);
+            let mut snapshot = state.blocking_read().clone();
+            // A restart the subscriber applied since the drop above is dropped
+            // before this frame reads a key or pane id it may reuse.
+            while !snapshot.pending_restart_drops.is_empty() {
+                process_restart_drops(&state, pane.as_ref(), &mut tab_manager, &mut ui);
+                snapshot = state.blocking_read().clone();
+            }
+            // Journal/restore/268: once the restart cleanup above has run, hand
+            // held saved panes over to the live panes that stand for them.
+            let stale = panes_left_to_restart_cleanup(&snapshot, pane.as_ref());
+            hand_over_held_saved_panes(&mut ui, &snapshot, &tab_manager, &stale);
 
-        // Apply pending pane names to sessions that have appeared
-        if !ui.pane_names.is_empty() {
+            // Issue #1635: the latest release check, and the result of an
+            // upgrade the dialog started.
+            sync_upgrade_state(&mut ui, &snapshot, &state);
+            // PRD #1790 stage 2: fetch the interrupted work once per daemon
+            // process the event stream is attached to, and take the answers that
+            // arrived.
+            interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
+            interrupted_work_view::drain(&mut ui);
+
+            // PR #2660 fix24: names another client (or this one) set through the
+            // daemon, onto those agents' cards. fix26: each onto that agent's
+            // cards learned from the daemon process that sent it, opened here or
+            // not. fix30: and onto those cards' panes' names, the pane's own only
+            // while it is still attached to that agent ([`apply_daemon_label`]).
+            let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
+            sync_daemon_labels(&mut ui, embedded, &state);
+
+            // Apply pending pane names to sessions that have appeared
+            if !ui.pane_names.is_empty() {
+                for (sid, session) in &snapshot.sessions {
+                    if let Some(ref pane_id) = session.pane_id
+                        && let Some(name) = ui.pane_names.remove(pane_id)
+                    {
+                        ui.pane_display_names.insert(pane_id.clone(), name.clone());
+                        ui.display_names.insert(sid.clone(), name);
+                    }
+                }
+            }
+
+            // Restore display names for sessions whose pane already has a name
+            // (handles session restart after /clear)
             for (sid, session) in &snapshot.sessions {
                 if let Some(ref pane_id) = session.pane_id
-                    && let Some(name) = ui.pane_names.remove(pane_id)
+                    && !ui.display_names.contains_key(sid)
+                    && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
                 {
-                    ui.pane_display_names.insert(pane_id.clone(), name.clone());
                     ui.display_names.insert(sid.clone(), name);
                 }
             }
-        }
 
-        // Restore display names for sessions whose pane already has a name
-        // (handles session restart after /clear)
-        for (sid, session) in &snapshot.sessions {
-            if let Some(ref pane_id) = session.pane_id
-                && !ui.display_names.contains_key(sid)
-                && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
-            {
-                ui.display_names.insert(sid.clone(), name);
-            }
-        }
+            // Scope sessions to only those visible in the active tab.
+            let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
+            let total = filtered.len();
+            // PR #2660 fix37: the tab `filtered` was scoped to, so the input
+            // burst below stops at an event that switched tabs.
+            let frame_tab = (tab_manager.active_index(), tab_manager.tab_count());
 
-        // Scope sessions to only those visible in the active tab.
-        let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
-        let total = filtered.len();
-
-        // Clamp selection. PRD #113: an active selection (`Some`) is clamped
-        // into range; an inactive one (`None`) is left inactive. With no cards
-        // there is nothing to highlight.
-        if total > 0 {
-            if let Some(idx) = ui.selected_index {
-                ui.selected_index = Some(idx.min(total - 1));
-            }
-        } else {
-            ui.selected_index = None;
-        }
-
-        // PRD #83 M3/M4 — per-tab card selection. On the Dashboard and
-        // Orchestration tabs the highlighted card is DERIVED each frame
-        // from the tab's remembered stable id (session id / role pane id).
-        // The globally focused pane feeds that remembered id — but ONLY
-        // when its tab is active, so a pane focused on one tab can no
-        // longer snap the selection of another (the cross-tab leak this
-        // PRD fixes). A remembered id that's no longer in the filtered
-        // list is cleared and the selection falls back to the first card.
-        // Issue #2387: a held name clicked in the header asked for its card.
-        if let Some(session_id) = ui.pending_reveal.take() {
-            apply_pending_reveal(&mut ui, &mut tab_manager, &*pane, &filtered, &session_id);
-        }
-        reconcile_frame_selection(&mut ui, &mut tab_manager, &*pane, &filtered);
-
-        // PRD #341 M6: before laying out or drawing anything, make sure the pane
-        // we are about to paint a cursor into is looking at LIVE output. Runs
-        // once per iteration, ahead of the single `terminal.draw` below, so the
-        // very first frame after a mode/focus change into `PaneInput` already
-        // shows the live tail — the user never sees a typing chip over stale,
-        // cursorless history.
-        reconcile_pane_input_scrollback(&mut ui, &*pane);
-
-        // Issue #588: `ui.columns` used to be computed HERE too, by a second
-        // `grid_columns` call against a `dashboard_width` re-derived from a
-        // hardcoded 33% (the orchestration split is 34%, or 25% when narrow) —
-        // a different number from the `dashboard_area.width` the cards were
-        // actually laid out in. Two independent answers to one question, and
-        // the navigation half was the one nobody could see was wrong. The value
-        // now has exactly one writer, `render_card_grid`, which assigns the
-        // column count it just drew with. It runs inside this loop's
-        // `terminal.draw` below, i.e. before any key is handled, so navigation
-        // never reads a value from before the first frame.
-
-        // PRD #1258 M3: land the host overlay's answer and refresh it while
-        // open. Before the frame is drawn, so an answer that landed since the
-        // last pass is on screen in this one, not a 16 ms input poll later,
-        // and its shown age starts from what the daemon reported.
-        poll_host_metrics(&mut ui, std::time::Instant::now());
-        // PRD #1885: a saved orchestration held back for approval asks now.
-        open_next_trust_restore(&mut ui);
-        // Issue #2330: and so does one the daemon refused to start.
-        poll_trust_requests(&mut ui, &snapshot, &*pane);
-        // PRD #1666 §6.4: the picker shows the daemon's current rows.
-        poll_inbox_attention(&mut ui, &snapshot);
-
-        let has_pane_control = pane.is_available();
-        let tab_view = match tab_manager.active_tab() {
-            Tab::Dashboard { zoomed, .. } => ActiveTabView::Dashboard {
-                exclude_pane_ids: tab_manager.all_managed_pane_ids(),
-                zoomed: *zoomed,
-            },
-            Tab::Orchestration {
-                role_pane_ids,
-                split_narrow,
-                zoomed,
-                ..
-            } => ActiveTabView::Orchestration {
-                role_pane_ids: role_pane_ids.clone(),
-                // PRD #336: carry the split into the render snapshot so
-                // `compute_frame_layout` resolves the ratio from data. Every
-                // orchestration tab holds the same (global) value — see
-                // `TabManager::toggle_orchestration_split`.
-                split_narrow: *split_narrow,
-                // PRD #313: same road for zoom, minus the global — this tab's
-                // own value is the source of truth.
-                zoomed: *zoomed,
-            },
-        };
-        let tab_bar_labels: Vec<String> = tab_manager
-            .tabs()
-            .iter()
-            .map(|tab| match tab {
-                Tab::Dashboard { .. } => "Dashboard".to_string(),
-                Tab::Orchestration {
-                    id, name, status, ..
-                } => orchestration_tab_label(name, status, ui.is_config_drift_tab(*id)),
-            })
-            .collect();
-        // PRD #333: join each Orchestration tab's role panes to their live
-        // status through the SAME `state.sessions[*].status` source the deck
-        // cards and embedded-pane borders read (`build_pane_status`), so the
-        // tab label's aggregate color agrees with what's actually on screen.
-        // Non-orchestration tabs get `None` — this feature doesn't touch them.
-        let pane_status_for_tabs: HashMap<&str, SessionStatus> = build_pane_status(&snapshot);
-        let tab_bar_orchestration_statuses: Vec<Option<Vec<SessionStatus>>> = tab_manager
-            .tabs()
-            .iter()
-            .map(|tab| match tab {
-                Tab::Orchestration { role_pane_ids, .. } => Some(
-                    role_pane_ids
-                        .iter()
-                        .filter_map(|pid| pane_status_for_tabs.get(pid.as_str()).cloned())
-                        .collect(),
-                ),
-                _ => None,
-            })
-            .collect();
-        // PRD #1666 part 3, round 5-wake (Q6): the deck-wide attention item.
-        let held = held_card_names(&snapshot, tab_manager.tabs(), &ui.display_names);
-        ui.deck_attention = crate::inbox_display::deck_attention_text(
-            &held
-                .iter()
-                .map(|(_, name)| name.as_str())
-                .collect::<Vec<_>>(),
-        );
-        ui.deck_attention_short = deck_attention_short(&snapshot);
-        ui.deck_attention_held = if held.len() <= crate::inbox_display::DECK_ATTENTION_MAX_NAMES {
-            held
-        } else {
-            Vec::new()
-        };
-        ui.deck_attention_hits.clear();
-        let tab_bar_info = TabBarInfo {
-            show: tab_manager.show_tab_bar(),
-            labels: tab_bar_labels,
-            active_index: tab_manager.active_index(),
-            orchestration_statuses: tab_bar_orchestration_statuses,
-        };
-        // Issue #1637: one row above the experimental footer for the
-        // hook-binary notice, on the dashboard only and only while the daemon
-        // reports one, so every other frame keeps its layout.
-        let show_hook_notice = !snapshot.hook_binary_notices.is_empty()
-            && matches!(tab_view, ActiveTabView::Dashboard { zoomed: false, .. });
-        // PRD #1666 part 2 (G-fix7g): input still queued behind the event that
-        // opened a confirmation predates its first frame, so it is dropped
-        // rather than answering a dialog the user has not seen — whichever path
-        // opened it, the key path's break to re-render included. The gate at
-        // the top of the event loop covers the paths that keep reading.
-        // Bell transition detection — before the draw, so a card whose `Idle`
-        // is still settling (issue #1757) draws a steady dot from its first
-        // frame.
-        let (need_bell, new_bell_status) = compute_bell_needed(
-            &snapshot.sessions,
-            &ui.last_bell_status,
-            &mut ui.idle_settling,
-            &ui.config.bell,
-            std::time::Instant::now(),
-        );
-        ui.last_bell_status = new_bell_status;
-        if need_bell {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(b"\x07");
-            let _ = std::io::stdout().flush();
-        }
-        if confirmation_awaits_frame(&ui) {
-            while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                let _ = event::read()?;
-            }
-        }
-        clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
-        draw_frame(
-            &mut terminal,
-            &mut ui,
-            &FrameSources {
-                snapshot: &snapshot,
-                filtered: &filtered,
-                tick,
-                has_pane_control,
-                pane: &*pane,
-                tab_view: &tab_view,
-                tab_bar: &tab_bar_info,
-                // PRD #139 M4.1: snapshot the flag ONCE per frame (Greptile P2)
-                // so the footer's reservation and its label observe the same
-                // value — reading it twice opened a TOCTOU window where the ~2s
-                // watcher could flip it between the reads.
-                features: crate::features::current(),
-                show_hook_notice,
-                // Issue #413: the cards' clock, read once per frame here so
-                // every card on it measures `Last:` against the same instant.
-                wall_now: Utc::now(),
-            },
-        )?;
-        tick = tick.wrapping_add(1);
-
-        // Issue #2075: one terminal notification per question left unanswered
-        // for `notifications.question_after_minutes`.
-        let reminders = question_reminders(
-            &snapshot.sessions,
-            &ui.display_names,
-            &mut ui.question_notified,
-            ui.config.notifications.question_after(),
-            Utc::now(),
-        );
-        if !reminders.is_empty() {
-            use std::io::Write;
-            let mut out = std::io::stdout();
-            for text in &reminders {
-                let _ = out.write_all(osc9_notification(text).as_bytes());
-            }
-            let _ = out.flush();
-        }
-
-        // Post each orchestration tab's start-role prompt to that role's inbox
-        // (`post_orchestrator_prompt`), first sent or re-armed below.
-        let orch_now = std::time::Instant::now();
-
-        drive_orchestrator_remits(
-            &mut ui,
-            pane.as_ref(),
-            &mut tab_manager,
-            &snapshot,
-            orch_now,
-        );
-
-        // PRD #93 round-5: dispatch_delegate_events / feedback_worker_results
-        // ran here in earlier rounds — they drained delegate/work-done
-        // signals from `AppState` and wrote prompts via the pane controller.
-        // That entire flow now lives daemon-side; the daemon writes the
-        // file-backed prompt and the one-liner directly into the target PTY
-        // (see `AppState::handle_delegate` / `AppState::handle_work_done`), so
-        // the TUI just renders the bytes as they arrive in the pane scrollback.
-        // A `process_pending_dispatches` drain outlived that move with no
-        // producer left to feed it and was removed in issue #1012; the comment
-        // here used to credit it with ferrying the orchestrator's *initial*
-        // prompt, which is the job of `post_orchestrator_prompt`, called a few
-        // lines above.
-
-        // PRD #20 R20-007 (finding #10): consume any typed stream rejections the
-        // daemon pushed asynchronously (a key/paste refused because the focused
-        // target went non-live / exited / rebound). Surface honest feedback and
-        // leave PaneInput — closing the server/UI race the pre-forward snapshot
-        // can't. Drained each frame from the embedded controller's queue.
-        if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-            // Issue #1705: an agent asked its terminal to copy text (OSC 52).
-            // The pane's terminal is the deck's parser, so pass the copy on to
-            // the user's own terminal — write-only, validated by
-            // `osc52::osc52_copy_text`, and only the newest when several
-            // arrived in one frame, since each would replace the last.
-            //
-            // PRD #385 left this OSC 52-only on purpose: giving an agent's
-            // escape sequence write access to the native clipboard is a
-            // separate decision, so it does not go through `clipboard`.
-            if let Some(text) = embedded.take_clipboard_copy() {
-                let _ = copy_to_clipboard_osc52(&text);
-            }
-            let rejections = embedded.take_stream_rejections();
-            if !rejections.is_empty() {
-                let focused = embedded.focused_pane_id();
-                let now = std::time::Instant::now();
-                for (rejected_pane, reason) in rejections {
-                    apply_stream_rejection_feedback(
-                        &mut ui,
-                        focused.as_deref(),
-                        &rejected_pane,
-                        &reason,
-                        now,
-                    );
+            // Clamp selection. PRD #113: an active selection (`Some`) is clamped
+            // into range; an inactive one (`None`) is left inactive. With no cards
+            // there is nothing to highlight.
+            if total > 0 {
+                if let Some(idx) = ui.selected_index {
+                    ui.selected_index = Some(idx.min(total - 1));
                 }
+            } else {
+                ui.selected_index = None;
             }
-            // PRD #241 F3b (review finding G2): a close that COMPLETED without
-            // being able to query the daemon may have left an agent running
-            // unattended. `close_pane` returns `Ok(())` there (nothing to retry —
-            // the card is already gone), so the warning arrives on this queue
-            // instead of the `Result`. Show it on the same status line the close
-            // path uses for its other outcomes; queued after the handler's
-            // "Closed agent N", so the warning is what the user is left reading.
-            // A single status line holds one message, so if several blind closes
-            // land in the same frame the last one is displayed — every one of them
-            // is also logged at WARN by `close_pane`.
-            for warning in embedded.take_close_warnings() {
-                ui.status_message = Some((warning, std::time::Instant::now()));
-            }
-            // PRD #1666 part 2 (G-fix6): a rename the deck refused after it
-            // was applied here is taken back, so the card keeps the name it
-            // had — as the desktop keeps the daemon's name when it refuses.
-            for answer in embedded.take_rename_answers() {
-                settle_rename(&mut ui, answer);
-            }
-        }
 
-        // Drain all pending events before re-rendering. This avoids a full
-        // render cycle between each keystroke, which eliminates perceived typing
-        // latency in PaneInput mode.
-        if !crossterm::event::poll(std::time::Duration::from_millis(16))? {
-            continue;
-        }
-
-        // Process events in a tight loop until the queue is empty.
-        // G-fix7g: the mode the last frame drew, or the last event left.
-        let mut seen_mode = ui.mode;
-        loop {
-            // PRD #1666 part 2 (G-fix7g): an event that changed the mode makes
-            // whatever the last frame drew of a confirmation another opening's,
-            // so a confirmation left and reopened within one burst waits for
-            // its own frame.
-            if ui.mode != seen_mode {
-                ui.confirm_choices_drawn = None;
-                seen_mode = ui.mode;
+            // PRD #83 M3/M4 — per-tab card selection. On the Dashboard and
+            // Orchestration tabs the highlighted card is DERIVED each frame
+            // from the tab's remembered stable id (session id / role pane id).
+            // The globally focused pane feeds that remembered id — but ONLY
+            // when its tab is active, so a pane focused on one tab can no
+            // longer snap the selection of another (the cross-tab leak this
+            // PRD fixes). A remembered id that's no longer in the filtered
+            // list is cleared and the selection falls back to the first card.
+            // Issue #2387: a held name clicked in the header asked for its card.
+            if let Some(session_id) = ui.pending_reveal.take() {
+                apply_pending_reveal(&mut ui, &mut tab_manager, &*pane, &filtered, &session_id);
             }
-            // PRD #341 M3 (code-review finding 1): observe the command-mode edge
-            // once per EVENT, whatever its kind, before anything reads or writes
-            // the banner's decay state. `handle_key_event` repeats this for the key
-            // path (it owns that ordering for its L1 seam); this call is what
-            // covers the MOUSE paths, which dispatch actions of their own and then
-            // `continue` without going near it. Double-clicking
-            // `[Back to Pane]` / `[Command Mode]` is a real round trip inside one
-            // burst — both clicks dispatch the same `Action::DetachToNormal`, the
-            // first collapsing the banner on its way into `PaneInput` and the
-            // second coming straight back — so without this the mouse reproduced
-            // the very defect the key path was fixed for. `sync_mode` is
-            // idempotent, so the overlap costs two comparisons.
-            observe_command_mode_edge(&mut ui, std::time::Instant::now());
+            reconcile_frame_selection(&mut ui, &mut tab_manager, &*pane, &filtered);
 
-            // PRD #241 review F5: never let input that PREDATES the close
-            // confirmation answer it. G-fix7g: nor any other confirmation's. This drain loop deliberately processes a
-            // whole input burst without re-rendering, so the keystroke queued
-            // behind the `Ctrl+W` / `[Close]` click / tab-strip `×` that armed
-            // the dialog would otherwise be delivered to a modal that has not
-            // been drawn — confirming a destructive close the user never saw.
-            // Discard whatever is still buffered and break out to render first;
-            // `render_overlays` records the dialog once it is actually on
-            // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
-            // counts none of its choices as drawn.)
+            // PRD #341 M6: before laying out or drawing anything, make sure the pane
+            // we are about to paint a cursor into is looking at LIVE output. Runs
+            // once per iteration, ahead of the single `terminal.draw` below, so the
+            // very first frame after a mode/focus change into `PaneInput` already
+            // shows the live tail — the user never sees a typing chip over stale,
+            // cursorless history.
+            reconcile_pane_input_scrollback(&mut ui, &*pane);
+
+            // Issue #588: `ui.columns` used to be computed HERE too, by a second
+            // `grid_columns` call against a `dashboard_width` re-derived from a
+            // hardcoded 33% (the orchestration split is 34%, or 25% when narrow) —
+            // a different number from the `dashboard_area.width` the cards were
+            // actually laid out in. Two independent answers to one question, and
+            // the navigation half was the one nobody could see was wrong. The value
+            // now has exactly one writer, `render_card_grid`, which assigns the
+            // column count it just drew with. It runs inside this loop's
+            // `terminal.draw` below, i.e. before any key is handled, so navigation
+            // never reads a value from before the first frame.
+
+            // PRD #1258 M3: land the host overlay's answer and refresh it while
+            // open. Before the frame is drawn, so an answer that landed since the
+            // last pass is on screen in this one, not a 16 ms input poll later,
+            // and its shown age starts from what the daemon reported.
+            poll_host_metrics(&mut ui, std::time::Instant::now());
+            // PRD #1885: a saved orchestration held back for approval asks now.
+            open_next_trust_restore(&mut ui);
+            // Issue #2330: and so does one the daemon refused to start.
+            poll_trust_requests(&mut ui, &snapshot, &*pane);
+            // PRD #1666 §6.4: the picker shows the daemon's current rows.
+            poll_inbox_attention(&mut ui, &snapshot);
+
+            let has_pane_control = pane.is_available();
+            let tab_view = match tab_manager.active_tab() {
+                Tab::Dashboard { zoomed, .. } => ActiveTabView::Dashboard {
+                    exclude_pane_ids: tab_manager.all_managed_pane_ids(),
+                    zoomed: *zoomed,
+                },
+                Tab::Orchestration {
+                    role_pane_ids,
+                    split_narrow,
+                    zoomed,
+                    ..
+                } => ActiveTabView::Orchestration {
+                    role_pane_ids: role_pane_ids.clone(),
+                    // PRD #336: carry the split into the render snapshot so
+                    // `compute_frame_layout` resolves the ratio from data. Every
+                    // orchestration tab holds the same (global) value — see
+                    // `TabManager::toggle_orchestration_split`.
+                    split_narrow: *split_narrow,
+                    // PRD #313: same road for zoom, minus the global — this tab's
+                    // own value is the source of truth.
+                    zoomed: *zoomed,
+                },
+            };
+            let tab_bar_labels: Vec<String> = tab_manager
+                .tabs()
+                .iter()
+                .map(|tab| match tab {
+                    Tab::Dashboard { .. } => "Dashboard".to_string(),
+                    Tab::Orchestration {
+                        id, name, status, ..
+                    } => orchestration_tab_label(name, status, ui.is_config_drift_tab(*id)),
+                })
+                .collect();
+            // PRD #333: join each Orchestration tab's role panes to their live
+            // status through the SAME `state.sessions[*].status` source the deck
+            // cards and embedded-pane borders read (`build_pane_status`), so the
+            // tab label's aggregate color agrees with what's actually on screen.
+            // Non-orchestration tabs get `None` — this feature doesn't touch them.
+            let pane_status_for_tabs: HashMap<&str, SessionStatus> = build_pane_status(&snapshot);
+            let tab_bar_orchestration_statuses: Vec<Option<Vec<SessionStatus>>> = tab_manager
+                .tabs()
+                .iter()
+                .map(|tab| match tab {
+                    Tab::Orchestration { role_pane_ids, .. } => Some(
+                        role_pane_ids
+                            .iter()
+                            .filter_map(|pid| pane_status_for_tabs.get(pid.as_str()).cloned())
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            // PRD #1666 part 3, round 5-wake (Q6): the deck-wide attention item.
+            let held = held_card_names(&snapshot, tab_manager.tabs(), &ui.display_names);
+            ui.deck_attention = crate::inbox_display::deck_attention_text(
+                &held
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>(),
+            );
+            ui.deck_attention_short = deck_attention_short(&snapshot);
+            ui.deck_attention_held = if held.len() <= crate::inbox_display::DECK_ATTENTION_MAX_NAMES
+            {
+                held
+            } else {
+                Vec::new()
+            };
+            ui.deck_attention_hits.clear();
+            let tab_bar_info = TabBarInfo {
+                show: tab_manager.show_tab_bar(),
+                labels: tab_bar_labels,
+                active_index: tab_manager.active_index(),
+                orchestration_statuses: tab_bar_orchestration_statuses,
+            };
+            // Issue #1637: one row above the experimental footer for the
+            // hook-binary notice, on the dashboard only and only while the daemon
+            // reports one, so every other frame keeps its layout.
+            let show_hook_notice = !snapshot.hook_binary_notices.is_empty()
+                && matches!(tab_view, ActiveTabView::Dashboard { zoomed: false, .. });
+            // PRD #1666 part 2 (G-fix7g): input still queued behind the event that
+            // opened a confirmation predates its first frame, so it is dropped
+            // rather than answering a dialog the user has not seen — whichever path
+            // opened it, the key path's break to re-render included. The gate at
+            // the top of the event loop covers the paths that keep reading.
+            // Bell transition detection — before the draw, so a card whose `Idle`
+            // is still settling (issue #1757) draws a steady dot from its first
+            // frame.
+            let (need_bell, new_bell_status) = compute_bell_needed(
+                &snapshot.sessions,
+                &ui.last_bell_status,
+                &mut ui.idle_settling,
+                &ui.config.bell,
+                std::time::Instant::now(),
+            );
+            ui.last_bell_status = new_bell_status;
+            if need_bell {
+                use std::io::Write;
+                let _ = std::io::stdout().write_all(b"\x07");
+                let _ = std::io::stdout().flush();
+            }
             if confirmation_awaits_frame(&ui) {
                 while crossterm::event::poll(std::time::Duration::from_millis(0))? {
                     let _ = event::read()?;
                 }
-                break;
+            }
+            clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
+            draw_frame(
+                &mut terminal,
+                &mut ui,
+                &FrameSources {
+                    snapshot: &snapshot,
+                    filtered: &filtered,
+                    tick,
+                    has_pane_control,
+                    pane: &*pane,
+                    tab_view: &tab_view,
+                    tab_bar: &tab_bar_info,
+                    // PRD #139 M4.1: snapshot the flag ONCE per frame (Greptile P2)
+                    // so the footer's reservation and its label observe the same
+                    // value — reading it twice opened a TOCTOU window where the ~2s
+                    // watcher could flip it between the reads.
+                    features: crate::features::current(),
+                    show_hook_notice,
+                    // Issue #413: the cards' clock, read once per frame here so
+                    // every card on it measures `Last:` against the same instant.
+                    wall_now: Utc::now(),
+                },
+            )?;
+            tick = tick.wrapping_add(1);
+
+            // Issue #2075: one terminal notification per question left unanswered
+            // for `notifications.question_after_minutes`.
+            let reminders = question_reminders(
+                &snapshot.sessions,
+                &ui.display_names,
+                &mut ui.question_notified,
+                ui.config.notifications.question_after(),
+                Utc::now(),
+            );
+            if !reminders.is_empty() {
+                use std::io::Write;
+                let mut out = std::io::stdout();
+                for text in &reminders {
+                    let _ = out.write_all(osc9_notification(text).as_bytes());
+                }
+                let _ = out.flush();
             }
 
-            let ev = event::read()?;
+            // Post each orchestration tab's start-role prompt to that role's inbox
+            // (`post_orchestrator_prompt`), first sent or re-armed below.
+            let orch_now = std::time::Instant::now();
 
-            // PRD #1105 M11: every event that reaches the loop is offered to the
-            // focus reporter FIRST, before any branch below can `break` or
-            // `continue` past it. It claims focus on the daemon for a terminal
-            // focus-in and (throttled) for input; everything else it ignores.
-            // Non-consuming and non-blocking — the claim is spawned — so the
-            // event is handled below exactly as it was before.
+            drive_orchestrator_remits(
+                &mut ui,
+                pane.as_ref(),
+                &mut tab_manager,
+                &snapshot,
+                orch_now,
+            );
+
+            // PRD #93 round-5: dispatch_delegate_events / feedback_worker_results
+            // ran here in earlier rounds — they drained delegate/work-done
+            // signals from `AppState` and wrote prompts via the pane controller.
+            // That entire flow now lives daemon-side; the daemon writes the
+            // file-backed prompt and the one-liner directly into the target PTY
+            // (see `AppState::handle_delegate` / `AppState::handle_work_done`), so
+            // the TUI just renders the bytes as they arrive in the pane scrollback.
+            // A `process_pending_dispatches` drain outlived that move with no
+            // producer left to feed it and was removed in issue #1012; the comment
+            // here used to credit it with ferrying the orchestrator's *initial*
+            // prompt, which is the job of `post_orchestrator_prompt`, called a few
+            // lines above.
+
+            // PRD #20 R20-007 (finding #10): consume any typed stream rejections the
+            // daemon pushed asynchronously (a key/paste refused because the focused
+            // target went non-live / exited / rebound). Surface honest feedback and
+            // leave PaneInput — closing the server/UI race the pre-forward snapshot
+            // can't. Drained each frame from the embedded controller's queue.
             if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-                embedded.report_focus(&ev, std::time::Instant::now());
-            }
-
-            // Issue #2450: a terminal focus-in lets the upgrade checker check
-            // again when its last check is more than an hour old, since its
-            // interval timer does not advance while the machine sleeps.
-            if matches!(ev, Event::FocusGained) {
-                crate::upgrade_dialog::focus_gained();
-            }
-
-            // PRD #84 M4 (invariant 4): a terminal resize is now just a
-            // re-render trigger. The pre-draw `resize_panes_to_layout` at the
-            // top of the next loop iteration recomputes the layout and commits
-            // the new PTY sizes — no PTY work happens in the event handler.
-            if let Event::Resize(_w, _h) = ev {
-                break; // re-render; layout-driven resize handles PTY sizing
-            }
-
-            // PRD #385: a pane drag held while the terminal loses focus is
-            // over; a release reported later must not copy.
-            if matches!(ev, Event::FocusLost) {
-                cancel_pane_gesture(&mut ui);
-            }
-
-            // PRD #20 R20-007: input rejection with VISIBLE feedback. A focused
-            // pane can go non-live (a wrapped Codex session that declared
-            // history-only, or a view-only target) WHILE the user is in
-            // PaneInput. The daemon's authoritative stream gate already refuses
-            // the bytes, but a UI that keeps forwarding them shows nothing and
-            // leaves the user stuck typing into a dead pane (keys AND paste
-            // silently dropped). When the focused pane is no longer writable,
-            // refuse the key/paste here with honest feedback and LEAVE PaneInput,
-            // and drain the rest of this input burst so its tail can neither
-            // clobber the feedback nor leak into command mode.
-            let is_input_event = matches!(&ev, Event::Paste(_))
-                || matches!(&ev, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Press);
-
-            // PRD #611 (review finding 4a): dismiss the cannot-scroll notice
-            // HERE, at the event seam, rather than only at the top of
-            // `handle_key_event`.
-            //
-            // `handle_key_event` is the funnel for keys that reach it, but it is
-            // not the only path an input event can take: the non-live intercept
-            // directly below returns before it, changes mode and drains the rest
-            // of the burst, so a key aimed at a pane that has just gone
-            // non-writable used to leave the notice up while the user had
-            // demonstrably moved on. Clearing on the raw event makes "the next
-            // input clears it" hold on EVERY path, including any added later.
-            //
-            // Still non-consuming, for the same structural reason it was at the
-            // top of the funnel: there is no `return` and no branch on what the
-            // event turned out to be, so the event goes on to be handled exactly
-            // as it would have been with no notice on screen. `clear_scroll_notices`
-            // is O(1) unless something is actually armed, so this costs a single
-            // relaxed atomic read per keystroke. The call inside
-            // `handle_key_event` stays: it is idempotent, and it is what the L1
-            // dismissal seam drives.
-            if is_input_event
-                && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-            {
-                embedded.clear_scroll_notices();
-            }
-
-            if ui.mode == UiMode::PaneInput
-                && is_input_event
-                && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-                && let Some(focused_id) = embedded.focused_pane_id()
-                && let Some(msg) = non_live_input_feedback(snapshot.pane_writable(&focused_id))
-            {
-                ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
-                ui.mode = UiMode::Normal;
-                while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    let _ = event::read()?;
+                // Issue #1705: an agent asked its terminal to copy text (OSC 52).
+                // The pane's terminal is the deck's parser, so pass the copy on to
+                // the user's own terminal — write-only, validated by
+                // `osc52::osc52_copy_text`, and only the newest when several
+                // arrived in one frame, since each would replace the last.
+                //
+                // PRD #385 left this OSC 52-only on purpose: giving an agent's
+                // escape sequence write access to the native clipboard is a
+                // separate decision, so it does not go through `clipboard`.
+                if let Some(text) = embedded.take_clipboard_copy() {
+                    let _ = copy_to_clipboard_osc52(&text);
                 }
-                break;
+                let rejections = embedded.take_stream_rejections();
+                if !rejections.is_empty() {
+                    let focused = embedded.focused_pane_id();
+                    let now = std::time::Instant::now();
+                    for (rejected_pane, reason) in rejections {
+                        apply_stream_rejection_feedback(
+                            &mut ui,
+                            focused.as_deref(),
+                            &rejected_pane,
+                            &reason,
+                            now,
+                        );
+                    }
+                }
+                // PRD #241 F3b (review finding G2): a close that COMPLETED without
+                // being able to query the daemon may have left an agent running
+                // unattended. `close_pane` returns `Ok(())` there (nothing to retry —
+                // the card is already gone), so the warning arrives on this queue
+                // instead of the `Result`. Show it on the same status line the close
+                // path uses for its other outcomes; queued after the handler's
+                // "Closed agent N", so the warning is what the user is left reading.
+                // A single status line holds one message, so if several blind closes
+                // land in the same frame the last one is displayed — every one of them
+                // is also logged at WARN by `close_pane`.
+                for warning in embedded.take_close_warnings() {
+                    ui.status_message = Some((warning, std::time::Instant::now()));
+                }
+                // PRD #1666 part 2 (G-fix6): a rename the deck refused after it
+                // was applied here is taken back, so the card keeps the name it
+                // had — as the desktop keeps the daemon's name when it refuses.
+                for answer in embedded.take_rename_answers() {
+                    settle_rename(&mut ui, answer);
+                }
             }
 
-            // PRD #385 M5: copy mode is keyboard-only. Its pane shows a frozen
-            // screen, so a mouse selection or a wheel scroll there would act on
-            // text other than what is shown; the mouse is ignored until it
-            // closes.
-            if matches!(ev, Event::Mouse(_)) && ui.mode == UiMode::CopyMode {
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
+            // Drain all pending events before re-rendering. This avoids a full
+            // render cycle between each keystroke, which eliminates perceived typing
+            // latency in PaneInput mode.
+            if !poll_terminal_input(std::time::Duration::from_millis(16))? {
                 continue;
             }
 
-            // Handle mouse events: scroll, text selection, and copy.
-            if let Event::Mouse(mouse) = ev {
-                // PRD #385 M3: a press clears a kept selection before anything
-                // else handles it.
-                clear_selection_on_press(&mut ui, &mouse);
-                // PRD #385: an overlay opened since the press (a key in the
-                // same burst can open one before any frame) owns the pointer
-                // now, so the pane's gesture ends here and its release falls
-                // to the overlay's handling below.
-                cancel_pane_gesture_under_overlay(&mut ui);
-                // PRD #385: the drag and release of a gesture that started in a
-                // pane are the pane's, before any card, button or tab under the
-                // pointer sees them: the release copies wherever it lands.
-                if pane_owns_gesture(&ui, &mouse) {
-                    match pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-                        Some(embedded) => pane_selection_mouse_live(
-                            &mut ui,
-                            embedded,
-                            &mouse,
-                            &mut tab_manager,
-                            &mut clipboard,
-                        ),
-                        None => ui.pane_drag = false,
-                    }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
+            // Process events in a tight loop until the queue is empty.
+            // G-fix7g: the mode the last frame drew, or the last event left.
+            let mut seen_mode = ui.mode;
+            loop {
+                // PRD #1666 part 2 (G-fix7g): an event that changed the mode makes
+                // whatever the last frame drew of a confirmation another opening's,
+                // so a confirmation left and reopened within one burst waits for
+                // its own frame.
+                if ui.mode != seen_mode {
+                    ui.confirm_choices_drawn = None;
+                    seen_mode = ui.mode;
                 }
-                // PRD #80 M2/M3: clickable affordances take precedence. A
-                // left-button Down on a recorded rect fires its Action through
-                // the SAME `dispatch_action` funnel as the keystroke, then
-                // short-circuits the rest of mouse handling. The paired Up on a
-                // rect is consumed (without re-dispatching) so it can't fall
-                // through to the selection/copy path. Scroll events are not
-                // Down/Up, so they bypass this layer entirely and reach the
-                // forwarding branch unchanged.
+                // PR #2660 fix37: an event that switched tabs (a tab-header
+                // click, a tab key, a tab opened or closed) leaves `filtered`
+                // holding the previous tab's cards, so a digit later in the same
+                // burst would jump to a card of that tab, or to none. Render
+                // first: the rest of the burst stays queued for the next frame,
+                // which scopes the cards to the tab now active.
+                if (tab_manager.active_index(), tab_manager.tab_count()) != frame_tab {
+                    break;
+                }
+                // PRD #341 M3 (code-review finding 1): observe the command-mode edge
+                // once per EVENT, whatever its kind, before anything reads or writes
+                // the banner's decay state. `handle_key_event` repeats this for the key
+                // path (it owns that ordering for its L1 seam); this call is what
+                // covers the MOUSE paths, which dispatch actions of their own and then
+                // `continue` without going near it. Double-clicking
+                // `[Back to Pane]` / `[Command Mode]` is a real round trip inside one
+                // burst — both clicks dispatch the same `Action::DetachToNormal`, the
+                // first collapsing the banner on its way into `PaneInput` and the
+                // second coming straight back — so without this the mouse reproduced
+                // the very defect the key path was fixed for. `sync_mode` is
+                // idempotent, so the overlap costs two comparisons.
+                observe_command_mode_edge(&mut ui, std::time::Instant::now());
+
+                // PRD #241 review F5: never let input that PREDATES the close
+                // confirmation answer it. G-fix7g: nor any other confirmation's. This drain loop deliberately processes a
+                // whole input burst without re-rendering, so the keystroke queued
+                // behind the `Ctrl+W` / `[Close]` click / tab-strip `×` that armed
+                // the dialog would otherwise be delivered to a modal that has not
+                // been drawn — confirming a destructive close the user never saw.
+                // Discard whatever is still buffered and break out to render first;
+                // `render_overlays` records the dialog once it is actually on
+                // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
+                // counts none of its choices as drawn.)
+                if confirmation_awaits_frame(&ui) {
+                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        let _ = event::read()?;
+                    }
+                    break;
+                }
+
+                let ev = event::read()?;
+
+                // PRD #1105 M11: every event that reaches the loop is offered to the
+                // focus reporter FIRST, before any branch below can `break` or
+                // `continue` past it. It claims focus on the daemon for a terminal
+                // focus-in and (throttled) for input; everything else it ignores.
+                // Non-consuming and non-blocking — the claim is spawned — so the
+                // event is handled below exactly as it was before.
+                if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
+                    embedded.report_focus(&ev, std::time::Instant::now());
+                }
+
+                // Issue #2450: a terminal focus-in lets the upgrade checker check
+                // again when its last check is more than an hour old, since its
+                // interval timer does not advance while the machine sleeps.
+                if matches!(ev, Event::FocusGained) {
+                    crate::upgrade_dialog::focus_gained();
+                }
+
+                // PRD #84 M4 (invariant 4): a terminal resize is now just a
+                // re-render trigger. The pre-draw `resize_panes_to_layout` at the
+                // top of the next loop iteration recomputes the layout and commits
+                // the new PTY sizes — no PTY work happens in the event handler.
+                if let Event::Resize(_w, _h) = ev {
+                    break; // re-render; layout-driven resize handles PTY sizing
+                }
+
+                // PRD #385: a pane drag held while the terminal loses focus is
+                // over; a release reported later must not copy.
+                if matches!(ev, Event::FocusLost) {
+                    cancel_pane_gesture(&mut ui);
+                }
+
+                // PRD #20 R20-007: input rejection with VISIBLE feedback. A focused
+                // pane can go non-live (a wrapped Codex session that declared
+                // history-only, or a view-only target) WHILE the user is in
+                // PaneInput. The daemon's authoritative stream gate already refuses
+                // the bytes, but a UI that keeps forwarding them shows nothing and
+                // leaves the user stuck typing into a dead pane (keys AND paste
+                // silently dropped). When the focused pane is no longer writable,
+                // refuse the key/paste here with honest feedback and LEAVE PaneInput,
+                // and drain the rest of this input burst so its tail can neither
+                // clobber the feedback nor leak into command mode.
+                let is_input_event = matches!(&ev, Event::Paste(_))
+                    || matches!(&ev, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Press);
+
+                // PRD #611 (review finding 4a): dismiss the cannot-scroll notice
+                // HERE, at the event seam, rather than only at the top of
+                // `handle_key_event`.
                 //
-                // Hit-test order: button bar FIRST, then each tab's `[×]`
-                // close rect (so `[×]` beats the surrounding header), then the
-                // tab header rects (switch). A miss falls through to the
-                // existing pane/selection/scroll logic below.
-                let is_down = matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                );
-                let is_up = matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
-                );
+                // `handle_key_event` is the funnel for keys that reach it, but it is
+                // not the only path an input event can take: the non-live intercept
+                // directly below returns before it, changes mode and drains the rest
+                // of the burst, so a key aimed at a pane that has just gone
+                // non-writable used to leave the notice up while the user had
+                // demonstrably moved on. Clearing on the raw event makes "the next
+                // input clears it" hold on EVERY path, including any added later.
+                //
+                // Still non-consuming, for the same structural reason it was at the
+                // top of the funnel: there is no `return` and no branch on what the
+                // event turned out to be, so the event goes on to be handled exactly
+                // as it would have been with no notice on screen. `clear_scroll_notices`
+                // is O(1) unless something is actually armed, so this costs a single
+                // relaxed atomic read per keystroke. The call inside
+                // `handle_key_event` stays: it is idempotent, and it is what the L1
+                // dismissal seam drives.
+                if is_input_event
+                    && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                {
+                    embedded.clear_scroll_notices();
+                }
 
-                let is_scroll = matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::ScrollUp
-                        | crossterm::event::MouseEventKind::ScrollDown
-                );
-
-                // Issue #142: the Schedules manager owns the wheel while
-                // it is open — handled BEFORE the generic overlay swallow below
-                // so the wheel scrolls the manager's own list instead of merely
-                // being eaten (and instead of leaking to the pane the
-                // centered dialog covers). The manager has no independent list
-                // offset: one wheel notch moves `scheduled_selected` by one row
-                // exactly like `j`/`k`, and the rendered viewport follows it
-                // through `visible_window`.
-                if is_scroll && ui.mode == UiMode::ScheduledTasks {
-                    // While the delete confirmation is armed it is the only
-                    // input layer (`y`/`n`/Esc) — the wheel must NOT move the
-                    // selection out from under the row being confirmed, so it is
-                    // swallowed without effect.
-                    if !ui.scheduled_delete_confirm {
-                        let forward =
-                            matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollDown);
-                        ui.scheduled_selected = step_scheduled_selection(
-                            ui.scheduled_selected,
-                            ui.scheduled_tasks.len(),
-                            forward,
-                        );
+                if ui.mode == UiMode::PaneInput
+                    && is_input_event
+                    && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                    && let Some(focused_id) = embedded.focused_pane_id()
+                    && let Some(msg) = non_live_input_feedback(snapshot.pane_writable(&focused_id))
+                {
+                    ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
+                    ui.mode = UiMode::Normal;
+                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        let _ = event::read()?;
                     }
+                    break;
+                }
+
+                // PRD #385 M5: copy mode is keyboard-only. Its pane shows a frozen
+                // screen, so a mouse selection or a wheel scroll there would act on
+                // text other than what is shown; the mouse is ignored until it
+                // closes.
+                if matches!(ev, Event::Mouse(_)) && ui.mode == UiMode::CopyMode {
                     if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
                 }
 
-                // Issue #1635: the upgrade dialog's body scrolls with the
-                // wheel, one row a notch, as it does with PageUp/PageDown.
-                if is_scroll && ui.mode == UiMode::Upgrade {
-                    if let Some(dialog) = ui.upgrade_dialog.as_mut() {
-                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
-                        dialog.scroll_by(if up { -1 } else { 1 });
+                // Handle mouse events: scroll, text selection, and copy.
+                if let Event::Mouse(mouse) = ev {
+                    // PRD #385 M3: a press clears a kept selection before anything
+                    // else handles it.
+                    clear_selection_on_press(&mut ui, &mouse);
+                    // PRD #385: an overlay opened since the press (a key in the
+                    // same burst can open one before any frame) owns the pointer
+                    // now, so the pane's gesture ends here and its release falls
+                    // to the overlay's handling below.
+                    cancel_pane_gesture_under_overlay(&mut ui);
+                    // PRD #385: the drag and release of a gesture that started in a
+                    // pane are the pane's, before any card, button or tab under the
+                    // pointer sees them: the release copies wherever it lands.
+                    if pane_owns_gesture(&ui, &mouse) {
+                        match pane.as_any().downcast_ref::<EmbeddedPaneController>() {
+                            Some(embedded) => pane_selection_mouse_live(
+                                &mut ui,
+                                embedded,
+                                &mouse,
+                                &mut tab_manager,
+                                &mut clipboard,
+                            ),
+                            None => ui.pane_drag = false,
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
+                    // PRD #80 M2/M3: clickable affordances take precedence. A
+                    // left-button Down on a recorded rect fires its Action through
+                    // the SAME `dispatch_action` funnel as the keystroke, then
+                    // short-circuits the rest of mouse handling. The paired Up on a
+                    // rect is consumed (without re-dispatching) so it can't fall
+                    // through to the selection/copy path. Scroll events are not
+                    // Down/Up, so they bypass this layer entirely and reach the
+                    // forwarding branch unchanged.
+                    //
+                    // Hit-test order: button bar FIRST, then each tab's `[×]`
+                    // close rect (so `[×]` beats the surrounding header), then the
+                    // tab header rects (switch). A miss falls through to the
+                    // existing pane/selection/scroll logic below.
+                    let is_down = matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                    );
+                    let is_up = matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+                    );
 
-                // PRD #1885: the wheel over the trust prompt scrolls its review,
-                // as ↑/↓ do; anywhere else it is swallowed below.
-                if is_scroll && ui.mode == UiMode::TrustPrompt {
-                    let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
-                    scroll_trust_prompt(&mut ui, up, mouse.column, mouse.row);
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
+                    let is_scroll = matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::ScrollUp
+                            | crossterm::event::MouseEventKind::ScrollDown
+                    );
 
-                // PRD #80 review FIX 5: when a blocking overlay (any modal, the
-                // directory picker, or the new-pane form) is the topmost layer,
-                // swallow scroll-wheel events so they don't scroll the pane
-                // behind the overlay. Scroll in Normal / PaneInput is left
-                // untouched below (pane scroll + child-app forwarding).
-                if is_scroll && overlay_blocks_mouse(&ui.mode) {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                // PRD #80 M7: the directory picker is a topmost overlay — when
-                // it's open, its [Confirm]/[Cancel]/[Filter] buttons and row
-                // rects are the only click targets, hit-tested here and
-                // exclusively (a miss inside the picker is consumed, never
-                // falling through to the dashboard behind it).
-                if ui.mode == UiMode::DirPicker && (is_down || is_up) {
-                    let col = mouse.column;
-                    let row = mouse.row;
-                    // Buttons first.
-                    let mut picker_action = hit_test_button(&ui.picker_button_rects, col, row);
-                    // Then rows (single = select, double = enter, `..` = up).
-                    if picker_action.is_none()
-                        && let Some(&(i, _)) = ui
-                            .picker_row_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, col, row))
-                    {
-                        // Is this the parent (`..`) row? Then a click of any
-                        // kind navigates up.
-                        let is_parent = ui.dir_picker.as_ref().is_some_and(|p| {
-                            p.filtered_indices
-                                .get(i)
-                                .and_then(|&ei| p.entries.get(ei))
-                                .map(|e| e == Path::new(".."))
-                                .unwrap_or(false)
-                        });
-                        if is_parent {
-                            picker_action = Some(Action::PickerParent);
-                        } else {
-                            // Single vs double click via the shared, region-aware
-                            // last_click discrimination (400ms / same row / within
-                            // 3 cols / same region — PRD #80 review FIX 4).
-                            let now = std::time::Instant::now();
-                            let click_count = LastClick::next_count(
-                                ui.last_click,
-                                now,
-                                col,
-                                row,
-                                ClickRegion::PickerRow,
+                    // Issue #142: the Schedules manager owns the wheel while
+                    // it is open — handled BEFORE the generic overlay swallow below
+                    // so the wheel scrolls the manager's own list instead of merely
+                    // being eaten (and instead of leaking to the pane the
+                    // centered dialog covers). The manager has no independent list
+                    // offset: one wheel notch moves `scheduled_selected` by one row
+                    // exactly like `j`/`k`, and the rendered viewport follows it
+                    // through `visible_window`.
+                    if is_scroll && ui.mode == UiMode::ScheduledTasks {
+                        // While the delete confirmation is armed it is the only
+                        // input layer (`y`/`n`/Esc) — the wheel must NOT move the
+                        // selection out from under the row being confirmed, so it is
+                        // swallowed without effect.
+                        if !ui.scheduled_delete_confirm {
+                            let forward =
+                                matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollDown);
+                            ui.scheduled_selected = step_scheduled_selection(
+                                ui.scheduled_selected,
+                                ui.scheduled_tasks.len(),
+                                forward,
                             );
-                            if is_down {
-                                ui.last_click = Some(LastClick {
-                                    at: now,
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // Issue #1635: the upgrade dialog's body scrolls with the
+                    // wheel, one row a notch, as it does with PageUp/PageDown.
+                    if is_scroll && ui.mode == UiMode::Upgrade {
+                        if let Some(dialog) = ui.upgrade_dialog.as_mut() {
+                            let up =
+                                matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                            dialog.scroll_by(if up { -1 } else { 1 });
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #1885: the wheel over the trust prompt scrolls its review,
+                    // as ↑/↓ do; anywhere else it is swallowed below.
+                    if is_scroll && ui.mode == UiMode::TrustPrompt {
+                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                        scroll_trust_prompt(&mut ui, up, mouse.column, mouse.row);
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #80 review FIX 5: when a blocking overlay (any modal, the
+                    // directory picker, or the new-pane form) is the topmost layer,
+                    // swallow scroll-wheel events so they don't scroll the pane
+                    // behind the overlay. Scroll in Normal / PaneInput is left
+                    // untouched below (pane scroll + child-app forwarding).
+                    if is_scroll && overlay_blocks_mouse(&ui.mode) {
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #80 M7: the directory picker is a topmost overlay — when
+                    // it's open, its [Confirm]/[Cancel]/[Filter] buttons and row
+                    // rects are the only click targets, hit-tested here and
+                    // exclusively (a miss inside the picker is consumed, never
+                    // falling through to the dashboard behind it).
+                    if ui.mode == UiMode::DirPicker && (is_down || is_up) {
+                        let col = mouse.column;
+                        let row = mouse.row;
+                        // Buttons first.
+                        let mut picker_action = hit_test_button(&ui.picker_button_rects, col, row);
+                        // Then rows (single = select, double = enter, `..` = up).
+                        if picker_action.is_none()
+                            && let Some(&(i, _)) = ui
+                                .picker_row_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, col, row))
+                        {
+                            // Is this the parent (`..`) row? Then a click of any
+                            // kind navigates up.
+                            let is_parent = ui.dir_picker.as_ref().is_some_and(|p| {
+                                p.filtered_indices
+                                    .get(i)
+                                    .and_then(|&ei| p.entries.get(ei))
+                                    .map(|e| e == Path::new(".."))
+                                    .unwrap_or(false)
+                            });
+                            if is_parent {
+                                picker_action = Some(Action::PickerParent);
+                            } else {
+                                // Single vs double click via the shared, region-aware
+                                // last_click discrimination (400ms / same row / within
+                                // 3 cols / same region — PRD #80 review FIX 4).
+                                let now = std::time::Instant::now();
+                                let click_count = LastClick::next_count(
+                                    ui.last_click,
+                                    now,
                                     col,
                                     row,
-                                    count: click_count,
-                                    region: ClickRegion::PickerRow,
+                                    ClickRegion::PickerRow,
+                                );
+                                if is_down {
+                                    ui.last_click = Some(LastClick {
+                                        at: now,
+                                        col,
+                                        row,
+                                        count: click_count,
+                                        region: ClickRegion::PickerRow,
+                                    });
+                                }
+                                picker_action = Some(if click_count >= 2 {
+                                    Action::PickerEnterRow(i)
+                                } else {
+                                    Action::PickerSelectRow(i)
                                 });
                             }
-                            picker_action = Some(if click_count >= 2 {
-                                Action::PickerEnterRow(i)
-                            } else {
-                                Action::PickerSelectRow(i)
-                            });
                         }
-                    }
-                    if let Some(action) = picker_action
-                        && is_down
-                    {
-                        let frame_area = terminal.get_frame().area();
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            None,
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
-                        }
-                    }
-                    // Consume every Down/Up while the picker is open — don't
-                    // fall through to the dashboard pane/selection logic.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                // PRD #80 M8: the new-pane form is a topmost overlay — when
-                // open, its [Submit]/[Cancel] buttons, mode chips, and field
-                // rows are the only click targets (buttons first, then chips,
-                // then field rows), and a miss inside the form is consumed so
-                // it never falls through to the dashboard behind it.
-                if ui.mode == UiMode::NewPaneForm && (is_down || is_up) {
-                    let col = mouse.column;
-                    let row = mouse.row;
-                    let mut form_action = hit_test_button(&ui.form_button_rects, col, row);
-                    if form_action.is_none()
-                        && let Some(&(idx, _)) = ui
-                            .form_chip_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, col, row))
-                    {
-                        form_action = Some(Action::FormSelectMode(idx));
-                    }
-                    if form_action.is_none()
-                        && let Some(&(field, _)) = ui
-                            .form_field_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, col, row))
-                    {
-                        form_action = Some(Action::FormFocusField(field));
-                    }
-                    if let Some(action) = form_action
-                        && is_down
-                    {
-                        let frame_area = terminal.get_frame().area();
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            None,
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
-                        }
-                    }
-                    // Consume every Down/Up while the form is open.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                let modal_active = modal_owns_clicks(&ui.mode);
-                // PRD #80 M6: in the inline-edit modes the bottom row IS the
-                // input; its [Apply]/[Cancel] / [Save]/[Cancel] buttons live in
-                // `button_rects`, and any other click is consumed below so it
-                // keeps the field focused instead of exiting the mode.
-                let text_input_mode = matches!(ui.mode, UiMode::Filter | UiMode::Rename);
-
-                // PRD #80 M5 + review FIX 1: a modal/overlay is the topmost
-                // layer, so its buttons are the ONLY click targets and every
-                // Down/Up is consumed here — a miss must NOT fall through to the
-                // pane selection/scroll logic behind the popup (which could
-                // start a text selection / copy). Matches the picker/form
-                // branches above.
-                if modal_active && (is_down || is_up) {
-                    if let Some(action) =
-                        hit_test_button(&ui.modal_button_rects, mouse.column, mouse.row)
-                        && is_down
-                    {
-                        let frame_area = terminal.get_frame().area();
-                        let selected_id: Option<String> =
-                            dashboard_focus_target(&ui, filtered.len())
-                                .and_then(|i| filtered.get(i))
-                                .map(|(id, _)| (*id).clone());
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            selected_id.as_deref(),
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
-                        }
-                    } else if ui.mode == UiMode::ScheduledTasks
-                        && is_down
-                        && let Some(&(i, _)) = ui
-                            .scheduled_row_rects
-                            .iter()
-                            .find(|(_, r)| point_in_rect(r, mouse.column, mouse.row))
-                    {
-                        // PRD #127 M3.3: a click on a manager row re-selects it —
-                        // keyboard parity for `j`/`k` — mirroring the directory
-                        // picker's row hit-test.
-                        ui.scheduled_selected = i;
-                    }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                // No modal up: the M2/M3 chain — global button bar first, then
-                // the tab affordances. PRD #80 review FIX 2: the tab rects are
-                // hit-tested ONLY when NOT in a text-input row mode, so a tab
-                // click is inert while Filter/Rename is active (matching the
-                // keyboard, where tab-cycling is Normal-mode-only). The global
-                // button_rects (which carry the inline-edit Apply/Save/Cancel
-                // buttons in those modes) stay active.
-                // PRD #341 M3: set when the hit landed on the BOTTOM BAR's own
-                // buttons, as opposed to a tab header / close affordance. Only
-                // the bottom bar collapses the banner — it is the surface whose
-                // buttons are the mouse equivalent of a command-mode binding.
-                let mut hit_bottom_bar = false;
-                let mouse_action = if !(is_down || is_up) {
-                    None
-                } else {
-                    let mut action = hit_test_button(&ui.button_rects, mouse.column, mouse.row);
-                    hit_bottom_bar = action.is_some();
-                    if action.is_none() && !text_input_mode {
-                        action = hit_test_tab_close(&ui.tab_close_rects, mouse.column, mouse.row)
-                            .or_else(|| {
-                                hit_test_tab_header(&ui.tab_header_rects, mouse.column, mouse.row)
-                            })
-                            .or_else(|| {
-                                hit_test_attention(&ui.deck_attention_hits, mouse.column, mouse.row)
-                            });
-                    }
-                    action
-                };
-                if let Some(action) = mouse_action {
-                    if is_down {
-                        // PRD #341 M3: a bottom-bar button click is the mouse
-                        // equivalent of a command-mode binding — it proves the
-                        // user has oriented — so it collapses the banner. Fed
-                        // BEFORE `dispatch_action`, which may leave command mode
-                        // entirely; the decay rule is about the mode the click
-                        // was made IN, not the one it landed in.
-                        if hit_bottom_bar && ui.mode == UiMode::Normal {
-                            ui.command_banner.handle(
-                                CommandBannerSignal::BottomBarClick,
-                                std::time::Instant::now(),
+                        if let Some(action) = picker_action
+                            && is_down
+                        {
+                            let frame_area = terminal.get_frame().area();
+                            let flow = dispatch_action(
+                                action,
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                None,
+                                frame_area,
                             );
+                            if flow == Flow::Break {
+                                break 'outer;
+                            }
                         }
-                        let frame_area = terminal.get_frame().area();
-                        let selected_id: Option<String> =
-                            dashboard_focus_target(&ui, filtered.len())
-                                .and_then(|i| filtered.get(i))
-                                .map(|(id, _)| (*id).clone());
-                        let flow = dispatch_action(
-                            action,
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            selected_id.as_deref(),
-                            frame_area,
-                        );
-                        if flow == Flow::Break {
-                            break 'outer;
+                        // Consume every Down/Up while the picker is open — don't
+                        // fall through to the dashboard pane/selection logic.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
                         }
+                        continue;
                     }
-                    // Consume the event (both Down and Up) — do not fall through
-                    // to pane focus / selection / scroll logic.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
+
+                    // PRD #80 M8: the new-pane form is a topmost overlay — when
+                    // open, its [Submit]/[Cancel] buttons, mode chips, and field
+                    // rows are the only click targets (buttons first, then chips,
+                    // then field rows), and a miss inside the form is consumed so
+                    // it never falls through to the dashboard behind it.
+                    if ui.mode == UiMode::NewPaneForm && (is_down || is_up) {
+                        let col = mouse.column;
+                        let row = mouse.row;
+                        let mut form_action = hit_test_button(&ui.form_button_rects, col, row);
+                        if form_action.is_none()
+                            && let Some(&(idx, _)) = ui
+                                .form_chip_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, col, row))
+                        {
+                            form_action = Some(Action::FormSelectMode(idx));
+                        }
+                        if form_action.is_none()
+                            && let Some(&(field, _)) = ui
+                                .form_field_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, col, row))
+                        {
+                            form_action = Some(Action::FormFocusField(field));
+                        }
+                        if let Some(action) = form_action
+                            && is_down
+                        {
+                            let frame_area = terminal.get_frame().area();
+                            let flow = dispatch_action(
+                                action,
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                None,
+                                frame_area,
+                            );
+                            if flow == Flow::Break {
+                                break 'outer;
+                            }
+                        }
+                        // Consume every Down/Up while the form is open.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
-                }
 
-                // PRD #80 M4: dashboard card click — checked AFTER the button /
-                // tab affordances and BEFORE the existing pane/selection logic.
-                // A single click selects exactly that card (PRD #68); a
-                // double-click within the multi-click window focuses its pane
-                // (the same Action::Focus the Enter key dispatches). The paired
-                // Up is consumed. Cards are their own rect region, so this
-                // coexists with the in-pane text-selection multi-click path.
-                if !modal_active
-                    && !text_input_mode
-                    && (is_down || is_up)
-                    && let Some(card_idx) = hit_test_card(&ui.card_rects, mouse.column, mouse.row)
-                {
-                    if is_down {
-                        // Region-aware double-click discrimination: same row,
-                        // within 3 columns, inside the 400ms window, AND the
-                        // previous click was also on a card (PRD #80 review
-                        // FIX 4).
-                        let now = std::time::Instant::now();
-                        let click_count = LastClick::next_count(
-                            ui.last_click,
-                            now,
-                            mouse.column,
-                            mouse.row,
-                            ClickRegion::Card,
-                        );
-                        ui.last_click = Some(LastClick {
-                            at: now,
-                            col: mouse.column,
-                            row: mouse.row,
-                            count: click_count,
-                            region: ClickRegion::Card,
-                        });
+                    let modal_active = modal_owns_clicks(&ui.mode);
+                    // PRD #80 M6: in the inline-edit modes the bottom row IS the
+                    // input; its [Apply]/[Cancel] / [Save]/[Cancel] buttons live in
+                    // `button_rects`, and any other click is consumed below so it
+                    // keeps the field focused instead of exiting the mode.
+                    let text_input_mode = matches!(ui.mode, UiMode::Filter | UiMode::Rename);
 
-                        let frame_area = terminal.get_frame().area();
-                        // Single click → select exactly this card.
-                        dispatch_action(
-                            Action::SelectCard(card_idx),
-                            &mut ui,
-                            &*pane,
-                            &state,
-                            &mut tab_manager,
-                            &snapshot,
-                            &filtered,
-                            None,
-                            frame_area,
-                        );
-                        // Double click → focus the now-selected card's pane.
-                        if click_count >= 2 {
+                    // PRD #80 M5 + review FIX 1: a modal/overlay is the topmost
+                    // layer, so its buttons are the ONLY click targets and every
+                    // Down/Up is consumed here — a miss must NOT fall through to the
+                    // pane selection/scroll logic behind the popup (which could
+                    // start a text selection / copy). Matches the picker/form
+                    // branches above.
+                    if modal_active && (is_down || is_up) {
+                        if let Some(action) =
+                            hit_test_button(&ui.modal_button_rects, mouse.column, mouse.row)
+                            && is_down
+                        {
+                            let frame_area = terminal.get_frame().area();
                             let selected_id: Option<String> =
                                 dashboard_focus_target(&ui, filtered.len())
                                     .and_then(|i| filtered.get(i))
                                     .map(|(id, _)| (*id).clone());
                             let flow = dispatch_action(
-                                Action::Focus,
+                                action,
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                selected_id.as_deref(),
+                                frame_area,
+                            );
+                            if flow == Flow::Break {
+                                break 'outer;
+                            }
+                        } else if ui.mode == UiMode::ScheduledTasks
+                            && is_down
+                            && let Some(&(i, _)) = ui
+                                .scheduled_row_rects
+                                .iter()
+                                .find(|(_, r)| point_in_rect(r, mouse.column, mouse.row))
+                        {
+                            // PRD #127 M3.3: a click on a manager row re-selects it —
+                            // keyboard parity for `j`/`k` — mirroring the directory
+                            // picker's row hit-test.
+                            ui.scheduled_selected = i;
+                        }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // No modal up: the M2/M3 chain — global button bar first, then
+                    // the tab affordances. PRD #80 review FIX 2: the tab rects are
+                    // hit-tested ONLY when NOT in a text-input row mode, so a tab
+                    // click is inert while Filter/Rename is active (matching the
+                    // keyboard, where tab-cycling is Normal-mode-only). The global
+                    // button_rects (which carry the inline-edit Apply/Save/Cancel
+                    // buttons in those modes) stay active.
+                    // PRD #341 M3: set when the hit landed on the BOTTOM BAR's own
+                    // buttons, as opposed to a tab header / close affordance. Only
+                    // the bottom bar collapses the banner — it is the surface whose
+                    // buttons are the mouse equivalent of a command-mode binding.
+                    let mut hit_bottom_bar = false;
+                    let mouse_action = if !(is_down || is_up) {
+                        None
+                    } else {
+                        let mut action = hit_test_button(&ui.button_rects, mouse.column, mouse.row);
+                        hit_bottom_bar = action.is_some();
+                        if action.is_none() && !text_input_mode {
+                            action =
+                                hit_test_tab_close(&ui.tab_close_rects, mouse.column, mouse.row)
+                                    .or_else(|| {
+                                        hit_test_tab_header(
+                                            &ui.tab_header_rects,
+                                            mouse.column,
+                                            mouse.row,
+                                        )
+                                    })
+                                    .or_else(|| {
+                                        hit_test_attention(
+                                            &ui.deck_attention_hits,
+                                            mouse.column,
+                                            mouse.row,
+                                        )
+                                    });
+                        }
+                        action
+                    };
+                    if let Some(action) = mouse_action {
+                        if is_down {
+                            // PRD #341 M3: a bottom-bar button click is the mouse
+                            // equivalent of a command-mode binding — it proves the
+                            // user has oriented — so it collapses the banner. Fed
+                            // BEFORE `dispatch_action`, which may leave command mode
+                            // entirely; the decay rule is about the mode the click
+                            // was made IN, not the one it landed in.
+                            if hit_bottom_bar && ui.mode == UiMode::Normal {
+                                ui.command_banner.handle(
+                                    CommandBannerSignal::BottomBarClick,
+                                    std::time::Instant::now(),
+                                );
+                            }
+                            let frame_area = terminal.get_frame().area();
+                            let selected_id: Option<String> =
+                                dashboard_focus_target(&ui, filtered.len())
+                                    .and_then(|i| filtered.get(i))
+                                    .map(|(id, _)| (*id).clone());
+                            let flow = dispatch_action(
+                                action,
                                 &mut ui,
                                 &*pane,
                                 &state,
@@ -18676,218 +21700,280 @@ pub fn run_tui(
                                 break 'outer;
                             }
                         }
+                        // Consume the event (both Down and Up) — do not fall through
+                        // to pane focus / selection / scroll logic.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
-                    // Consume both Down and Up — don't fall through to the
-                    // pane-focus / selection / scroll logic below.
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
 
-                // PRD #80 M6: in filter / rename mode, a click that missed the
-                // [Apply]/[Cancel] / [Save]/[Cancel] buttons lands "in the
-                // field" — consume it so the field stays focused (typing stays
-                // keyboard) rather than falling through to pane/selection logic
-                // that could exit the edit.
-                if text_input_mode && (is_down || is_up) {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        break;
-                    }
-                    continue;
-                }
-
-                if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-                    && let Some(pane_id) = embedded.focused_pane_id()
-                {
-                    match mouse.kind {
-                        // PRD #341 M5: the wheel scrolls the focused agent pane in
-                        // ANY mode. Whether the event reaches the child is the ONE
-                        // decision `scroll_focused_agent_pane` owns; it is command
-                        // mode's job never to.
-                        //
-                        // Issue #362: *whether this pane is the target at all* is
-                        // the separate decision `wheel_over_focused_pane` owns, and
-                        // it is made from the pointer — matching every other
-                        // pointer affordance in the deck.
-                        crossterm::event::MouseEventKind::ScrollUp
-                        | crossterm::event::MouseEventKind::ScrollDown => {
-                            let up =
-                                matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
-                            wheel_over_focused_pane(
-                                embedded,
-                                &pane_id,
-                                ui.mode,
-                                up,
-                                ui.focused_pane_rect,
+                    // PRD #80 M4: dashboard card click — checked AFTER the button /
+                    // tab affordances and BEFORE the existing pane/selection logic.
+                    // A single click selects exactly that card (PRD #68); a
+                    // double-click within the multi-click window focuses its pane
+                    // (the same Action::Focus the Enter key dispatches). The paired
+                    // Up is consumed. Cards are their own rect region, so this
+                    // coexists with the in-pane text-selection multi-click path.
+                    if !modal_active
+                        && !text_input_mode
+                        && (is_down || is_up)
+                        && let Some(card_idx) =
+                            hit_test_card(&ui.card_rects, mouse.column, mouse.row)
+                    {
+                        if is_down {
+                            // Region-aware double-click discrimination: same row,
+                            // within 3 columns, inside the 400ms window, AND the
+                            // previous click was also on a card (PRD #80 review
+                            // FIX 4).
+                            let now = std::time::Instant::now();
+                            let click_count = LastClick::next_count(
+                                ui.last_click,
+                                now,
                                 mouse.column,
                                 mouse.row,
-                                std::time::Instant::now(),
+                                ClickRegion::Card,
                             );
-                        }
-                        // Ctrl+click opens hyperlinks.
-                        crossterm::event::MouseEventKind::Down(
-                            crossterm::event::MouseButton::Left,
-                        ) if mouse
-                            .modifiers
-                            .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                        {
-                            // Issue #362: the same content-area hit test the
-                            // wheel arm above now uses.
-                            if let Some(rect) = ui.focused_pane_rect
-                                && let Some((_, row)) =
-                                    pane_inner_coords(rect, mouse.column, mouse.row)
-                                && let Some(hmap_arc) = embedded.get_hyperlinks(&pane_id)
-                                && let Ok(hmap) = hmap_arc.lock()
-                                && let Some(screen_arc) = embedded.get_screen(&pane_id)
-                                && let Ok(parser) = screen_arc.lock()
-                            {
-                                let (shown_rows, _) = pane_viewport(parser.screen(), rect);
-                                if row < shown_rows
-                                    && let Some(url) = hmap.get_row(row)
-                                {
-                                    let url = url.to_string();
-                                    drop(parser);
-                                    drop(hmap);
-                                    if open::that(&url).is_ok() {
-                                        ui.status_message = Some((
-                                            opened_link_status(&url),
-                                            std::time::Instant::now(),
-                                        ));
-                                    }
+                            ui.last_click = Some(LastClick {
+                                at: now,
+                                col: mouse.column,
+                                row: mouse.row,
+                                count: click_count,
+                                region: ClickRegion::Card,
+                            });
+
+                            let frame_area = terminal.get_frame().area();
+                            // Single click → select exactly this card.
+                            dispatch_action(
+                                Action::SelectCard(card_idx),
+                                &mut ui,
+                                &*pane,
+                                &state,
+                                &mut tab_manager,
+                                &snapshot,
+                                &filtered,
+                                None,
+                                frame_area,
+                            );
+                            // Double click → focus the now-selected card's pane.
+                            if click_count >= 2 {
+                                let selected_id: Option<String> =
+                                    dashboard_focus_target(&ui, filtered.len())
+                                        .and_then(|i| filtered.get(i))
+                                        .map(|(id, _)| (*id).clone());
+                                let flow = dispatch_action(
+                                    Action::Focus,
+                                    &mut ui,
+                                    &*pane,
+                                    &state,
+                                    &mut tab_manager,
+                                    &snapshot,
+                                    &filtered,
+                                    selected_id.as_deref(),
+                                    frame_area,
+                                );
+                                if flow == Flow::Break {
+                                    break 'outer;
                                 }
                             }
                         }
-                        _ => {}
+                        // Consume both Down and Up — don't fall through to the
+                        // pane-focus / selection / scroll logic below.
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
                     }
+
+                    // PRD #80 M6: in filter / rename mode, a click that missed the
+                    // [Apply]/[Cancel] / [Save]/[Cancel] buttons lands "in the
+                    // field" — consume it so the field stays focused (typing stays
+                    // keyboard) rather than falling through to pane/selection logic
+                    // that could exit the edit.
+                    if text_input_mode && (is_down || is_up) {
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                        && let Some(pane_id) = embedded.focused_pane_id()
+                    {
+                        match mouse.kind {
+                            // PRD #341 M5: the wheel scrolls the focused agent pane in
+                            // ANY mode. Whether the event reaches the child is the ONE
+                            // decision `scroll_focused_agent_pane` owns; it is command
+                            // mode's job never to.
+                            //
+                            // Issue #362: *whether this pane is the target at all* is
+                            // the separate decision `wheel_over_focused_pane` owns, and
+                            // it is made from the pointer — matching every other
+                            // pointer affordance in the deck.
+                            crossterm::event::MouseEventKind::ScrollUp
+                            | crossterm::event::MouseEventKind::ScrollDown => {
+                                let up = matches!(
+                                    mouse.kind,
+                                    crossterm::event::MouseEventKind::ScrollUp
+                                );
+                                wheel_over_focused_pane(
+                                    embedded,
+                                    &pane_id,
+                                    ui.mode,
+                                    up,
+                                    ui.focused_pane_rect,
+                                    mouse.column,
+                                    mouse.row,
+                                    std::time::Instant::now(),
+                                );
+                            }
+                            // Ctrl+click opens hyperlinks.
+                            crossterm::event::MouseEventKind::Down(
+                                crossterm::event::MouseButton::Left,
+                            ) if mouse
+                                .modifiers
+                                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+                            {
+                                // Issue #362: the same content-area hit test the
+                                // wheel arm above now uses.
+                                if let Some(rect) = ui.focused_pane_rect
+                                    && let Some((_, row)) =
+                                        pane_inner_coords(rect, mouse.column, mouse.row)
+                                    && let Some(hmap_arc) = embedded.get_hyperlinks(&pane_id)
+                                    && let Ok(hmap) = hmap_arc.lock()
+                                    && let Some(screen_arc) = embedded.get_screen(&pane_id)
+                                    && let Ok(parser) = screen_arc.lock()
+                                {
+                                    let (shown_rows, _) = pane_viewport(parser.screen(), rect);
+                                    if row < shown_rows
+                                        && let Some(url) = hmap.get_row(row)
+                                    {
+                                        let url = url.to_string();
+                                        drop(parser);
+                                        drop(hmap);
+                                        if open::that(&url).is_ok() {
+                                            ui.status_message = Some((
+                                                opened_link_status(&url),
+                                                std::time::Instant::now(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    // PRD #385 M2: a left press, drag or release selects in the pane
+                    // under the pointer, focused or not; the pane focus above is
+                    // only for the wheel and Ctrl+click.
+                    if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
+                        && matches!(
+                            mouse.kind,
+                            crossterm::event::MouseEventKind::Down(
+                                crossterm::event::MouseButton::Left
+                            ) | crossterm::event::MouseEventKind::Drag(
+                                crossterm::event::MouseButton::Left
+                            ) | crossterm::event::MouseEventKind::Up(
+                                crossterm::event::MouseButton::Left
+                            )
+                        )
+                        && !mouse
+                            .modifiers
+                            .contains(crossterm::event::KeyModifiers::CONTROL)
+                    {
+                        pane_selection_mouse_live(
+                            &mut ui,
+                            embedded,
+                            &mouse,
+                            &mut tab_manager,
+                            &mut clipboard,
+                        );
+                    }
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
                 }
-                // PRD #385 M2: a left press, drag or release selects in the pane
-                // under the pointer, focused or not; the pane focus above is
-                // only for the wheel and Ctrl+click.
-                if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
-                    && matches!(
-                        mouse.kind,
-                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                            | crossterm::event::MouseEventKind::Drag(
-                                crossterm::event::MouseButton::Left
-                            )
-                            | crossterm::event::MouseEventKind::Up(
-                                crossterm::event::MouseButton::Left
-                            )
-                    )
-                    && !mouse
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL)
+
+                // Handle paste: wrap in bracketed paste sequences if the child app enabled it.
+                if let Event::Paste(text) = ev {
+                    forward_paste(&mut ui, &*pane, &text);
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                }
+
+                let Event::Key(key) = ev else {
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                };
+
+                // Only handle key-press events (ignore release/repeat on platforms that send them).
+                if key.kind != crossterm::event::KeyEventKind::Press {
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                }
+
+                // PRD #80 / PRD #341: one funnel per key event — observe the mode
+                // edge, resolve, feed the banner, dispatch. `handle_key_event` owns
+                // that order (see its doc comment) and the L1 burst seam drives the
+                // identical call, so the drain's ordering is testable.
+                let frame_area = terminal.get_frame().area();
+                let flow = handle_key_event(
+                    key,
+                    &mut ui,
+                    &*pane,
+                    &state,
+                    &mut tab_manager,
+                    &snapshot,
+                    &filtered,
+                    frame_area,
+                );
+                // PRD #385 M5: a yank in copy mode leaves its text for this loop,
+                // which owns the clipboard.
+                deliver_pending_copy(&mut ui, &mut clipboard);
+                if flow == Flow::Break {
+                    break 'outer;
+                }
+
+                // M2.11 fixup 5 — the deferred display_names ↔
+                // pane_display_names mirror that used to live here was
+                // the path that copied raw rename_text into
+                // pane_display_names (so a `"  newname  "` rename
+                // landed as `"  newname  "` in the dashboard while the
+                // controller stored `"newname"`). Both maps are now
+                // updated inline by the Rename dispatch arm above
+                // using the controller-returned RenameOutcome, and
+                // every other write path already touches both maps
+                // (the new-pane handler, the apply-pending-names
+                // block, and the restore paths). Reintroducing the
+                // deferred mirror would re-open the divergence
+                // reviewer P2 / auditor LOW flagged.
+
+                // In PaneInput mode, drain remaining events to reduce typing latency.
+                // In all other modes, break immediately to re-render so UI state
+                // transitions (mode changes, focus, dialogs) take effect before the
+                // next event is processed.
+                if ui.mode != UiMode::PaneInput
+                    || !crossterm::event::poll(std::time::Duration::from_millis(0))?
                 {
-                    pane_selection_mouse_live(
-                        &mut ui,
-                        embedded,
-                        &mouse,
-                        &mut tab_manager,
-                        &mut clipboard,
-                    );
-                }
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                     break;
                 }
-                continue;
-            }
-
-            // Handle paste: wrap in bracketed paste sequences if the child app enabled it.
-            if let Event::Paste(text) = ev {
-                forward_paste(&mut ui, &*pane, &text);
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
-                continue;
-            }
-
-            let Event::Key(key) = ev else {
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
-                continue;
-            };
-
-            // Only handle key-press events (ignore release/repeat on platforms that send them).
-            if key.kind != crossterm::event::KeyEventKind::Press {
-                if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    break;
-                }
-                continue;
-            }
-
-            // PRD #80 / PRD #341: one funnel per key event — observe the mode
-            // edge, resolve, feed the banner, dispatch. `handle_key_event` owns
-            // that order (see its doc comment) and the L1 burst seam drives the
-            // identical call, so the drain's ordering is testable.
-            let frame_area = terminal.get_frame().area();
-            let flow = handle_key_event(
-                key,
-                &mut ui,
-                &*pane,
-                &state,
-                &mut tab_manager,
-                &snapshot,
-                &filtered,
-                frame_area,
-            );
-            // PRD #385 M5: a yank in copy mode leaves its text for this loop,
-            // which owns the clipboard.
-            deliver_pending_copy(&mut ui, &mut clipboard);
-            if flow == Flow::Break {
-                break 'outer;
-            }
-
-            // M2.11 fixup 5 — the deferred display_names ↔
-            // pane_display_names mirror that used to live here was
-            // the path that copied raw rename_text into
-            // pane_display_names (so a `"  newname  "` rename
-            // landed as `"  newname  "` in the dashboard while the
-            // controller stored `"newname"`). Both maps are now
-            // updated inline by the Rename dispatch arm above
-            // using the controller-returned RenameOutcome, and
-            // every other write path already touches both maps
-            // (the new-pane handler, the apply-pending-names
-            // block, and the restore paths). Reintroducing the
-            // deferred mirror would re-open the divergence
-            // reviewer P2 / auditor LOW flagged.
-
-            // In PaneInput mode, drain remaining events to reduce typing latency.
-            // In all other modes, break immediately to re-render so UI state
-            // transitions (mode changes, focus, dialogs) take effect before the
-            // next event is processed.
-            if ui.mode != UiMode::PaneInput
-                || !crossterm::event::poll(std::time::Duration::from_millis(0))?
-            {
-                break;
-            }
-        } // end inner event-drain loop
-    }
+            } // end inner event-drain loop
+        }
+        Ok(())
+    })();
 
     // Snapshot the session for auto-restore on exit.
     {
-        let live_panes = state.blocking_read().managed_pane_ids.clone();
-        // Issue #929: as in `flush_session_snapshot_if_due`.
-        tab_manager.record_started_roles(&mut ui.pane_metadata, &live_panes);
-
-        let mut session = config::SavedSession::snapshot(
-            &mut ui.pane_metadata,
-            &ui.pane_display_names,
-            &live_panes,
-        );
-        // PRD #196: persist the global last-command alongside the panes so it
-        // survives a clean exit/restart; keep the file when only it is set.
-        session.last_command = ui.last_command.clone();
-        // Issue #949: re-read the position here rather than trusting the last
-        // loop iteration's value. Nothing between the final `track_session_focus`
-        // and the quit-dialog `Enter` moves pane focus, so this is normally a
-        // no-op — but it is the ONE write that a detach is guaranteed to reach,
-        // and reading it a frame late is how a restore silently comes back one
-        // move behind.
-        track_session_focus(&mut ui, &tab_manager);
-        session.focus = ui.session_focus.clone();
-        keep_held_trust_restores(&ui, &mut session);
+        // Issue #949: the position is read again inside, after each restart
+        // cleanup ([`final_session_snapshot`]).
+        let session = final_session_snapshot(&mut ui, &state, pane.as_ref(), &mut tab_manager);
         if session.panes.is_empty() && session.last_command.is_none() && session.focus.is_none() {
             if let Err(e) = config::SavedSession::clear() {
                 ui.session_warnings
@@ -18908,8 +21994,9 @@ pub fn run_tui(
     // alongside the mouse-capture / bracketed-paste restores.
     pop_keyboard_enhancement();
     // Issue #1162: this both writes the mode disables and calls
-    // `ratatui::restore()`, in that order — the restore is no longer a separate
-    // line here, so the `?` returns above cannot skip it.
+    // `ratatui::restore()`, in that order. A terminal error in the loop
+    // reaches it too (fix31); on a panic the hook, or else the guard's `Drop`,
+    // does it instead.
     terminal_modes.disable();
 
     // Flush accumulated session warnings now that the terminal is restored.
@@ -18924,7 +22011,7 @@ pub fn run_tui(
     // the other ways out of this function.
     clipboard.shutdown();
 
-    Ok(())
+    render_loop_result
 }
 
 /// Issue #576: write each accumulated `session_warnings` entry to `out`, one
@@ -41950,6 +45037,114 @@ mod tests {
         }
     }
 
+    /// Scenario: a held saved team is open in a tab that recorded which team
+    /// it is when it opened; its start role's saved snapshot is then pruned
+    /// before anything else saw it, as a snapshot flush does once that role
+    /// has stopped. Closing the tab still consumes the held team, and one
+    /// titled apart stays.
+    #[test]
+    fn a_tab_remembers_its_team_from_when_it_opened() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let (tab_idx, _) = tab_manager
+            .open_orchestration_tab(
+                &orch_config_local("team"),
+                "/p",
+                None,
+                Some("Live"),
+                (24, 80),
+            )
+            .expect("open the team's tab");
+        let held = |title: &str| config::SavedPane {
+            dir: "/p".into(),
+            name: "orchestrator".into(),
+            command: "echo orch".into(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                roles: vec!["orchestrator".into(), "coder".into()],
+                start_role_index: 0,
+                orchestrator_prompt: String::new(),
+                config_name: "team".into(),
+                project_path: "/p".into(),
+                started_role_indices: vec![0, 1],
+                display_title: Some(title.into()),
+            }),
+        };
+        let mut ui = default_ui();
+        remember_tab_team(&mut ui, &tab_manager, tab_idx);
+        ui.held_saved_team_restores = vec![held("Live"), held("Other")];
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        let titles: Vec<_> = ui
+            .held_saved_team_restores
+            .iter()
+            .filter_map(|pane| pane.orchestration.as_ref()?.display_title.clone())
+            .collect();
+        assert_eq!(titles, vec!["Other".to_string()]);
+    }
+
+    /// Scenario: a held saved team is open in a live tab whose start role,
+    /// the only pane carrying its saved snapshot, stops on its own; the
+    /// person then closes the rest of the tab, and the held team goes with it
+    /// while one titled apart stays.
+    #[test]
+    fn closing_a_tab_whose_start_role_stopped_consumes_its_held_team() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let (tab_idx, role_pane_ids) = tab_manager
+            .open_orchestration_tab(&orch_config_local("team"), "/p", None, None, (24, 80))
+            .expect("open the team's tab");
+        let held = |title: &str| config::SavedPane {
+            dir: "/p".into(),
+            name: "orchestrator".into(),
+            command: "echo orch".into(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                roles: vec!["orchestrator".into(), "coder".into()],
+                start_role_index: 0,
+                orchestrator_prompt: String::new(),
+                config_name: "team".into(),
+                project_path: "/p".into(),
+                started_role_indices: vec![0, 1],
+                display_title: Some(title.into()),
+            }),
+        };
+        let mut ui = default_ui();
+        ui.pane_metadata
+            .insert(role_pane_ids[0].clone(), held("Live"));
+        ui.held_saved_team_restores = vec![held("Live"), held("Other")];
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        apply_pane_closure(
+            &state,
+            &*pc,
+            &mut tab_manager,
+            &mut ui,
+            &crate::state::PaneClosure {
+                pane_id: role_pane_ids[0].clone(),
+                agent_id: None,
+                queued_at: chrono::Utc::now(),
+            },
+        );
+        assert!(
+            !ui.pane_metadata.contains_key(&role_pane_ids[0]),
+            "precondition: the stopped start role's snapshot is gone"
+        );
+        assert_eq!(tab_manager.tab_count(), 2, "precondition: the tab stays");
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        let titles: Vec<_> = ui
+            .held_saved_team_restores
+            .iter()
+            .filter_map(|pane| pane.orchestration.as_ref()?.display_title.clone())
+            .collect();
+        assert_eq!(titles, vec!["Other".to_string()]);
+    }
+
     /// Scenario: PRD #113 review finding 1 — switching Dashboard → Orchestration
     /// → Dashboard must leave the Dashboard selection INACTIVE. The Orchestration
     /// tab shares `selected_index` and its always-active per-frame reconcile
@@ -49415,9 +52610,1440 @@ mod tests {
             panes: vec![held("/p/live", "live").saved_pane],
             ..Default::default()
         };
-        keep_held_trust_restores(&ui, &mut session);
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
         let names: Vec<&str> = session.panes.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["live", "waiting", "open", "declined"]);
+    }
+
+    /// Scenario: two saved orchestrations are held back because the daemon
+    /// could not say whether it brings them back. A session save keeps the
+    /// one no live tab saves exactly as it was saved, and leaves out the one
+    /// whose orchestration is open in a live tab now, so it is saved once.
+    #[test]
+    fn a_session_save_keeps_a_held_saved_team_until_it_is_live() {
+        let saved = |project: &str, name: &str| config::SavedPane {
+            dir: project.to_string(),
+            name: name.to_string(),
+            command: String::new(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: 1,
+                roles: vec!["orchestrator".to_string()],
+                start_role_index: 0,
+                orchestrator_prompt: format!("PROMPT-{name}"),
+                config_name: name.to_string(),
+                project_path: project.to_string(),
+                started_role_indices: Vec::new(),
+                display_title: None,
+            }),
+        };
+        let mut ui = default_ui();
+        ui.held_saved_team_restores.push(saved("/p/held", "held"));
+        ui.held_saved_team_restores.push(saved("/p/live", "live"));
+        let mut session = config::SavedSession {
+            panes: vec![saved("/p/live", "live")],
+            ..Default::default()
+        };
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
+        assert_eq!(
+            serde_json::to_value(&session.panes).unwrap(),
+            serde_json::to_value(vec![saved("/p/live", "live"), saved("/p/held", "held")]).unwrap()
+        );
+    }
+
+    fn held_plain(dir: &str, name: &str) -> config::SavedPane {
+        config::SavedPane {
+            dir: dir.to_string(),
+            name: name.to_string(),
+            command: String::new(),
+            mode: None,
+            orchestration: None,
+        }
+    }
+
+    /// Open `meta` as the person does from the New agent form, under
+    /// `pane_id`: its card's name, then the pane recorded for the save.
+    fn open_plain_by_hand(
+        ui: &mut UiState,
+        live: &mut HashSet<String>,
+        pane_id: &str,
+        meta: config::SavedPane,
+    ) {
+        ui.pane_display_names
+            .insert(pane_id.to_string(), meta.name.clone());
+        live.insert(pane_id.to_string());
+        adopt_opened_plain_pane(ui, pane_id, meta);
+    }
+
+    /// The session a save writes now (`flush_session_snapshot_if_due` and the
+    /// quit save): the live panes, then what this run holds for later.
+    fn save_now(ui: &mut UiState, live: &HashSet<String>) -> Vec<config::SavedPane> {
+        let mut session =
+            config::SavedSession::snapshot(&mut ui.pane_metadata, &ui.pane_display_names, live);
+        keep_held_trust_restores(ui, &HashSet::new(), &mut session);
+        session.panes
+    }
+
+    /// Scenario: a start that could not list the daemon's agents carries the
+    /// saved session's plain panes; the person opens a new pane and opens one
+    /// of the carried ones again by hand. A session save keeps the carried
+    /// pane they did not open, the new pane beside it, and saves the reopened
+    /// one from its live pane rather than twice.
+    #[test]
+    fn a_session_save_keeps_the_panes_a_failed_listing_held_back() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes =
+            vec![held_plain("/p/a", "shell"), held_plain("/p/b", "reopened")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/new", "opened-now"));
+        open_plain_by_hand(&mut ui, &mut live, "2", held_plain("/p/b", "reopened"));
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(vec![
+                held_plain("/p/new", "opened-now"),
+                held_plain("/p/b", "reopened"),
+                held_plain("/p/a", "shell"),
+            ])
+            .unwrap()
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved shell; the person opens that shell again by hand, then closes
+    /// it, and quits. The save the quit writes no longer holds the shell, so
+    /// the next start does not bring back the pane the person closed.
+    #[spec("journal/restore/260")]
+    #[test]
+    fn journal_restore_260_a_reopened_held_shell_the_person_closes_stays_closed() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes = vec![held_plain("/p/a", "shell")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/a", "shell"));
+        // The person closes it: the close drops its card and its record.
+        live.remove("1");
+        ui.pane_metadata.remove("1");
+        let saved = save_now(&mut ui, &live);
+        assert!(
+            saved.is_empty(),
+            "a held shell the person reopened and closed must not be saved again: {saved:?}"
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved shell; the person opens it again by hand, renames the live pane
+    /// and quits. The save holds exactly one shell, under the new name.
+    #[spec("journal/restore/261")]
+    #[test]
+    fn journal_restore_261_a_reopened_held_shell_the_person_renames_is_saved_once() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes = vec![held_plain("/p/a", "shell")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/a", "shell"));
+        ui.pane_display_names
+            .insert("1".to_string(), "renamed".to_string());
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "renamed")]).unwrap()
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds two
+    /// saved shells with the same folder, name and command; the person opens
+    /// one of them again by hand and quits. The save holds two shells: the
+    /// live one, and the one still held.
+    #[spec("journal/restore/262")]
+    #[test]
+    fn journal_restore_262_one_reopened_shell_stands_for_one_held_shell() {
+        let mut ui = default_ui();
+        let mut live = HashSet::new();
+        ui.held_unlisted_saved_panes =
+            vec![held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
+        open_plain_by_hand(&mut ui, &mut live, "1", held_plain("/p/a", "shell"));
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(vec![
+                held_plain("/p/a", "shell"),
+                held_plain("/p/a", "shell")
+            ])
+            .unwrap()
+        );
+    }
+
+    /// Scenario: a start rebuilds a shell from the daemon's listing, then
+    /// cannot list the daemon again when it decides about the saved
+    /// workspace, which holds that shell and a second one like it. After the
+    /// first frame a save holds the rebuilt shell once and the second one
+    /// once: the pane already on screen stands for one saved entry, not for
+    /// both and not for none.
+    #[spec("journal/restore/263")]
+    #[test]
+    fn journal_restore_263_a_shell_already_on_screen_stands_for_one_held_shell() {
+        use tokio::sync::RwLock;
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        // Hydration: the daemon's shell is on screen before the decision.
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(crate::daemon_client::Incarnation::from(Some(
+                "daemon-a".to_string(),
+            )));
+            st.register_pane("1".into());
+            st.sessions.insert(
+                "shell-a".into(),
+                plain_card("shell-a", "1", "/p/a", "shell", "daemon-a"),
+            );
+        }
+        ui.pane_display_names
+            .insert("1".to_string(), "shell".to_string());
+        ui.pane_metadata
+            .insert("1".to_string(), held_plain("/p/a", "shell"));
+        let saved = [held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
+        hold_unlisted_saved_panes(&mut ui, saved.iter());
+        assert_eq!(
+            serde_json::to_value(held_pane_frame_then_save(
+                &mut ui,
+                &state,
+                &*pc,
+                &mut tab_manager
+            ))
+            .unwrap(),
+            serde_json::to_value(vec![
+                held_plain("/p/a", "shell"),
+                held_plain("/p/a", "shell")
+            ])
+            .unwrap()
+        );
+    }
+
+    /// A shell's dashboard card, learned from daemon process `process`, as
+    /// one the TUI did not open reaches it (the desktop app, the Interrupted
+    /// list, a schedule or the CLI), and as startup hydration seeds one.
+    fn plain_card(key: &str, pane_id: &str, cwd: &str, name: &str, process: &str) -> SessionState {
+        let mut card = restart_card(key, Some(pane_id), name, process);
+        card.cwd = Some(cwd.to_string());
+        card.agent_type = AgentType::None;
+        card
+    }
+
+    /// The render loop's restart cleanup and hand-over for one frame.
+    fn held_pane_frame(
+        ui: &mut UiState,
+        state: &SharedState,
+        pc: &dyn PaneController,
+        tab_manager: &mut TabManager,
+    ) {
+        process_restart_drops(state, pc, tab_manager, ui);
+        let st = state.blocking_read();
+        let stale = panes_left_to_restart_cleanup(&st, pc);
+        hand_over_held_saved_panes(ui, &st, tab_manager, &stale);
+    }
+
+    /// One frame, then the session a save writes as
+    /// `flush_session_snapshot_if_due` builds it: the panes the state
+    /// manages, then what this run holds.
+    fn held_pane_frame_then_save(
+        ui: &mut UiState,
+        state: &SharedState,
+        pc: &dyn PaneController,
+        tab_manager: &mut TabManager,
+    ) -> Vec<config::SavedPane> {
+        held_pane_frame(ui, state, pc, tab_manager);
+        let live = state.blocking_read().managed_pane_ids.clone();
+        save_now(ui, &live)
+    }
+
+    /// Scenario: a start rebuilds a shell from daemon A's listing; the deck
+    /// restarts into daemon B before the start decides about the saved
+    /// workspace, which holds that shell, so B cannot be listed and the saved
+    /// shell is held. The first frame drops A's shell, and a save still holds
+    /// the saved shell once; without the restart the rebuilt shell stands for
+    /// it, and the save holds it once too.
+    #[spec("journal/restore/268")]
+    #[test]
+    fn journal_restore_268_a_shell_the_restart_took_stands_for_no_held_shell() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        for restarted in [false, true] {
+            let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+            let pc: Arc<dyn PaneController> = Arc::new(OpenTabPC::new());
+            let mut tab_manager = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            // Startup hydration committed daemon A's shell.
+            {
+                let mut st = state.blocking_write();
+                st.learn_stream_incarnation(named("daemon-a"));
+                st.register_pane("1".into());
+                st.sessions.insert(
+                    "shell-a".into(),
+                    plain_card("shell-a", "1", "/p/a", "shell", "daemon-a"),
+                );
+            }
+            ui.pane_display_names
+                .insert("1".to_string(), "shell".to_string());
+            ui.pane_metadata
+                .insert("1".to_string(), held_plain("/p/a", "shell"));
+            if restarted {
+                state
+                    .blocking_write()
+                    .learn_stream_incarnation(named("daemon-b"));
+            }
+            hold_unlisted_saved_panes(&mut ui, [held_plain("/p/a", "shell")].iter());
+            let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+            assert_eq!(
+                serde_json::to_value(&saved).unwrap(),
+                serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+                "restarted into daemon B: {restarted}"
+            );
+        }
+    }
+
+    /// Daemon B's state with `held` held back by a failed listing, and the
+    /// shell `/p/a` named `shell` opened again outside the New agent form:
+    /// its card reaches the dashboard and one frame runs.
+    fn held_shell_reopened_elsewhere(
+        held: Vec<config::SavedPane>,
+    ) -> (SharedState, Arc<OpenTabPC>, TabManager, UiState) {
+        held_pane_reopened_elsewhere(held, "shell", AgentType::None)
+    }
+
+    /// [`held_shell_reopened_elsewhere`] for a pane named `name` whose card
+    /// shows `agent`.
+    fn held_pane_reopened_elsewhere(
+        held: Vec<config::SavedPane>,
+        name: &str,
+        agent: AgentType,
+    ) -> (SharedState, Arc<OpenTabPC>, TabManager, UiState) {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        state
+            .blocking_write()
+            .learn_stream_incarnation(Incarnation::from(Some("daemon-b".to_string())));
+        ui.held_unlisted_saved_panes = held;
+        held_pane_frame(&mut ui, &state, &*pc, &mut tab_manager);
+        let mut card = plain_card("ext", "ext-1", "/p/a", name, "daemon-b");
+        card.agent_type = agent;
+        state.blocking_write().sessions.insert("ext".into(), card);
+        held_pane_frame(&mut ui, &state, &*pc, &mut tab_manager);
+        (state, pc, tab_manager, ui)
+    }
+
+    fn held_agent(dir: &str, name: &str, command: &str) -> config::SavedPane {
+        config::SavedPane {
+            command: command.to_string(),
+            ..held_plain(dir, name)
+        }
+    }
+
+    /// Close the card `ext` with Ctrl+W and confirm, as the person does.
+    fn close_ext_card(
+        ui: &mut UiState,
+        state: &SharedState,
+        pc: &OpenTabPC,
+        tab_manager: &mut TabManager,
+    ) {
+        let snapshot = state.blocking_read().clone();
+        let filtered: Vec<(&String, &SessionState)> = snapshot.sessions.iter().collect();
+        for action in [Action::CloseSelected, Action::ConfirmCloseSelected] {
+            dispatch_action(
+                action,
+                ui,
+                pc,
+                state,
+                tab_manager,
+                &snapshot,
+                &filtered,
+                Some("ext"),
+                Rect::new(0, 0, 80, 24),
+            );
+        }
+        assert_eq!(
+            pc.closed.lock().unwrap().as_slice(),
+            ["ext-1".to_string()],
+            "precondition: the card's pane was closed"
+        );
+    }
+
+    fn saved_commands(saved: &[config::SavedPane]) -> Vec<&str> {
+        let mut commands: Vec<&str> = saved.iter().map(|p| p.command.as_str()).collect();
+        commands.sort_unstable();
+        commands
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds saved
+    /// panes of one folder and name: two Claude panes alike but for their
+    /// commands (`--model opus` and `--model haiku`), one with arguments, a
+    /// shell, or a bare `claude`. A Claude pane of that name is opened again
+    /// outside the TUI's New agent form, so the TUI keeps no record of it.
+    /// It takes none of them: a save writes each held pane once, and so does
+    /// a save after the person closes the card.
+    #[spec("journal/restore/276")]
+    #[test]
+    fn journal_restore_276_a_pane_the_tui_keeps_no_record_of_takes_no_held_pane() {
+        let opus = held_agent("/p/a", "agent", "claude --model opus");
+        let haiku = held_agent("/p/a", "agent", "claude --model haiku");
+        for held in [
+            vec![opus.clone(), haiku],
+            vec![opus],
+            vec![held_plain("/p/a", "agent")],
+            vec![held_agent("/p/a", "agent", "claude")],
+        ] {
+            let (state, pc, mut tab_manager, mut ui) =
+                held_pane_reopened_elsewhere(held.clone(), "agent", AgentType::ClaudeCode);
+            assert_eq!(
+                saved_commands(&ui.held_unlisted_saved_panes),
+                saved_commands(&held),
+                "the Claude card takes nothing"
+            );
+            let live = state.blocking_read().managed_pane_ids.clone();
+            assert_eq!(
+                saved_commands(&save_now(&mut ui, &live)),
+                saved_commands(&held),
+                "a save while the card is open"
+            );
+            close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
+            let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+            assert_eq!(
+                saved_commands(&saved),
+                saved_commands(&held),
+                "a save after the close"
+            );
+        }
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved Claude pane; a pane of that name is opened again outside the
+    /// TUI's New agent form as a shell, and Claude starts in it later, so
+    /// its card first shows no agent and then Claude. It takes the held pane
+    /// at neither point; the person closes it, and a save holds the saved
+    /// Claude pane once, as it was.
+    #[spec("journal/restore/277")]
+    #[test]
+    fn journal_restore_277_a_card_that_shows_its_agent_later_takes_no_held_pane() {
+        let claude = held_agent("/p/a", "agent", "claude");
+        let (state, pc, mut tab_manager, mut ui) =
+            held_pane_reopened_elsewhere(vec![claude.clone()], "agent", AgentType::None);
+        assert_eq!(ui.held_unlisted_saved_panes.len(), 1);
+        state
+            .blocking_write()
+            .sessions
+            .get_mut("ext")
+            .unwrap()
+            .agent_type = AgentType::ClaudeCode;
+        held_pane_frame(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            ui.held_unlisted_saved_panes.len(),
+            1,
+            "a card showing Claude later takes nothing either"
+        );
+        close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
+        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(vec![claude]).unwrap()
+        );
+    }
+
+    /// Scenario: a start rebuilds a shell from daemon A's listing and the
+    /// deck restarts into daemon B before the saved workspace, which holds
+    /// that shell, is decided about, so it is held. A save that runs before
+    /// the frame's restart cleanup (as the save on a terminal hangup can)
+    /// holds the saved shell once, not A's shell beside it.
+    #[spec("journal/restore/278")]
+    #[test]
+    fn journal_restore_278_a_save_before_the_restart_cleanup_holds_the_saved_shell_once() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("1".into());
+            st.sessions.insert(
+                "shell-a".into(),
+                plain_card("shell-a", "1", "/p/a", "shell", "daemon-a"),
+            );
+        }
+        ui.pane_display_names
+            .insert("1".to_string(), "shell".to_string());
+        ui.pane_metadata
+            .insert("1".to_string(), held_plain("/p/a", "shell"));
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("daemon-b"));
+        hold_unlisted_saved_panes(&mut ui, [held_plain("/p/a", "shell")].iter());
+        let before_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        assert_eq!(
+            serde_json::to_value(&before_cleanup.panes).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+            "a save before the restart cleanup"
+        );
+        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+            "a save after it"
+        );
+    }
+
+    /// A pane controller whose panes are each attached to an agent of a
+    /// daemon process, as the embedded controller reports them.
+    struct AttachedPC {
+        attached: std::sync::Mutex<HashMap<String, (String, crate::daemon_client::Incarnation)>>,
+        /// Run once, the first time the attached process of a pane is read.
+        on_first_incarnation: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// Run at each read of the panes lost to a restart until it answers
+        /// that it ran.
+        on_lost_sample: std::sync::Mutex<Option<Box<dyn FnMut() -> bool + Send>>>,
+    }
+    impl AttachedPC {
+        fn new(attached: HashMap<String, (String, crate::daemon_client::Incarnation)>) -> Self {
+            Self {
+                attached: std::sync::Mutex::new(attached),
+                on_first_incarnation: std::sync::Mutex::new(None),
+                on_lost_sample: std::sync::Mutex::new(None),
+            }
+        }
+    }
+    impl crate::pane::PaneController for AttachedPC {
+        fn panes_lost_to_restart(
+            &self,
+        ) -> Vec<(String, Option<crate::daemon_client::Incarnation>)> {
+            let mut hook = self.on_lost_sample.lock().unwrap();
+            if hook.as_mut().is_some_and(|run| run()) {
+                *hook = None;
+            }
+            Vec::new()
+        }
+        fn pane_agent_id(&self, pane_id: &str) -> Option<String> {
+            let attached = self.attached.lock().unwrap();
+            attached.get(pane_id).map(|(agent, _)| agent.clone())
+        }
+        fn pane_incarnation(&self, pane_id: &str) -> Option<crate::daemon_client::Incarnation> {
+            let first = self.on_first_incarnation.lock().unwrap().take();
+            if let Some(first) = first {
+                first();
+            }
+            let attached = self.attached.lock().unwrap();
+            attached.get(pane_id).map(|(_, process)| process.clone())
+        }
+        fn forget_pane(&self, pane_id: &str) -> bool {
+            self.attached.lock().unwrap().remove(pane_id).is_some()
+        }
+        fn write_to_pane(&self, _id: &str, _text: &str) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn close_pane(&self, _id: &str) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn rename_pane(
+            &self,
+            _id: &str,
+            name: &str,
+        ) -> Result<crate::pane::RenameOutcome, crate::pane::PaneError> {
+            Ok(crate::pane::RenameOutcome::applied(name))
+        }
+        fn focus_pane(&self, _id: &str) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, crate::pane::PaneError> {
+            Ok(Vec::new())
+        }
+        fn resize_pane(
+            &self,
+            _id: &str,
+            _direction: crate::pane::PaneDirection,
+            _amount: u16,
+        ) -> Result<(), crate::pane::PaneError> {
+            Ok(())
+        }
+        fn name(&self) -> &str {
+            "attached-mock"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Scenario: a Claude pane the person opened from daemon A is on screen
+    /// when the deck restarts into daemon B, so A's card goes; under the same
+    /// pane id the TUI is already attached to an agent of a newer daemon C,
+    /// whose card waits for the stream to reach C. A save before the frame's
+    /// restart cleanup holds that pane, as the cleanup keeps it, and so does
+    /// a save after the cleanup.
+    #[spec("journal/restore/280")]
+    #[test]
+    fn journal_restore_280_a_save_before_the_restart_cleanup_keeps_a_pane_it_keeps() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "1".to_string(),
+            ("agent-1".to_string(), named("daemon-c")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let claude = held_agent("/p/a", "agent", "claude");
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("1".into());
+            let mut card = plain_card("claude-a", "1", "/p/a", "agent", "daemon-a");
+            card.agent_type = AgentType::ClaudeCode;
+            st.sessions.insert("claude-a".into(), card);
+            st.learn_stream_incarnation(named("daemon-b"));
+            // C's attach answered while the stream is still on B: its card
+            // is held for the stream.
+            st.insert_placeholder_session_learned(
+                "1".into(),
+                Some("/p/a".into()),
+                Some(AgentType::ClaudeCode),
+                Some("agent-1".into()),
+                named("daemon-c"),
+            );
+            assert!(
+                st.sessions.is_empty(),
+                "precondition: no card stands on the pane"
+            );
+        }
+        ui.pane_display_names
+            .insert("1".to_string(), "agent".to_string());
+        ui.pane_metadata.insert("1".to_string(), claude.clone());
+        let before_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        assert!(
+            ui.pane_metadata.contains_key("1"),
+            "precondition: the restart cleanup keeps the attached pane"
+        );
+        let after_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        for (when, session) in [("before", before_cleanup), ("after", after_cleanup)] {
+            assert_eq!(
+                serde_json::to_value(&session.panes).unwrap(),
+                serde_json::to_value(vec![claude.clone()]).unwrap(),
+                "a save {when} the restart cleanup"
+            );
+        }
+    }
+
+    /// Scenario: a shell from daemon A and a shell from daemon B are on
+    /// screen, each with its saved record, and the stream has moved from A
+    /// to B, so A's card waits for the restart cleanup. While that cleanup
+    /// runs, the stream moves on to daemon C, which takes B's card too. A
+    /// save made after that cleanup holds neither shell, and the next
+    /// frame's cleanup drops B's pane, so a save then holds none either.
+    #[spec("journal/restore/281")]
+    #[test]
+    fn journal_restore_281_a_restart_cleanup_cleans_up_after_every_card_it_takes() {
+        use crate::daemon_client::Incarnation;
+        use std::future::Future;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-b")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("1".into());
+            st.sessions.insert(
+                "shell-1".into(),
+                plain_card("shell-1", "1", "/p/a", "shell", "daemon-a"),
+            );
+            st.learn_stream_incarnation(named("daemon-b"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "shell-2".into(),
+                plain_card("shell-2", "2", "/p/a", "shell", "daemon-b"),
+            );
+            assert_eq!(
+                st.pending_restart_drops.len(),
+                1,
+                "precondition: only A's card waits for the cleanup"
+            );
+        }
+        for pane_id in ["1", "2"] {
+            ui.pane_display_names
+                .insert(pane_id.to_string(), "shell".to_string());
+            ui.pane_metadata
+                .insert(pane_id.to_string(), held_plain("/p/a", "shell"));
+        }
+        // The event subscriber reaches its write while the cleanup reads the
+        // state: the write is queued on the lock at that point, and runs as
+        // soon as the cleanup lets go of it.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let state = state.clone();
+            let handle = runtime.handle().clone();
+            *pc.on_first_incarnation.lock().unwrap() = Some(Box::new(move || {
+                let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+                handle.spawn(async move {
+                    let mut write = Box::pin(state.write());
+                    let mut queued = Some(queued_tx);
+                    let mut st = std::future::poll_fn(|cx| {
+                        let polled = write.as_mut().poll(cx);
+                        if polled.is_pending()
+                            && let Some(queued) = queued.take()
+                        {
+                            queued.send(()).unwrap();
+                        }
+                        polled
+                    })
+                    .await;
+                    let dropped = st.learn_stream_incarnation(named("daemon-c"));
+                    st.resync_after_event_gap(&[]);
+                    st.seed_successor_cards(&dropped, &[]);
+                    drop(st);
+                    done_tx.send(queued.is_none()).unwrap();
+                });
+                queued_rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("the subscriber's write is queued behind the cleanup");
+            }));
+        }
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the subscriber's write ran"),
+            "precondition: the subscriber's write waited for the cleanup"
+        );
+        assert!(
+            state.blocking_read().sessions.is_empty(),
+            "precondition: daemon C took B's card"
+        );
+        let after_cleanup = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        assert!(
+            after_cleanup.panes.is_empty(),
+            "a save after the cleanup holds neither shell: {:?}",
+            after_cleanup.panes
+        );
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        assert!(
+            state.blocking_read().pending_restart_drops.is_empty(),
+            "precondition: the next frame's cleanup took every card"
+        );
+        assert_eq!(
+            pc.pane_agent_id("2"),
+            None,
+            "B's pane is dropped with its card"
+        );
+        assert!(
+            ui.pane_metadata.is_empty(),
+            "every taken card's record goes: {:?}",
+            ui.pane_metadata.keys().collect::<Vec<_>>()
+        );
+        let next_frame = build_session_snapshot(&mut ui, &state, &*pc, &tab_manager);
+        assert!(
+            next_frame.panes.is_empty(),
+            "a save after the next frame holds neither shell: {:?}",
+            next_frame.panes
+        );
+        assert_eq!(
+            ui.restart_notice.as_ref().map(|n| n.agents.len()),
+            Some(2),
+            "the notice names both shells"
+        );
+    }
+
+    /// Scenario: a shell from daemon A is on screen with its saved record
+    /// when the person leaves the TUI (or its terminal hangs up), and while
+    /// the save on the way out reads the state the stream moves on to daemon
+    /// B, which takes the shell's card. The save on the way out holds no
+    /// shell, and the shell's pane and record are dropped.
+    #[spec("journal/restore/282")]
+    #[test]
+    fn journal_restore_282_the_save_on_the_way_out_holds_no_pane_a_restart_took_meanwhile() {
+        use crate::daemon_client::Incarnation;
+        use std::future::Future;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-a")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "shell-2".into(),
+                plain_card("shell-2", "2", "/p/a", "shell", "daemon-a"),
+            );
+            assert!(
+                st.pending_restart_drops.is_empty(),
+                "precondition: nothing waits for the cleanup"
+            );
+        }
+        ui.pane_display_names
+            .insert("2".to_string(), "shell".to_string());
+        ui.pane_metadata
+            .insert("2".to_string(), held_plain("/p/a", "shell"));
+        // The event subscriber reaches its write the first time the save
+        // reads the panes lost to a restart while it holds the state: the
+        // write is queued on the lock then, and runs as soon as the save
+        // lets go of it.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let state = state.clone();
+            let handle = runtime.handle().clone();
+            let mut done_tx = Some(done_tx);
+            *pc.on_lost_sample.lock().unwrap() = Some(Box::new(move || {
+                if state.try_write().is_ok() {
+                    return false;
+                }
+                let done_tx = done_tx.take().unwrap();
+                let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+                let state = state.clone();
+                handle.spawn(async move {
+                    let mut write = Box::pin(state.write());
+                    let mut queued = Some(queued_tx);
+                    let mut st = std::future::poll_fn(|cx| {
+                        let polled = write.as_mut().poll(cx);
+                        if polled.is_pending()
+                            && let Some(queued) = queued.take()
+                        {
+                            queued.send(()).unwrap();
+                        }
+                        polled
+                    })
+                    .await;
+                    let dropped = st.learn_stream_incarnation(named("daemon-b"));
+                    st.resync_after_event_gap(&[]);
+                    st.seed_successor_cards(&dropped, &[]);
+                    drop(st);
+                    done_tx.send(queued.is_none()).unwrap();
+                });
+                queued_rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("the subscriber's write is queued behind the save");
+                true
+            }));
+        }
+        let session = final_session_snapshot(&mut ui, &state, &*pc, &mut tab_manager);
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the subscriber's write ran"),
+            "precondition: the subscriber's write waited for the save's read"
+        );
+        assert!(
+            state.blocking_read().sessions.is_empty(),
+            "precondition: daemon B took the shell's card"
+        );
+        assert!(
+            session.panes.is_empty(),
+            "the save on the way out holds no shell (queued drops: {}): {:?}",
+            state.blocking_read().pending_restart_drops.len(),
+            session.panes
+        );
+        assert_eq!(
+            pc.pane_agent_id("2"),
+            None,
+            "the shell's pane is dropped with its card"
+        );
+        assert!(
+            ui.pane_metadata.is_empty(),
+            "the shell's record goes: {:?}",
+            ui.pane_metadata.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Scenario: a shell from daemon A is on screen with its saved record
+    /// when the person leaves the TUI, and the stream moves on to daemon B,
+    /// which takes the shell's card, while the save on the way out asks the
+    /// pane controller, after building its session, whether a pane was lost.
+    /// The save sees the queued card, so it holds no shell, and the shell's
+    /// pane and record are dropped.
+    #[spec("journal/restore/283")]
+    #[test]
+    fn journal_restore_283_the_save_on_the_way_out_sees_a_card_queued_while_it_checks() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-a")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "shell-2".into(),
+                plain_card("shell-2", "2", "/p/a", "shell", "daemon-a"),
+            );
+        }
+        ui.pane_display_names
+            .insert("2".to_string(), "shell".to_string());
+        ui.pane_metadata
+            .insert("2".to_string(), held_plain("/p/a", "shell"));
+        // The reads of the panes lost to a restart made without the state
+        // lock are the restart cleanup's, then the check after the session is
+        // built. The event subscriber's write runs during the second.
+        let queued_at_check = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let state = state.clone();
+            let queued_at_check = queued_at_check.clone();
+            let mut unlocked_reads = 0;
+            *pc.on_lost_sample.lock().unwrap() = Some(Box::new(move || {
+                let Ok(mut st) = state.try_write() else {
+                    return false;
+                };
+                unlocked_reads += 1;
+                if unlocked_reads < 2 {
+                    return false;
+                }
+                let dropped = st.learn_stream_incarnation(named("daemon-b"));
+                st.resync_after_event_gap(&[]);
+                st.seed_successor_cards(&dropped, &[]);
+                queued_at_check.store(
+                    !st.pending_restart_drops.is_empty(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                true
+            }));
+        }
+        let session = final_session_snapshot(&mut ui, &state, &*pc, &mut tab_manager);
+        assert!(
+            queued_at_check.load(std::sync::atomic::Ordering::SeqCst),
+            "precondition: the subscriber queued the shell's card during the check"
+        );
+        assert!(
+            session.panes.is_empty(),
+            "the save on the way out holds no shell (queued drops: {}): {:?}",
+            state.blocking_read().pending_restart_drops.len(),
+            session.panes
+        );
+        assert_eq!(
+            pc.pane_agent_id("2"),
+            None,
+            "the shell's pane is dropped with its card"
+        );
+        assert!(
+            ui.pane_metadata.is_empty(),
+            "the shell's record goes: {:?}",
+            ui.pane_metadata.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Scenario: a one-role orchestration tab is open and active, its role
+    /// pane on daemon A, and the last frame remembered that position; the
+    /// stream moves on to daemon B, which takes the role's card, just before
+    /// the person leaves the TUI. The save on the way out drops the tab with
+    /// the pane and saves no position naming that pane or tab.
+    #[spec("journal/restore/284")]
+    #[test]
+    fn journal_restore_284_the_save_on_the_way_out_saves_no_position_on_a_pane_a_restart_took() {
+        use crate::daemon_client::Incarnation;
+        use crate::project_config::{OrchestrationConfig, OrchestrationRoleConfig};
+        use tokio::sync::RwLock;
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc = Arc::new(AttachedPC::new(HashMap::from([(
+            "2".to_string(),
+            ("agent-2".to_string(), named("daemon-a")),
+        )])));
+        let mut tab_manager = TabManager::new(pc.clone());
+        let cfg = OrchestrationConfig {
+            default: false,
+            name: "team".to_string(),
+            roles: vec![OrchestrationRoleConfig {
+                agent: None,
+                name: "orchestrator".to_string(),
+                command: "cat".to_string(),
+                start: true,
+                description: None,
+                prompt_template: None,
+                clear: false,
+            }],
+        };
+        let (index, _) = tab_manager
+            .open_orchestration_tab_with_existing_role_panes(
+                &cfg,
+                "/p/a",
+                vec![Some("2".into())],
+                None,
+                Some("unit"),
+            )
+            .expect("the orchestration's tab");
+        tab_manager.switch_to(index);
+        tab_manager.record_focus_on_tab(index, "2");
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("daemon-a"));
+            st.register_pane("2".into());
+            st.sessions.insert(
+                "role-2".into(),
+                plain_card("role-2", "2", "/p/a", "claude", "daemon-a"),
+            );
+        }
+        // The last frame before the person left remembered the position.
+        track_session_focus(&mut ui, &tab_manager);
+        assert!(
+            ui.session_focus.as_ref().is_some_and(
+                |focus| !focus.dashboard_active && focus.tab_panes.contains(&"2".to_string())
+            ),
+            "precondition: the remembered position is the role pane's tab: {:?}",
+            ui.session_focus
+        );
+        {
+            let mut st = state.blocking_write();
+            let dropped = st.learn_stream_incarnation(named("daemon-b"));
+            st.resync_after_event_gap(&[]);
+            st.seed_successor_cards(&dropped, &[]);
+            assert!(
+                !st.pending_restart_drops.is_empty(),
+                "precondition: daemon B's restart queued the role's card"
+            );
+        }
+        let session = final_session_snapshot(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            tab_manager.tabs().len(),
+            1,
+            "precondition: the cleanup dropped the orchestration tab with its pane"
+        );
+        assert_eq!(
+            session.focus, None,
+            "the save on the way out saves no position on the tab and pane the restart took"
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds two
+    /// saved shells alike; one of them is opened again outside the TUI's New
+    /// agent form (the desktop app, the Interrupted list, a schedule or the
+    /// CLI) and its card appears. A save holds the two saved shells, once
+    /// each, and not the open one beside them; the person closes that card
+    /// with Ctrl+W and confirms, and a save still holds the two saved shells.
+    #[spec("journal/restore/269")]
+    #[test]
+    fn journal_restore_269_a_held_shell_reopened_elsewhere_stays_saved_once_after_its_close() {
+        let held = vec![held_plain("/p/a", "shell"), held_plain("/p/a", "shell")];
+        let (state, pc, mut tab_manager, mut ui) = held_shell_reopened_elsewhere(held.clone());
+        let live = state.blocking_read().managed_pane_ids.clone();
+        assert_eq!(
+            serde_json::to_value(save_now(&mut ui, &live)).unwrap(),
+            serde_json::to_value(&held).unwrap(),
+            "a save while the card is open"
+        );
+        close_ext_card(&mut ui, &state, &pc, &mut tab_manager);
+        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(&held).unwrap(),
+            "a save after the close"
+        );
+    }
+
+    /// Scenario: a start that could not list the daemon's agents holds a
+    /// saved shell; it is opened again outside the TUI's New agent form and
+    /// its card appears. The person renames that card; a save holds exactly
+    /// one shell, the saved one under its saved name.
+    #[spec("journal/restore/270")]
+    #[test]
+    fn journal_restore_270_a_held_shell_reopened_elsewhere_and_renamed_is_saved_once_as_it_was() {
+        let (state, pc, mut tab_manager, mut ui) =
+            held_shell_reopened_elsewhere(vec![held_plain("/p/a", "shell")]);
+        let snapshot = state.blocking_read().clone();
+        commit_rename("renamed", &mut ui, &*pc, &snapshot, Some("ext"));
+        assert_eq!(
+            (
+                ui.display_names.get("ext").map(String::as_str),
+                ui.pane_display_names.get("ext-1").map(String::as_str),
+            ),
+            (Some("renamed"), Some("renamed")),
+            "precondition: the open card takes its new name"
+        );
+        let saved = held_pane_frame_then_save(&mut ui, &state, &*pc, &mut tab_manager);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::to_value(vec![held_plain("/p/a", "shell")]).unwrap(),
+            "the held shell is saved once, under its saved name"
+        );
+    }
+
+    fn titled_saved_team(project: &str, config: &str, title: Option<&str>) -> config::SavedPane {
+        config::SavedPane {
+            dir: project.to_string(),
+            name: format!("{config}-{}", title.unwrap_or("untitled")),
+            command: String::new(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: 1,
+                roles: vec!["orchestrator".to_string()],
+                start_role_index: 0,
+                orchestrator_prompt: format!("PROMPT-{}", title.unwrap_or(config)),
+                config_name: config.to_string(),
+                project_path: project.to_string(),
+                started_role_indices: Vec::new(),
+                display_title: title.map(str::to_string),
+            }),
+        }
+    }
+
+    /// Scenario: two saved instances of one configuration in one project,
+    /// titled apart, are carried; a live tab of the first is saved. The save
+    /// leaves out only the first, and keeps the second as it was saved; an
+    /// untitled instance matches a live tab titled as its configuration.
+    #[test]
+    fn a_session_save_tells_held_saved_teams_apart_by_title() {
+        let mut ui = default_ui();
+        ui.held_saved_team_restores = vec![
+            titled_saved_team("/p", "team", Some("First")),
+            titled_saved_team("/p", "team", Some("Second")),
+            titled_saved_team("/p", "team", None),
+        ];
+        let mut session = config::SavedSession {
+            panes: vec![
+                titled_saved_team("/p", "team", Some("First")),
+                titled_saved_team("/p", "team", Some("team")),
+            ],
+            ..Default::default()
+        };
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
+        let titles: Vec<Option<&str>> = session
+            .panes
+            .iter()
+            .map(|pane| {
+                pane.orchestration
+                    .as_ref()
+                    .unwrap()
+                    .display_title
+                    .as_deref()
+            })
+            .collect();
+        assert_eq!(titles, vec![Some("First"), Some("team"), Some("Second")]);
+    }
+
+    /// Scenario: a start carries forward every saved orchestration it did
+    /// not decide about, except one rebuilt into an open tab of the same
+    /// title and folder; a plain saved pane is never carried.
+    #[test]
+    fn a_start_carries_every_saved_team_it_did_not_decide_about() {
+        let mut shell = titled_saved_team("/p", "shell", None);
+        shell.orchestration = None;
+        let saved = vec![
+            titled_saved_team("/p", "team", Some("Decided")),
+            shell,
+            titled_saved_team("/p", "team", Some("Open")),
+            titled_saved_team("/p", "team", Some("Undecided")),
+        ];
+        let decided: HashSet<usize> = [0].into_iter().collect();
+        let carried = carried_saved_teams(&saved, &decided, [("Open", "/p", "team")]);
+        let titles: Vec<&str> = carried
+            .iter()
+            .map(|pane| {
+                pane.orchestration
+                    .as_ref()
+                    .unwrap()
+                    .display_title
+                    .as_deref()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(titles, vec!["Undecided"]);
+    }
+
+    /// Scenario: the person closes a live orchestration tab; the carried
+    /// saved orchestration of the same team goes with it, and one titled
+    /// apart stays.
+    #[test]
+    fn closing_a_live_tab_consumes_only_its_own_carried_team() {
+        let mut ui = default_ui();
+        ui.held_saved_team_restores = vec![
+            titled_saved_team("/p", "team", Some("First")),
+            titled_saved_team("/p", "team", Some("Second")),
+        ];
+        let closed = titled_saved_team("/p", "team", Some("First"))
+            .orchestration
+            .unwrap();
+        consume_saved_teams_of_closed_tab(&mut ui, &[SavedTeamIdentity::of(&closed)]);
+        assert_eq!(
+            serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
+            serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Second"))]).unwrap()
+        );
+    }
+
+    /// Scenario: two saved orchestrations alike (one project, configuration
+    /// and title) are held, and the person opens that team in one tab. A
+    /// session save keeps the live tab and one of the two held, and closing
+    /// the tab consumes one held team, leaving the other for a later start.
+    #[spec("journal/restore/265")]
+    #[test]
+    fn journal_restore_265_one_live_tab_stands_for_one_of_two_alike_held_teams() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let (tab_idx, _) = tab_manager
+            .open_orchestration_tab(
+                &orch_config_local("team"),
+                "/p",
+                None,
+                Some("Live"),
+                (24, 80),
+            )
+            .expect("open the team's tab");
+        let mut ui = default_ui();
+        remember_tab_team(&mut ui, &tab_manager, tab_idx);
+        ui.held_saved_team_restores = vec![
+            titled_saved_team("/p", "team", Some("Live")),
+            titled_saved_team("/p", "team", Some("Live")),
+        ];
+        let mut session = config::SavedSession {
+            panes: vec![titled_saved_team("/p", "team", Some("Live"))],
+            ..Default::default()
+        };
+        keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
+        assert_eq!(
+            session.panes.len(),
+            2,
+            "the live tab and one held team alike are saved"
+        );
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        assert_eq!(
+            serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
+            serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Live"))]).unwrap(),
+            "closing the tab consumes one held team, not both"
+        );
+    }
+
+    /// Scenario: a start finds two saved orchestrations alike and one tab of
+    /// that team the daemon rebuilt; the tab holds one of them, and the other
+    /// is carried forward for a later start.
+    #[spec("journal/restore/266")]
+    #[test]
+    fn journal_restore_266_a_rebuilt_tab_holds_one_of_two_alike_saved_teams() {
+        let saved = vec![
+            titled_saved_team("/p", "team", Some("Live")),
+            titled_saved_team("/p", "team", Some("Live")),
+        ];
+        let carried = carried_saved_teams(
+            &saved,
+            &HashSet::new(),
+            std::iter::once(("Live", "/p", "team")),
+        );
+        assert_eq!(
+            serde_json::to_value(&carried).unwrap(),
+            serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Live"))]).unwrap()
+        );
+    }
+
+    /// Scenario: the tab the daemon rebuilt is open when the start carries
+    /// the second of two saved teams alike. A session save keeps both the tab
+    /// and the carried team, and closing the tab leaves the carried team held.
+    #[spec("journal/restore/267")]
+    #[test]
+    fn journal_restore_267_a_tab_open_at_the_carry_neither_hides_nor_consumes_a_held_team() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let (tab_idx, _) = tab_manager
+            .open_orchestration_tab(
+                &orch_config_local("team"),
+                "/p",
+                None,
+                Some("Live"),
+                (24, 80),
+            )
+            .expect("open the team's tab");
+        let mut ui = default_ui();
+        remember_tab_team(&mut ui, &tab_manager, tab_idx);
+        let saved = vec![
+            titled_saved_team("/p", "team", Some("Live")),
+            titled_saved_team("/p", "team", Some("Live")),
+        ];
+        ui.held_saved_team_restores = carried_saved_teams(
+            &saved,
+            &HashSet::new(),
+            open_orchestration_tabs(&tab_manager),
+        );
+        mark_own_saved_team_tabs(&mut ui, &tab_manager);
+        for pane_id in own_saved_team_role_panes(&ui, &tab_manager)
+            .into_iter()
+            .take(1)
+        {
+            ui.pane_metadata
+                .insert(pane_id, titled_saved_team("/p", "team", Some("Live")));
+        }
+        let mut session = config::SavedSession {
+            panes: vec![titled_saved_team("/p", "team", Some("Live"))],
+            ..Default::default()
+        };
+        keep_held_trust_restores(
+            &ui,
+            &own_saved_team_role_panes(&ui, &tab_manager),
+            &mut session,
+        );
+        assert_eq!(
+            session.panes.len(),
+            2,
+            "the rebuilt tab and the carried team are both saved"
+        );
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        assert_eq!(
+            ui.held_saved_team_restores.len(),
+            1,
+            "closing the rebuilt tab leaves the carried team held"
+        );
+    }
+
+    /// PR #2660 fix22: a rebuilt two-role tab open at the carry of the
+    /// second of two saved teams alike, as `journal/restore/267` makes it,
+    /// with the saved snapshot on the tab's start-role pane. Returns the
+    /// tab's index and its role panes.
+    fn rebuilt_tab_beside_a_held_alike(
+        ui: &mut UiState,
+        tab_manager: &mut TabManager,
+    ) -> (usize, Vec<String>) {
+        let (tab_idx, _) = tab_manager
+            .open_orchestration_tab(
+                &orch_config_local("team"),
+                "/p",
+                None,
+                Some("Live"),
+                (24, 80),
+            )
+            .expect("open the team's tab");
+        remember_tab_team(ui, tab_manager, tab_idx);
+        let saved = vec![
+            titled_saved_team("/p", "team", Some("Live")),
+            titled_saved_team("/p", "team", Some("Live")),
+        ];
+        ui.held_saved_team_restores = carried_saved_teams(
+            &saved,
+            &HashSet::new(),
+            open_orchestration_tabs(tab_manager),
+        );
+        mark_own_saved_team_tabs(ui, tab_manager);
+        let Some(Tab::Orchestration {
+            role_pane_ids,
+            start_role_index,
+            ..
+        }) = tab_manager.tabs().get(tab_idx)
+        else {
+            panic!("an orchestration tab");
+        };
+        ui.pane_metadata.insert(
+            role_pane_ids[*start_role_index].clone(),
+            titled_saved_team("/p", "team", Some("Live")),
+        );
+        assert_eq!(
+            ui.held_saved_team_restores.len(),
+            1,
+            "precondition: one of the two is carried"
+        );
+        (tab_idx, role_pane_ids.clone())
+    }
+
+    /// Scenario: the tab the daemon rebuilt for the first of two saved teams
+    /// alike is open while the second is carried. The tab's start role stops
+    /// while its other role keeps running: a save still keeps the carried
+    /// team, and closing the rest of the tab leaves it held.
+    #[spec("journal/restore/272")]
+    #[test]
+    fn journal_restore_272_a_tab_whose_start_role_stopped_still_stands_for_its_own_team() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let (tab_idx, role_pane_ids) = rebuilt_tab_beside_a_held_alike(&mut ui, &mut tab_manager);
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        apply_pane_closure(
+            &state,
+            &*pc,
+            &mut tab_manager,
+            &mut ui,
+            &crate::state::PaneClosure {
+                pane_id: role_pane_ids[0].clone(),
+                agent_id: None,
+                queued_at: chrono::Utc::now(),
+            },
+        );
+        assert_eq!(tab_manager.tab_count(), 2, "precondition: the tab stays");
+        let mut session = config::SavedSession::default();
+        keep_held_trust_restores(
+            &ui,
+            &own_saved_team_role_panes(&ui, &tab_manager),
+            &mut session,
+        );
+        assert_eq!(
+            session.panes.len(),
+            1,
+            "with the start role stopped the carried team is still saved"
+        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+        assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+        assert_eq!(
+            ui.held_saved_team_restores.len(),
+            1,
+            "closing the rest of a tab that stands for its own saved team leaves the carried \
+             one held"
+        );
+    }
+
+    /// Scenario: the tab the daemon rebuilt for the first of two saved teams
+    /// alike is open while the second is carried, and its start role now runs
+    /// in a new pane that carries the tab's saved snapshot. A save keeps both
+    /// the tab and the carried team.
+    #[spec("journal/restore/273")]
+    #[test]
+    fn journal_restore_273_a_new_start_role_pane_keeps_the_tab_standing_for_its_own_team() {
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let (tab_idx, role_pane_ids) = rebuilt_tab_beside_a_held_alike(&mut ui, &mut tab_manager);
+        let snapshot = ui.pane_metadata.remove(&role_pane_ids[0]).unwrap();
+        if let Some(Tab::Orchestration { role_pane_ids, .. }) =
+            tab_manager.tabs_mut().get_mut(tab_idx)
+        {
+            role_pane_ids[0] = "replacement-start".into();
+        }
+        ui.pane_metadata
+            .insert("replacement-start".into(), snapshot);
+        let mut session = config::SavedSession {
+            panes: vec![titled_saved_team("/p", "team", Some("Live"))],
+            ..Default::default()
+        };
+        keep_held_trust_restores(
+            &ui,
+            &own_saved_team_role_panes(&ui, &tab_manager),
+            &mut session,
+        );
+        assert_eq!(
+            session.panes.len(),
+            2,
+            "the tab, through its new start-role pane, and the carried team are both saved"
+        );
     }
 
     /// Scenario: Choose an approved orchestration whose config is unchanged:

@@ -12,6 +12,13 @@ pub enum PaneError {
     Io(#[from] std::io::Error),
     #[error("Command failed: {0}")]
     CommandFailed(String),
+    /// PRD #1790 audit 7: creating the pane failed after the daemon accepted
+    /// its start, or where the deck cannot tell whether it did (the start
+    /// timed out, or its answer was lost). The agent's command may have run,
+    /// so a caller that would start the same thing again later must not.
+    /// Shown in the same words as [`PaneError::CommandFailed`].
+    #[error("Command failed: {0}")]
+    MayHaveStarted(String),
     #[error("Parse error: {0}")]
     ParseError(String),
     #[error("Pane control not available")]

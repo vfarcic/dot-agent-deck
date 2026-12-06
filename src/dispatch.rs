@@ -1477,9 +1477,14 @@ pub async fn handle_dispatch_at(
     // PRD #1889: the dispatch's work, a child of the dispatcher's. Its
     // `opened` is held until the unit is registered, so it names the unit.
     let work_id = minted.and_then(|work| {
-        ctx.registry
-            .work()
-            .dispatch_held(work, ctx.caller_work.as_ref(), &branch_label, &unit_dir)
+        ctx.registry.work().dispatch_held(
+            work,
+            ctx.caller_work.as_ref(),
+            ctx.caller.as_ref().map(|caller| caller.agent_id.as_str()),
+            Some(name),
+            &branch_label,
+            &unit_dir,
+        )
     });
     // PRD #1790: the task as the dispatcher gave it, saved beside the
     // worktree under the unit's work id, so a restore can hand it back.

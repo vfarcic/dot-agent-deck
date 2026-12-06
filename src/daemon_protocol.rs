@@ -1306,6 +1306,17 @@ pub const CAP_KEEP_WORKTREE: &str = "keep-worktree";
 /// platform: none of the three arms is `#[cfg]`-gated.
 pub const CAP_AGENT_CARDS: &str = "agent-cards";
 
+/// Capability string for PR #2660 fix24's label events: the `agent_labels`
+/// flag of [`AttachRequest::SubscribeEventsWithSnapshot`], which opts the
+/// subscription into [`crate::event::BroadcastMsg::AgentLabel`], sent for
+/// every [`AttachRequest::SetAgentLabel`] the daemon applies.
+/// [`crate::daemon_client::DaemonClient::subscribe_events_with_snapshot`]
+/// sets the flag only when the `Hello` on the same connection named this
+/// (a gated or bound handle, as the TUI's is; an ungated one, which checks on
+/// a connection of its own, never sets it), so no [`PROTOCOL_VERSION`] bump.
+/// Advertised on every platform.
+pub const CAP_AGENT_LABEL_EVENTS: &str = "agent-label-events";
+
 /// Capability string for issue #2418's card tree: the optional `parent`,
 /// `rollup` and `checked_refs` of each [`crate::agent_cards::AgentCardEntry`]
 /// that [`AttachRequest::ListAgentCards`] answers, and the list's order (each
@@ -1432,6 +1443,16 @@ pub const CAP_AUTO_RESTORE: &str = "auto-restore";
 /// once. Withheld by [`crate::daemon_client::DaemonClient::send_saved_task`]
 /// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
 pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
+
+/// Capability string for PRD #1790 Stage 4: the daemon's restore, automatic
+/// or a person's, brings an orchestration's or a dispatched unit's agents
+/// back as a team ([`crate::team_restore`]): a role in its seat, a task or
+/// unit delegated before the restart owed by the restored agents, and a stop
+/// no longer refused for roles that come back with their conversation. No
+/// request depends on it and nothing in the daemon reads it; it tells a client
+/// which of the two it is talking to. Additive: no [`PROTOCOL_VERSION`]
+/// bump. Unix only, like [`CAP_AUTO_RESTORE`].
+pub const CAP_RESTORE_TEAMS: &str = "restore-teams";
 
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
 /// message an orchestration's orchestrator, or a folder's one standalone
@@ -1644,6 +1665,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TRUST_REQUESTS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
+    CAP_AGENT_LABEL_EVENTS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
     CAP_AGENT_CARDS_CATALOG_EDIT,
@@ -1651,6 +1673,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_RESTORE_AGENTS,
     CAP_AUTO_RESTORE,
     CAP_SEND_SAVED_TASK,
+    CAP_RESTORE_TEAMS,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,
@@ -1688,6 +1711,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TRUST_REQUESTS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
+    CAP_AGENT_LABEL_EVENTS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
     CAP_AGENT_CARDS_CATALOG_EDIT,
@@ -3059,7 +3083,18 @@ pub enum AttachRequest {
     /// [`crate::daemon_client::DaemonClient::subscribe_events_with_snapshot`],
     /// which a client falls back from to `SubscribeEvents` plus `ListAgents`.
     /// An older daemon refuses the unknown variant and opens nothing.
-    SubscribeEventsWithSnapshot,
+    ///
+    /// PR #2660 fix24: `agent_labels` opts this subscription into
+    /// [`crate::event::BroadcastMsg::AgentLabel`], one per
+    /// [`Self::SetAgentLabel`] any client sends, so a client attached on an
+    /// uninterrupted stream learns a rename made elsewhere. Additive: omitted
+    /// when false, so the request is byte for byte the one a client sent
+    /// before it existed, and sent only to a daemon whose `Hello` advertised
+    /// [`CAP_AGENT_LABEL_EVENTS`]; no [`PROTOCOL_VERSION`] bump.
+    SubscribeEventsWithSnapshot {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agent_labels: bool,
+    },
     /// PRD #1497: long-lived subscription to the finished-turn replies of the
     /// agent `id` names. The daemon answers an OK `RESP`, then writes one
     /// `KIND_EVENT` frame carrying a JSON [`TurnReply`] per turn of that agent
@@ -4290,6 +4325,12 @@ pub struct RunningAgentsSummary {
     /// older wording. Additive and optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
+    /// PR #2660 review (Greptile): each agent's id, in the order of `names`,
+    /// so a client can tell apart agents that share a label (two `coder`s)
+    /// when it pairs them with what it knows of each. Empty from an older
+    /// daemon. Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
 }
 
 impl RunningAgentsSummary {
@@ -4305,6 +4346,7 @@ impl RunningAgentsSummary {
             count: records.len(),
             names,
             forecast: Vec::new(),
+            ids: records.iter().map(|r| r.id.clone()).collect(),
         }
     }
 }
@@ -4714,6 +4756,28 @@ pub struct AttachResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// PRD #1790 audit 8: on a failed [`AttachRequest::StartAgent`] or
+    /// [`AttachRequest::StartPreparedAgent`], whether the daemon had started
+    /// the agent's process when the start failed.
+    ///
+    /// * `Some(false)`: the daemon refused the start, or `spawn_command`
+    ///   returned an error, before the agent's command could run. A process
+    ///   may have been forked (a `spawn_command` error can follow a fork whose
+    ///   setup failed), but the agent's command did not run in it.
+    /// * `Some(true)`: failed after the process was started — its first
+    ///   prompt could not be posted, or a check after the fork refused it.
+    ///   The daemon attempted to roll back what it started before
+    ///   answering, and the request is finished; the rollback is
+    ///   best-effort (a child whose stop was not confirmed can remain, and
+    ///   the daemon still answers), and the command may have run.
+    /// * `None` on every other response, and on any start error from a daemon
+    ///   that predates the field, which therefore cannot say. A client reads
+    ///   `None` on a start error as "may have started".
+    ///
+    /// Additive and optional (no `PROTOCOL_VERSION` bump): a client that
+    /// predates it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned: Option<bool>,
     /// Legacy listing field: just the ids. Always populated by current
     /// daemons so older clients (which only know about `agents`) keep
     /// working. New clients prefer `agent_records` when present so they
@@ -5431,6 +5495,23 @@ impl AttachResponse {
             ok: false,
             error: Some(msg.into()),
             ..Default::default()
+        }
+    }
+    /// PRD #1790 audit 8: a start the daemon refused, or whose
+    /// `spawn_command` returned an error, before the agent's command could
+    /// run ([`Self::spawned`] `Some(false)`).
+    pub fn start_refused(msg: impl Into<String>) -> Self {
+        Self {
+            spawned: Some(false),
+            ..Self::err(msg)
+        }
+    }
+    /// PRD #1790 audit 8: a start that failed after its agent's process was
+    /// started ([`Self::spawned`] `Some(true)`).
+    pub fn start_failed_after_spawn(msg: impl Into<String>) -> Self {
+        Self {
+            spawned: Some(true),
+            ..Self::err(msg)
         }
     }
     pub fn agents(ids: Vec<String>) -> Self {
@@ -7704,7 +7785,7 @@ async fn handle_connection(
             // there and a withheld verb this build still answered would make the
             // advertised set mean less than it says.
             if let Err(message) = refuse_prepared_start_where_unsupported() {
-                write_resp(&mut stream, &AttachResponse::err(message)).await?;
+                write_resp(&mut stream, &AttachResponse::start_refused(message)).await?;
                 return Ok(());
             }
             // PRD #1223 M6: an opted-in start takes its command, agent type and
@@ -7717,7 +7798,7 @@ async fn handle_connection(
             {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(
+                    &AttachResponse::start_refused(
                         "start-prepared-agent: use_configured_command starts the role with its \
                          configured command, agent and seed, so the request must not also \
                          carry `command`, `agent_type` or `seed`; nothing was started",
@@ -7734,7 +7815,7 @@ async fn handle_connection(
             if use_configured_command && sole_valid_pane_id(&env).is_none() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(
+                    &AttachResponse::start_refused(
                         "start-prepared-agent: use_configured_command needs exactly one valid \
                          DOT_AGENT_DECK_PANE_ID in env to register the role and seed it by; \
                          nothing was started",
@@ -7893,6 +7974,23 @@ async fn handle_connection(
                 .await
                 .unwrap_or((agent_ids, Vec::new()))
             };
+            // PRD #1790 decision D5, Stage 4: a role whose agent comes back in
+            // its seat with its conversation is not orphaned by the stop, so
+            // it no longer holds it up (#770 is retired for it). A role whose
+            // agent would start over or not come back, or whose pane runs no
+            // agent this daemon can name, still does.
+            let roles: Vec<_> = if force {
+                roles
+            } else {
+                roles
+                    .into_iter()
+                    .filter(|role| {
+                        registry
+                            .pane_current_agent_id(&role.pane_id)
+                            .is_none_or(|agent| agent_ids.contains(&agent))
+                    })
+                    .collect()
+            };
             if let Some(mut refusal) =
                 crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)
             {
@@ -8036,7 +8134,7 @@ async fn handle_connection(
             if registry.is_shutting_down() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err("start-agent: daemon is shutting down"),
+                    &AttachResponse::start_refused("start-agent: daemon is shutting down"),
                 )
                 .await?;
                 return Ok(());
@@ -8047,7 +8145,7 @@ async fn handle_connection(
             if registry.is_admission_frozen() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
+                    &AttachResponse::start_refused(format!(
                         "start-agent: {}",
                         crate::agent_pty::ADMISSION_FROZEN_REASON
                     )),
@@ -8068,7 +8166,9 @@ async fn handle_connection(
             {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err("start-agent: command is empty or whitespace-only"),
+                    &AttachResponse::start_refused(
+                        "start-agent: command is empty or whitespace-only",
+                    ),
                 )
                 .await?;
                 return Ok(());
@@ -8097,7 +8197,7 @@ async fn handle_connection(
                 );
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
+                    &AttachResponse::start_refused(format!(
                         "{START_ERR_ORCHESTRATION_ID_REQUIRED}: the orchestration membership \
                          carries no orchestration_id. This daemon no longer accepts \
                          orchestration panes from clients older than v0.35.0; upgrade the \
@@ -8130,7 +8230,7 @@ async fn handle_connection(
                 if carries_token {
                     write_resp(
                         &mut stream,
-                        &AttachResponse::err(format!(
+                        &AttachResponse::start_refused(format!(
                             "{PROJECT_ERR_WRONG_START_VERB}: a preparation token does not belong \
                              on `start-agent`, which enforces none; send `start-prepared-agent` \
                              instead. Nothing was started."
@@ -8178,7 +8278,7 @@ async fn handle_connection(
                 let Some(binding) = crate::prep_token::binding(token) else {
                     write_resp(
                         &mut stream,
-                        &AttachResponse::err(format!(
+                        &AttachResponse::start_refused(format!(
                             "{PROJECT_ERR_STALE_TOKEN}: that preparation is unknown or has \
                              expired; prepare the orchestration again"
                         )),
@@ -8251,7 +8351,7 @@ async fn handle_connection(
                     }
                 };
                 if let Some(refusal) = refusal {
-                    write_resp(&mut stream, &AttachResponse::err(refusal)).await?;
+                    write_resp(&mut stream, &AttachResponse::start_refused(refusal)).await?;
                     return Ok(());
                 }
             }
@@ -8271,7 +8371,7 @@ async fn handle_connection(
                     if role.command.trim().is_empty() {
                         write_resp(
                             &mut stream,
-                            &AttachResponse::err(
+                            &AttachResponse::start_refused(
                                 "start-prepared-agent: the configured role command is empty; \
                                  nothing was started",
                             ),
@@ -8337,7 +8437,7 @@ async fn handle_connection(
                 info!(from_snapshot, "start-agent refused: {sentence}");
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!("start-agent: {sentence}")),
+                    &AttachResponse::start_refused(format!("start-agent: {sentence}")),
                 )
                 .await?;
                 return Ok(());
@@ -8409,7 +8509,7 @@ async fn handle_connection(
             if authoring_kind.is_some() && client_seeded_kind.is_some() {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(
+                    &AttachResponse::start_refused(
                         "start-agent: authoring_kind and client_seeded_kind are mutually \
                          exclusive; nothing was started",
                     ),
@@ -8434,7 +8534,7 @@ async fn handle_connection(
                     Err(refusal) => {
                         write_resp(
                             &mut stream,
-                            &AttachResponse::err(format!("start-agent: {refusal}")),
+                            &AttachResponse::start_refused(format!("start-agent: {refusal}")),
                         )
                         .await?;
                         return Ok(());
@@ -8449,7 +8549,7 @@ async fn handle_connection(
             {
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
+                    &AttachResponse::start_refused(format!(
                         "start-agent: the agent's inbox would refuse its first prompt: {error}. \
                          Nothing was started."
                     )),
@@ -8513,7 +8613,7 @@ async fn handle_connection(
                             );
                             write_resp(
                                 &mut stream,
-                                &AttachResponse::err(format!(
+                                &AttachResponse::start_refused(format!(
                                     "{START_ERR_ORCHESTRATION_TITLE_IN_USE}: the name `{}` is \
                                      already in use by a live orchestration in {}; choose \
                                      another name. Nothing was started.",
@@ -8545,13 +8645,15 @@ async fn handle_connection(
                 // orchestration's work.
                 work_id: None,
             };
+            // PRD #1790 audit 8: a failure says whether the agent's process
+            // had been started, for the reply's `spawned`.
             #[cfg(unix)]
             let spawned = match prepared_dir.as_ref() {
-                Some(dir) => registry.spawn_agent_in(opts, dir),
-                None => registry.spawn_agent(opts),
+                Some(dir) => registry.spawn_agent_in_reporting_fork(opts, dir),
+                None => registry.spawn_agent_reporting_fork(opts),
             };
             #[cfg(not(unix))]
-            let spawned = registry.spawn_agent(opts);
+            let spawned = registry.spawn_agent_reporting_fork(opts);
             // Published or failed. Audit A4: a published agent stays admitted
             // while the automatic restore may still bring one back, so the
             // restore does not depend on its launch record having been
@@ -8619,7 +8721,7 @@ async fn handle_connection(
                         }
                         write_resp(
                             &mut stream,
-                            &AttachResponse::err(format!(
+                            &AttachResponse::start_failed_after_spawn(format!(
                                 "start-agent: the agent's inbox refused its first prompt: \
                                  {error}. The agent was closed."
                             )),
@@ -8796,8 +8898,8 @@ async fn handle_connection(
                     }
                     write_resp(&mut stream, &AttachResponse::with_id(id)).await?
                 }
-                Err(e) => {
-                    // Issue #555: a start that spawned nothing holds no title.
+                Err(crate::agent_pty::SpawnFailure { error: e, forked }) => {
+                    // Issue #555: a start that failed holds no title.
                     if let Some(identity) = title_claim.as_ref() {
                         state
                             .write()
@@ -8824,7 +8926,14 @@ async fn handle_connection(
                         }
                         _ => e.to_string(),
                     };
-                    write_resp(&mut stream, &AttachResponse::err(message)).await?
+                    // PRD #1790 audit 8: the spawn says whether it had started
+                    // the agent's process before it failed.
+                    let resp = if forked {
+                        AttachResponse::start_failed_after_spawn(message)
+                    } else {
+                        AttachResponse::start_refused(message)
+                    };
+                    write_resp(&mut stream, &resp).await?
                 }
             }
         }
@@ -9057,7 +9166,12 @@ async fn handle_connection(
             display_name,
             cwd,
         } => match registry.set_agent_label(&id, display_name, cwd) {
-            Ok(()) => write_resp(&mut stream, &AttachResponse::ok()).await?,
+            Ok(label) => {
+                // PR #2660 fix24: to the subscriptions that follow labels
+                // (`agent_labels`); no other subscriber is sent it.
+                let _ = event_tx.send(BroadcastMsg::AgentLabel(label));
+                write_resp(&mut stream, &AttachResponse::ok()).await?
+            }
             Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
         },
         AttachRequest::Snapshot { id } => match registry.snapshot(&id) {
@@ -9521,10 +9635,17 @@ async fn handle_connection(
             crate::doorbell::record_for_test("subscribe-events");
             handle_subscribe_events(stream, event_tx, agent_cards).await?;
         }
-        AttachRequest::SubscribeEventsWithSnapshot => {
+        AttachRequest::SubscribeEventsWithSnapshot { agent_labels } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("subscribe-events-with-snapshot");
-            handle_subscribe_events_with_snapshot(stream, event_tx, &registry, &state).await?;
+            handle_subscribe_events_with_snapshot(
+                stream,
+                event_tx,
+                &registry,
+                &state,
+                agent_labels,
+            )
+            .await?;
         }
         AttachRequest::SubscribeTurnReplies { id } => {
             handle_subscribe_turn_replies(stream, &registry, id).await?;
@@ -9933,7 +10054,7 @@ async fn handle_connection(
             warn!("start-prepared-agent reached the dispatch un-normalised — refusing the spawn");
             write_resp(
                 &mut stream,
-                &AttachResponse::err(
+                &AttachResponse::start_refused(
                     "start-prepared-agent: internal error — the prepared start was not \
                      normalised; nothing was started",
                 ),
@@ -11538,7 +11659,11 @@ async fn handle_subscribe_events(
 ) -> io::Result<()> {
     let rx = event_tx.subscribe();
     let _opted_in = agent_cards.then(AgentCardSubscriber::enter);
-    forward_event_stream(stream, rx, &AttachResponse::ok(), agent_cards).await
+    let carried = EventFrames {
+        agent_cards,
+        agent_labels: false,
+    };
+    forward_event_stream(stream, rx, &AttachResponse::ok(), carried).await
 }
 
 /// How many open event subscriptions opted into agent-card doorbells.
@@ -11609,6 +11734,7 @@ async fn handle_subscribe_events_with_snapshot(
     event_tx: broadcast::Sender<BroadcastMsg>,
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
+    agent_labels: bool,
 ) -> io::Result<()> {
     let guard = Arc::clone(state).read_owned().await;
     let registry_for_snapshot = Arc::clone(registry);
@@ -11646,7 +11772,11 @@ async fn handle_subscribe_events_with_snapshot(
     // reply, on the stream, or both; every list carries its revision and a
     // client keeps the newest.
     resp.trust_requests = crate::trust_requests::list();
-    forward_event_stream(stream, rx, &resp, false).await
+    let carried = EventFrames {
+        agent_cards: false,
+        agent_labels,
+    };
+    forward_event_stream(stream, rx, &resp, carried).await
 }
 
 /// PRD #1497: [`AttachRequest::SubscribeTurnReplies`]. The receiver is opened
@@ -11713,27 +11843,40 @@ async fn forward_event_stream(
     stream: IpcStream,
     rx: broadcast::Receiver<BroadcastMsg>,
     resp: &AttachResponse,
-    agent_cards: bool,
+    carried: EventFrames,
 ) -> io::Result<()> {
     forward_broadcast(
         stream,
         rx,
         resp,
         "subscribe-events",
-        |msg| event_frame(msg, agent_cards),
+        |msg| event_frame(msg, carried),
         std::future::pending(),
     )
     .await
 }
 
+/// The opt-in messages an event subscription asked for.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EventFrames {
+    /// Agent-card doorbells (PRD #2374, review B1).
+    pub agent_cards: bool,
+    /// Label changes, [`BroadcastMsg::AgentLabel`] (PR #2660 fix24).
+    pub agent_labels: bool,
+}
+
 /// The `KIND_EVENT` payload of one broadcast on an event subscription, or
 /// `None` for a message it does not carry: an agent-card doorbell on a
-/// subscription that did not opt in (PRD #2374, review B1).
+/// subscription that did not opt in (PRD #2374, review B1), or a label
+/// change on one that did not ask for labels (PR #2660 fix24).
 pub(crate) fn event_frame(
     msg: &BroadcastMsg,
-    agent_cards: bool,
+    carried: EventFrames,
 ) -> Option<serde_json::Result<Vec<u8>>> {
-    if !agent_cards && crate::agent_cards::is_doorbell(msg) {
+    if !carried.agent_cards && crate::agent_cards::is_doorbell(msg) {
+        return None;
+    }
+    if !carried.agent_labels && matches!(msg, BroadcastMsg::AgentLabel(_)) {
         return None;
     }
     Some(serde_json::to_vec(msg))
@@ -13276,7 +13419,10 @@ mod tests {
             .into_split();
         let mut guard = state.write().await;
         let receivers = event_tx.receiver_count();
-        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot).unwrap();
+        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false,
+        })
+        .unwrap();
         write_frame(&mut wr, KIND_REQ, &request)
             .await
             .expect("send the request");
@@ -13466,7 +13612,10 @@ mod tests {
             .expect("connect for the ordered subscription")
             .into_split();
         let receivers = event_tx.receiver_count();
-        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot).unwrap();
+        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false,
+        })
+        .unwrap();
         write_frame(&mut wr, KIND_REQ, &request)
             .await
             .expect("send the request");
@@ -13586,7 +13735,10 @@ mod tests {
             .expect("connect for the ordered subscription")
             .into_split();
         let receivers = event_tx.receiver_count();
-        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot).unwrap();
+        let request = serde_json::to_vec(&AttachRequest::SubscribeEventsWithSnapshot {
+            agent_labels: false,
+        })
+        .unwrap();
         write_frame(&mut wr, KIND_REQ, &request)
             .await
             .expect("send the request");
@@ -14197,6 +14349,154 @@ mod tests {
             registry.pane_current_agent_id(pane_id).as_deref(),
             Some(new_id.as_str())
         );
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
+    /// One raw request frame to the attach socket at `sock`, and its reply as
+    /// JSON, so a test reads the reply's fields as they are on the wire.
+    #[cfg(unix)]
+    async fn raw_attach_request(
+        sock: &std::path::Path,
+        request: &serde_json::Value,
+    ) -> serde_json::Value {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::UnixStream::connect(sock)
+            .await
+            .expect("connect to the attach socket");
+        let body = serde_json::to_vec(request).expect("encode the request");
+        stream.write_all(&[KIND_REQ]).await.unwrap();
+        stream
+            .write_all(&(body.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut header = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(15), stream.read_exact(&mut header))
+            .await
+            .expect("the daemon answers within 15 s")
+            .expect("read the reply header");
+        assert_eq!(header[0], KIND_RESP, "a response frame");
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut reply = vec![0u8; len];
+        stream.read_exact(&mut reply).await.expect("read the reply");
+        serde_json::from_slice(&reply).expect("the reply is JSON")
+    }
+
+    /// Scenario: Send the real start handler four starts that fail: one with a
+    /// blank command and one whose folder does not exist, both refused before
+    /// any process is forked, then one whose long first prompt cannot be saved
+    /// and one refused by the post-fork admission check, both after the fork.
+    /// Each error reply says on the wire whether the daemon spawned the agent:
+    /// `spawned: false` for the first two, `spawned: true` for the last two.
+    #[spec("journal/restore/241")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn journal_restore_241_a_start_error_says_whether_the_daemon_spawned() {
+        let dir = tempfile::tempdir().expect("tempdir for the attach socket");
+        let sock = dir.path().join("attach.sock");
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (event_tx, _rx) = broadcast::channel(4096);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = {
+            let sock = sock.clone();
+            let registry = registry.clone();
+            let state = state.clone();
+            let event_tx = event_tx.clone();
+            tokio::spawn(async move {
+                let _ = run_attach_server_with_counter(
+                    &sock,
+                    registry,
+                    event_tx,
+                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    state,
+                )
+                .await;
+            })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::UnixStream::connect(&sock).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "attach socket never came up at {}",
+                sock.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let start = |command: &str, cwd: &str, pane: &str, seed: Option<&str>| {
+            serde_json::json!({
+                "op": "start-agent",
+                "command": command,
+                "cwd": cwd,
+                "rows": 24,
+                "cols": 80,
+                "env": [[DOT_AGENT_DECK_PANE_ID, pane]],
+                "seed": seed,
+            })
+        };
+
+        // Before any fork: the handler's own refusal, and the spawn's.
+        let blank = raw_attach_request(&sock, &start("   ", &cwd, "spawned-241-blank", None)).await;
+        let missing = dir.path().join("no-such-folder-241");
+        let missing = raw_attach_request(
+            &sock,
+            &start(
+                "/bin/cat",
+                &missing.to_string_lossy(),
+                "spawned-241-missing",
+                None,
+            ),
+        )
+        .await;
+        for (reply, what) in [(&blank, "a blank command"), (&missing, "a missing folder")] {
+            assert_eq!(reply["ok"], false, "control: {what} is refused: {reply}");
+            assert_eq!(
+                reply["spawned"], false,
+                "a refusal before the fork says nothing was spawned ({what}): {reply}"
+            );
+        }
+
+        // After the fork: the first prompt is refused.
+        let seeded = "spawned-241-seed";
+        crate::inbox_hub::SPILL_REFUSALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(seeded.to_string());
+        let long_seed = "a first prompt too long to hand over whole. ".repeat(4096);
+        let seed_refused =
+            raw_attach_request(&sock, &start("/bin/cat", &cwd, seeded, Some(&long_seed))).await;
+        assert_eq!(seed_refused["ok"], false, "control: {seed_refused}");
+        assert!(
+            seed_refused["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("first prompt")),
+            "control: the seed post is what failed: {seed_refused}"
+        );
+        assert_eq!(registry.pane_current_agent_id(seeded), None);
+
+        // After the fork: the post-fork admission check refuses the spawn.
+        registry.inject_fault_for_test(
+            crate::agent_pty::FAULT_SPAWN_BEFORE_PUBLISH,
+            crate::agent_pty::TestFault::Fail,
+        );
+        let after_fork = raw_attach_request(
+            &sock,
+            &start("/bin/cat", &cwd, "spawned-241-after-fork", None),
+        )
+        .await;
+        assert_eq!(after_fork["ok"], false, "control: {after_fork}");
+        for (reply, what) in [
+            (&seed_refused, "a refused first prompt"),
+            (&after_fork, "a post-fork refusal"),
+        ] {
+            assert_eq!(
+                reply["spawned"], true,
+                "an error after the fork says the agent was spawned ({what}): {reply}"
+            );
+        }
 
         registry.shutdown_all();
         server.abort();
@@ -16966,7 +17266,10 @@ mod tests {
     fn the_ordered_subscription_is_advertised_under_its_op_name() {
         assert!(DAEMON_CAPABILITIES.contains(&CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT));
         assert_eq!(
-            serde_json::to_value(AttachRequest::SubscribeEventsWithSnapshot).unwrap()["op"],
+            serde_json::to_value(AttachRequest::SubscribeEventsWithSnapshot {
+                agent_labels: false
+            })
+            .unwrap()["op"],
             CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT
         );
     }

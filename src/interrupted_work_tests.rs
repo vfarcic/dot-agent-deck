@@ -224,7 +224,7 @@ fn journal_restore_070_pi_and_opencode_resume_by_their_own_session_id() {
     );
 }
 
-/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents, and an interrupted Antigravity is offered a resume; team roles and units outside the single-agent scope say orchestration-later.
+/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents, and an interrupted Antigravity is offered a resume; a team role whose seat was recorded resumes in it, one an older deck started without its seat says role-seat-unknown, and a unit's delegated generation resumes.
 #[spec("journal/restore/002")]
 #[test]
 fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore() {
@@ -267,7 +267,11 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
         );
     }
 
-    for launch in [Launch::Orchestration, Launch::Dispatch] {
+    for (launch, seated) in [
+        (Launch::Orchestration, false),
+        (Launch::Dispatch, false),
+        (Launch::Orchestration, true),
+    ] {
         let mut j = Journal::default();
         let w = work(1);
         j.opened(&w, launch, None, Refs::default(), None);
@@ -284,10 +288,21 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
                     role: Some(role.into()),
                 },
             );
-            restore_session(&mut j, &w, &a, AgentType::ClaudeCode, RESTORE_SESSION);
+            let session = format!("00000000-0000-4000-8000-00000000000{n}");
+            restore_session(&mut j, &w, &a, AgentType::ClaudeCode, &session);
             j.ended(&w, &a, EndHow::Interrupted);
             let mut r = restore_record(&w, &a, AgentType::ClaudeCode);
             r.role = Some(role.into());
+            if seated {
+                r.orchestration = Some("team".into());
+                r.orchestration_id = Some("team-instance".into());
+                r.seat = Some(crate::launch_records::RoleSeat {
+                    role_index: n as usize - 1,
+                    is_start_role: n == 1,
+                    orchestration_cwd: r.cwd.clone(),
+                    display_title: None,
+                });
+            }
             records.push(r);
         }
         let list = derive_in(&j, records, &[]);
@@ -297,14 +312,46 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
                 agent.role.as_deref(),
                 Some("orchestrator" | "coder")
             ));
+            let expected = if seated {
+                serde_json::json!({"kind": "resume"})
+            } else {
+                serde_json::json!({"kind": "none", "reason": "role-seat-unknown"})
+            };
+            assert_eq!(restore_verdict(agent), expected, "{launch:?}");
+            // PR #2660 fix24: the instance the role served, from its
+            // launch record, so a client can match it to an open tab.
             assert_eq!(
-                restore_verdict(agent),
-                serde_json::json!({"kind": "none", "reason": "orchestration-later"})
+                agent.orchestration_id.as_deref(),
+                seated.then_some("team-instance"),
+                "{launch:?}"
+            );
+        }
+        if seated {
+            // An identity is not cut to fit: one too long is left out.
+            let mut long = list.clone();
+            long.items[0].agents[0].orchestration_id = Some("o".repeat(MAX_FIELD_BYTES + 1));
+            fit_list(&mut long, MAX_REPLY_BYTES, 0);
+            assert_eq!(long.items[0].agents[0].orchestration_id, None);
+            assert_eq!(
+                long.items[0].agents[1].orchestration_id.as_deref(),
+                Some("team-instance")
+            );
+            let wire = serde_json::to_value(&list.items[0].agents[0]).unwrap();
+            assert_eq!(wire["orchestration_id"], "team-instance");
+            let unseated = serde_json::to_value(ItemAgent {
+                orchestration_id: None,
+                ..list.items[0].agents[0].clone()
+            })
+            .unwrap();
+            assert!(
+                unseated.get("orchestration_id").is_none(),
+                "absent from the wire when unknown, as an older daemon sends it"
             );
         }
     }
 
-    // Even one distinct attempt is outside Stage 3 once it has a delegation.
+    // PRD #1790 Stage 4: one distinct attempt with a delegation is restored
+    // like any other agent.
     let mut j = Journal::default();
     let (w, a) = (work(1), attempt(OLD, 1));
     j.opened(&w, Launch::Dispatch, None, Refs::default(), None)
@@ -328,7 +375,7 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
     );
     assert_eq!(
         restore_verdict(&list.items[0].agents[0]),
-        serde_json::json!({"kind": "none", "reason": "orchestration-later"})
+        serde_json::json!({"kind": "resume"})
     );
 }
 
@@ -600,6 +647,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         agent_type: None,
         cwd: cwd.map(str::to_string),
         cwd_moved_from: None,
+        cwd_identity: None,
         name: Some(name.into()),
         role: None,
         orchestration: None,
@@ -609,6 +657,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         pid_start: None,
         launch_nonce: None,
         outside_launcher: false,
+        seat: None,
     }
 }
 
@@ -949,6 +998,30 @@ fn reports_left_for_a_gone_caller_are_joined_and_acknowledged_ones_are_not() {
         team_item.reports[0].kept_until_ms,
         Some((1_800_000_000 + 7 * 24 * 60 * 60) * 1000)
     );
+}
+
+/// PRD #1790 decision D8: a unit a restore closed keeps its unread report
+/// listed with it; once a person dismisses it, it is not listed.
+#[test]
+fn a_restored_items_kept_report_stays_listed_until_dismissed() {
+    let unit = work(1);
+    let mut j = Journal::default();
+    j.opened(&unit, Launch::Dispatch, None, Refs::default(), None)
+        .reported(&unit, "kept", Destination::Inbox, None)
+        .closed(&unit, CloseHow::Restored);
+    let name = crate::retained_store::adopted_name("kept", 1_900_000_000, AdoptedState::Pinned);
+    let kept = vec![KeptReport::from_name(LIVE, &name, None).unwrap()];
+
+    let list = derive_in(&j, Vec::new(), &kept);
+    assert_eq!(ids(&list), vec![unit.clone()]);
+    assert_eq!(list.items[0].reports[0].report_id, "kept");
+    assert!(
+        derive_in(&j, Vec::new(), &[]).items.is_empty(),
+        "a restored item with nothing kept is not listed"
+    );
+
+    j.closed(&unit, CloseHow::Dismissed);
+    assert!(derive_in(&j, Vec::new(), &kept).items.is_empty());
 }
 
 #[test]

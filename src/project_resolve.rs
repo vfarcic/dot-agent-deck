@@ -1814,6 +1814,10 @@ pub struct VerifiedPreparedStart {
 pub struct VerifiedProjectDir {
     fd: std::os::fd::OwnedFd,
     identity: crate::prep_token::InodeIdentity,
+    /// PR #2660 fix22: the same directory's identity as a launch record
+    /// keeps it, birth time and generation included where the filesystem
+    /// reports them, read from the descriptor when it was opened.
+    folder: crate::launch_records::FolderIdentity,
 }
 
 #[cfg(unix)]
@@ -1842,6 +1846,13 @@ impl VerifiedProjectDir {
         }
         let identity = crate::prep_token::inode_identity(&metadata)
             .ok_or_else(|| std::io::Error::other("no inode identity on this platform"))?;
+        let folder = crate::launch_records::FolderIdentity::of_open_dir(&file)
+            .ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENOTDIR))?;
+        if (folder.dev, folder.ino) != (identity.dev, identity.ino) {
+            return Err(std::io::Error::other(
+                "directory identity changed while read",
+            ));
+        }
 
         let mut fd: OwnedFd = file.into();
         // The Linux spawn path names this descriptor inside the forked child,
@@ -1858,12 +1869,22 @@ impl VerifiedProjectDir {
             }
             fd = unsafe { OwnedFd::from_raw_fd(dup) };
         }
-        Ok(Self { fd, identity })
+        Ok(Self {
+            fd,
+            identity,
+            folder,
+        })
     }
 
     /// The `(dev, ino)` the descriptor was verified against.
     pub fn identity(&self) -> crate::prep_token::InodeIdentity {
         self.identity
+    }
+
+    /// The directory's identity as a launch record keeps it
+    /// ([`crate::launch_records::FolderIdentity`]).
+    pub fn folder_identity(&self) -> crate::launch_records::FolderIdentity {
+        self.folder
     }
 }
 

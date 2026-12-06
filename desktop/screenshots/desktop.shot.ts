@@ -628,6 +628,20 @@ desktopScenario("auto-restore-notice", async (page) => {
   await expect(page.locator(".overview-row")).toHaveCount(4);
 });
 
+// PRD #1790 Stage 4 — the daemon brought a team back on its own after a
+// restart (`interrupted=auto-team`): `release-team`'s three roles in their
+// seats, the orchestrator with its conversation and the two workers, idle
+// between tasks, started over. The corner notice says so, as the TUI's
+// footer does in `team-restore`.
+desktopScenario("team-restore", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-team");
+  const toast = page.getByTestId("restart-toast");
+  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: orchestrator.");
+  await expect(toast).toContainText("Started over without their conversations: coder, reviewer.");
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+  await expect(page.getByText("ORCHESTRATOR", { exact: true })).toBeVisible();
+});
+
 // PRD #1790 PR C — an agent started by its full path, on the dashboard: its
 // row says a restart will not bring it back (`launcher=bypassed`).
 desktopScenario("launcher-warning", async (page) => {

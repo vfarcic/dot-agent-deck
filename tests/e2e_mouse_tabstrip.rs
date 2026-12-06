@@ -7,6 +7,8 @@
 //! via SGR reports through the `TuiDeck::click` / `wait_for_in_grid` helpers:
 //!   - mouse/tabstrip/001 — clicking a non-active tab header switches to it
 //!     (same outcome as Tab / Ctrl+PageDown).
+//!   - mouse/tabstrip/004 — a digit sent in the same burst as a tab-header click
+//!     acts on the clicked tab's cards.
 //!   - mouse/tabstrip/002 (click→close half) — clicking an orchestration tab's `[×]`
 //!     opens the shared confirmation, whose Close choice closes it (same outcome
 //!     as Ctrl+W). The presence/absence of `[×]`
@@ -139,4 +141,30 @@ fn tabstrip_003_inactive_close_binds_target_and_modal_suppresses_navigation() {
             && !grid.contains("ALPHA_TAB_SENTINEL")
             && grid.matches('×').count() == 1
     });
+}
+
+/// Scenario: With the Dashboard tab active and the `demo-orch` orchestration tab open behind it, send a click on that orchestration tab's header and the digit `1` in a single write, as a person who clicks a tab and types at once does. The deck must switch to the orchestration tab and focus its first role card, entering pane input (`[Command Mode Ctrl+D]` shows), rather than applying the digit to the Dashboard's card list, which holds no card.
+#[spec("mouse/tabstrip/004")]
+#[test]
+fn tabstrip_004_a_digit_in_the_burst_of_a_tab_click_focuses_that_tabs_card() {
+    let deck = TuiDeck::launch_with_fixture("orch-deck");
+    open_second_tab(&deck);
+    let (col, row) = deck
+        .find_in_grid("Dashboard")
+        .expect("tab strip should render a Dashboard header");
+    deck.click(col + 1, row);
+    deck.wait_for_string("dot-agent-deck \u{2014} 0/");
+    if !deck.snapshot_grid().contains(" COMMAND ") {
+        deck.send_bytes(b"\x04");
+    }
+    deck.wait_for_string(" COMMAND ");
+
+    // The tab is named after the folder and its start role.
+    let (col, row) = deck
+        .find_in_grid("orchestrator-1 [")
+        .expect("tab strip should render the orchestration tab's header");
+    assert_eq!(row, 0, "the orchestration tab's header is in the tab strip");
+    let (cx, cy) = (col + 2, row + 1);
+    deck.send_bytes(format!("\x1b[<0;{cx};{cy}M\x1b[<0;{cx};{cy}m1").as_bytes());
+    deck.wait_for_string("[Command Mode Ctrl+D]");
 }

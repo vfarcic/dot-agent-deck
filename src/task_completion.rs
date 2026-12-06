@@ -88,7 +88,11 @@ pub(crate) const FAULT_AFTER_HANDOVER: &str = "work-done-after-handover";
 /// the doorbell's is, holds markers: `<seam>.armed` makes the next pass of
 /// that pause point write `<seam>.reached` and wait for `<seam>.release`, and
 /// `<seam>.fault` makes the next pass of that fault point fail. Only the
-/// `work-done-*` seams, startup's `startup-hydration-after-cards` and `startup-hydration-committed`, and the spawn's `dispatch-seed` pause
+/// `work-done-*` seams, team relinking's `restore-task-*` seams and its
+/// `restore-relink-read` and `restore-relink-record-read` faults, the automatic restore's
+/// `auto-restore-plan-committed` and `auto-restore-member-started` pauses, startup's
+/// `startup-hydration-after-cards` and `startup-hydration-committed`, and the
+/// spawn's `dispatch-seed` pause
 /// ([`crate::spawn::PAUSE_DISPATCH_SEED`]) read them. Built only with the
 /// `e2e` feature.
 #[cfg(feature = "e2e")]
@@ -103,8 +107,15 @@ pub(crate) mod e2e_seams {
     fn root(name: &str) -> Option<std::path::PathBuf> {
         if !name.starts_with("work-done-")
             && name != crate::spawn::PAUSE_DISPATCH_SEED
+            && name != "restore-task-snapshot"
+            && name != "restore-task-ledger"
+            && name != "restore-task-clear-retired"
             && name != "startup-hydration-after-cards"
             && name != "startup-hydration-committed"
+            && name != "restore-relink-read"
+            && name != "restore-relink-record-read"
+            && name != "auto-restore-plan-committed"
+            && name != "auto-restore-member-started"
         {
             return None;
         }
@@ -132,6 +143,38 @@ pub(crate) mod e2e_seams {
     pub(crate) fn fault(name: &str) -> bool {
         root(name)
             .is_some_and(|root| std::fs::remove_file(root.join(format!("{name}.fault"))).is_ok())
+    }
+
+    /// [`fault`] whose marker names what fails: the marker's text, once.
+    pub(crate) fn fault_payload(name: &str) -> Option<String> {
+        let path = root(name)?.join(format!("{name}.fault"));
+        let payload = std::fs::read_to_string(&path).ok()?;
+        std::fs::remove_file(&path).ok()?;
+        Some(payload.trim().to_string())
+    }
+
+    /// E2E-only observation of open task debt after a complete relink pass.
+    /// The one-shot arm keeps an unrelated earlier pass from supplying it.
+    pub(crate) fn record_restore_tasks(registry: &crate::agent_pty::AgentPtyRegistry) {
+        let Some(root) = root("restore-task-ledger") else {
+            return;
+        };
+        if std::fs::remove_file(root.join("restore-task-ledger.armed")).is_err() {
+            return;
+        }
+        let tasks: std::collections::BTreeMap<_, _> = registry
+            .live_pane_agents()
+            .into_iter()
+            .map(|(pane, _)| {
+                let tasks = registry.inbox().open_tasks_of(&pane);
+                (pane, tasks)
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&tasks).expect("serialize e2e task observation");
+        let tmp = root.join("restore-task-ledger.tmp");
+        std::fs::write(&tmp, bytes).expect("write e2e task observation");
+        std::fs::rename(tmp, root.join("restore-task-ledger.json"))
+            .expect("publish e2e task observation");
     }
 }
 

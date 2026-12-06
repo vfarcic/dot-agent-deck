@@ -711,9 +711,24 @@ struct HubState {
     /// that begins after it ([`InboxHub::verbatim_approved_at`]). Forgotten
     /// with the message's mark.
     verbatim_approved: std::collections::HashMap<String, Instant>,
+    /// PRD #1790 Stage 4: the panes whose older tasks a delegation to them,
+    /// or their agent restarting, retired in this run. A relink binds no task
+    /// carried over from before the restart to one of them
+    /// ([`InboxHub::carry_over_task`]): that task is older than the delegation
+    /// that retired the pane's tasks, so it was retired with them, even though
+    /// it was not bound yet to be retired. One entry per pane delegated to.
+    tasks_retired_on: HashSet<String>,
 }
 
 impl HubState {
+    /// PRD #1790 Stage 4: record that `pane_id`'s older tasks were retired
+    /// ([`Self::tasks_retired_on`]).
+    fn mark_tasks_retired(&mut self, pane_id: &str) {
+        if !self.tasks_retired_on.contains(pane_id) {
+            self.tasks_retired_on.insert(pane_id.to_string());
+        }
+    }
+
     /// Run `f` as one guarded section over this round's report state
     /// (`crate::guarded`), handing it the rest of the hub's state too.
     /// `Err(Torn)` once a panic inside a section tore it; `f` must not reach
@@ -1034,6 +1049,7 @@ impl InboxHub {
                 retained: None,
                 verbatim: std::collections::VecDeque::new(),
                 verbatim_approved: std::collections::HashMap::new(),
+                tasks_retired_on: HashSet::new(),
             }),
             spill_manifest: Mutex::new(None),
             state_dir: Mutex::new(None),
@@ -1103,6 +1119,117 @@ impl InboxHub {
     /// This run's retained-report store, if the daemon opened one.
     pub fn retained_store(&self) -> Option<Arc<crate::retained_store::RetainedStore>> {
         self.lock().retained.clone()
+    }
+
+    /// PRD #1790 Stage 4: task `task_id`, delegated before a restart, is
+    /// owed by the worker generation the restore brought back, and its
+    /// report goes to the orchestrator generation `binding` names. Bound as a
+    /// delegate's post binds it, with its message not posted again (decision
+    /// D9: nothing is delivered twice): it reads as acknowledged, so its
+    /// worker's exit owes no undeliverable notice for it. `false` when the id
+    /// is already known to this run, when this run has already bound a task
+    /// to that worker generation (a delegation made after the restore, which
+    /// is newer than any carried over), or when the report state is torn.
+    /// Checked under the lock a delegate binds under, so a delegation that
+    /// lands while a relink is under way is never superseded by it.
+    ///
+    /// Also `false` when the worker generation the relink resolved is no
+    /// longer the pane's live one (`worker_current`, asked under this lock, as
+    /// [`Self::post_delegate`]'s `worker_holds` is), and when a delegation to
+    /// the worker's pane, or its agent restarting, has retired the pane's
+    /// tasks in this run, whether or not it has replaced the generation yet
+    /// ([`HubState::mark_tasks_retired`]): a task carried over was delegated
+    /// before the restart, as one delegated in this run is in the ledger
+    /// already, so it is older than that delegation and retired with the
+    /// pane's other older tasks.
+    pub fn carry_over_task(
+        &self,
+        task_id: &str,
+        binding: crate::report_recovery::TaskBinding,
+        worker_current: &dyn Fn() -> bool,
+    ) -> bool {
+        let mut st = self.lock();
+        if st.tasks_retired_on.contains(&binding.worker_pane) {
+            return false;
+        }
+        if !worker_current() {
+            return false;
+        }
+        match st.guarded_section(|_, reports| {
+            if reports
+                .tasks
+                .binds_generation(&binding.worker_pane, &binding.worker_agent)
+            {
+                return false;
+            }
+            if reports.tasks.bind(task_id, binding).is_err() {
+                return false;
+            }
+            if let Some(task) = reports.tasks.open_task_mut(task_id) {
+                task.delivery = crate::report_recovery::TaskDelivery::Acknowledged;
+            }
+            true
+        }) {
+            Ok(bound) => bound,
+            Err(_) => {
+                st.log_torn_once("carry_over_task");
+                false
+            }
+        }
+    }
+
+    /// PRD #1790 Stage 4 (PR #2660 review): whether a delegation to
+    /// `pane_id`, or its agent restarting, retired the pane's older tasks in
+    /// this run ([`HubState::mark_tasks_retired`]).
+    pub fn pane_tasks_retired(&self, pane_id: &str) -> bool {
+        self.lock().tasks_retired_on.contains(pane_id)
+    }
+
+    /// PRD #1790 Stage 4: whether task `task_id` is already known to this
+    /// run's ledger, open or settled; `true` when the report state is torn,
+    /// so nothing is bound over it.
+    pub fn knows_task(&self, task_id: &str) -> bool {
+        self.lock()
+            .guarded_read(|reports| {
+                !matches!(
+                    reports.tasks.lookup(task_id),
+                    crate::report_recovery::TaskLookup::Unknown
+                )
+            })
+            .unwrap_or(true)
+    }
+
+    /// PRD #1790 Stage 4: task `task_id`, carried over to the worker
+    /// generation `(worker_pane, worker_agent)` while its orchestrator had
+    /// not come back, so bound with no orchestrator, reports to
+    /// `orchestrator`, which is back now. `false`, changing nothing, unless
+    /// the task is still open, bound to that worker, and has no
+    /// orchestrator.
+    pub fn adopt_task_orchestrator(
+        &self,
+        task_id: &str,
+        worker_pane: &str,
+        worker_agent: &str,
+        orchestrator: crate::inbox::Recipient,
+    ) -> bool {
+        let mut st = self.lock();
+        match st.guarded_section(|_, reports| match reports.tasks.open_task_mut(task_id) {
+            Some(task)
+                if task.binding.orchestrator.is_none()
+                    && task.binding.worker_pane == worker_pane
+                    && task.binding.worker_agent == worker_agent =>
+            {
+                task.binding.orchestrator = Some(orchestrator);
+                true
+            }
+            _ => false,
+        }) {
+            Ok(adopted) => adopted,
+            Err(_) => {
+                st.log_torn_once("adopt_task_orchestrator");
+                false
+            }
+        }
     }
 
     /// PRD #1666 S3: broadcast every later state change to attached clients as
@@ -1713,6 +1840,9 @@ impl InboxHub {
                 reservation.hub = None;
             }
             drain_events(&mut st);
+            // PRD #1790 Stage 4: this task retires the pane's older ones, so
+            // a relink under way does not bind one of them after it.
+            st.mark_tasks_retired(&worker.pane_id);
             if let Some(worker_agent) = worker.agent_id.clone() {
                 let binding = crate::report_recovery::TaskBinding {
                     worker_pane: worker.pane_id.clone(),
@@ -1865,6 +1995,7 @@ impl InboxHub {
         // open tasks in the ledger too, so its old generation's exit owes no
         // notice for them.
         let mut st = self.lock();
+        st.mark_tasks_retired(pane_id);
         if st
             .guarded_section(|_, reports| supersede_tasks(reports, pane_id, None))
             .is_err()
@@ -9620,6 +9751,49 @@ mod tests {
         )
         .expect("delegated")
         .0
+    }
+
+    fn carried_binding(pane: &str, agent: &str) -> crate::report_recovery::TaskBinding {
+        crate::report_recovery::TaskBinding {
+            worker_pane: pane.to_string(),
+            worker_agent: agent.to_string(),
+            instance: None,
+            role: "coder".to_string(),
+            orchestrator: Some(Recipient::bound("o", "oa")),
+            arm_id: None,
+            seq: None,
+        }
+    }
+
+    /// PRD #1790 Stage 4: a relink binds a task carried over from before the
+    /// restart only to the worker generation that still holds its pane, and
+    /// only to a pane no delegation or restart in this run has retired the
+    /// tasks of, whether or not that delegation has replaced the generation
+    /// yet.
+    #[test]
+    fn a_carried_over_task_binds_only_to_a_current_unretired_worker() {
+        let hub = hub();
+        assert!(
+            !hub.carry_over_task("T-REPLACED", carried_binding("p1", "g1"), &|| false),
+            "a generation no longer live on its pane is not bound"
+        );
+        assert!(hub.open_tasks_of("p1").is_empty());
+
+        hub.supersede_delegates_to("p2");
+        assert!(
+            !hub.carry_over_task("T-RETIRED", carried_binding("p2", "g1"), &|| true),
+            "a pane whose tasks this run retired takes no older task"
+        );
+        assert!(hub.open_tasks_of("p2").is_empty());
+
+        delegate(&hub, "FRESH-TO-W");
+        assert!(
+            !hub.carry_over_task("T-OLDER", carried_binding("w", "wa-2"), &|| true),
+            "a pane delegated to in this run takes no older task"
+        );
+
+        assert!(hub.carry_over_task("T-OWED", carried_binding("p3", "g1"), &|| true));
+        assert_eq!(hub.open_tasks_of("p3"), vec!["T-OWED".to_string()]);
     }
 
     /// delegate_023: a task whose worker left after the dispatch last saw it

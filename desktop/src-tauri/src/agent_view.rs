@@ -424,6 +424,11 @@ impl AgentView {
             }
             // PRD #1790 PR C: see `FetchReason::RestoreWarning`.
             BroadcastMsg::RestoreWarning(_) => self.mark(FetchReason::RestoreWarning),
+            // PR #2660 fix24: sent only to a subscription that asked for
+            // labels, which the desktop's does not (its `ListAgents` reconcile
+            // reads names). Were one sent anyway, a name changed: the next
+            // refresh reads it, as for a kind it does not know.
+            BroadcastMsg::AgentLabel(_) => self.mark(FetchReason::UnknownBroadcast),
             BroadcastMsg::Unknown => self.mark(FetchReason::UnknownBroadcast),
         }
     }

@@ -256,6 +256,7 @@ pub mod star_prompt;
 pub mod tab;
 pub mod tab_layout;
 pub mod task_completion;
+pub mod team_restore;
 pub mod work_done_text;
 // PRD #1741: agent-run telemetry over OTLP, off unless an endpoint is set.
 pub mod telemetry;

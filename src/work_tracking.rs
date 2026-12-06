@@ -120,6 +120,9 @@ pub struct LaunchDetails<'a> {
     /// had been moved from it and could not be found
     /// ([`crate::launch_records::LaunchRecord::cwd_moved_from`]).
     pub cwd_moved_from: Option<&'a str>,
+    /// The identity of the directory `cwd` named when the agent started
+    /// there ([`crate::launch_records::LaunchRecord::cwd_identity`]).
+    pub cwd_identity: Option<crate::launch_records::FolderIdentity>,
     pub name: Option<&'a str>,
     pub membership: Option<&'a TabMembership>,
     /// The agent's child process id and when it started, as spawned
@@ -1038,18 +1041,29 @@ impl WorkTracker {
         ) else {
             return;
         };
-        let (role, orchestration, orchestration_id) = match launch.membership {
+        let (role, orchestration, orchestration_id, seat) = match launch.membership {
             Some(TabMembership::Orchestration {
                 name,
                 role_name,
                 orchestration_id,
-                ..
+                role_index,
+                is_start_role,
+                orchestration_cwd,
+                display_title,
             }) => (
                 (!role_name.is_empty()).then(|| role_name.clone()),
                 Some(name.clone()),
                 orchestration_id.clone(),
+                // PRD #1790 Stage 4: the rest of the seat, so a restart can
+                // bring the agent back in it.
+                Some(crate::launch_records::RoleSeat {
+                    role_index: *role_index,
+                    is_start_role: *is_start_role,
+                    orchestration_cwd: orchestration_cwd.clone(),
+                    display_title: display_title.clone(),
+                }),
             ),
-            _ => (None, None, None),
+            _ => (None, None, None, None),
         };
         let cwd = launch.cwd.map(|cwd| {
             std::path::absolute(cwd)
@@ -1069,6 +1083,7 @@ impl WorkTracker {
             agent_type: launch.agent_type.cloned(),
             cwd,
             cwd_moved_from: launch.cwd_moved_from.map(str::to_string),
+            cwd_identity: launch.cwd.and(launch.cwd_identity),
             name: launch.name.map(str::to_string),
             role,
             orchestration,
@@ -1078,6 +1093,7 @@ impl WorkTracker {
             pid_start: launch.pid.and(launch.pid_start),
             launch_nonce: launch.launch_nonce.map(str::to_string),
             outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
+            seat,
         };
         if let Err(error) = crate::launch_records::write(state_dir, &record) {
             tracing::warn!(
@@ -1468,7 +1484,7 @@ impl WorkTracker {
         workspace: &Path,
     ) -> Option<WorkId> {
         let work = self.mint_launch()?;
-        self.dispatch_held(work, parent, branch, workspace)
+        self.dispatch_held(work, parent, None, None, branch, workspace)
     }
 
     /// [`Self::dispatch_minted`] for a work id the caller minted earlier
@@ -1479,16 +1495,27 @@ impl WorkTracker {
     /// [`Self::launch_succeeded`] or [`Self::launched_without_unit`] when the
     /// spawn returns, and forgotten by [`Self::launch_failed`] when nothing of
     /// it was written.
+    ///
+    /// PRD #1790 Stage 4: `caller_agent` is the dispatcher's registry agent
+    /// id and `unit_name` the name it gave the dispatch, both written with
+    /// the dispatch (`refs.caller`, `refs.unit_name`) so a restore after a
+    /// restart joins the unit to that agent's successor, under that name.
     pub fn dispatch_held(
         &self,
         work: WorkId,
         parent: Option<&WorkId>,
+        caller_agent: Option<&str>,
+        unit_name: Option<&str>,
         branch: &str,
         workspace: &Path,
     ) -> Option<WorkId> {
         let journal = self.journal()?;
         let refs = Refs {
             branch: self.plain(branch),
+            unit_name: unit_name.and_then(|name| self.plain(name)),
+            caller: caller_agent
+                .and_then(|agent| agent.parse::<u64>().ok())
+                .and_then(|agent| journal.attempt_id(agent)),
             ..Refs::default()
         };
         // Resolved before the book's lock: it reads the filesystem.
@@ -1535,6 +1562,129 @@ impl WorkTracker {
             caller.clone_from(parent);
         }
         book.pending_open.insert(work.clone(), opened);
+        book.units.insert(
+            unit_id.to_string(),
+            UnitWork {
+                work: work.clone(),
+                caller,
+            },
+        );
+    }
+
+    /// PRD #1790 Stage 4: task `task_id`, delegated before a restart under
+    /// the delegation work `work`, is owed by the worker the restore brought
+    /// back as generation `worker_agent` in `worker_pane`. Its report is then
+    /// journalled on `work`, to this run's work of orchestration `instance`,
+    /// as any task's is ([`Self::reported`]); and the successor is written
+    /// under `work`, as a delegation names its worker, so a later restart
+    /// finds the task owed by it ([`crate::team_restore::owed_tasks`]).
+    pub fn task_carried_over(
+        &self,
+        task_id: &str,
+        work: &WorkId,
+        instance: Option<&str>,
+        role: &str,
+        worker_pane: &str,
+        worker_agent: &str,
+    ) {
+        let Some(journal) = self.journal() else {
+            return;
+        };
+        let orchestration = instance.and_then(|i| self.orchestration_work(i));
+        if let Some((agent, attempt)) = worker_agent
+            .parse::<u64>()
+            .ok()
+            .and_then(|agent| journal.attempt_id(agent).map(|a| (agent, a)))
+        {
+            journal.record(Event::AttemptStarted {
+                work: work.clone(),
+                attempt,
+                pane: journal.plain(worker_pane).unwrap_or_default(),
+                agent,
+                role: journal.plain(role),
+            });
+        }
+        self.book().tasks.insert(
+            task_id.to_string(),
+            Delegation {
+                work: work.clone(),
+                orchestration,
+                instance: instance.map(str::to_string),
+                pane: worker_pane.to_string(),
+                worker_agent: worker_agent.to_string(),
+                held: Vec::new(),
+            },
+        );
+    }
+
+    /// PRD #1790 Stage 4: [`Self::task_carried_over`] is undone for a task
+    /// whose binding was then refused (the inbox already knew it, or its
+    /// report state is torn): the book forgets it, if it still names the
+    /// worker generation `worker_agent`. The `attempt_started` already
+    /// written stays: the task was owed by that worker either way.
+    pub fn task_carry_over_withdrawn(&self, task_id: &str, worker_agent: &str) {
+        let mut book = self.book();
+        if book
+            .tasks
+            .get(task_id)
+            .is_some_and(|task| task.worker_agent == worker_agent)
+        {
+            book.tasks.remove(task_id);
+        }
+    }
+
+    /// PRD #1790 Stage 4 (PR #2660 review): the delegated task whose work is
+    /// `work`, from before a restart, could not be carried over because its
+    /// worker's pane had its older tasks retired in this run. The retirement
+    /// is journalled as the task's close ([`CloseHow::Superseded`]), so a
+    /// later restart does not find the task still owed by the worker the
+    /// relink wrote under it ([`crate::team_restore::owed_tasks`]).
+    pub fn task_superseded(&self, work: &WorkId) {
+        let Some(journal) = self.journal() else {
+            return;
+        };
+        journal.record(Event::Closed {
+            work: work.clone(),
+            how: CloseHow::Superseded,
+        });
+    }
+
+    /// PRD #1790 Stage 4: task `task_id`, carried over while its
+    /// orchestrator had not come back, now reports to its orchestration's
+    /// work in this run, once that work is known.
+    pub fn task_orchestrator_back(&self, task_id: &str) {
+        let mut book = self.book();
+        let Some(instance) = book
+            .tasks
+            .get(task_id)
+            .filter(|task| task.orchestration.is_none())
+            .and_then(|task| task.instance.clone())
+        else {
+            return;
+        };
+        let orchestration = book.orchestrations.get(&instance).cloned();
+        if let Some(task) = book.tasks.get_mut(task_id) {
+            task.orchestration = orchestration;
+        }
+    }
+
+    /// PRD #1790 Stage 4: unit `unit_id`, opened before a restart as `work`,
+    /// reports again, to the work generation `caller_agent` (its restored
+    /// dispatcher) serves now, or, while its dispatcher is not back, to
+    /// `caller_work`, the work its dispatcher served when it dispatched. Its
+    /// report is journalled on `work`, as before the restart
+    /// ([`Self::reported`]).
+    pub fn unit_carried_over(
+        &self,
+        unit_id: &str,
+        work: &WorkId,
+        caller_agent: Option<&str>,
+        caller_work: Option<&WorkId>,
+    ) {
+        let mut book = self.book();
+        let caller = caller_agent
+            .and_then(|agent| book.attempts.get(agent).cloned())
+            .or_else(|| caller_work.cloned());
         book.units.insert(
             unit_id.to_string(),
             UnitWork {
