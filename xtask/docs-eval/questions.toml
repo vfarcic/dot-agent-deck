@@ -12,6 +12,9 @@
 #   any   - when non-empty, at least one must appear
 #   none  - none may appear
 #   regex - every pattern must match the normalized answer
+# Review correction before re-baselining (#2664): IDs/questions/pages stay
+# frozen; expectations below require the requested operation/value. The coder
+# will implement case_sensitive and forbidden_regex before recording a baseline.
 
 [[question]]
 id = "troubleshooting-01"
@@ -38,7 +41,8 @@ question = "I run dot-agent-deck inside tmux and Shift+Enter sends the message i
 all = ["extended-keys"]
 any = []
 none = []
-regex = []
+regex = ['extended-keys\s+always']
+forbidden_regex = ['extended-keys\s+off\b']
 
 [[question]]
 id = "troubleshooting-04"
@@ -62,7 +66,7 @@ regex = []
 id = "installation-01"
 page = "installation"
 question = "How do I install the pre-release (beta) build of dot-agent-deck with Homebrew?"
-all = ["dot-agent-deck-beta"]
+all = ["brew install", "dot-agent-deck-beta"]
 any = []
 none = []
 regex = []
@@ -92,7 +96,8 @@ question = "On macOS, the downloaded dot-agent-deck binary is refused because it
 all = ["com.apple.quarantine"]
 any = []
 none = []
-regex = []
+regex = ['xattr\s+-d\s+com\.apple\.quarantine\b']
+forbidden_regex = ['xattr\s+-w\s+com\.apple\.quarantine\b']
 
 [[question]]
 id = "installation-05"
@@ -179,7 +184,7 @@ regex = []
 id = "remote-recipes-02"
 page = "remote-recipes"
 question = "I set up a reverse SOCKS tunnel on port 1080 so my dot-agent-deck remote host can reach my laptop's corporate network. What git setting do I run on the host so git uses it?"
-all = ["socks5h://127.0.0.1:1080"]
+all = ["git config", "http.proxy", "socks5h://127.0.0.1:1080"]
 any = []
 none = []
 regex = []
@@ -291,7 +296,8 @@ question = "Since a Codex update, the line the deck types into my Codex pane to 
 all = []
 any = ["doorbell.codex", "DOT_AGENT_DECK_DOORBELL_CODEX"]
 none = []
-regex = ['\b(false|0)\b']
+regex = ['(doorbell\.codex\W{0,3}(?:set\s+to\s+|to\s+)?false\b|dot_agent_deck_doorbell_codex\W{0,3}0\b)']
+forbidden_regex = ['doorbell\.codex\W{0,3}true\b', 'dot_agent_deck_doorbell_codex\W{0,3}1\b']
 
 [[question]]
 id = "orchestration-05"
@@ -318,7 +324,8 @@ question = "After the daemon restarts, the deck brings my agents back by itself.
 all = []
 any = ["restore_after_restart", "DOT_AGENT_DECK_AUTO_RESTORE"]
 none = []
-regex = []
+regex = ['(restore_after_restart\W{0,3}(?:set\s+to\s+|to\s+)?false\b|dot_agent_deck_auto_restore\W{0,3}(?:off|0|false|no)\b)']
+forbidden_regex = ['restore_after_restart\W{0,3}true\b', 'dot_agent_deck_auto_restore\W{0,3}(?:on|1|true|yes)\b']
 
 [[question]]
 id = "interrupted-work-02"
@@ -373,6 +380,7 @@ all = ["git branch -D agent/dispatch-"]
 any = []
 none = []
 regex = []
+case_sensitive = true
 
 [[question]]
 id = "dispatcher-mode-04"
@@ -418,6 +426,7 @@ all = ["worker_response_timeout_minutes"]
 any = []
 none = []
 regex = ['\b0\b']
+forbidden_regex = ['worker_response_timeout_minutes\W{0,3}[1-9][0-9]*\b']
 
 [[question]]
 id = "idle-workers-and-notifications-02"
@@ -426,7 +435,7 @@ question = "How do I stop the orchestrator being told that a worker is waiting f
 all = ["DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS"]
 any = []
 none = []
-regex = ['debounce_ms.{0,40}\b0\b']
+regex = ['dot_agent_deck_waiting_notice_debounce_ms\W{0,3}(?:to\W{0,3})?0\b']
 
 [[question]]
 id = "idle-workers-and-notifications-03"
@@ -761,6 +770,7 @@ all = ["doorbell.codex"]
 any = []
 none = []
 regex = []
+forbidden_regex = ['doorbell\.codex\W{0,3}true\b']
 
 [[question]]
 id = "configuration-04"
@@ -815,6 +825,7 @@ all = ["Blocked"]
 any = []
 none = []
 regex = []
+forbidden_regex = ['\bnot\s+blocked\b', '\b(?:rather\s+than|instead\s+of)\s+blocked\b', '\b(?:shows?|stays?|remains?)\s+(?:running|idle|error)\b']
 
 [[question]]
 id = "session-management-02"
@@ -869,6 +880,7 @@ all = ["new_tab_per_fire"]
 any = []
 none = []
 regex = []
+forbidden_regex = ['new_tab_per_fire\W{0,3}false\b']
 
 [[question]]
 id = "scheduled-tasks-04"
@@ -892,7 +904,7 @@ regex = ['dot_agent_deck_idle_shutdown_secs\W{0,3}(to\W{0,3})?0']
 id = "remote-requirements-02"
 page = "remote-requirements"
 question = "On a Linux remote host, what two commands make the dot-agent-deck daemon start at boot, without anyone logging in?"
-all = ["daemon install", "enable-linger"]
+all = ["daemon install", "loginctl enable-linger"]
 any = []
 none = []
 regex = []
@@ -904,4 +916,4 @@ question = "I'm using a Mac as a dot-agent-deck remote host. What command stops 
 all = ["pmset", "sleep 0"]
 any = []
 none = []
-regex = []
+regex = ['\bpmset\b.{0,30}\bsleep\s+0\b']

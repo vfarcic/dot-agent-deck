@@ -33,6 +33,11 @@ pub struct Question {
     /// Every pattern must match the normalized answer.
     #[serde(default)]
     pub regex: Vec<String>,
+    /// Signature scaffold for the stricter grader; matching is not implemented yet.
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub forbidden_regex: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,10 +160,34 @@ all = ["dot-agent-deck close"]
         assert!(parse(&text).unwrap_err().contains("duplicate"));
     }
 
+    /// Scenario: Move a question to a split page while preserving its frozen ID.
     #[test]
-    fn refuses_an_id_without_its_page_prefix() {
-        let text = ONE.replace("id = \"closing-agents-01\"", "id = \"other-01\"");
-        assert!(parse(&text).unwrap_err().contains("must start with"));
+    fn a_page_move_keeps_the_frozen_id() {
+        let text = ONE.replace("page = \"closing-agents\"", "page = \"closing-reference\"");
+        let qs = parse(&text).expect("a page move must preserve the frozen ID");
+        assert_eq!(qs[0].id, "closing-agents-01");
+        assert_eq!(qs[0].page, "closing-reference");
+    }
+
+    /// Scenario: Unsafe IDs must be refused before they can become transcript filenames.
+    #[test]
+    fn unsafe_ids_are_refused_independently_of_page() {
+        for id in [
+            "closing-agents-../escape",
+            "closing-agents-/escape",
+            "closing-agents-",
+            "closing-agents-a b",
+            "closing-agents-01\\escape",
+        ] {
+            let text = ONE.replace("closing-agents-01", id);
+            assert!(parse(&text).is_err(), "unsafe ID accepted: {id:?}");
+        }
+    }
+
+    /// Scenario: A malformed forbidden regex must fail question-file validation.
+    #[test]
+    fn invalid_forbidden_regex_is_refused() {
+        assert!(parse(&format!("{ONE}forbidden_regex = ['(']\n")).is_err());
     }
 
     #[test]
