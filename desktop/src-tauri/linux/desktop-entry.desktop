@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DOT Deck
+GenericName=AI Coding Agent Deck
+Comment={{comment}}
+Keywords=agent;agents;ai;claude;codex;opencode;coding;dot-agent-deck;
+Categories=Development;
+Exec={{exec}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Terminal=false
