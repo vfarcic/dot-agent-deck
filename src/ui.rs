@@ -11356,9 +11356,10 @@ fn rename_commit_value(key: KeyEvent, rename_text: &str) -> Option<String> {
 /// PRD #1666 part 2 (G-fix6): put back the dashboard names `pane_id` had
 /// before its last rename, which the deck refused after the rename was shown.
 /// PRD #1666 part 2 (G-fix7): bring the dashboard's names for a pane in line
-/// with the deck's answer to one of its renames. A refusal with no rename of
-/// the pane left unanswered takes the names back; one with a rename still
-/// unanswered waits for it. A confirmation while another is unanswered makes
+/// with the deck's answer to one of its renames. A refusal because the deck
+/// restarted or has no name, with no rename of the pane left unanswered,
+/// takes the names back; one with a rename still unanswered waits for it.
+/// Any other answer keeps the rename, and while another is unanswered makes
 /// its label the one a later refusal goes back to; [`commit_rename`] keeps the
 /// way back across overlapping renames rather than recording each optimistic
 /// name as the next one's.
@@ -11391,9 +11392,10 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
 /// workspace follows it: its pane names are read from `pane_display_names`,
 /// and a clear empties the pane's saved name too ([`forget_saved_name`]). A
 /// name a rename could not have set ([`RenameOutcome::Rejected`]) is ignored;
-/// a cleared one gives the card its default name back. It is also the name a
-/// refused rename of this pane, still unanswered, goes back to: the deck
-/// confirmed it.
+/// a cleared one gives the card its default name back. Where the pane takes
+/// it, it is also the name an unanswered rename of this pane goes back to if
+/// the deck refuses that rename because it restarted or has no name: the deck
+/// holds it.
 ///
 /// PR #2660 fix26: `from` is the daemon process that sent the label.
 ///
