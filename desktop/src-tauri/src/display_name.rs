@@ -227,6 +227,10 @@ mod tests {
         assert!(env!("CARGO_PKG_DESCRIPTION").contains("AI coding agents"));
     }
 
+    // `MockRuntime` needs Tauri's `test` feature, which `Cargo.toml` enables
+    // off Windows only (`appearance.rs`'s `wiring` module says why); Windows
+    // ships no desktop build and installs no default menu either.
+    #[cfg(not(windows))]
     #[test]
     fn display_name_005_the_about_panel_name_follows_the_platform() {
         let mut context = crate::app_context::<tauri::test::MockRuntime>();
