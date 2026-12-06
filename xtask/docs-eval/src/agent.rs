@@ -196,9 +196,11 @@ pub fn prompt(question: &str, base_url: &str) -> String {
          End your reply with your final answer: a line that starts with {marker} followed by \
          the exact command, flag, setting, key, value or name the user needs, then at most one \
          short sentence of explanation. Only the text after the last line starting with \
-         {marker} is graded, and it must be no longer than {max} characters, so put \
-         everything the user needs there and nothing else. If the documentation does not \
-         answer the question, end with {marker} NOT FOUND.\n\nQuestion: {question}"
+         {marker} is graded, and it must be no longer than {max} characters, backticks and \
+         spaces included; aim for under 250. Put only what the user needs there: the \
+         command, setting or name itself, with a value and the file it goes in when the \
+         question asks for them, not a restatement of the question or a full config file. \
+         If the documentation does not answer the question, end with {marker} NOT FOUND.\n\nQuestion: {question}"
     )
 }
 
