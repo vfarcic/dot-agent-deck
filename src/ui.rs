@@ -17132,7 +17132,7 @@ mod saved_restore_tests {
     /// Scenario: A successor's label waits while its pane still belongs to the predecessor, and the user renames or clears it locally. Reattaching and syncing before the daemon answers must keep the user's dashboard, saved name and title; a later refusal restores the waiting named or cleared label.
     #[spec("dashboard/rename/005")]
     #[test]
-    fn a_held_label_waits_through_reattach_until_the_local_rename_is_refused() {
+    fn rename_005_a_held_label_waits_through_reattach_until_the_local_rename_is_refused() {
         for local in ["local-name", "  "] {
             for waiting in [Some("successor-renamed"), None] {
                 let context = format!("local {local:?}, waiting {waiting:?}");
@@ -17181,7 +17181,7 @@ mod saved_restore_tests {
     /// Scenario: The user renames or clears a pane while its successor's named or cleared label waits, then the pane reattaches before the answer. Confirming the local rename keeps its dashboard, saved name and title through subsequent label syncs.
     #[spec("dashboard/rename/005")]
     #[test]
-    fn a_held_label_is_superseded_when_the_local_rename_is_kept_after_reattach() {
+    fn rename_005_a_held_label_is_superseded_when_the_local_rename_is_kept_after_reattach() {
         for local in ["local-name", "  "] {
             for waiting in [Some("successor-renamed"), None] {
                 let context = format!("local {local:?}, waiting {waiting:?}");
@@ -17213,7 +17213,7 @@ mod saved_restore_tests {
     /// Scenario: Two local renames overlap while a successor's named or cleared label waits. When the daemon keeps the first rename and refuses the second, the dashboard and saved name return to the first, and reattachment and further syncs do not bring back the waiting label.
     #[spec("dashboard/rename/005")]
     #[test]
-    fn a_held_label_stays_superseded_when_an_overlapping_kept_rename_is_restored() {
+    fn rename_005_a_held_label_stays_superseded_when_an_overlapping_kept_rename_is_restored() {
         for waiting in [Some("successor-renamed"), None] {
             let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
             deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
@@ -17269,7 +17269,7 @@ mod saved_restore_tests {
     /// Scenario: A successor sends a newer named or cleared label while an older label is held by an unanswered local rename. Refusing that rename and reattaching the pane must put the newer label on the dashboard, saved name and title, including after further syncs.
     #[spec("dashboard/rename/005")]
     #[test]
-    fn a_newer_daemon_label_supersedes_a_held_label_before_a_rename_refusal() {
+    fn rename_005_a_newer_daemon_label_supersedes_a_held_label_before_a_rename_refusal() {
         for waiting in [Some("older-successor"), None] {
             for newer in [Some("newer-successor"), None] {
                 let context = format!("waiting {waiting:?}, newer {newer:?}");
