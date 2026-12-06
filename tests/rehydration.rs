@@ -478,9 +478,12 @@ async fn hydrate_creates_panes_for_existing_agents() {
     // thread so the runtime keeps polling the in-process server.
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(
@@ -542,9 +545,12 @@ async fn hydrate_returns_empty_when_no_agents_exist() {
 
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert!(
@@ -558,10 +564,11 @@ async fn hydrate_returns_empty_when_no_agents_exist() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hydrate_treats_list_agents_failure_as_empty() {
+async fn hydrate_reports_list_agents_failure() {
     // No daemon running at the configured path: list_agents will fail with
-    // ECONNREFUSED / ENOENT. The TUI must not error out — log and treat as
-    // empty so the user can reconnect.
+    // ECONNREFUSED / ENOENT. The TUI must not error out, and must not read the
+    // failure as an empty daemon either: it answers `None` (PR #2660 review,
+    // journal/restore/252), and the user can reconnect.
     let dir = test_temp::tempdir().unwrap();
     let missing = dir.path().join("does-not-exist.sock");
 
@@ -578,8 +585,8 @@ async fn hydrate_treats_list_agents_failure_as_empty() {
     };
 
     assert!(
-        hydrated.is_empty(),
-        "list_agents failure must surface as empty hydration; got {hydrated:?}"
+        hydrated.is_none(),
+        "list_agents failure must surface as a failed listing, not an empty one; got {hydrated:?}"
     );
     assert!(
         ctrl.pane_ids().is_empty(),
@@ -682,9 +689,12 @@ async fn hydrate_preserves_pane_id_from_agent_env() {
 
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(hydrated.len(), 1, "single agent should hydrate as one pane");
@@ -777,9 +787,12 @@ async fn hydrate_falls_back_to_allocated_id_for_legacy_daemon() {
 
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(
@@ -823,11 +836,12 @@ async fn run_silent_list_server(listener: UnixListener) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hydrate_treats_list_agents_timeout_as_empty() {
+async fn hydrate_reports_list_agents_timeout() {
     // A daemon that accepts the connection but never answers must not pin
     // TUI startup. The HYDRATE_LIST_TIMEOUT bound in `hydrate_from_daemon`
-    // gives up and the controller proceeds with an empty pane set so the
-    // user can see the dashboard and reconnect.
+    // gives up and reports the listing as failed, not as an empty pane set
+    // (PR #2660 review, journal/restore/252), so the user can see the
+    // dashboard and reconnect.
     let (dir, path, listener) = {
         let _g = HARNESS_BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = test_temp::tempdir().unwrap();
@@ -857,8 +871,8 @@ async fn hydrate_treats_list_agents_timeout_as_empty() {
     .expect("blocking task should not panic");
 
     assert!(
-        hydrated_result.is_empty(),
-        "list_agents timeout must surface as empty hydration; got {hydrated_result:?}"
+        hydrated_result.is_none(),
+        "list_agents timeout must surface as a failed listing, not an empty one; got {hydrated_result:?}"
     );
 
     drop(ctrl);
@@ -891,9 +905,12 @@ async fn hydrate_skips_agent_that_disappears_between_list_and_attach() {
 
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(
@@ -963,9 +980,12 @@ async fn hydrate_drops_oversize_pane_id_env_at_capture() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(hydrated.len(), 1);
     assert_eq!(hydrated[0].agent_id, agent_id);
@@ -1022,9 +1042,12 @@ async fn hydrate_drops_control_char_pane_id_env_at_capture() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(hydrated.len(), 1);
     assert!(
@@ -1134,9 +1157,12 @@ async fn hydrate_preserves_agent_type_end_to_end() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(hydrated.len(), 1, "single agent should hydrate as one pane");
@@ -1203,9 +1229,12 @@ async fn hydrate_preserves_agent_type_end_to_end_opencode() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(hydrated.len(), 1);
@@ -1329,9 +1358,12 @@ async fn dead_role_stays_visible_on_reconnect_as_placeholder_card() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(
         hydrated.len(),
@@ -1526,9 +1558,12 @@ async fn route_002_reattach_rebuilds_two_same_cwd_orchestration_tabs_inner() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(
         hydrated.len(),
@@ -1992,9 +2027,12 @@ async fn dispatch_005_a_dispatched_orchestration_keeps_its_tab_label_across_reat
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(
         hydrated.len(),
@@ -2176,9 +2214,12 @@ async fn hydrate_sizes_parser_to_daemon_reported_pty_dims() {
 
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(hydrated.len(), 1, "single agent should hydrate as one pane");
     let pane_id = hydrated[0].pane_id.clone();
@@ -2284,9 +2325,12 @@ async fn restore_007_warm_daemon_hydrates_orchestration_roles_in_order_inner() {
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
 
     assert_eq!(
@@ -2788,9 +2832,12 @@ async fn live_004_hydrated_session_seeds_from_live_snapshot_with_fallback_inner(
     ));
     let hydrated = {
         let ctrl = ctrl.clone();
-        tokio::task::spawn_blocking(move || ctrl.hydrate_from_daemon())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            ctrl.hydrate_from_daemon()
+                .expect("the listing must be read")
+        })
+        .await
+        .unwrap()
     };
     assert_eq!(
         hydrated.len(),
@@ -3563,6 +3610,7 @@ async fn live_011_real_agent_event_cli_status_survives_reconnect_inner() {
         tokio::task::spawn_blocking(move || controller.hydrate_from_daemon())
             .await
             .expect("fresh TUI hydration task did not panic")
+            .expect("the listing must be read")
     };
     let pane = hydrated
         .iter()
@@ -3667,7 +3715,10 @@ fn live_017_diagnostic_hydration_log_names_the_absorbed_step() {
     let hydrated = tracing::subscriber::with_default(hydration_log_subscriber(log.clone()), || {
         controller.hydrate_from_daemon()
     });
-    assert!(hydrated.is_empty(), "nothing listens, so nothing hydrates");
+    assert!(
+        hydrated.is_none(),
+        "nothing listens, so the listing fails rather than reading as empty"
+    );
     let log = String::from_utf8_lossy(&log.lock().unwrap()).into_owned();
     assert!(
         log.contains("hydrate_from_daemon: list_agents failed"),
@@ -3924,6 +3975,7 @@ async fn live_017_reconnect_adopts_the_daemons_pane_generation_inner() {
         })
         .await
         .expect("fresh TUI hydration task did not panic")
+        .unwrap_or_default()
     };
     let pane = hydrated
         .iter()

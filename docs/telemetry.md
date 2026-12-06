@@ -37,7 +37,7 @@ The deck does not send its own data over `grpc`. With the protocol set to `grpc`
 
 ### Where to set the variables
 
-The daemon reads these variables once, when it starts. A daemon that is already running keeps the environment it started with, so after setting or changing them, stop the daemon with `dot-agent-deck daemon stop` and let the next client start a new one. Stopping ends the running agents: `daemon stop` goes ahead when they will come back with their conversation, and refuses while it holds live orchestration roles or agents that would start over or not come back, so finish or close those first ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)).
+The daemon reads these variables once, when it starts. A daemon that is already running keeps the environment it started with, so after setting or changing them, stop the daemon with `dot-agent-deck daemon stop` and let the next client start a new one. Stopping ends the running agents: `daemon stop` goes ahead when they will come back with their conversation, and refuses while it runs agents that would start over (other than an idle `clear = true` worker) or not come back, orchestration roles among them, so finish or close those first ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)).
 
 **TUI.** Export the variables in the shell you start `dot-agent-deck` from, or in your shell profile. A TUI that starts a daemon passes its environment to it.
 

@@ -124,7 +124,7 @@ The TUI copies differently: a mouse drag in a pane copies when you release the b
 
 In either client, some agents (Codex and Pi among them) copy straight to the clipboard of the machine they run on, and ask the terminal only when that fails or when they run over SSH. When the daemon runs on another machine that has its own clipboard, such an agent's copy lands on that machine's clipboard, not yours.
 
-The pane's header is one line. It names the agent by the name its row shows, which is its role's name for an agent in an orchestration until you rename it, and for an orchestration agent it puts the run's name in front, for example `prd-1401 / coder`. Beside the name, in muted text, is the agent's command, for example `codex`; a renamed orchestration role keeps its role there too, for example `Coder · claude`. Then come its status and badges. A long name is cut short, and hovering it shows the whole name.
+The pane's header is one line. It names the agent by the name its row shows, which is its role's name for an agent in an orchestration until you rename it, and for an orchestration agent it puts the run's name in front, for example `prd-1401 / coder`. Beside the name, in muted text, is the agent's command, for example `codex`; a renamed orchestration role keeps its role there too, for example `Coder · claude`. Then come its status and badges. The Dashboard has no rename: rename an agent in the TUI (`r`), and the new name shows here within a few seconds. A long name is cut short, and hovering it shows the whole name.
 
 The TUI card's title carries the same agent name; the TUI shows an orchestration's agents on that orchestration's own tab, so its cards don't repeat the run's name.
 

@@ -239,7 +239,7 @@ With the dialog open:
 
 Name an item by its place in the list ("the second one", "the last one") or by its name or branch. With no item named, these act on the selected row.
 
-**Send saved task.** After a restart, the deck brings agents back on its own, and starts over a dispatched unit it cannot bring back with its conversation without sending it its saved task ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). On the dashboard, say **"send saved task"** to send that task, as the agent's **Send saved task** button does. With several agents waiting for their saved task, name the one you mean, for example "send fix-login its saved task"; with only one, "send saved task" sends that one; with several and no name, none is sent and the app says so. The task is sent once.
+**Send saved task.** After a restart, the deck brings agents back on its own, and starts over a dispatched unit it cannot bring back with its conversation without sending it its saved task ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). On the dashboard, say **"send saved task"** to send that task, as the agent's **Send saved task** button does. With several agents waiting for their saved task, name the one you mean, for example "send fix-login its saved task"; with only one, "send saved task" sends that one; with several and no name, none is sent and the app says so. While a dialog is open over the dashboard, such as a confirmation to stop or upgrade, nothing is sent and the app says `Something is open over the dashboard, so no saved task was sent. Close it first.` The task is sent once.
 
 ## When a voice command does not work
 

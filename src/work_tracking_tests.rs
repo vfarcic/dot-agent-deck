@@ -1846,6 +1846,7 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
         agent_type: None,
         cwd: Some("/abs".into()),
         cwd_moved_from: None,
+        cwd_identity: None,
         name: None,
         role: None,
         orchestration: None,
@@ -1855,6 +1856,7 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
         pid_start: None,
         launch_nonce: None,
         outside_launcher: false,
+        seat: None,
     };
     crate::launch_records::write(state.path(), &record).unwrap();
     let planted = state
@@ -2573,6 +2575,7 @@ fn pending_cleanup_reads_real_held_free_and_missing_run_locks() {
             agent_type: None,
             cwd: None,
             cwd_moved_from: None,
+            cwd_identity: None,
             name: None,
             role: None,
             orchestration: None,
@@ -2582,6 +2585,7 @@ fn pending_cleanup_reads_real_held_free_and_missing_run_locks() {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         },
     )
     .unwrap();

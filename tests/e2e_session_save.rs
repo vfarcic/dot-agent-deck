@@ -31,10 +31,15 @@ use spec::spec;
 /// flow, then wait until it has spawned and auto-focused (PaneInput → the
 /// bottom bar shows `[Command Mode Ctrl+D]`). Mirrors `e2e_dashboard_selection`'s
 /// `spawn_mode` minus the mode-selection Right(s): Ctrl+N → dir-picker (Space
-/// confirms the cwd) → form (Enter past Mode, Enter past the default Name, type
-/// the command, Enter submits). The leading Ctrl+D guarantees we drive the
-/// global Ctrl+N from Normal mode even when a previously spawned pane left us in
-/// PaneInput (and resumes the focused pane when already in Normal mode).
+/// confirms the cwd) → form (Enter past Mode, Enter past the default Name, clear
+/// the Command field, type the command, Enter submits). The leading Ctrl+D
+/// guarantees we drive the global Ctrl+N from Normal mode even when a previously
+/// spawned pane left us in PaneInput (and resumes the focused pane when already
+/// in Normal mode).
+///
+/// The Command field opens pre-filled with the previous spawn's command, and
+/// typing appends to it: without the clear, a second call runs the two commands
+/// run together (`sleep 600sleep 601`), which exits at once.
 fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.send_keys(b"\x04"); // Ctrl+D toggles between PaneInput and Normal
     deck.send_keys(b"\x0e"); // Ctrl+N → directory picker
@@ -43,6 +48,9 @@ fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name (default) → Command
+    // The form has no clear-line key, so the pre-fill is popped with a run of
+    // Backspace (0x7f) bytes; extra pops on an empty field are no-ops.
+    deck.send_keys(&[0x7fu8; 64]);
     deck.send_keys(command.as_bytes());
     deck.send_keys(b"\r"); // submit
     deck.wait_for_string("[Command Mode Ctrl+D]"); // pane spawned & auto-focused
@@ -239,5 +247,89 @@ fn save_004_orchestration_tab_capture_writes_orchestration_metadata() {
         toml.contains("start_role_index = 0"),
         "the captured orchestration block must record the start cursor \
          (`start_role_index = 0`, the `start = true` orchestrator at index 0).\nFile contents:\n{toml}"
+    );
+}
+
+/// Scenario: Launch the deck with its session saves held for ten minutes after
+/// each write and the terminal-error fault armed on a sentinel path, create two
+/// dashboard panes (`sleep 600`, then `sleep 601`, clearing the form's
+/// pre-filled command before each) and confirm the second one is not on disk
+/// yet; then create the sentinel, so the deck's next wait for terminal input
+/// fails with an I/O error and the deck leaves. The save on the way out must
+/// still run: the snapshot's saved panes must carry exactly the commands
+/// `sleep 600` and `sleep 601`, and the deck must still report the terminal
+/// error.
+#[spec("session/save/006")]
+#[test]
+fn save_006_terminal_io_error_still_runs_the_final_save() {
+    let session_dir = common::race_safe_tempdir();
+    let session_file = session_dir.path().join("session.toml");
+    let fault = session_dir.path().join("terminal-io-error");
+
+    let mut deck = TuiDeck::builder()
+        .with_env(
+            "DOT_AGENT_DECK_SESSION",
+            session_file.to_str().expect("session path is UTF-8"),
+        )
+        // Hold every coalesced save for ten minutes after the last write, so
+        // the second pane below is a change only the final save can write.
+        .with_env("DOT_AGENT_DECK_TEST_SNAPSHOT_COALESCE_MS", "600000")
+        .with_env(
+            "DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR",
+            fault.to_str().expect("fault path is UTF-8"),
+        )
+        .launch_with_fixture("plain-project");
+    deck.wait_for_string("No active agents");
+
+    spawn_plain_pane(&deck, "sleep 600");
+    spawn_plain_pane(&deck, "sleep 601");
+    deck.send_keys(b"\x04"); // Ctrl+D → Normal mode / Dashboard
+    deck.wait_for_string("2 agent(s)");
+
+    // Precondition: the coalescer is holding the second pane. Without this, a
+    // pass below could come from an ordinary coalesced save.
+    assert!(
+        !common::wait_for_file_substr_count(&session_file, "sleep 601", 1, Duration::from_secs(2)),
+        "the held coalescer must not have written the second pane before the fault; \
+         snapshot at {session_file:?}:\n{}",
+        std::fs::read_to_string(&session_file).unwrap_or_default()
+    );
+
+    // The fault: the render loop's next wait for terminal input fails.
+    std::fs::write(&fault, b"").expect("create the terminal-error sentinel");
+    let exited = deck.wait_for_exit_within(Duration::from_secs(30));
+    assert!(
+        exited.is_some(),
+        "the deck must leave after its terminal input fails"
+    );
+
+    // Read the panes the snapshot holds, by their exact command: a substring
+    // match would also accept the global `last_command`, or a malformed
+    // command that merely contains `sleep 601`.
+    let snapshot = std::fs::read_to_string(&session_file).unwrap_or_default();
+    let pane_commands: Vec<String> = toml::from_str::<toml::Table>(&snapshot)
+        .ok()
+        .and_then(|table| table.get("panes").and_then(|p| p.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|pane| {
+            pane.get("command")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        pane_commands,
+        ["sleep 600", "sleep 601"],
+        "a terminal I/O error must still run the save on the way out, so the snapshot's \
+         `[[panes]]` must be exactly the two panes created, `sleep 600` then `sleep 601`, \
+         but {session_file:?} holds:\n{snapshot}"
+    );
+    assert!(
+        deck.stream_text()
+            .contains("DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR"),
+        "the deck must still report the terminal error it left on; stream:\n{}",
+        deck.stream_text()
     );
 }

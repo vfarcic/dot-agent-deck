@@ -265,6 +265,7 @@ export interface AgentTileProps {
   /** PRD #882 — the geometry the daemon has applied for this agent, if known. */
   appliedGeometry?: { rows: number; cols: number };
   onEvidenceSelect: (id: string) => void;
+  /** Rename the agent; an empty `displayName` clears its name. */
   onRename?: (agentId: string, displayName: string, incarnation?: string) => Promise<void>;
   /**
    * PRD #1105 M5 — enlarge this agent, supplied only by a parent that owns the
@@ -478,10 +479,12 @@ export function AgentTile({
   // surprise one step later.
   useEffect(() => { if (readerSuppressed) setReaderOpen(false); }, [readerSuppressed]);
 
+  /* An empty name clears the agent's name, so its title goes back to its
+     default, as an empty Rename does in the TUI (CLAUDE.md rule 22). */
   const commitRename = () => {
     const next = renameDraft?.trim();
     setRenameDraft(undefined);
-    if (!onRename || !next || next === agent.displayName) return;
+    if (!onRename || next === undefined || next === agent.displayName) return;
     void onRename(agent.id, next, agent.incarnation);
   };
 

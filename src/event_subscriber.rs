@@ -264,6 +264,11 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     Ok(Some(BroadcastMsg::RestoreWarning(notice))) => {
                         state.write().await.apply_restore_warning(&notice);
                     }
+                    // PR #2660 fix24: a client renamed an agent through the
+                    // daemon. The render loop retitles its pane's cards.
+                    Ok(Some(BroadcastMsg::AgentLabel(label))) => {
+                        state.write().await.queue_agent_label(label);
+                    }
                     // PRD #741 M8 (issue #801 item 3): a `kind` tag this
                     // build does not know, from a newer daemon. Ignored
                     // rather than escalated — there is no payload to act
@@ -841,7 +846,7 @@ mod tests {
                             let _ = read_frame(&mut rd).await;
                         }
                     }
-                    AttachRequest::SubscribeEventsWithSnapshot => {
+                    AttachRequest::SubscribeEventsWithSnapshot { .. } => {
                         assert!(script.ordered, "sent to a daemon that never advertised it");
                         if n.subscriptions.fetch_add(1, Ordering::SeqCst) == 0 {
                             let resp = AttachResponse::agent_records(script.records());
@@ -2072,7 +2077,7 @@ mod tests {
                 crate::agent_pty::attach_project_config_exists(&mut records).await;
                 let resp = serde_json::to_vec(&AttachResponse::agent_records(records)).unwrap();
                 match request {
-                    AttachRequest::SubscribeEventsWithSnapshot => {
+                    AttachRequest::SubscribeEventsWithSnapshot { .. } => {
                         write_frame(&mut wr, KIND_RESP, &resp).await.unwrap();
                         let _ = read_frame(&mut rd).await;
                     }

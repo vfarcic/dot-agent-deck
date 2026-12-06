@@ -262,6 +262,319 @@ fn accepted(completion: Completion) -> WorkDoneTaskReply {
     reply
 }
 
+/// Scenario: Pause restoration just after publishing a carried task, then accept the worker's report before restoration finishes. After another restart the report must remain completed, so the restored worker cannot report that task a second time.
+#[spec("journal/restore/194")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn journal_restore_194_a_report_during_relink_stays_completed_after_restart() {
+    use crate::deck_identity::DeckId;
+    use crate::launch_records::LaunchRecord;
+    use crate::work_journal::{AttemptId, Event, Launch, Refs, RestoredHow, WorkJournal};
+
+    let team = Arc::new(team("restore194"));
+    let state_dir = team.deck.root.path().join("state");
+    let deck_id = DeckId::parse("abcdefgh").unwrap();
+    let old = WorkJournal::try_open(&state_dir, "race-old", &deck_id).unwrap();
+    let orchestration = old.mint_work_id().unwrap();
+    let task_work = old.mint_work_id().unwrap();
+    let task = "m-abcdefgh-0000000000000001";
+    assert!(crate::inbox::is_valid_message_id(task));
+    old.try_record(Event::Opened {
+        work: orchestration.clone(),
+        launch: Launch::Orchestration,
+        parent: None,
+        refs: Box::new(Refs::default()),
+        workspace: None,
+    })
+    .unwrap();
+    old.try_record(Event::Opened {
+        work: task_work.clone(),
+        launch: Launch::Delegation,
+        parent: Some(orchestration.clone()),
+        refs: Box::new(Refs {
+            task_id: Some(task.into()),
+            role: Some("coder".into()),
+            ..Refs::default()
+        }),
+        workspace: None,
+    })
+    .unwrap();
+    let old_orch = AttemptId::new("race-old", 1).unwrap();
+    let old_worker = AttemptId::new("race-old", 2).unwrap();
+    for (attempt, pane, work) in [
+        (&old_orch, "old-orch", &orchestration),
+        (&old_worker, "old-worker", &task_work),
+    ] {
+        old.try_record(Event::AttemptStarted {
+            work: work.clone(),
+            attempt: attempt.clone(),
+            pane: pane.into(),
+            agent: 1,
+            role: None,
+        })
+        .unwrap();
+    }
+    old.flush();
+    // Both historical launch records describe the same orchestration seat,
+    // just as genuine role launches do; delegation attempts are extra joins.
+    let write_launch = |attempt: &AttemptId, role: &str, instance: &str| {
+        let record: LaunchRecord = serde_json::from_value(serde_json::json!({
+            "v":1, "work":orchestration, "attempt":attempt,
+            "command":"cat", "agent_type":"claude_code", "ts_ms":1,
+            "role":role, "orchestration":"team", "orchestration_id":instance,
+            "seat":{"role_index":if role == "orchestrator" {0} else {1}, "is_start_role":role == "orchestrator"},
+        })).unwrap();
+        crate::launch_records::write(&state_dir, &record).unwrap();
+    };
+    write_launch(&old_orch, "orchestrator", &team.instance);
+    write_launch(&old_worker, "coder", &team.instance);
+    drop(old);
+    let journal = WorkJournal::try_open(&state_dir, "race-live", &deck_id).unwrap();
+    team.registry().work().install(journal.clone());
+    let current_orch = journal.attempt_id(team.orch.parse().unwrap()).unwrap();
+    let current_worker = journal.attempt_id(team.worker.parse().unwrap()).unwrap();
+    for (from, to) in [(&old_orch, &current_orch), (&old_worker, &current_worker)] {
+        journal
+            .try_record(Event::AttemptRestored {
+                work: orchestration.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                how: RestoredHow::Resumed,
+                session: None,
+                auto: false,
+            })
+            .unwrap();
+    }
+    let (reached, release) = team.registry().pause_at_for_test("restore-task-bound");
+    let relinking = {
+        let team = Arc::clone(&team);
+        let journal = journal.clone();
+        tokio::spawn(async move {
+            let state = Arc::new(tokio::sync::RwLock::new(team.state.clone()));
+            let (events, _) = tokio::sync::broadcast::channel(16);
+            crate::team_restore::relink(
+                &crate::agent_restore::Daemon {
+                    registry: team.registry(),
+                    state: &state,
+                    event_tx: &events,
+                },
+                &journal,
+            )
+            .await;
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(10), reached)
+        .await
+        .unwrap()
+        .unwrap();
+    let first = accepted(team.report_task(task, "REPORT-DURING-RELINK-194").await);
+    assert_eq!(first.destination, Some(Destination::Inbox));
+    release.send(()).unwrap();
+    relinking.await.unwrap();
+    journal.flush();
+    write_launch(&current_orch, "orchestrator", &team.instance);
+    write_launch(&current_worker, "coder", &team.instance);
+
+    // A new registry and journal run discard the old hub's tombstones, as a
+    // daemon restart does. Only durable completion can prevent a new binding.
+    let next = team_on(deck(), "restore194-next");
+    let next_journal = WorkJournal::try_open(&state_dir, "race-next", &deck_id).unwrap();
+    next.registry().work().install(next_journal.clone());
+    for (from, agent) in [(&current_orch, &next.orch), (&current_worker, &next.worker)] {
+        next_journal
+            .try_record(Event::AttemptRestored {
+                work: orchestration.clone(),
+                from: from.clone(),
+                to: next_journal.attempt_id(agent.parse().unwrap()).unwrap(),
+                how: RestoredHow::Resumed,
+                session: None,
+                auto: false,
+            })
+            .unwrap();
+    }
+    // Restored seats retain their orchestration instance across runs.
+    let mut next = next;
+    next.instance.clone_from(&team.instance);
+    for identity in next.state.pane_orchestration_map.values_mut() {
+        identity.id.clone_from(&team.instance);
+    }
+    let state = Arc::new(tokio::sync::RwLock::new(next.state.clone()));
+    let (events, _) = tokio::sync::broadcast::channel(16);
+    crate::team_restore::relink(
+        &crate::agent_restore::Daemon {
+            registry: next.registry(),
+            state: &state,
+            event_tx: &events,
+        },
+        &next_journal,
+    )
+    .await;
+    let repeated = reply(next.report_task(task, "DUPLICATE-AFTER-RESTART-194").await);
+    assert_eq!(
+        repeated.disposition,
+        WorkDoneDisposition::Refused,
+        "a report accepted during relink must remain complete after restart: {repeated:?}"
+    );
+}
+
+/// Scenario: Restore a worker twice before either restart rebinds its original task, then report that task from its live successor. The report reaches the returned orchestrator even when only a successor's launch record identifies the orchestration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relink_follows_two_unrelinked_restarts_and_successor_launch_records() {
+    relink_across_two_unrelinked_restarts(false).await;
+}
+
+/// Scenario: Restore a worker twice before either restart rebinds its original task, while the relink's launch-record listing leaves out the middle worker's record. The relink reads that record on its own, because it needs every successor along the worker's chain, so the task still binds to the live worker and its report reaches the restored orchestrator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relink_reads_a_successor_record_the_listing_left_out() {
+    relink_across_two_unrelinked_restarts(true).await;
+}
+
+/// The two relink tests above: an original worker W1, restored as W2 in a
+/// run whose relink bound nothing, then as the live W3, with W1's launch
+/// record present, missing, or naming no orchestration instance, so only
+/// W2's record may name it. With `omit_middle`, every relink listing of the
+/// launch records leaves W2's out.
+async fn relink_across_two_unrelinked_restarts(omit_middle: bool) {
+    use crate::deck_identity::DeckId;
+    use crate::launch_records::LaunchRecord;
+    use crate::work_journal::{AttemptId, Event, Launch, Refs, RestoredHow, WorkJournal};
+
+    let mut failures = Vec::new();
+    for (case, original_record) in [
+        ("original present", Some(true)),
+        ("original missing", None),
+        ("original has no orchestration id", Some(false)),
+    ] {
+        let team = team("lineage-relink");
+        let state_dir = team.deck.root.path().join("state");
+        let deck_id = DeckId::parse("abcdefgh").unwrap();
+        let old = WorkJournal::try_open(&state_dir, "lineage-old", &deck_id).unwrap();
+        let orchestration = old.mint_work_id().unwrap();
+        let task_work = old.mint_work_id().unwrap();
+        let task = "m-abcdefgh-0000000000000001";
+        old.try_record(Event::Opened {
+            work: orchestration.clone(),
+            launch: Launch::Orchestration,
+            parent: None,
+            refs: Box::new(Refs::default()),
+            workspace: None,
+        })
+        .unwrap();
+        old.try_record(Event::Opened {
+            work: task_work.clone(),
+            launch: Launch::Delegation,
+            parent: Some(orchestration.clone()),
+            refs: Box::new(Refs {
+                task_id: Some(task.into()),
+                role: Some("coder".into()),
+                ..Refs::default()
+            }),
+            workspace: None,
+        })
+        .unwrap();
+        let old_orch = AttemptId::new("lineage-old", 1).unwrap();
+        let old_worker = AttemptId::new("lineage-old", 2).unwrap();
+        let middle_worker = AttemptId::new("lineage-middle", 7).unwrap();
+        for (attempt, pane, work) in [
+            (&old_orch, "old-orch", &orchestration),
+            (&old_worker, "old-worker", &task_work),
+        ] {
+            old.try_record(Event::AttemptStarted {
+                work: work.clone(),
+                attempt: attempt.clone(),
+                pane: pane.into(),
+                agent: 1,
+                role: None,
+            })
+            .unwrap();
+        }
+        let write_launch = |attempt: &AttemptId, role: &str, instance: Option<&str>| {
+            let record: LaunchRecord = serde_json::from_value(serde_json::json!({
+                "v":1, "work":orchestration, "attempt":attempt,
+                "command":"cat", "agent_type":"claude_code", "ts_ms":1,
+                "role":role, "orchestration":"team", "orchestration_id":instance,
+                "seat":{"role_index":if role == "orchestrator" {0} else {1}, "is_start_role":role == "orchestrator"},
+            })).unwrap();
+            crate::launch_records::write(&state_dir, &record).unwrap();
+        };
+        write_launch(&old_orch, "orchestrator", Some(&team.instance));
+        if let Some(has_instance) = original_record {
+            write_launch(
+                &old_worker,
+                "coder",
+                has_instance.then_some(team.instance.as_str()),
+            );
+        }
+        write_launch(&middle_worker, "coder", Some(&team.instance));
+        if omit_middle {
+            crate::team_restore::listing_omits_for_test(&state_dir, middle_worker.clone());
+        }
+        old.flush();
+        drop(old);
+        let middle = WorkJournal::try_open(&state_dir, "lineage-middle", &deck_id).unwrap();
+        middle
+            .try_record(Event::AttemptRestored {
+                work: orchestration.clone(),
+                from: old_worker.clone(),
+                to: middle_worker.clone(),
+                how: RestoredHow::Resumed,
+                session: None,
+                auto: false,
+            })
+            .unwrap();
+        middle.flush();
+        drop(middle);
+        let journal = WorkJournal::try_open(&state_dir, "lineage-live", &deck_id).unwrap();
+        team.registry().work().install(journal.clone());
+        let current_orch = journal.attempt_id(team.orch.parse().unwrap()).unwrap();
+        let current_worker = journal.attempt_id(team.worker.parse().unwrap()).unwrap();
+        for (from, to) in [
+            (&old_orch, &current_orch),
+            (&middle_worker, &current_worker),
+        ] {
+            journal
+                .try_record(Event::AttemptRestored {
+                    work: orchestration.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    how: RestoredHow::Resumed,
+                    session: None,
+                    auto: false,
+                })
+                .unwrap();
+        }
+        let state = Arc::new(tokio::sync::RwLock::new(team.state.clone()));
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        crate::team_restore::relink(
+            &crate::agent_restore::Daemon {
+                registry: team.registry(),
+                state: &state,
+                event_tx: &events,
+            },
+            &journal,
+        )
+        .await;
+        let marker = "SUCCESSOR-LINEAGE-REPORT";
+        let reported = reply(team.report_task(task, marker).await);
+        let received = team
+            .registry()
+            .inbox()
+            .test_take_acked(&team.orch_pane, &team.orch);
+        if reported.disposition != WorkDoneDisposition::Accepted
+            || reported.destination != Some(Destination::Inbox)
+            || !received
+                .iter()
+                .any(|delivery| delivery.text.contains(marker))
+        {
+            failures.push(format!("{case}: task must bind to live W3's agent/pane and report to the restored orchestrator; reply={reported:?}; orchestrator inbox={received:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "relink lost the original task across its successor chain:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// Scenario: A worker reports task t1, which is accepted; the orchestrator then delegates t2. The same t1 report sent again is answered with t1's first result — the same report id — and changes nothing: t2 stays open, its arm, its watch and the orchestrator's inbox are as they were.
 #[spec("orchestration/work-done/016")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -916,6 +916,21 @@ pub struct ConfiguredLaunch {
     pub shell: Option<String>,
 }
 
+/// PRD #1790 audit 8: a failed [`AgentPtyRegistry::spawn_agent_reporting_fork`]
+/// (or [`AgentPtyRegistry::spawn_agent_in_reporting_fork`]): the error, and
+/// whether the agent's process had been started when it failed.
+#[derive(Debug)]
+pub struct SpawnFailure {
+    pub error: AgentPtyError,
+    /// `true` when the failure came after `spawn_command` returned the child:
+    /// a step of the PTY's setup, or a check after the fork (the shutdown
+    /// latch, a restart's admission freeze, a closing instance, a duplicate
+    /// pane id). The registry ends the child, but its command may have run.
+    /// `false` when no child ran the command: every refusal before the fork,
+    /// and a `spawn_command` that failed.
+    pub forked: bool,
+}
+
 impl AgentPtyError {
     /// Whether this is a restart's admission freeze refusing the spawn
     /// ([`ADMISSION_FROZEN_REASON`]) — a refusal that says "not now", not
@@ -1048,25 +1063,39 @@ pub struct AgentPty {
     /// gave. For a pathname start, re-checked once the child exists
     /// ([`confirm_launch_dir`]): a folder replaced or removed before the
     /// PTY library's own check is not recorded as where the child started.
-    /// `None` when it could not be resolved, and for a start whose directory
-    /// was moved away from its path to where no path can be found for it
-    /// ([`Self::launch_dir_moved_from`]).
+    /// `None` when it could not be resolved; for a prepared start whose
+    /// directory was moved away from its path to where no path can be found
+    /// for it, and for a pathname start whose resolved folder no longer
+    /// names the directory it named before the spawn
+    /// ([`Self::launch_dir_moved_from`] names the path in both); and for a
+    /// pathname start that fell back to `HOME` because the folder it asked
+    /// for named no directory, when that folder names one again after the
+    /// spawn (the child may have started there and may since have left it,
+    /// e.g. `cd ..`, or started in `HOME` and changed into it itself).
     pub launch_dir: Option<String>,
     /// PRD #1790: for a prepared start whose verified directory no longer
     /// sat at the path it asked for when the child entered it, and whose
     /// current path could not be resolved ([`prepared_launch_folder`]), that
     /// requested path, which names some other directory or nothing; and for
     /// a pathname start whose resolved folder no longer named the same
-    /// directory after the spawn, when the child's own cwd could not be read
-    /// ([`confirm_launch_dir`]). `None` otherwise.
+    /// directory after the spawn, that resolved path ([`confirm_launch_dir`]).
+    /// `None` otherwise.
     pub launch_dir_moved_from: Option<String>,
+    /// PR #2660 fix20: the `(dev, ino)` of the directory [`Self::launch_dir`]
+    /// named, so a restore can tell that the path still leads there
+    /// ([`crate::launch_records::LaunchRecord::cwd_identity`]). Sampled when
+    /// the folder was resolved, before the spawn, and checked again after it;
+    /// not a proof of the directory the child started in
+    /// ([`confirm_launch_dir`]'s A, B, A residual).
+    /// `None` when `launch_dir` is, and off Unix.
+    pub launch_dir_identity: Option<crate::launch_records::FolderIdentity>,
 }
 
 /// PRD #1790: where a prepared start's launch record says its child started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreparedLaunchFolder {
     /// An absolute path that, when it was checked, named the verified
-    /// directory itself (no final symlink followed).
+    /// directory (a final symlink followed, as `chdir` follows it).
     At(String),
     /// The verified directory was no longer at the requested path (this
     /// absolute path), and no path naming it could be resolved.
@@ -1075,8 +1104,10 @@ pub(crate) enum PreparedLaunchFolder {
 
 /// PRD #1790: the absolute path that names `dir`, the verified directory a
 /// prepared start's child enters, for its launch record. The requested path
-/// when it still names `dir` (compared by `(dev, ino)`, the final component
-/// not followed); otherwise the path the system reports for the held
+/// when it still names `dir` (compared by `(dev, ino)`, a final symlink
+/// followed as `chdir` follows it, so a folder reached through a symlink
+/// keeps that spelling across restores: PR #2660 audit fix17); otherwise
+/// the path the system reports for the held
 /// descriptor (Linux: `/proc/self/fd/N`'s link), taken only once its own
 /// `(dev, ino)`, read the same way, is `dir`'s. Neither: the directory was
 /// moved, or removed, from the path the start asked for, and the record
@@ -1088,15 +1119,20 @@ pub(crate) fn prepared_launch_folder(
     dir: &crate::project_resolve::VerifiedProjectDir,
 ) -> Option<PreparedLaunchFolder> {
     let requested = std::path::absolute(requested?).ok()?;
-    let names_dir = |path: &std::path::Path| {
-        std::fs::symlink_metadata(path)
+    let names_dir = |metadata: std::io::Result<std::fs::Metadata>| {
+        metadata
             .ok()
             .filter(std::fs::Metadata::is_dir)
             .as_ref()
             .and_then(crate::prep_token::inode_identity)
             == Some(dir.identity())
     };
-    if names_dir(&requested) {
+    // Audit fix17: `metadata`, not `symlink_metadata`. Only the record's
+    // spelling depends on it, not where the child starts: that is decided
+    // by `prepared_spawn_cwd` against the held directory, and a restore
+    // checks a recorded path again (`agent_restore::verified_folder`)
+    // before it starts an agent there.
+    if names_dir(std::fs::metadata(&requested)) {
         return Some(PreparedLaunchFolder::At(
             requested.to_string_lossy().into_owned(),
         ));
@@ -1107,7 +1143,7 @@ pub(crate) fn prepared_launch_folder(
         let via_fd = format!("/proc/self/fd/{}", dir.as_fd().as_raw_fd());
         if let Ok(current) = std::fs::read_link(&via_fd)
             && current.is_absolute()
-            && names_dir(&current)
+            && names_dir(std::fs::symlink_metadata(&current))
         {
             return Some(PreparedLaunchFolder::At(
                 current.to_string_lossy().into_owned(),
@@ -1125,10 +1161,22 @@ pub(crate) fn prepared_launch_folder(
 /// (the env overlay's, else the inherited one), else the account's home from
 /// the user database, else `/`. Elsewhere only a cwd that is a directory.
 pub(crate) fn effective_launch_dir(cmd: &CommandBuilder) -> Option<String> {
-    let cwd = cmd
-        .get_cwd()
-        .map(std::path::PathBuf::from)
-        .filter(|dir| dir.is_dir());
+    resolve_launch_dir(cmd).0
+}
+
+/// [`effective_launch_dir`], and with it, when `cmd` asked for a cwd that
+/// named no directory so the folder fell back, that cwd as an absolute path
+/// (PR #2660 fix36): `portable-pty` tests it again when it spawns, so a
+/// folder created in between is where the child starts, not the fallback.
+fn resolve_launch_dir(cmd: &CommandBuilder) -> (Option<String>, Option<String>) {
+    let requested = cmd.get_cwd().map(std::path::PathBuf::from);
+    let usable = requested.as_ref().is_some_and(|dir| dir.is_dir());
+    let fell_back_from = requested
+        .as_ref()
+        .filter(|_| !usable)
+        .and_then(|dir| std::path::absolute(dir).ok())
+        .map(|path| path.to_string_lossy().into_owned());
+    let cwd = requested.filter(|_| usable);
     #[cfg(unix)]
     let dir = cwd.or_else(|| {
         Some(
@@ -1145,9 +1193,10 @@ pub(crate) fn effective_launch_dir(cmd: &CommandBuilder) -> Option<String> {
     });
     #[cfg(not(unix))]
     let dir = cwd;
-    std::path::absolute(dir?)
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned())
+    let resolved = dir
+        .and_then(|dir| std::path::absolute(dir).ok())
+        .map(|path| path.to_string_lossy().into_owned());
+    (resolved, fell_back_from)
 }
 
 /// PR #2646 audit A3: the folder a start asking for `cwd`, with the env
@@ -1168,21 +1217,32 @@ pub(crate) fn effective_start_dir(cwd: Option<&str>, env: &[(String, String)]) -
     effective_launch_dir(&cmd)
 }
 
-/// The `(device, inode)` of the directory `path` names (symlinks followed,
-/// as a `chdir` follows them), or `None` when it names no directory. Off
+/// The identity of the directory `path` names (symlinks followed, as a
+/// `chdir` follows them), or `None` when it names no directory: its device
+/// and inode numbers, and its birth time and generation where the
+/// filesystem reports them ([`crate::launch_records::FolderIdentity`]). Off
 /// Unix there is no identity to read, so always `None`.
-fn dir_identity(path: &str) -> Option<(u64, u64)> {
+fn dir_identity(path: &str) -> Option<crate::launch_records::FolderIdentity> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = std::fs::metadata(path).ok()?;
-        meta.is_dir().then(|| (meta.dev(), meta.ino()))
+        crate::launch_records::FolderIdentity::of_path(std::path::Path::new(path))
     }
     #[cfg(not(unix))]
     {
         let _ = path;
         None
     }
+}
+
+#[cfg(unix)]
+/// Whether two read identities name one directory
+/// ([`crate::launch_records::FolderIdentity::same_directory`]); `false`
+/// when either is missing.
+fn same_dir(
+    a: Option<crate::launch_records::FolderIdentity>,
+    b: Option<crate::launch_records::FolderIdentity>,
+) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.same_directory(&b))
 }
 
 /// PRD #1790 (PR #2363 review): the launch record's folder for a pathname
@@ -1193,61 +1253,71 @@ fn dir_identity(path: &str) -> Option<(u64, u64)> {
 /// a folder removed or replaced between the two is not where the child
 /// started.
 ///
-/// - The path still names the directory it named before the spawn: that
-///   directory was there throughout, so the child started in it. Recorded.
-/// - Otherwise, on Linux, the child's cwd as `/proc/<pid>/cwd` reports it,
-///   when that link reads as an absolute path naming the same directory the
-///   link itself resolves to (the identity check); this is normally where
-///   the fallback put it. Recorded.
-/// - Otherwise (no child cwd to read, a deleted cwd, off Linux): no folder,
-///   and `resolved` as the folder it was moved or removed from, the same
-///   outcome a prepared start whose directory vanished gets.
+/// The child's current folder is never consulted: it is no proof of where
+/// the child started, because the command may already have changed its own
+/// directory (`cd sub`, `cd ..`), and a restore that replays the command
+/// from that folder would apply the change twice (PR #2660 fix40, fix38
+/// review and audit). So an outcome the two ends show to be ambiguous
+/// records no folder; the residuals listed below are the ones the two ends
+/// cannot see:
+///
+/// - When the start asked for a cwd that named no directory, so `resolved`
+///   is the fallback (`HOME`), and that cwd names a directory after the
+///   spawn, no folder is recorded: the PTY library's own test may have found
+///   the cwd and started the child there (PR #2660 fix36), or a child
+///   started in the fallback may since have changed into the requested
+///   folder itself, or a child started in the requested folder may since
+///   have left it (e.g. `cd ..`). A requested cwd still naming no directory
+///   after the spawn leaves the fallback to the rules below; one created and
+///   removed again while the child started is not seen, and the fallback is
+///   recorded.
+/// - When the path names, after the spawn, the directory it named before
+///   it, that is treated as the folder the command was launched from, and
+///   it is recorded as it is spelled (a symlink kept), with that identity, a
+///   command that has already changed its own directory included (PR #2660
+///   fix34, Qodo). Only the two ends are compared, so a path pointed at
+///   another directory and back while the child started (A, B, A) is
+///   recorded at A although the child may have started in B. That residual
+///   holds on every Unix.
+/// - Otherwise the folder moved, was replaced or was removed: no folder, and
+///   `resolved` as the folder it was moved or removed from, the outcome a
+///   prepared start whose directory vanished gets, which a restore refuses
+///   as `folder-moved`.
 ///
 /// Off Unix there is no identity to compare, so the pre-spawn folder is
 /// kept as it is.
+///
+/// The third element is the recorded folder's identity (PR #2660 fix20):
+/// `before`, sampled when the folder was resolved, before the spawn, and
+/// found again after it; not a proof of the identity the child started in.
+/// `None` with no folder and off Unix.
 fn confirm_launch_dir(
     resolved: Option<String>,
-    before: Option<(u64, u64)>,
-    child_pid: Option<u32>,
-) -> (Option<String>, Option<String>) {
+    fell_back_from: Option<String>,
+    before: Option<crate::launch_records::FolderIdentity>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<crate::launch_records::FolderIdentity>,
+) {
     #[cfg(not(unix))]
     {
-        let _ = (before, child_pid);
-        (resolved, None)
+        let _ = (fell_back_from, before);
+        (resolved, None, None)
     }
     #[cfg(unix)]
     {
         let Some(path) = resolved else {
-            return (None, None);
+            return (None, None, None);
         };
-        if before.is_some() && dir_identity(&path) == before {
-            return (Some(path), None);
+        if fell_back_from.is_some_and(|requested| dir_identity(&requested).is_some()) {
+            return (None, None, None);
         }
-        #[cfg(target_os = "linux")]
-        if let Some(actual) = child_pid.and_then(child_cwd) {
-            return (Some(actual), None);
+        if same_dir(dir_identity(&path), before) {
+            return (Some(path), None, before);
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = child_pid;
-        (None, Some(path))
+        (None, Some(path), None)
     }
-}
-
-/// The current directory of process `pid` as an absolute path, read from
-/// `/proc/<pid>/cwd` and kept only when that path names the very directory
-/// the link resolves to (a deleted directory reads as `"<path> (deleted)"`,
-/// which names nothing or something else).
-#[cfg(target_os = "linux")]
-fn child_cwd(pid: u32) -> Option<String> {
-    use std::os::unix::fs::MetadataExt as _;
-    let link = format!("/proc/{pid}/cwd");
-    let actual = std::fs::metadata(&link).ok()?;
-    let path = std::fs::read_link(&link).ok()?;
-    if !path.is_absolute() {
-        return None;
-    }
-    let path = path.to_str()?.to_string();
-    (dir_identity(&path) == Some((actual.dev(), actual.ino()))).then_some(path)
 }
 
 #[cfg(test)]
@@ -1260,6 +1330,10 @@ thread_local! {
     /// Test seam: run once by the next pathname spawn on this thread, after
     /// its launch folder was resolved and before `spawn_command`.
     static BEFORE_SPAWN_COMMAND: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Test seam: run once by the next spawn on this thread, after its cwd
+    /// passed the entry check and before its launch folder is resolved.
+    static BEFORE_LAUNCH_RESOLVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     // One-shot fault/pause after the child exists and ChildGuard owns it,
     // immediately before the fallible writer/reader operations.
@@ -1686,7 +1760,7 @@ type SpawnDir<'a> = Option<&'a std::convert::Infallible>;
 
 /// Spawn a new PTY-attached child process.
 pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
-    spawn_with_dir(opts, None, None)
+    spawn_with_dir(opts, None, None, None)
 }
 
 /// [`spawn`], with the child started in `dir` — the project directory a prepared
@@ -1745,7 +1819,7 @@ pub fn spawn_in(
     opts: SpawnOptions<'_>,
     dir: &crate::project_resolve::VerifiedProjectDir,
 ) -> Result<AgentPty, AgentPtyError> {
-    spawn_with_dir(opts, Some(dir), None)
+    spawn_with_dir(opts, Some(dir), None, None)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -2063,10 +2137,20 @@ fn linux_fd_cwd(
 
 /// `forks`, when given, records the child's session the moment the fork
 /// returns ([`PaneForks`]), before any later step here can fail and reap it.
+/// `forked`, when given, is set once `spawn_command` has returned the child:
+/// from then on the child runs the command, so an error this returns, or one
+/// its caller raises afterwards, follows a command that may have run (PRD
+/// #1790 audit 8). A `spawn_command` that returns an error leaves it unset.
+/// That is the observable split, not a classification of what happened in
+/// the child: a failed `exec` is not reported back (`close_random_fds`
+/// above), so a direct script whose interpreter is missing returns a child
+/// that then exits, with `forked` set; and a `spawn_command` error can follow
+/// a fork whose setup failed before the agent's command ran.
 fn spawn_with_dir(
     opts: SpawnOptions<'_>,
     verified_dir: SpawnDir<'_>,
     forks: Option<&Mutex<PaneForks>>,
+    forked: Option<&std::cell::Cell<bool>>,
 ) -> Result<AgentPty, AgentPtyError> {
     // Mirror the `resize` bounds at spawn time: reject 0 rows/cols and clamp
     // oversized values down to [`PTY_RESIZE_DIM_MAX`]. Without this, a same-uid
@@ -2096,8 +2180,9 @@ fn spawn_with_dir(
     // between this check and portable-pty's own still lands the child in
     // `$HOME`, because portable-pty 0.8.1 decides the fallback inside
     // `spawn_command` with no way for a caller to refuse it. The launch
-    // record re-checks the folder once the child exists, so it does not name
-    // a folder the child never started in (`confirm_launch_dir`).
+    // record re-checks the folder once the child exists, a best-effort
+    // confirmation with the limits `confirm_launch_dir` documents (a path
+    // switched away and back while the child started is not seen).
     if verified_dir.is_none()
         && let Some(dir) = opts.cwd
         && !std::path::Path::new(dir).is_dir()
@@ -2394,11 +2479,29 @@ fn spawn_with_dir(
 
     let argv = agent_argv.unwrap_or_else(|| cmd.get_argv().clone());
     let pathname_start = prepared_launch.is_none();
-    let (launch_dir, launch_dir_moved_from) = match prepared_launch {
-        Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None),
-        Some(Some(PreparedLaunchFolder::MovedFrom(path))) => (None, Some(path)),
-        Some(None) => (None, None),
-        None => (effective_launch_dir(&cmd), None),
+    // PR #2660 fix20: a prepared start's recorded path names the verified
+    // directory ([`prepared_launch_folder`]), whose identity is recorded
+    // with it.
+    #[cfg(unix)]
+    let prepared_identity = verified_dir.map(|dir| dir.folder_identity());
+    #[cfg(not(unix))]
+    let prepared_identity: Option<crate::launch_records::FolderIdentity> = None;
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_LAUNCH_RESOLVE.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+    // PR #2660 fix36: the cwd a pathname start asked for, when it named no
+    // directory here and the folder fell back ([`resolve_launch_dir`]).
+    let mut fell_back_from = None;
+    let (launch_dir, launch_dir_moved_from, prepared_identity) = match prepared_launch {
+        Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None, prepared_identity),
+        Some(Some(PreparedLaunchFolder::MovedFrom(path))) => (None, Some(path), None),
+        Some(None) => (None, None, None),
+        None => {
+            let (dir, from) = resolve_launch_dir(&cmd);
+            fell_back_from = from;
+            (dir, None, None)
+        }
     };
     // PRD #1790 (PR #2363 review): the identity of the folder a pathname
     // start resolved, re-checked once the child exists
@@ -2416,6 +2519,9 @@ fn spawn_with_dir(
         .slave
         .spawn_command(cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+    if let Some(forked) = forked {
+        forked.set(true);
+    }
     #[cfg(test)]
     if let Some(hook) = BEFORE_FORK_RECORD.with(|hook| hook.borrow_mut().take()) {
         hook();
@@ -2436,10 +2542,10 @@ fn spawn_with_dir(
         );
     }
     ForkWatch::note(child.process_id());
-    let (launch_dir, launch_dir_moved_from) = if pathname_start {
-        confirm_launch_dir(launch_dir, launch_identity, child.process_id())
+    let (launch_dir, launch_dir_moved_from, launch_dir_identity) = if pathname_start {
+        confirm_launch_dir(launch_dir, fell_back_from, launch_identity)
     } else {
-        (launch_dir, launch_dir_moved_from)
+        (launch_dir, launch_dir_moved_from, prepared_identity)
     };
 
     // PRD #163 M3: adopt the child into the OS grouping its teardown will use, as
@@ -2514,6 +2620,7 @@ fn spawn_with_dir(
         opened,
         launch_dir,
         launch_dir_moved_from,
+        launch_dir_identity,
     })
 }
 
@@ -14155,6 +14262,17 @@ impl AgentPtyRegistry {
         self.inbox().after_section(after);
     }
 
+    /// PRD #1790 Stage 4: unit `unit_id`'s route, registered orphaned with
+    /// no caller when the unit came back before its dispatcher, reports to
+    /// `caller` from now on ([`crate::dispatch_return::DispatchReturns::adopt_caller`]).
+    pub(crate) fn adopt_orphaned_dispatch_caller(
+        &self,
+        unit_id: &str,
+        caller: crate::dispatch_return::DispatchCaller,
+    ) -> bool {
+        self.dispatch_returns.lock().adopt_caller(unit_id, caller)
+    }
+
     /// PRD #1666 part 3, round 5 (plan D7): the caller `(pane, agent)` is
     /// gone — its EOF, or a respawn replacing it — so its routes are
     /// orphaned: kept, so each unit's end is still recorded, and out of the
@@ -15982,6 +16100,40 @@ impl AgentPtyRegistry {
         self.spawn_agent_with_dir(opts, None, Admission::Fresh)
     }
 
+    /// PRD #1790 audit 8: [`Self::spawn_agent`], answering a failure together
+    /// with whether the agent's process had been started when it failed
+    /// ([`SpawnFailure`]), which a client's start reply carries.
+    pub fn spawn_agent_reporting_fork(
+        self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+    ) -> Result<String, SpawnFailure> {
+        self.spawn_agent_reporting(opts, None)
+    }
+
+    /// PRD #1790 audit 8: [`Self::spawn_agent_in`], answering a failure as
+    /// [`Self::spawn_agent_reporting_fork`] does.
+    #[cfg(unix)]
+    pub fn spawn_agent_in_reporting_fork(
+        self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+        dir: &crate::project_resolve::VerifiedProjectDir,
+    ) -> Result<String, SpawnFailure> {
+        self.spawn_agent_reporting(opts, Some(dir))
+    }
+
+    fn spawn_agent_reporting(
+        self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+        dir: SpawnDir<'_>,
+    ) -> Result<String, SpawnFailure> {
+        let forked = std::cell::Cell::new(false);
+        self.spawn_agent_tracking_fork(opts, dir, Admission::Fresh, &forked)
+            .map_err(|error| SpawnFailure {
+                error,
+                forked: forked.get(),
+            })
+    }
+
     /// [`Self::spawn_agent`], with the child started in the prepared start's
     /// verified project directory rather than by `opts.cwd`'s pathname — see
     /// [`spawn_in`] (issue #1233 item 2). `opts.cwd` is still what the registry
@@ -16051,9 +16203,21 @@ impl AgentPtyRegistry {
 
     fn spawn_agent_with_dir(
         self: &Arc<Self>,
+        opts: SpawnOptions<'_>,
+        dir: SpawnDir<'_>,
+        admission: Admission<'_>,
+    ) -> Result<String, AgentPtyError> {
+        self.spawn_agent_tracking_fork(opts, dir, admission, &std::cell::Cell::new(false))
+    }
+
+    /// [`Self::spawn_agent_with_dir`], setting `forked` once the agent's
+    /// process is started (see [`spawn_with_dir`]).
+    fn spawn_agent_tracking_fork(
+        self: &Arc<Self>,
         mut opts: SpawnOptions<'_>,
         dir: SpawnDir<'_>,
         admission: Admission<'_>,
+        forked: &std::cell::Cell<bool>,
     ) -> Result<String, AgentPtyError> {
         // CodeRabbit MAJOR (PRD #92 PR #105): Guard A — reject the spawn
         // immediately if the registry has already entered its shutdown
@@ -16747,7 +16911,12 @@ impl AgentPtyRegistry {
         }
         // PRD #1790 (round-4 re-audit A): the fork records the pane's
         // session itself ([`PaneForks`]), whatever happens after it.
-        let guard = PtyGuard::new(spawn_with_dir(opts, dir, Some(&self.pane_forks))?);
+        let guard = PtyGuard::new(spawn_with_dir(
+            opts,
+            dir,
+            Some(&self.pane_forks),
+            Some(forked),
+        )?);
         let child_pid = guard.pty.as_ref().and_then(|pty| pty.child.process_id());
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
         // so the pid is still its own, and outside the registry lock.
@@ -16975,6 +17144,7 @@ impl AgentPtyRegistry {
             opened,
             launch_dir,
             launch_dir_moved_from,
+            launch_dir_identity,
         } = pty;
         // PRD #1666 part 3 (Q84): what the deck executed, for the observer's
         // binding of `A`.
@@ -17129,6 +17299,7 @@ impl AgentPtyRegistry {
                 spawn_agent_type.clone(),
                 launch_dir,
                 launch_dir_moved_from,
+                launch_dir_identity,
                 display_name.clone(),
                 tab_membership.clone(),
                 // PRD #1790 stage 3: the child's identity, so a restore can
@@ -17273,6 +17444,7 @@ impl AgentPtyRegistry {
                 agent_type,
                 cwd,
                 cwd_moved_from,
+                cwd_identity,
                 name,
                 membership,
                 identity,
@@ -17289,6 +17461,7 @@ impl AgentPtyRegistry {
                     agent_type: agent_type.as_ref(),
                     cwd: cwd.as_deref(),
                     cwd_moved_from: cwd_moved_from.as_deref(),
+                    cwd_identity: *cwd_identity,
                     name: name.as_deref(),
                     membership: membership.as_ref(),
                     pid: identity.map(|(pid, _)| pid),
@@ -21781,7 +21954,7 @@ impl AgentPtyRegistry {
         id: &str,
         display_name: Option<String>,
         cwd: Option<String>,
-    ) -> Result<(), AgentPtyError> {
+    ) -> Result<crate::event::AgentLabelUpdate, AgentPtyError> {
         let display_name = display_name.and_then(|v| {
             if is_valid_display_name(&v) {
                 Some(v)
@@ -21822,7 +21995,13 @@ impl AgentPtyRegistry {
                 agent.root_dirs.push(dir);
             }
         }
-        Ok(())
+        // PR #2660 fix24: what the agent is now called, for the clients
+        // that follow labels ([`crate::event::BroadcastMsg::AgentLabel`]).
+        Ok(crate::event::AgentLabelUpdate {
+            agent_id: id.to_string(),
+            pane_id: agent.pane_id_env.clone(),
+            display_name: agent.display_name.clone(),
+        })
     }
 
     /// Persist the agent type the daemon *learned from a hook event* into the
@@ -27264,10 +27443,10 @@ mod spawn_tests {
     }
 
     /// A pathname spawn of a child that stays up, in `cwd`, with `HOME` set
-    /// to `home`; answers its launch folder and moved-from path once it has
-    /// been killed and reaped.
+    /// to `home`; answers its launch folder, moved-from path and identity
+    /// once it has been killed and reaped.
     #[cfg(target_os = "linux")]
-    fn launch_folder_of_pathname_spawn(cwd: &str, home: &std::path::Path) -> LaunchFolder {
+    fn launch_folder_of_pathname_spawn(cwd: &str, home: &std::path::Path) -> RecordedFolder {
         let pty = spawn(SpawnOptions {
             command: Some("exec sleep 30"),
             cwd: Some(cwd),
@@ -27278,25 +27457,103 @@ mod spawn_tests {
             ..SpawnOptions::default()
         })
         .expect("spawn should succeed");
-        let folder = (pty.launch_dir.clone(), pty.launch_dir_moved_from.clone());
+        let folder = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
         let mut child = pty.child;
         let _ = child.kill();
         let _ = child.wait();
         folder
     }
 
+    /// Waits up to 10 s for `path` to exist.
     #[cfg(target_os = "linux")]
-    type LaunchFolder = (Option<String>, Option<String>);
+    fn wait_for_path(path: &std::path::Path) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if path.exists() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
 
-    /// PRD #1790 (PR #2363 review, Qodo): a pathname start's folder removed
-    /// after the deck resolved it and before the PTY library spawned the
-    /// child (which then starts in `HOME`) is not recorded as the launch
-    /// folder: the record names where the child really started, read from
-    /// its `/proc/<pid>/cwd`. Control: an untouched folder is recorded as
-    /// given.
+    /// PR #2660 fix34 (Qodo, "Relative launch scripts break on restore"): a
+    /// launch command that changes its own directory at once (`cd sub &&
+    /// …`) is recorded at the folder it was launched from, not at the one it
+    /// changed to, so replaying the unchanged command from the recorded
+    /// folder, as a restore does, runs its relative `cd` from where it ran
+    /// the first time. The confirmation is held until the command has
+    /// changed directory, the window a fast wrapper falls in.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_launch_folder_removed_before_the_spawn_is_not_recorded() {
+    fn a_command_that_changes_its_own_directory_is_recorded_where_it_was_launched() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        let path = project.to_str().expect("utf-8 tempdir").to_string();
+        let command = "cd sub && echo x >> marker && exec sleep 30";
+        let start = |cwd: &str| {
+            spawn(SpawnOptions {
+                command: Some(command),
+                cwd: Some(cwd),
+                env: vec![
+                    ("SHELL".into(), "/bin/sh".into()),
+                    ("HOME".into(), home.to_string_lossy().into_owned()),
+                ],
+                ..SpawnOptions::default()
+            })
+            .expect("spawn should succeed")
+        };
+
+        let entered = project.join("sub").join("marker");
+        let waited = entered.clone();
+        BEFORE_FORK_RECORD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert!(
+                    wait_for_path(&waited),
+                    "the command never changed directory"
+                );
+            }));
+        });
+        let pty = start(&path);
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            recorded,
+            (Some(path.clone()), None, dir_identity(&path)),
+            "the record must name the folder the command was launched from"
+        );
+
+        // The replay, as a restore runs it: the same command from the
+        // recorded folder reaches the same `sub`.
+        std::fs::remove_file(&entered).unwrap();
+        let pty = start(recorded.0.as_deref().unwrap());
+        let replayed = wait_for_path(&entered);
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            replayed,
+            "replaying the command from the recorded folder did not reach `sub`"
+        );
+    }
+
+    /// Scenario: Remove a pathname start's folder after resolution and before the child starts in HOME. Record no launch folder or identity, but keep the resolved path as moved-from; an untouched launch folder is the control.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_folder_removed_before_the_spawn_records_it_as_moved() {
         let root = tempfile::tempdir().expect("create tempdir");
         let home = root.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -27304,9 +27561,12 @@ mod spawn_tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.to_str().expect("utf-8 tempdir").to_string();
 
-        let (kept, moved) = launch_folder_of_pathname_spawn(&path, &home);
-        assert_eq!(kept.as_deref(), Some(path.as_str()), "control");
-        assert_eq!(moved, None);
+        let kept = launch_folder_of_pathname_spawn(&path, &home);
+        assert_eq!(
+            kept,
+            (Some(path.clone()), None, dir_identity(&path)),
+            "control"
+        );
 
         let removed = dir.clone();
         BEFORE_SPAWN_COMMAND.with(|hook| {
@@ -27314,26 +27574,16 @@ mod spawn_tests {
                 std::fs::remove_dir(&removed).expect("remove the launch folder");
             }));
         });
-        let (recorded, moved) = launch_folder_of_pathname_spawn(&path, &home);
-        assert_ne!(
-            recorded.as_deref(),
-            Some(path.as_str()),
-            "a folder the child never started in was recorded"
-        );
-        let recorded = recorded.expect("the child's own cwd is readable while it runs");
+        let recorded = launch_folder_of_pathname_spawn(&path, &home);
         assert_eq!(
-            std::fs::canonicalize(&recorded).unwrap(),
-            std::fs::canonicalize(&home).unwrap(),
-            "the child started in HOME, and the record must say so"
+            recorded,
+            (None, Some(path), None),
+            "the changed launch path must be kept as moved-from, not replaced by the child's cwd"
         );
-        assert_eq!(moved, None);
     }
 
-    /// PRD #1790 (PR #2363 review, Qodo): the post-spawn decision. A path
-    /// still naming the directory it named before the spawn is kept; one
-    /// that does not, with no child cwd to read, is no folder and the path
-    /// it was moved from; with a readable child cwd, that cwd.
-    #[cfg(target_os = "linux")]
+    /// Scenario: Confirm an unchanged launch path, then replace its directory and confirm again. Keep the unchanged folder and identity; after replacement record only the resolved path as moved-from.
+    #[cfg(unix)]
     #[test]
     fn a_launch_folder_is_confirmed_by_identity_after_the_spawn() {
         let root = tempfile::tempdir().expect("create tempdir");
@@ -27343,26 +27593,459 @@ mod spawn_tests {
         let before = dir_identity(&path);
         assert!(before.is_some());
         assert_eq!(
-            confirm_launch_dir(Some(path.clone()), before, None),
-            (Some(path.clone()), None)
+            confirm_launch_dir(Some(path.clone()), None, before),
+            (Some(path.clone()), None, before)
         );
         // Replaced by another directory at the same path.
         std::fs::rename(&dir, root.path().join("old")).unwrap();
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(
-            confirm_launch_dir(Some(path.clone()), before, None),
-            (None, Some(path.clone()))
+            confirm_launch_dir(Some(path.clone()), None, before),
+            (None, Some(path), None)
         );
-        // With a process whose cwd can be read (this one), that cwd.
-        let own = std::env::current_dir().unwrap();
-        let (recorded, moved) =
-            confirm_launch_dir(Some(path.clone()), before, Some(std::process::id()));
+        assert_eq!(confirm_launch_dir(None, None, None), (None, None, None));
+    }
+
+    /// Points the symlink `link` at `target` in one rename, as a path that
+    /// is switched while something follows it.
+    #[cfg(target_os = "linux")]
+    fn repoint(link: &std::path::Path, target: &std::path::Path) {
+        let tmp = link.with_extension("repoint");
+        let _ = std::fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(target, &tmp).unwrap();
+        std::fs::rename(&tmp, link).unwrap();
+    }
+
+    /// A launch record's folder, moved-from path and identity.
+    #[cfg(target_os = "linux")]
+    type RecordedFolder = (
+        Option<String>,
+        Option<String>,
+        Option<crate::launch_records::FolderIdentity>,
+    );
+
+    /// A pathname start through `link` whose child writes `marker` where it
+    /// started; `before_spawn` runs after the folder was resolved and before
+    /// the PTY library spawns, `after_spawn` once the child exists and before
+    /// its folder is confirmed. Answers the recorded folder, moved-from path
+    /// and identity, and whether the marker landed in `expect_in`.
+    #[cfg(target_os = "linux")]
+    fn record_through(
+        link: &str,
+        home: &std::path::Path,
+        expect_in: &std::path::Path,
+        before_spawn: Box<dyn FnOnce()>,
+        after_spawn: Box<dyn FnOnce()>,
+    ) -> (RecordedFolder, bool) {
+        BEFORE_SPAWN_COMMAND.with(|hook| *hook.borrow_mut() = Some(before_spawn));
+        BEFORE_FORK_RECORD.with(|hook| *hook.borrow_mut() = Some(after_spawn));
+        let pty = spawn(SpawnOptions {
+            command: Some("echo x > marker && exec sleep 30"),
+            cwd: Some(link),
+            env: vec![
+                ("SHELL".into(), "/bin/sh".into()),
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+            ],
+            ..SpawnOptions::default()
+        })
+        .expect("spawn should succeed");
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let landed = wait_for_path(&expect_in.join("marker"));
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(expect_in.join("marker"));
+        (recorded, landed)
+    }
+
+    /// PR #2660 fix34 (Qodo, "Swap-back test never swaps the path"): the
+    /// real A, B, A transition. A symlink names A when the start resolves
+    /// its folder, B while the PTY library spawns the child (which starts in
+    /// B), and A again before the start is confirmed. The record names the
+    /// path, with A's identity: only the two ends of the path are compared,
+    /// so this is not told apart from a command that changed its own
+    /// directory, which must be recorded at its launch folder
+    /// (`a_command_that_changes_its_own_directory_is_recorded_where_it_was_launched`).
+    /// The documented residual of [`confirm_launch_dir`], pinned so a change
+    /// to it is seen. Control: with no switch, the same start records the
+    /// path, and its child starts in A.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_switched_and_back_during_the_spawn_records_its_launch_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        for dir in [&home, &a, &b] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let link = root.path().join("project");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let path = link.to_str().unwrap().to_string();
+        let a_identity = dir_identity(a.to_str().unwrap());
+
+        let (control, landed) = record_through(&path, &home, &a, Box::new(|| {}), Box::new(|| {}));
+        assert!(landed, "control: the child started in A");
+        assert_eq!(control, (Some(path.clone()), None, a_identity));
+
+        let (to_b, to_a) = ((link.clone(), b.clone()), (link.clone(), a.clone()));
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &b,
+            Box::new(move || repoint(&to_b.0, &to_b.1)),
+            Box::new(move || repoint(&to_a.0, &to_a.1)),
+        );
+        assert!(landed, "the child started in B, through the switched path");
         assert_eq!(
-            std::fs::canonicalize(recorded.unwrap()).unwrap(),
-            std::fs::canonicalize(own).unwrap()
+            recorded,
+            (Some(path), None, a_identity),
+            "an A, B, A switch is recorded at the launch folder, A"
+        );
+    }
+
+    /// Scenario: Resolve a symlink at A, switch it to B before spawning, and check the child writes its marker in B. Record only the resolved symlink path as moved-from because the child's current cwd cannot prove its launch folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_switched_during_the_spawn_records_it_as_moved() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        for dir in [&home, &a, &b] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let link = root.path().join("project");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let path = link.to_str().unwrap().to_string();
+        let to_b = (link.clone(), b.clone());
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &b,
+            Box::new(move || repoint(&to_b.0, &to_b.1)),
+            Box::new(|| {}),
+        );
+        assert!(landed, "the child started in B");
+        assert_eq!(
+            recorded,
+            (None, Some(path), None),
+            "the changed launch path must be kept as moved-from, not replaced by the child's cwd"
+        );
+    }
+
+    /// Scenario: Remove the requested folder before resolution, let the child start in HOME, then recreate the requested folder while the child stays in HOME. Record no folder after it reappears; when it stays missing, the control still records HOME and its identity.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reappeared_requested_folder_records_no_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = root.path().join("project");
+        let path = project.to_str().unwrap().to_string();
+        let remove_before_resolve = |dir: &std::path::Path| {
+            std::fs::create_dir(dir).expect("create the requested folder");
+            let removed = dir.to_path_buf();
+            BEFORE_LAUNCH_RESOLVE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    std::fs::remove_dir(&removed).expect("remove the requested folder");
+                }));
+            });
+        };
+
+        remove_before_resolve(&project);
+        let ((recorded, moved, identity), landed) =
+            record_through(&path, &home, &home, Box::new(|| {}), Box::new(|| {}));
+        assert!(landed, "control: a missing folder starts the child in HOME");
+        assert_eq!(
+            recorded.map(|dir| std::fs::canonicalize(dir).unwrap()),
+            Some(std::fs::canonicalize(&home).unwrap()),
+            "control: the record names HOME"
         );
         assert_eq!(moved, None);
-        assert_eq!(confirm_launch_dir(None, None, None), (None, None));
+        assert_eq!(identity, dir_identity(home.to_str().unwrap()));
+
+        remove_before_resolve(&project);
+        let created = project.clone();
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &home,
+            Box::new(|| {}),
+            Box::new(move || std::fs::create_dir(&created).expect("recreate the requested folder")),
+        );
+        assert!(landed, "the child stayed in HOME");
+        assert_eq!(
+            recorded,
+            (None, None, None),
+            "unchanged HOME and the child's current cwd do not prove its launch folder"
+        );
+    }
+
+    /// Scenario: Confirm HOME as the fallback while the requested folder is missing, then recreate the requested folder and confirm again. Keep HOME only while the requested folder stays missing; once it reappears, record no launch folder or identity.
+    #[cfg(unix)]
+    #[test]
+    fn a_reappeared_requested_folder_invalidates_fallback_confirmation() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = root.path().join("project");
+        let path = project.to_str().unwrap().to_string();
+        let home_path = home.to_str().unwrap().to_string();
+        let before = dir_identity(&home_path);
+        assert!(before.is_some());
+        assert_eq!(
+            confirm_launch_dir(Some(home_path.clone()), Some(path.clone()), before),
+            (Some(home_path.clone()), None, before),
+            "control: a missing requested folder keeps the fallback launch record"
+        );
+
+        std::fs::create_dir(&project).expect("recreate the requested folder");
+        assert_eq!(
+            confirm_launch_dir(Some(home_path), Some(path), before),
+            (None, None, None),
+            "a reappeared requested folder invalidates the fallback launch record"
+        );
+    }
+
+    /// Scenario: Let a command enter sub and write a marker, then rename and replace its launch folder before confirmation. Repeat with the requested folder removed after resolution and before spawn so the child enters HOME/sub; in both cases record only the resolved launch path as moved-from.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_subfolder_entered_during_a_launch_path_change_is_not_recorded() {
+        for requested_disappears in [false, true] {
+            let root = tempfile::tempdir().expect("create tempdir");
+            let home = root.path().join("home");
+            std::fs::create_dir_all(home.join("sub")).unwrap();
+            let project = root.path().join("a");
+            std::fs::create_dir(&project).unwrap();
+            if !requested_disappears {
+                std::fs::create_dir(project.join("sub")).unwrap();
+            }
+            let path = project.to_str().unwrap().to_string();
+            if requested_disappears {
+                let removed = project.clone();
+                BEFORE_SPAWN_COMMAND.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        std::fs::remove_dir(&removed).expect("remove the requested folder");
+                    }));
+                });
+            }
+            let entered = if requested_disappears {
+                home.join("sub/marker")
+            } else {
+                project.join("sub/marker")
+            };
+            let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+            let hook_reached = reached.clone();
+            let changed = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let hook_changed = changed.clone();
+            let replaced = project.clone();
+            let old = root.path().join("a.old");
+            BEFORE_FORK_RECORD.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let landed = wait_for_path(&entered);
+                    hook_reached.set(landed);
+                    if landed {
+                        let result = if requested_disappears {
+                            Ok(())
+                        } else {
+                            std::fs::rename(&replaced, &old)
+                                .and_then(|()| std::fs::create_dir(&replaced))
+                        };
+                        *hook_changed.borrow_mut() = Some(result);
+                    }
+                }));
+            });
+            let pty = spawn(SpawnOptions {
+                command: Some("cd sub && echo x > marker && exec sleep 30"),
+                cwd: Some(&path),
+                env: vec![
+                    ("SHELL".into(), "/bin/sh".into()),
+                    ("HOME".into(), home.to_string_lossy().into_owned()),
+                ],
+                ..SpawnOptions::default()
+            })
+            .expect("spawn should succeed");
+            let recorded = (
+                pty.launch_dir.clone(),
+                pty.launch_dir_moved_from.clone(),
+                pty.launch_dir_identity,
+            );
+            let mut child = pty.child;
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(
+                reached.get(),
+                "the command never entered sub (requested_disappears={requested_disappears})"
+            );
+            changed
+                .borrow_mut()
+                .take()
+                .expect("the marker arrived before confirmation")
+                .expect("replace the launch path before confirmation");
+            assert_eq!(
+                recorded,
+                (None, Some(path), None),
+                "the changed launch path must be kept as moved-from, not replaced by the child's subfolder \
+                 (requested_disappears={requested_disappears})"
+            );
+        }
+    }
+
+    /// Scenario: Remove HOME/project before resolution, recreate it before spawn, and let the child run cd .. and write a marker in HOME before confirmation. Record no folder: replaying cd .. from HOME would move the restored command into HOME's parent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recreated_requested_folder_then_cd_to_home_records_no_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_str().unwrap().to_string();
+        let removed = project.clone();
+        BEFORE_LAUNCH_RESOLVE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(&removed).expect("remove the requested folder");
+            }));
+        });
+        let created = project.clone();
+        BEFORE_SPAWN_COMMAND.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::create_dir(&created).expect("recreate the requested folder");
+            }));
+        });
+        let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook_reached = reached.clone();
+        let entered = home.join("marker");
+        BEFORE_FORK_RECORD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                hook_reached.set(wait_for_path(&entered));
+            }));
+        });
+        let pty = spawn(SpawnOptions {
+            command: Some("cd .. && echo x > marker && exec sleep 30"),
+            cwd: Some(&path),
+            env: vec![
+                ("SHELL".into(), "/bin/sh".into()),
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+            ],
+            ..SpawnOptions::default()
+        })
+        .expect("spawn should succeed");
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(reached.get(), "the command never entered HOME from project");
+        assert_eq!(
+            recorded,
+            (None, None, None),
+            "the child reached HOME by cd .., so HOME is not its launch folder"
+        );
+    }
+
+    /// Scenario: Remove the requested folder before launch resolution so it falls back to HOME, then recreate it before the PTY spawns the child. Even though the child starts in the requested folder, the record must name no folder because these endpoints also fit a command that changed directory after starting in HOME.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_requested_folder_created_before_the_spawn_records_no_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        let project = root.path().join("project");
+        for dir in [&home, &project] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let path = project.to_str().unwrap().to_string();
+        let removed = project.clone();
+        BEFORE_LAUNCH_RESOLVE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(&removed).expect("remove the requested folder");
+            }));
+        });
+        let created = project.clone();
+        let (recorded, landed) = record_through(
+            &path,
+            &home,
+            &project,
+            Box::new(move || std::fs::create_dir(&created).expect("recreate the requested folder")),
+            Box::new(|| {}),
+        );
+        assert!(landed, "the child started in the requested folder");
+        assert_eq!(
+            recorded,
+            (None, None, None),
+            "a reappeared requested folder cannot prove the child's launch folder"
+        );
+    }
+
+    /// Scenario: Remove the requested folder before resolution so the child starts in HOME, then recreate it and wait for the command to enter it before confirmation. Check the initial pwd and require no recorded folder; assert marker arrival after killing and reaping the child so a failed wait does not leak it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fallback_start_that_changes_into_the_requested_folder_records_no_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = home.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.to_str().unwrap().to_string();
+        let removed = project.clone();
+        BEFORE_LAUNCH_RESOLVE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(&removed).expect("remove the requested folder");
+            }));
+        });
+        let (created, entered) = (project.clone(), project.join("marker"));
+        let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook_reached = reached.clone();
+        BEFORE_FORK_RECORD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::create_dir(&created).expect("create the requested folder");
+                hook_reached.set(wait_for_path(&entered));
+            }));
+        });
+        let pty = spawn(SpawnOptions {
+            command: Some(
+                "pwd > started; while [ ! -d project ]; do sleep 0.01; done; \
+                 cd project && echo x > marker && exec sleep 30",
+            ),
+            cwd: Some(&path),
+            env: vec![
+                ("SHELL".into(), "/bin/sh".into()),
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+            ],
+            ..SpawnOptions::default()
+        })
+        .expect("spawn should succeed");
+        let recorded = (
+            pty.launch_dir.clone(),
+            pty.launch_dir_moved_from.clone(),
+            pty.launch_dir_identity,
+        );
+        let mut child = pty.child;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            reached.get(),
+            "the command never changed into the requested folder"
+        );
+        let started = std::fs::read_to_string(home.join("started"))
+            .expect("the child wrote its initial working directory in HOME");
+        assert_eq!(
+            std::fs::canonicalize(started.trim()).unwrap(),
+            std::fs::canonicalize(&home).unwrap(),
+            "precondition: the child started in HOME"
+        );
+        assert_eq!(
+            recorded,
+            (None, None, None),
+            "a folder the command changed into was recorded as its launch folder"
+        );
     }
 
     /// A child that writes `marker` into its working directory and exits.
@@ -27568,6 +28251,16 @@ mod spawn_tests {
             Some(PreparedLaunchFolder::At(path.to_string())),
             "an unmoved directory keeps the path the start asked for"
         );
+        // PR #2660 audit fix17: a final symlink to the directory keeps its
+        // spelling, so a team in a symlinked folder records one string.
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).expect("link the project dir");
+        let link = link.to_str().expect("utf-8 tempdir");
+        assert_eq!(
+            prepared_launch_folder(Some(link), &verified),
+            Some(PreparedLaunchFolder::At(link.to_string())),
+            "a symlink that names the directory keeps the spelling the start asked for"
+        );
         drop(verified);
 
         let (verified, old) = verify_then_replace(&dir);
@@ -27578,6 +28271,13 @@ mod spawn_tests {
                 real_old.to_string_lossy().into_owned()
             )),
             "a moved directory is recorded where it now is"
+        );
+        assert_eq!(
+            prepared_launch_folder(Some(link), &verified),
+            Some(PreparedLaunchFolder::At(
+                real_old.to_string_lossy().into_owned()
+            )),
+            "a symlink that now names the replacement is not the directory's spelling"
         );
 
         std::fs::remove_dir(&old).expect("remove the verified directory");
@@ -38405,12 +39105,20 @@ mod spawn_tests {
                 snapshot
             })
         };
+        // Wait for the reservation to be taken rather than for a fixed time:
+        // on a loaded machine the spawned task may not have run within one.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !registry.is_admission_frozen() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the reservation is taken");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
             !freezing.is_finished(),
             "the reservation must wait for the respawn in its window"
         );
-        assert!(registry.is_admission_frozen());
 
         release.send(()).unwrap();
         let new = tokio::time::timeout(Duration::from_secs(30), respawn)

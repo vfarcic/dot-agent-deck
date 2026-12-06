@@ -53,7 +53,7 @@ dot-agent-deck daemon stop
 DOT_AGENT_DECK_LOG=1 dot-agent-deck
 ```
 
-`daemon stop` refuses while orchestration roles, or agents that would not come back with their conversation, are live; read [Recycling the daemon](#recycling-the-daemon) before you add `--force`.
+`daemon stop` refuses while agents that would not come back with their conversation, orchestration roles among them, are live; read [Recycling the daemon](#recycling-the-daemon) before you add `--force`.
 
 **Check it worked:** after the deck starts, `grep 'login-shell PATH' /tmp/dot-agent-deck.log` finds the line the daemon writes at startup (`applied login-shell PATH to the daemon environment`, or `no login-shell PATH captured`). If that line is missing, the daemon was started without the variable.
 
@@ -148,7 +148,7 @@ dot-agent-deck daemon stop     # or: dot-agent-deck daemon restart
 dot-agent-deck                 # starts a fresh daemon on the way in
 ```
 
-`daemon restart` is the same as `daemon stop`; the next `dot-agent-deck` starts the new daemon, which brings back on its own the agents it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). Both refuse, naming what blocks them, while the daemon runs agents that would start over or not come back after the restart (`daemon has N managed agent(s) running; pass --force to terminate them`) or holds live orchestration roles ([An orchestration stops being able to delegate](troubleshooting-orchestration.md#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)). `--force` stops the daemon anyway: it terminates those agents, and escalates to `SIGKILL` if the daemon does not exit in time. Finish or stop the agents you care about first. In the desktop app, press **Reconnect** after the new daemon is up.
+`daemon restart` is the same as `daemon stop`; the next `dot-agent-deck` starts the new daemon, which brings back on its own the agents it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). Both refuse, naming what blocks them, while the daemon runs agents that would start over or not come back after the restart (`daemon has N managed agent(s) running; pass --force to terminate them`), orchestration roles among them ([An orchestration stops being able to delegate](troubleshooting-orchestration.md#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)). A daemon from a deck version that does not bring teams back refuses while any orchestration role is live. `--force` stops the daemon anyway: it terminates those agents, and escalates to `SIGKILL` if the daemon does not exit in time. Finish or stop the agents you care about first. In the desktop app, press **Reconnect** after the new daemon is up.
 
 ### Delegate prompts silently no-op after staying on an older daemon
 

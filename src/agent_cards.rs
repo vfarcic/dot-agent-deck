@@ -7535,17 +7535,31 @@ mod tests {
         }));
         assert!(is_doorbell(&bell));
         assert!(
-            event_frame(&bell, false).is_none(),
+            event_frame(&bell, crate::daemon_protocol::EventFrames::default()).is_none(),
             "an un-opted subscriber gets none"
         );
-        let sent = event_frame(&bell, true).unwrap().unwrap();
+        let sent = event_frame(
+            &bell,
+            crate::daemon_protocol::EventFrames {
+                agent_cards: true,
+                agent_labels: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
         assert!(String::from_utf8(sent).unwrap().contains("agent_card"));
         let other: crate::event::AgentEvent = serde_json::from_value(serde_json::json!({
             "session_id": "s", "agent_type": "claude_code", "event_type": "tool_start",
             "timestamp": "2026-11-17T12:00:00Z", "metadata": {},
         }))
         .unwrap();
-        assert!(event_frame(&BroadcastMsg::Event(other), false).is_some());
+        assert!(
+            event_frame(
+                &BroadcastMsg::Event(other),
+                crate::daemon_protocol::EventFrames::default()
+            )
+            .is_some()
+        );
 
         let old: AttachRequest = serde_json::from_str(r#"{"op":"subscribe-events"}"#).unwrap();
         assert!(matches!(

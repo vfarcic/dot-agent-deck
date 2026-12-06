@@ -64,11 +64,11 @@ An orchestrator that has been delegating cannot any more. Its `dot-agent-deck de
 Error: delegate from pane sched-issue-work-17-r0 failed: the daemon holds no orchestration role for pane sched-issue-work-17-r0, so this action was routed nowhere. Only a pane spawned as part of an orchestration can delegate.
 ```
 
-The pane is still running and its card keeps updating. The daemon holds orchestration roles in memory only, so a daemon restart (`daemon stop --force`, a version restart, a crash) loses them. An agent that survives the restart keeps working and reporting status, but can no longer delegate or be delegated to.
+The pane is still running and its card keeps updating. The daemon holds orchestration roles in memory only, so a daemon restart (`daemon stop --force`, a version restart, a crash) loses them. An agent that survives the restart keeps working and reporting status, but can no longer delegate or be delegated to. A team the deck brings back after the restart is registered again and delegates as before ([Interrupted Work → Teams after a restart](interrupted-work.md#teams-after-a-restart)); this is about an agent that kept running through it.
 
 In the TUI, an affected card shows `orphaned` in its title and an `Orphaned — delegation unavailable` row, once the new daemon hears from that agent. The desktop app does not show this marker; use `dot-agent-deck daemon status`, where the pane has no orchestration role.
 
-There is no in-place recovery: close the orphaned panes and start the orchestration again ([Orchestration](orchestration.md)). To avoid it, let an orchestration finish before restarting the daemon. `daemon stop` refuses while roles are live and lists them:
+There is no in-place recovery: close the orphaned panes and start the orchestration again ([Orchestration](orchestration.md)). To avoid it, let an orchestration finish before restarting the daemon. `daemon stop` refuses while roles are live that would not come back with their conversation, and a daemon from a deck version that does not bring teams back refuses while any role is live, listing them:
 
 ```text
 daemon holds 2 live orchestration role(s):
@@ -96,7 +96,7 @@ Treat `--force` at that point as abandoning those runs.
 | `Error: nothing was reported: this unit already reported and then sent 20 updates to that report …` | A dispatched unit already sent the most updates to its report it may send. | Nothing new reaches the dispatcher from this unit; the earlier report and its updates stand. Put anything else in the unit's worktree or its pull request. |
 | `This unit already reported that it finished; this different report was NOT delivered …` | The deck daemon running the unit is older than the `dot-agent-deck` the agent ran, and takes no updates to a report. | Restart the deck daemon on this release ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)) to send updates. |
 | `The report may have been accepted; its result is unconfirmed.` | The report was sent and no answer came back. | With `--task-id` or `--done`, run the same command again: a repeat is answered with the first result and is not reported twice. With neither, check with the orchestrator first: a repeat would be a second note. |
-| `Error: nothing was reported: the deck daemon hit an internal error and has stopped taking reports …` | See [The deck stopped taking reports or dispatches](#the-deck-stopped-taking-reports-or-dispatches). | Restart the deck daemon, after reading what a restart costs there: `daemon stop` refuses while orchestration roles are live. |
+| `Error: nothing was reported: the deck daemon hit an internal error and has stopped taking reports …` | See [The deck stopped taking reports or dispatches](#the-deck-stopped-taking-reports-or-dispatches). | Restart the deck daemon, after reading what a restart costs there: `daemon stop` refuses while orchestration roles that would not come back with their conversation are live. |
 
 A `work-done` without `--task-id` is not refused for want of one: it reaches the orchestrator as a note that completes no task, and the worker still owes the report for its task.
 

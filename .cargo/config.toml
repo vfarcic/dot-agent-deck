@@ -164,10 +164,11 @@ linker = "./scripts/link-gate.sh"
 # test binaries. Measured on the 16-core / 62 GiB dev box, one test build
 # (`cargo nextest run --workspace --no-run`): `target/` 37 GB -> 17 GB, and a
 # relink of every test binary peaks at 1.55 GiB per link instead of 3.0 GiB
-# (mean about 335 MiB instead of 607). The debug info is still there for a
-# debugger: checked with gdb, local variables print and a panic's backtrace
-# keeps file:line. That is why this and not `debug = "line-tables-only"`,
-# which saves about as much but leaves gdb no variables to show.
+# (mean about 335 MiB instead of 607). Measured then at the default
+# `debug = 2`. Since issue #2670 the dev profile in `Cargo.toml` carries line
+# tables only, so a default build has far less debug info to split; these
+# savings apply as measured to a build that turns full debug info back on
+# (`CARGO_PROFILE_DEV_DEBUG=true`), which still keeps gdb's local variables.
 #
 # HERE AND NOT IN `[profile.dev]`, because `unpacked` is a Linux and macOS
 # value: rustc refuses it on Windows MSVC, so a profile setting would break

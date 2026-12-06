@@ -332,6 +332,27 @@ path = "examples/render_config_gen_prompt.rs"
 name = "diff_config"
 path = "examples/diff_config.rs"
 
+# Issue #2670: dev and test builds carry line tables for the workspace's own
+# crates and no debug info for dependencies. Measured in
+# `docs/develop/build-gate.md` ("Line tables only, since issue #2670"): each
+# compile of the main crate peaks about 12% lower and takes less CPU (its
+# unit-test compile 9.4-9.7 GiB against 9.5-11.0), and `target/` is 19 GB
+# instead of 31, or 45 GB instead of 75 once the e2e build is added.
+#
+# A panic still reports its file:line, and a backtrace keeps file:line for the
+# frames compiled in the workspace, generic dependency code included; a frame
+# compiled inside a dependency shows its function name only. What goes is a
+# debugger's view of variables. To get it back for one build:
+#   CARGO_PROFILE_DEV_DEBUG=true cargo build                 (workspace crates)
+#   ... --config 'profile.dev.package."*".debug=true'        (dependencies too)
+# Changing either key changes the affected units' fingerprints, so they
+# rebuild from scratch once, and again when the override is dropped.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Issue #1450: the desktop's voice check (`desktop/src-tauri/src/voice/human_voice.rs`)
 # runs `earshot`, a small neural network, over every utterance before it is
 # transcribed. Unoptimised it scores 30 s of audio in about 4 s, which in a

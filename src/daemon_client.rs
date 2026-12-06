@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -36,8 +37,9 @@ use crate::daemon_protocol::{
 use crate::event::{AgentType, BroadcastMsg};
 
 /// Errors returned by the client. Server-side error responses are surfaced
-/// as [`ClientError::Server`] with the daemon's message; transport problems
-/// surface as [`ClientError::Io`].
+/// as [`ClientError::Server`] with the daemon's message (a failed start that
+/// may have started its agent as [`ClientError::StartMayHaveSpawned`]);
+/// transport problems surface as [`ClientError::Io`].
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error("I/O error talking to daemon: {0}")]
@@ -103,6 +105,33 @@ pub enum ClientError {
     /// [`DaemonClient::stop_agent_keeping_worktree`].
     #[error("{KEEP_WORKTREE_UNSUPPORTED}")]
     KeepWorktreeUnsupported,
+    /// PRD #1790 audit 8: the daemon answered a start with an error that does
+    /// not say nothing was started: it had started the agent's process when
+    /// the start failed (`AttachResponse::spawned` `Some(true)`), or it
+    /// predates that field and cannot say (`None`). The daemon attempted to
+    /// roll back what it started and the request is finished, but the
+    /// rollback is best-effort (a child whose stop was not confirmed can
+    /// remain, and the daemon still answers), and the agent's command may
+    /// have run. A start the daemon refused, or whose `spawn_command`
+    /// returned an error, before the agent's command could run is
+    /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
+    /// person reads does not change.
+    #[error("daemon returned error: {0}")]
+    StartMayHaveSpawned(String),
+}
+
+/// PRD #1790 audit 8: the error a failed start's reply `resp` (`ok` false)
+/// stands for: [`ClientError::Server`] only when the daemon says the agent's
+/// command did not run (`spawned: false`), and
+/// [`ClientError::StartMayHaveSpawned`] otherwise, an older daemon's reply
+/// without the field included. `fallback` is the message when the reply
+/// carries none.
+pub(crate) fn start_error(resp: AttachResponse, fallback: &str) -> ClientError {
+    let message = resp.error.unwrap_or_else(|| fallback.to_string());
+    match resp.spawned {
+        Some(false) => ClientError::Server(message),
+        Some(true) | None => ClientError::StartMayHaveSpawned(message),
+    }
 }
 
 /// Issue #1958: what a client says when a close that asked to keep its
@@ -1853,6 +1882,12 @@ pub struct DaemonClient {
     /// otherwise ([`ClientError::DaemonRestarted`]) — even on a handle that is
     /// not otherwise gated.
     bound: Option<Incarnation>,
+    /// Qodo finding on PR #2660 (`journal/restore/247`): set by
+    /// [`Self::with_start_sent`]. A `StartAgent` sender stores `true` here just
+    /// before it writes the request, so a caller whose bound ran out can tell a
+    /// start the daemon never received (nothing to wait for) from one it may
+    /// still be carrying out.
+    start_sent: Option<Arc<AtomicBool>>,
 }
 
 /// A client's own verdict on a `Hello` reply that already names this binary's
@@ -1878,6 +1913,7 @@ impl DaemonClient {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         }
     }
 
@@ -1899,6 +1935,7 @@ impl DaemonClient {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         })
     }
 
@@ -1932,6 +1969,7 @@ impl DaemonClient {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         }
     }
 
@@ -1947,6 +1985,17 @@ impl DaemonClient {
     /// ignores the key.
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = Some(client_id.into());
+        self
+    }
+
+    /// Qodo finding on PR #2660 (`journal/restore/247`): a handle whose
+    /// `StartAgent` senders store `true` in `flag` just before the request is
+    /// written. Every clone of the handle, [`Self::bound_to_current`]'s
+    /// included, shares the flag. A flag still `false` when a caller's bound
+    /// runs out means the daemon was never sent the start, so it cannot be
+    /// carrying one out.
+    pub fn with_start_sent(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.start_sent = Some(flag);
         self
     }
 
@@ -2796,11 +2845,12 @@ impl DaemonClient {
             remember_command,
             from_snapshot,
         };
+        if let Some(sent) = &self.start_sent {
+            sent.store(true, Ordering::SeqCst);
+        }
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error.unwrap_or_else(|| "start-agent failed".into()),
-            ));
+            return Err(start_error(resp, "start-agent failed"));
         }
         let agent_id = resp
             .id
@@ -3408,10 +3458,7 @@ impl DaemonClient {
         let (mut rd, mut wr) = self.admitted_connect().await?;
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "start-prepared-agent failed".into()),
-            ));
+            return Err(start_error(resp, "start-prepared-agent failed"));
         }
         resp.id.ok_or_else(|| {
             ClientError::Malformed("start-prepared-agent ok but no id in response".into())
@@ -4182,20 +4229,47 @@ impl DaemonClient {
         reports_from: Option<usize>,
         pinned_instance: Option<&str>,
     ) -> Result<GatedQuery<crate::interrupted_work::InterruptedShow>, ClientError> {
+        Ok(
+            match self
+                .show_interrupted_page_pinned(id, report, reports_from, pinned_instance)
+                .await?
+            {
+                PinnedQuery::Answered { value, .. } => GatedQuery::Answered(value),
+                PinnedQuery::Unsupported | PinnedQuery::OtherInstance => GatedQuery::Unsupported,
+            },
+        )
+    }
+
+    /// PR #2660 fix45: [`Self::show_interrupted_page`], also answering the
+    /// daemon process that showed the item (its `Hello`'s `instance_id`), so
+    /// a follow-up request, such as the automatic restore status
+    /// `interrupted show` prints under the item, can be pinned to it.
+    pub async fn show_interrupted_page_pinned(
+        &self,
+        id: &str,
+        report: Option<&str>,
+        reports_from: Option<usize>,
+        pinned_instance: Option<&str>,
+    ) -> Result<PinnedQuery<crate::interrupted_work::InterruptedShow>, ClientError> {
         let request = AttachRequest::ShowInterrupted {
             id: id.to_string(),
             report: report.map(str::to_string),
             reports_from,
         };
-        let Some(resp) = self
-            .interrupted_work_request(&request, pinned_instance)
-            .await?
-        else {
-            return Ok(GatedQuery::Unsupported);
+        let (response, instance) = match self.interrupted_work_on(&request, pinned_instance).await?
+        {
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
+            InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
         };
-        match resp.interrupted_item {
-            Some(shown) => Ok(GatedQuery::Answered(shown)),
-            None => Err(ClientError::Server(resp.error.unwrap_or_else(|| {
+        match response.interrupted_item {
+            Some(shown) => Ok(PinnedQuery::Answered {
+                value: shown,
+                instance,
+            }),
+            None => Err(ClientError::Server(response.error.unwrap_or_else(|| {
                 "the daemon answered ShowInterrupted with no item".into()
             }))),
         }
@@ -5596,6 +5670,13 @@ impl DaemonClient {
         if !capabilities.supports(crate::daemon_protocol::CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT) {
             return Ok(GatedQuery::Unsupported);
         }
+        // PR #2660 fix24: label changes made by any client, where the
+        // daemon sends them. fix26 (audit N2): asked for only on the
+        // connection whose own `Hello` named them; an ungated handle checked
+        // on a connection of its own and sends on a second, which could reach
+        // another daemon, so it does not ask.
+        let agent_labels = connection.is_some()
+            && capabilities.supports(crate::daemon_protocol::CAP_AGENT_LABEL_EVENTS);
         let (mut rd, mut wr) = match connection {
             Some(connection) => connection,
             None => self.connect().await?,
@@ -5603,7 +5684,7 @@ impl DaemonClient {
         let resp = issue_command(
             &mut rd,
             &mut wr,
-            &AttachRequest::SubscribeEventsWithSnapshot,
+            &AttachRequest::SubscribeEventsWithSnapshot { agent_labels },
         )
         .await?;
         if !resp.ok {
@@ -5987,6 +6068,21 @@ pub struct EventSubscription {
     incarnation: Option<Incarnation>,
 }
 
+/// PR #2660 fix24: whether a [`BroadcastMsg::AgentLabel`] names an agent and
+/// a pane as the deck's ids are spelled and carries a name a rename could
+/// have set ([`crate::agent_pty::is_valid_display_name`]).
+fn agent_label_is_valid(label: &crate::event::AgentLabelUpdate) -> bool {
+    crate::agent_pty::is_valid_pane_id_env(&label.agent_id)
+        && label
+            .pane_id
+            .as_deref()
+            .is_none_or(crate::agent_pty::is_valid_pane_id_env)
+        && label
+            .display_name
+            .as_deref()
+            .is_none_or(crate::agent_pty::is_valid_display_name)
+}
+
 impl EventSubscription {
     /// PRD #1666 part 2 (G-fix6): the daemon process this stream comes from —
     /// see the field.
@@ -6049,6 +6145,19 @@ impl EventSubscription {
                         // sanitised here, as `list_agents_detailed` does.
                         Ok(BroadcastMsg::RoleEnded(role)) => {
                             return Ok(Some(BroadcastMsg::RoleEnded(role.sanitized())));
+                        }
+                        // PR #2660 fix24: a label bound for a card title, held
+                        // to the same rules a rename's is; a frame that breaks
+                        // them is dropped rather than shown or cleared.
+                        Ok(BroadcastMsg::AgentLabel(label)) => {
+                            if agent_label_is_valid(&label) {
+                                return Ok(Some(BroadcastMsg::AgentLabel(label)));
+                            }
+                            tracing::warn!(
+                                "subscribe_events: dropping an invalid agent label (failed \
+                                 wire-boundary validation)"
+                            );
+                            continue;
                         }
                         Ok(msg) => return Ok(Some(msg)),
                         Err(e) => {
@@ -6722,6 +6831,7 @@ mod tests {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         };
         assert!(
             pipe_client.ensure_socket_exists().is_ok(),
@@ -6738,6 +6848,7 @@ mod tests {
             protocol_gate: false,
             admission: None,
             bound: None,
+            start_sent: None,
         };
         assert!(
             remote_client.ensure_socket_exists().is_ok(),
@@ -12257,6 +12368,13 @@ pub(crate) mod gate_fixture {
                                     unchecked_requests.fetch_add(1, Ordering::SeqCst);
                                 }
                                 log.lock().unwrap().push(format!("{this}:{op}"));
+                                // PR #2660 fix26: a subscription that asked
+                                // for label changes, recorded beside it.
+                                if request["agent_labels"] == true {
+                                    log.lock()
+                                        .unwrap()
+                                        .push(format!("{this}:{op}:agent_labels"));
+                                }
                                 let reply = match op.as_str() {
                                     "list-agents" | "subscribe-events-with-snapshot" => {
                                         AttachResponse::agent_records(vec![
@@ -12564,6 +12682,37 @@ mod protocol_gate_tests {
                  never to the daemon answering a later one: {recorded:?}"
             );
         }
+    }
+
+    /// PR #2660 fix26 (audit N2): a gated client asks for label changes on
+    /// the ordered subscription, on the connection whose `Hello` advertised
+    /// them; an ungated one checks on a connection of its own and sends the
+    /// subscription on another, so it does not ask.
+    #[tokio::test]
+    async fn only_the_connection_whose_hello_named_labels_asks_for_them() {
+        let asked = |recorded: &[String]| recorded.iter().any(|r| r.ends_with(":agent_labels"));
+        let gated = GateDaemon::spawn(|_| GateHello::Matching);
+        let client = DaemonClient::new(gated.path.clone()).with_protocol_gate();
+        drop(client.subscribe_events_with_snapshot().await);
+        assert!(
+            asked(&gated.recorded()),
+            "the gated subscription asks: {:?}",
+            gated.recorded()
+        );
+        let ungated = GateDaemon::spawn(|_| GateHello::Matching);
+        let client = DaemonClient::new(ungated.path.clone());
+        drop(client.subscribe_events_with_snapshot().await);
+        let recorded = ungated.recorded();
+        assert!(
+            recorded
+                .iter()
+                .any(|r| r.ends_with(":subscribe-events-with-snapshot")),
+            "control: the ungated subscription was sent: {recorded:?}"
+        );
+        assert!(
+            !asked(&recorded),
+            "the ungated subscription must not ask: {recorded:?}"
+        );
     }
 
     /// Scenario: a gated client's `Hello` is refused, answered with garbage,

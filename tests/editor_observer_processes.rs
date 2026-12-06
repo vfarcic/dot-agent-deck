@@ -50,7 +50,8 @@ const G: u64 = 7;
 /// directory, it holds itself where a helper is partway through its
 /// `execve(2)`: running the helper copy (its `/proc/<pid>/exe` already names
 /// it) with no argv published yet (its `/proc/<pid>/cmdline` reads empty).
-/// It leaves that state when `<dir>/release` is written, then stays alive.
+/// Once it holds there it writes its pid to `<dir>/ready`; it leaves that
+/// state when `<dir>/release` is written, then stays alive.
 const HOLD_MID_EXEC: &str = "DOT_AGENT_DECK_TEST_HOLD_MID_EXEC";
 
 ctor::declarative::ctor! {
@@ -143,6 +144,18 @@ fn hold_mid_exec(dir: &Path) -> ! {
     let f = own_stat_fields();
     let (start, end) = (f[48], f[49]);
     if let Err(error) = set_own_argv(start, start) {
+        let _ = std::fs::write(dir.join("failed"), error.to_string());
+        std::process::exit(1);
+    }
+    // Tell the test this process has reached its hold: until now its
+    // `/proc/<pid>/cmdline` could also read empty because the real
+    // `execve(2)` had not yet published the argv it was started with, which
+    // a scan would then see. Written aside and renamed, so `ready` never
+    // holds a partial pid.
+    let staged = dir.join("ready.staged");
+    if let Err(error) = std::fs::write(&staged, std::process::id().to_string())
+        .and_then(|()| std::fs::rename(&staged, dir.join("ready")))
+    {
         let _ = std::fs::write(dir.join("failed"), error.to_string());
         std::process::exit(1);
     }
@@ -771,7 +784,7 @@ fn probe_072_a_native_install_binds_through_its_path_symlink() {
     assert!(h.observer.bound_agent().is_none());
 }
 
-/// Scenario: Have `A` start a helper copy that holds itself where a helper is partway through its `execve(2)`, running the helper copy with no argv published yet, then publish a liability so the child scan runs. The scan makes no record of it in that state; once the helper publishes its Claude-shaped argv the scan records it `Owned`, and its `Armed` invocation on IPC consumes the liability rather than being kept `NotConsumed(Unattributed)`.
+/// Scenario: Have `A` start a helper copy that holds itself where a helper is partway through its `execve(2)`, running the helper copy with no argv published yet, wait for it to report reaching that hold, then publish a liability so the child scan runs. The scan makes no record of it in that state; once the helper publishes its Claude-shaped argv the scan records it `Owned`, and its `Armed` invocation on IPC consumes the liability rather than being kept `NotConsumed(Unattributed)`.
 #[spec("inbox/probe/072")]
 #[test]
 fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {
@@ -789,9 +802,11 @@ fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {
     let uid = unsafe { libc::getuid() };
     let export = format!("/tmp/claude-{uid}/claude-prompt-mid-exec.md");
     let this = std::env::current_exe().unwrap();
-    // `A` starts the helper at once. Nothing is published yet, so no scan
-    // runs until the helper holds itself with no argv: a scan between its
-    // `execve(2)` and its hold would see the argv it was started with.
+    // `A` starts the helper at once. Nothing is published until the helper
+    // reports, through `<hold>/ready`, that it holds itself with no argv: a
+    // scan between its `execve(2)` and its hold would see the argv it was
+    // started with, and an empty cmdline alone doesn't tell the hold from
+    // the inside of that `execve(2)`.
     let h = Harness::start_with_helper(&this, |helper| {
         Some(vec![
             agent_exe.clone().into(),
@@ -807,20 +822,33 @@ fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {
     let mut helper = None;
     assert!(
         wait_for(Duration::from_secs(10), || {
-            helper = std::fs::read_to_string(format!("/proc/{a}/task/{a}/children"))
-                .unwrap_or_default()
-                .split_whitespace()
-                .filter_map(|p| p.parse::<u32>().ok())
-                .find(|p| {
-                    std::fs::read_link(format!("/proc/{p}/exe")).is_ok_and(|e| e == helper_id)
-                        && std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|c| c.is_empty())
-                });
+            helper = std::fs::read_to_string(hold.join("ready"))
+                .ok()
+                .and_then(|p| p.trim().parse::<u32>().ok());
             helper.is_some()
         }),
-        "the helper copy holds below A with no argv: {:?}",
+        "the helper copy reports reaching its hold: {:?}",
         std::fs::read_to_string(hold.join("failed"))
     );
     let helper = helper.unwrap();
+    let children =
+        std::fs::read_to_string(format!("/proc/{a}/task/{a}/children")).unwrap_or_default();
+    assert!(
+        children
+            .split_whitespace()
+            .any(|p| p.parse::<u32>() == Ok(helper)),
+        "the helper {helper} is A's child: {children:?}"
+    );
+    assert_eq!(
+        std::fs::read_link(format!("/proc/{helper}/exe")).ok(),
+        Some(helper_id),
+        "the helper {helper} runs the helper copy"
+    );
+    assert_eq!(
+        std::fs::read(format!("/proc/{helper}/cmdline")).ok(),
+        Some(Vec::new()),
+        "the helper {helper} holds with no argv"
+    );
     let key = key_of(helper);
     let input = h.observer.input();
     assert!(input.record(key).is_none(), "no scan ran before the hold");

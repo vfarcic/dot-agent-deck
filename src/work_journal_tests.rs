@@ -223,6 +223,8 @@ fn codec_round_trips_every_kind() {
                 role: Some("coder".into()),
                 schedule: Some("nightly".into()),
                 pane: Some("desktop-0123456789abcdef-3".into()),
+                unit_name: Some("fix-auth".into()),
+                caller: Some(attempt(run, 4)),
             }),
             workspace: Some(
                 Workspace::from_path_with_home(Path::new("/home/someone/code/é"), &home()).unwrap(),
