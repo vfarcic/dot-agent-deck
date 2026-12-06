@@ -14,7 +14,7 @@ The eval reaches a real model on your own credential, so it follows lane 2 (CLAU
 - The `claude` CLI on `PATH`.
 - A credential: your Claude Code login (`~/.claude/.credentials.json` on Linux, the login Keychain on macOS) or `ANTHROPIC_API_KEY`. `--auth auto`, the default, uses the login and falls back to the key. The login's access token must stay valid for 30 more minutes; if it does not, run `claude` once so it refreshes, or pass `--auth api-key`.
 - A disk-backed work dir. The default, `/var/tmp/dad-docs-eval-<user>`, is one on most Linux machines; on Linux the eval reads `/proc/self/mountinfo` and refuses a `--work-dir` on a `tmpfs` or `ramfs` (CLAUDE.md rule 14). Other platforms are not checked.
-- A few minutes. On 2026-12-06 the 99-question set took about 4 minutes at `--concurrency 2` on Haiku, and the CLI reported $0.42 to $0.44 for it; `results.json` records the cost of each run. On a machine short of memory, keep `--concurrency` low: each question is its own `claude` process.
+- A few minutes. On 2026-12-06 the 99-question set took about 4 minutes at `--concurrency 2` on Haiku, and the CLI reported $0.40 to $0.44 per run; `results.json` records the cost of each run. On a machine short of memory, keep `--concurrency` low: each question is its own `claude` process.
 
 ## Running it
 
