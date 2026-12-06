@@ -336,7 +336,10 @@ fn pi_020_live_unarmed_doorbell_waits_for_registration_and_transforms_in_place()
         registration < fetches[0].0,
         "receiver registration precedes intercepted fetch"
     );
-    assert_eq!(fetches[0].1["integration"], "2");
+    assert_eq!(
+        fetches[0].1["integration"],
+        dot_agent_deck::inbox_hub::ADAPTER_INTEGRATION.to_string()
+    );
     assert_eq!(
         fetches[0].1["fetchRx"]
             .as_str()
@@ -360,7 +363,7 @@ fn pi_020_live_unarmed_doorbell_waits_for_registration_and_transforms_in_place()
     );
 }
 
-/// Scenario: Plant a stale extension in a scratch Pi agent directory and start real Pi through the deck. The deck must refresh the files before Pi boots, register integration 2, and let Pi visibly execute and acknowledge a delegated sentinel task once.
+/// Scenario: Plant a stale extension in a scratch Pi agent directory and start real Pi through the deck. The deck must refresh the files before Pi boots, register the current adapter integration, and let Pi visibly execute and acknowledge a delegated sentinel task once.
 #[spec("inbox/pi/021")]
 #[test]
 fn pi_021_live_stale_extension_is_refreshed_before_delegate() {
@@ -381,12 +384,13 @@ fn pi_021_live_stale_extension_is_refreshed_before_delegate() {
             "refreshed bundled {file}"
         );
     }
+    let integration = dot_agent_deck::inbox_hub::ADAPTER_INTEGRATION.to_string();
     assert!(
         pi.timeline()
             .iter()
             .any(|v| v["verb"] == serde_json::json!(["inbox", "wait"])
                 && v["slot"] == "pi"
-                && v["integration"] == "2")
+                && v["integration"] == integration.as_str())
     );
     let name = "refresh-native-4abde9.txt";
     let id = pi.append_task(name);

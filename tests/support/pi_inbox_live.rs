@@ -26,6 +26,11 @@ pub struct Options {
 
 /// Only these variables survive the absent-auth Pi launch. This also excludes
 /// future provider keys instead of depending on a blacklist staying current.
+/// The last three are added after `env -i` by the deck's launch shim, which
+/// `pi` resolves to on the spawn's `PATH`: its `#!/bin/sh` wrapper exports
+/// `PWD`, and the shim sets its loop guard and, for a launch that starts a
+/// conversation, the launch mark (`docs/develop/agent-restore.md`). None of
+/// the three carries a credential.
 const AUTHLESS_ENV: &[&str] = &[
     "HOME",
     "PATH",
@@ -50,6 +55,9 @@ const AUTHLESS_ENV: &[&str] = &[
     "DECK_TEST_PI_EVENTS",
     "DECK_TEST_PI_TIMELINE",
     "DECK_TEST_REAL_BIN",
+    "PWD",
+    dot_agent_deck::telemetry::shim::GUARD_ENV,
+    dot_agent_deck::launch_mark::LAUNCH_MARK_ENV,
 ];
 
 /// `common::check_pi_available`: Pi installed, a credential for
@@ -688,13 +696,18 @@ impl Pi {
         #[cfg(target_os = "linux")]
         {
             let environment = std::fs::read(format!("/proc/{}/environ", self.pid())).unwrap();
-            for entry in environment.split(|b| *b == 0).filter(|v| !v.is_empty()) {
-                let key = std::str::from_utf8(entry.split(|b| *b == b'=').next().unwrap()).unwrap();
-                assert!(
-                    AUTHLESS_ENV.contains(&key),
-                    "unexpected child environment NAME: {key}"
-                );
-            }
+            let unexpected = environment
+                .split(|b| *b == 0)
+                .filter(|v| !v.is_empty())
+                .map(|entry| {
+                    std::str::from_utf8(entry.split(|b| *b == b'=').next().unwrap()).unwrap()
+                })
+                .filter(|key| !AUTHLESS_ENV.contains(key))
+                .collect::<Vec<_>>();
+            assert!(
+                unexpected.is_empty(),
+                "unexpected child environment NAMES: {unexpected:?}"
+            );
         }
     }
     fn save_diagnostics(&self) {
