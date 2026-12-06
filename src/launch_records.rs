@@ -280,7 +280,8 @@ impl FolderIdentity {
     ///   time and the generation that `self` carries is carried by `current`
     ///   with the same value. One that differs, or that `current` does not
     ///   report, makes it another directory: every btrfs subvolume root has
-    ///   inode number 256, and these fields are what tell them apart.
+    ///   inode number 256, and these fields tell one subvolume's root from
+    ///   another's, except a snapshot's from its source's.
     ///
     /// Residual: where `self` carries neither (a filesystem that reports
     /// neither, or a record from a deck that kept neither), the inode number
@@ -288,6 +289,13 @@ impl FolderIdentity {
     /// inode number on another device is taken for the recorded one. It
     /// extends the numbers-only residual [`Self::same_directory`] leaves such
     /// a record.
+    ///
+    /// Residual (PR #2660 fix53, the reviewer's reading of btrfs, not
+    /// measured here): a btrfs snapshot's root inode item is copied from its
+    /// source, birth time and generation included, and the snapshot is given
+    /// a new anonymous device. So a project replaced by a snapshot of itself
+    /// (a snapper or timeshift rollback, which can happen within one boot)
+    /// is taken for the recorded directory.
     ///
     /// Not for the launch-time check (`agent_pty::same_dir`): it compares two
     /// readings within one boot, where another device number is another
@@ -303,6 +311,41 @@ impl FolderIdentity {
         self.ino == current.ino
             && kept(self.born, current.born)
             && kept(self.generation, current.generation)
+    }
+
+    /// PR #2660 fix53: whether two identities that launch records kept, of
+    /// which neither is the later reading, name the same directory when a
+    /// reboot may lie between them. Symmetric in its arguments:
+    ///
+    /// - the same device number: exactly [`Self::same_directory`];
+    /// - another device number: the same inode number, and either both kept
+    ///   neither the birth time nor the generation (the residual
+    ///   [`Self::same_directory_across_boots`] documents), or they share at
+    ///   least one kept field and every field both kept agrees. One side
+    ///   keeping a field the other lacks entirely is no evidence of one
+    ///   directory: it usually means the path led to another kind of
+    ///   filesystem. A birth time alone against a birth time and a
+    ///   generation still matches when the birth time agrees, which is
+    ///   [`Self::of_path`]'s reading of a folder it cannot list.
+    ///
+    /// The btrfs snapshot residual of [`Self::same_directory_across_boots`]
+    /// applies here too.
+    pub fn same_recorded_directory_across_boots(&self, other: &Self) -> bool {
+        if self.dev == other.dev {
+            return self.same_directory(other);
+        }
+        /// `Some(agreed)` when both carry the field.
+        fn compare<T: PartialEq>(a: Option<T>, b: Option<T>) -> Option<bool> {
+            Some(a? == b?)
+        }
+        let kept_nothing = |id: &Self| id.born.is_none() && id.generation.is_none();
+        let compared = [
+            compare(self.born, other.born),
+            compare(self.generation, other.generation),
+        ];
+        self.ino == other.ino
+            && ((kept_nothing(self) && kept_nothing(other))
+                || (compared.contains(&Some(true)) && !compared.contains(&Some(false))))
     }
 
     /// The identity of the directory `file` holds open, `None` when it is no
@@ -1124,6 +1167,84 @@ mod tests {
         assert!(plain.same_directory_across_boots(&at(8, Some((1, 2)), Some(3))));
         assert!(plain.same_directory_across_boots(&FolderIdentity::of_inode(8, 42)));
         assert!(!plain.same_directory_across_boots(&FolderIdentity::of_inode(8, 43)));
+    }
+
+    /// PR #2660 fix53: two recorded identities on different devices are one
+    /// directory only when both kept no birth time or generation, or they
+    /// share a kept field and every field both kept agrees, in either order;
+    /// on one device it is exactly `same_directory`.
+    #[test]
+    fn two_recorded_identities_across_a_device_change_agree_on_shared_kept_fields() {
+        let at = |dev: u64, born: Option<(i64, u32)>, generation: Option<u64>| FolderIdentity {
+            born,
+            generation,
+            ..FolderIdentity::of_inode(dev, 42)
+        };
+        let both_ways = |a: FolderIdentity, b: FolderIdentity| {
+            let forward = a.same_recorded_directory_across_boots(&b);
+            assert_eq!(
+                forward,
+                b.same_recorded_directory_across_boots(&a),
+                "symmetric: {a:?} against {b:?}"
+            );
+            forward
+        };
+        // One side kept fields the other lacks entirely: refused.
+        assert!(!both_ways(at(7, Some((1, 2)), None), at(8, None, None)));
+        assert!(!both_ways(at(7, None, Some(3)), at(8, None, None)));
+        assert!(!both_ways(at(7, Some((1, 2)), Some(3)), at(8, None, None)));
+        // No field both kept: refused.
+        assert!(!both_ways(at(7, Some((1, 2)), None), at(8, None, Some(3))));
+        // Shared kept fields agree: accepted, born-only against both included.
+        assert!(both_ways(
+            at(7, Some((1, 2)), None),
+            at(8, Some((1, 2)), Some(3))
+        ));
+        assert!(both_ways(
+            at(7, Some((1, 2)), Some(3)),
+            at(8, Some((1, 2)), Some(3))
+        ));
+        assert!(both_ways(
+            at(7, None, Some(3)),
+            at(8, Some((1, 2)), Some(3))
+        ));
+        // A shared kept field that differs: refused.
+        assert!(!both_ways(
+            at(7, Some((1, 2)), Some(3)),
+            at(8, Some((1, 3)), Some(3))
+        ));
+        assert!(!both_ways(
+            at(7, Some((1, 2)), Some(3)),
+            at(8, Some((1, 2)), Some(4))
+        ));
+        assert!(!both_ways(
+            at(7, Some((1, 2)), None),
+            at(8, Some((1, 3)), Some(3))
+        ));
+        // The residual: neither kept a field, so the inode number decides.
+        assert!(both_ways(at(7, None, None), at(8, None, None)));
+        assert!(!both_ways(
+            at(7, None, None),
+            FolderIdentity::of_inode(8, 43)
+        ));
+        // Another inode number is another directory, whatever was kept.
+        assert!(!both_ways(
+            at(7, Some((1, 2)), Some(3)),
+            FolderIdentity {
+                ino: 43,
+                ..at(8, Some((1, 2)), Some(3))
+            }
+        ));
+        // The same device: exactly `same_directory`, fix24 and the numbers-only
+        // residual included.
+        for (a, b) in [
+            (at(7, Some((1, 2)), Some(3)), at(7, Some((1, 2)), Some(4))),
+            (at(7, Some((1, 2)), Some(3)), at(7, Some((1, 3)), Some(4))),
+            (at(7, Some((1, 2)), None), at(7, None, None)),
+            (at(7, None, None), at(7, None, None)),
+        ] {
+            assert_eq!(both_ways(a, b), a.same_directory(&b), "{a:?} against {b:?}");
+        }
     }
 
     /// PR #2660 fix22 (fix20 audit B1), on the real filesystem: a directory

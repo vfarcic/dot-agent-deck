@@ -1164,21 +1164,21 @@ impl<'a> Sessions<'a> {
 /// directory. A record without the identity, written by an older deck, is
 /// compared by its string alone.
 ///
-/// PR #2660 fix52: the two records can lie on either side of a reboot that
-/// renumbered the device, so the identities are compared as
-/// [`crate::launch_records::FolderIdentity::same_directory_across_boots`]
-/// compares them. Neither record is the later reading, so it is asked both
-/// ways: they name one directory when either record's kept birth time and
-/// generation are all the other's, which refuses any such field both keep
-/// and that differs. A folder deleted and created again at the path stays
-/// another directory (fix22).
+/// PR #2660 fix52, fix53: the two records can lie on either side of a reboot
+/// that renumbered the device, and neither is the later reading, so the
+/// identities are compared with the symmetric
+/// [`crate::launch_records::FolderIdentity::same_recorded_directory_across_boots`]:
+/// on one device exactly `same_directory`; on two, the same inode number and
+/// either neither record kept a birth time or a generation, or they share
+/// one and every one both kept agrees. One record keeping a field the other
+/// lacks entirely names no shared folder. A folder deleted and created again
+/// at the path stays another directory wherever the filesystem records one of
+/// those fields (fix22).
 fn same_recorded_folder(a: &LaunchRecord, b: &LaunchRecord) -> bool {
     a.cwd.is_some()
         && a.cwd == b.cwd
         && match (a.cwd_identity, b.cwd_identity) {
-            (Some(a), Some(b)) => {
-                a.same_directory_across_boots(&b) || b.same_directory_across_boots(&a)
-            }
+            (Some(a), Some(b)) => a.same_recorded_directory_across_boots(&b),
             _ => true,
         }
 }
@@ -1717,7 +1717,11 @@ fn verified_folder(
     // unmoved folder (btrfs subvolumes, device-mapper, overlay), so the
     // record is compared as one from an earlier boot: another device number
     // is accepted where the inode number and every birth time and generation
-    // the record kept still match. A recreated folder stays refused.
+    // the record kept still match. A recreated folder stays refused where the
+    // filesystem records a birth time or a generation; where it records
+    // neither, a recreated folder that reuses the inode number is accepted
+    // (the numbers-only residual), as is a btrfs snapshot that replaced the
+    // folder, whose root keeps its source's birth time and generation.
     if expected
         .is_some_and(|expected| !expected.same_directory_across_boots(&dir.folder_identity()))
     {
@@ -4103,6 +4107,21 @@ mod tests {
             );
         }
 
+        /// Scenario: Delete an agent's project, create a new folder at the same real path, and give the launch record a different device number as a reboot would. The stop forecast must still refuse the agent as folder-moved through the across-a-reboot comparison, not only the same-device one.
+        #[test]
+        fn a_recreated_folder_on_a_renumbered_device_still_refuses_restore() {
+            let (root, path) = project();
+            let mut launch = record(&path);
+            renumber_device(&mut launch);
+            assert_eq!(forecast(root.path(), &launch), vec![]);
+            let _original = recreate(&path);
+            assert_eq!(
+                forecast(root.path(), &launch),
+                vec![(0, RestoreReason::FolderMoved)],
+                "a folder created again at the launch path is not the agent's folder, whatever the device"
+            );
+        }
+
         /// Scenario: Compare two team members' launch records for the same real project across a device renumber. They must still share a folder so restoring the second member can run beside the first restored member.
         #[test]
         fn a_renumbered_device_keeps_the_recorded_team_folder_shared() {
@@ -4126,6 +4145,76 @@ mod tests {
             assert!(
                 !same_recorded_folder(&original, &later),
                 "a folder created again at the launch path is not the recorded team folder"
+            );
+        }
+
+        /// Scenario: Compare a team member's launch record, given a different device number as a reboot would, with one made after its project was deleted and a new folder created at the same real path. They must not count as a shared team folder in either order, because the new folder is another directory.
+        #[test]
+        fn a_recreated_folder_on_a_renumbered_device_is_not_the_recorded_team_folder() {
+            let (_root, path) = project();
+            let mut original = record(&path);
+            renumber_device(&mut original);
+            let _held = recreate(&path);
+            let later = record(&path);
+            assert!(
+                !same_recorded_folder(&original, &later),
+                "a folder created again at the launch path is not the recorded team folder"
+            );
+            assert!(!same_recorded_folder(&later, &original));
+        }
+
+        /// Scenario: Compare two launch records for one folder string whose identities sit on different devices with the same inode number, as two records on either side of a reboot would. They share the folder only when both kept no birth time or generation, or they share one of those and every one both kept agrees; one record keeping a field the other lacks entirely refuses, in either order.
+        #[test]
+        fn records_on_two_devices_share_a_folder_only_on_agreeing_kept_fields() {
+            let (_root, path) = project();
+            let with = |dev: u64, born: Option<(i64, u32)>, generation: Option<u64>| {
+                let mut record = record(&path);
+                record.cwd_identity = Some(FolderIdentity {
+                    dev,
+                    ino: 42,
+                    born,
+                    generation,
+                });
+                record
+            };
+            let shared = |a: &LaunchRecord, b: &LaunchRecord| {
+                (same_recorded_folder(a, b), same_recorded_folder(b, a))
+            };
+            assert_eq!(
+                shared(&with(7, Some((1, 2)), None), &with(8, None, None)),
+                (false, false),
+                "a birth time on one side and nothing on the other is no evidence of one folder"
+            );
+            assert_eq!(
+                shared(&with(7, None, Some(3)), &with(8, None, None)),
+                (false, false),
+                "a generation on one side and nothing on the other is no evidence of one folder"
+            );
+            assert_eq!(
+                shared(
+                    &with(7, Some((1, 2)), None),
+                    &with(8, Some((1, 2)), Some(3))
+                ),
+                (true, true),
+                "a birth time both kept agrees: the unlistable-folder fallback against a full reading"
+            );
+            assert_eq!(
+                shared(&with(7, None, None), &with(8, None, None)),
+                (true, true),
+                "the documented residual: neither kept a field, so the inode number decides"
+            );
+            assert_eq!(
+                shared(
+                    &with(7, Some((1, 2)), Some(3)),
+                    &with(8, Some((1, 3)), Some(3))
+                ),
+                (false, false),
+                "a field both kept that differs is another directory"
+            );
+            assert_eq!(
+                shared(&with(7, Some((1, 2)), None), &with(8, None, Some(3))),
+                (false, false),
+                "no field both kept: nothing to compare"
             );
         }
 
@@ -4183,7 +4272,7 @@ mod tests {
             assert!(!same_recorded_folder(&launch, &record(&path)));
         }
 
-        /// Scenario: Give an agent's launch record a different device number and drop the birth time and generation it kept, as a record from a filesystem that reports neither looks after a reboot. The stop forecast must let the agent come back, matched by its inode number alone, and the record must still share a folder with one taken now.
+        /// Scenario: Give an agent's launch record a different device number and drop the birth time and generation it kept, as a record from a filesystem that reports neither looks after a reboot. The stop forecast must let the agent come back, matched by its inode number alone; the record shares a folder with another record that also kept neither, but not with one taken now that kept them (PR #2660 fix53).
         #[test]
         fn a_renumbered_device_without_kept_fields_is_matched_by_the_inode() {
             let (root, path) = project();
@@ -4197,7 +4286,24 @@ mod tests {
                 vec![],
                 "the documented residual: the inode number alone decides when the record kept nothing else"
             );
-            assert!(same_recorded_folder(&launch, &record(&path)));
+            let mut bare_now = record(&path);
+            let identity = bare_now.cwd_identity.as_mut().unwrap();
+            identity.born = None;
+            identity.generation = None;
+            assert!(
+                same_recorded_folder(&launch, &bare_now),
+                "two records that both kept neither field: the residual"
+            );
+            let now = record(&path);
+            if now
+                .cwd_identity
+                .is_some_and(|id| id.born.is_some() || id.generation.is_some())
+            {
+                assert!(
+                    !same_recorded_folder(&launch, &now) && !same_recorded_folder(&now, &launch),
+                    "one record kept fields the other lacks entirely: no shared folder"
+                );
+            }
         }
     }
 
