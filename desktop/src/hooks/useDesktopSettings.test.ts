@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, type AppearanceMode, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type AppearanceMode, type DesktopSettingsDto } from "../lib/bridge";
 import { PartialSettingsSaveError } from "../lib/settingsError";
 import type { DeckRuntimeState } from "../types";
 import { useDesktopSettings } from "./useDesktopSettings";
@@ -501,11 +501,11 @@ describe("useDesktopSettings deck-list event", () => {
     type Snapshot = { settings: DesktopSettingsDto; path: string; problem?: string };
     const reads: ((snapshot: Snapshot) => void)[] = [];
     const getSettings = vi.fn(() => new Promise<Snapshot>((resolve) => { reads.push(resolve); }));
-    const { value, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings), getSettings as unknown as DeckRuntimeState["getSettings"]);
     const hook = renderHook(() => useDesktopSettings(value));
     await waitFor(() => expect(listeners).toHaveLength(1));
     await waitFor(() => expect(reads).toHaveLength(2));
-    return { hook, reads };
+    return { hook, reads, fire };
   }
 
   /// Scenario: The window sends its first settings read and, once the listener registers, a second one. The backend runs them out of order: the second answers first with an older Light document, then the first answers with a newer Dark document saved in between. The window shows Dark, the newer document, rather than keeping the one that merely answered first (auditor review R20, PR #2676).
@@ -626,7 +626,7 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.settings).toEqual(withNewDeck(withMode("light")));
   });
 
-  /// Scenario: The user picks Dark and that save is in flight when a deck-list event brings a new deck. The save then fails with no disk document; the new deck appears and Dark stays on screen, still marked unsaved (Qodo, PR #2676).
+  /// Scenario: The user picks Dark and that save is in flight when a deck-list event brings a new deck. The save then fails with no disk document; the window shows the event's deck list, so the new deck appears, and Dark, which is not a deck change, stays on screen, still marked unsaved (Qodo, PR #2676).
   it("desktop/add-deck/006: a failed save in flight neither hides a new deck nor loses the user's edit", async () => {
     const { pending, saveSettings } = deferredSaves();
     const { value, fire, listeners } = withDeckList(saveSettings);
@@ -644,7 +644,7 @@ describe("useDesktopSettings deck-list event", () => {
     expect(hook.result.current.saveError).toContain("disk full");
   });
 
-  /// Scenario: A save of Dark is in flight when a deck-list event brings a new deck, and the user then picks Light. Both saves fail with no disk document. The event was held for the later save rather than dropped, so the new deck still appears, with Light on screen; the next save sends both edits.
+  /// Scenario: A save of Dark is in flight when a deck-list event brings a new deck, and the user then picks Light. Both saves fail with no disk document. The event was held for the later save rather than dropped, so its deck list is shown with the new deck, and Light stays on screen; the next save sends the appearance edit, diffed against that deck list.
   it("desktop/add-deck/006: a deck-list event held for a later save survives that save failing", async () => {
     const { pending, bases, saveSettings } = deferredSaves();
     const { value, fire, listeners } = withDeckList(saveSettings);
@@ -673,7 +673,7 @@ describe("useDesktopSettings deck-list event", () => {
     expect(bases[2]?.endpoints?.remote).toEqual([NEW_DECK]);
   });
 
-  /// Scenario: A save of Dark is in flight when a deck-list event brings a new deck, and the user then renames a deck. The save succeeds with a reply read before the event; the rename fails without a disk document. The event was held for the rename, so the new deck still appears.
+  /// Scenario: A save of Dark is in flight when a deck-list event brings a new deck, and the user then renames a deck. The save succeeds with a reply read before the event; the rename fails without a disk document. The event was held for the rename, so its deck list is shown and the new deck still appears.
   it("desktop/add-deck/006: a deck-list event held for a rename survives the rename failing", async () => {
     const { pending, saveSettings } = deferredSaves();
     const { value, fire, listeners } = withDeckList(saveSettings);
@@ -692,6 +692,109 @@ describe("useDesktopSettings deck-list event", () => {
 
     await waitFor(() => expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]));
     expect(hook.result.current.settings.appearance.mode).toBe("dark");
+  });
+
+  /** A runtime whose settings reads answer with `start` and whose deck-list subscription the test fires by hand. */
+  async function startedWith(start: DesktopSettingsDto) {
+    const getSettings = vi.fn(async () => ({ settings: structuredClone(start), path: "/tmp/desktop.toml" }));
+    const saves = deferredSaves();
+    const { value, fire, listeners } = withDeckList(saves.saveSettings, getSettings as unknown as DeckRuntimeState["getSettings"]);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(hook.result.current.settings.endpoints).toEqual(start.endpoints));
+    return { hook, fire, ...saves };
+  }
+
+  const OLD_A = { id: "deck0000000000a1", host: "old-host.example", port: 22, name: "a", socket: "/run/user/1000/dot-agent-deck-attach.sock" };
+
+  /// Scenario: The window shows deck A at its old host and the user removes it, but that save fails without a disk document. A terminal then re-adds a deck named A at a new host, so with A's id, beside a new deck. The window shows the disk list — A at its new host and the new deck — with the save error still visible, and the next save is diffed against that list, so it does not remove the replacement A (auditor review R23, PR #2676).
+  it("desktop/add-deck/006: a failed deck removal does not remove a same-named replacement on the next save", async () => {
+    const NEW_A = { ...OLD_A, host: "new-host.example" };
+    const { hook, fire, pending, sent, bases } = await startedWith({ ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [OLD_A], selection: LOCAL_ENDPOINT_SELECTION }, revision: 1 });
+
+    await act(async () => { hook.result.current.save({ ...hook.result.current.settings, endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } }); });
+    await act(async () => { pending[0].reject(new Error("disk full")); });
+    const disk = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [NEW_A, NEW_DECK], selection: LOCAL_ENDPOINT_SELECTION }, revision: 2 };
+    await act(async () => { fire(disk); });
+
+    await waitFor(() => expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_A, NEW_DECK]));
+    expect(hook.result.current.saveError).toContain("disk full");
+
+    await act(async () => { hook.result.current.save({ ...hook.result.current.settings, appearance: { mode: "dark" } }); });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    // A at its new host is in the base only because it is on disk, and the
+    // save keeps it: no delta removes it.
+    expect(bases[1]?.endpoints).toEqual(disk.endpoints);
+    expect(sent[1]?.endpoints).toEqual(disk.endpoints);
+  });
+
+  /// Scenario: The window shows one remote deck A and the user selects it, but that save fails without a disk document. A terminal then removes A, and the deck-list event's document has no deck section at all. The window shows no remote decks, and the selection falls back to the local deck rather than naming A (auditor review R23, PR #2676).
+  it("desktop/add-deck/006: a disk document without a deck section clears a failed selection's removed deck", async () => {
+    const { hook, fire, pending } = await startedWith({ ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [OLD_A], selection: LOCAL_ENDPOINT_SELECTION }, revision: 1 });
+
+    await act(async () => { hook.result.current.save({ ...hook.result.current.settings, endpoints: { remote: [OLD_A], selection: OLD_A.id } }); });
+    await act(async () => { pending[0].reject(new Error("disk full")); });
+    await act(async () => { fire({ ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 2 }); });
+
+    await waitFor(() => expect(hook.result.current.settings.endpoints?.remote ?? []).toEqual([]));
+    expect(hook.result.current.settings.endpoints?.selection ?? LOCAL_ENDPOINT_SELECTION).toBe(LOCAL_ENDPOINT_SELECTION);
+    expect(hook.result.current.saveError).toContain("disk full");
+  });
+
+  /// Scenario: The user picks Dark and adds a deck in one save, and a deck-list event bringing another new deck arrives while that save is in flight. The save fails without a disk document. The window shows the disk deck list, without the deck the user added, keeps Dark on screen as unsaved, and the next save carries Dark but not the dropped deck (auditor review R23, PR #2676).
+  it("desktop/add-deck/006: a failed save's deck change gives way to a held deck list while its other edits stay", async () => {
+    const ADDED = { id: "deck0000000added", host: "added-host.example", port: 22, name: "added", socket: "/run/user/1000/dot-agent-deck-attach.sock" };
+    const { pending, sent, bases, saveSettings } = deferredSaves();
+    const { value, fire, listeners } = withDeckList(saveSettings);
+    const hook = renderHook(() => useDesktopSettings(value));
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+
+    await act(async () => { hook.result.current.save({ ...withMode("dark"), endpoints: { remote: [ADDED], selection: LOCAL_ENDPOINT_SELECTION } }); });
+    await act(async () => { fire(withNewDeck()); });
+    await act(async () => { pending[0].reject(new Error("disk full")); });
+
+    await waitFor(() => expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]));
+    expect(hook.result.current.settings.appearance.mode).toBe("dark");
+    expect(hook.result.current.saveError).toContain("disk full");
+
+    await act(async () => { hook.result.current.save({ ...hook.result.current.settings }); });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(bases[1]?.appearance.mode).toBe("system");
+    expect(bases[1]?.endpoints).toEqual(withNewDeck().endpoints);
+    expect(sent[1]?.appearance.mode).toBe("dark");
+    expect(sent[1]?.endpoints).toEqual(withNewDeck().endpoints);
+  });
+
+  /// Scenario: Both settings reads capture the file while it cannot be read, and both answer late. Meanwhile the file is repaired and a deck-list event brings the healthy document with a new deck, which the window shows. The old reads' unreadable-file warnings then arrive, and the window does not show them (auditor review R23, PR #2676).
+  it("desktop/add-deck/006: a read's unreadable-file warning older than a shown deck-list event is not shown", async () => {
+    const { hook, reads, fire } = await twoReads();
+
+    await act(async () => { fire({ ...withNewDeck(), revision: 3 }); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    await act(async () => { reads[0]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 }, path: "/tmp/desktop.toml", problem: UNREADABLE }); });
+    await act(async () => { reads[1]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 2 }, path: "/tmp/desktop.toml", problem: UNREADABLE }); });
+
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(hook.result.current.problem).toBeUndefined();
+    expect(hook.result.current.saveError).toBeUndefined();
+  });
+
+  /// Scenario: One settings read answers with the file while it cannot be read, and the window warns about it. A deck-list event then brings the repaired, healthy document; the warning goes away, and the other read, older still, answering afterwards with the same warning does not bring it back (auditor review R23, PR #2676).
+  it("desktop/add-deck/006: a shown deck-list event clears an older read's unreadable-file warning", async () => {
+    const { hook, reads, fire } = await twoReads();
+
+    await act(async () => { reads[1]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 2 }, path: "/tmp/desktop.toml", problem: UNREADABLE }); });
+    expect(hook.result.current.problem).toBe(UNREADABLE);
+
+    await act(async () => { fire({ ...withNewDeck(), revision: 3 }); });
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(hook.result.current.problem).toBeUndefined();
+
+    await act(async () => { reads[0]({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 }, path: "/tmp/desktop.toml", problem: UNREADABLE }); });
+    expect(hook.result.current.problem).toBeUndefined();
+    expect(hook.result.current.saveError).toBeUndefined();
   });
 
   /// Scenario: The initial settings read captured a document without the new deck. A newer deck-list event arrives before that read resolves; the late initial reply must not hide the new deck, and loading still completes with the file path.

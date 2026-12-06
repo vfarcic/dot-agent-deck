@@ -5486,22 +5486,34 @@ mod tests {
         let order = std::sync::Arc::new(tokio::sync::Mutex::new(()));
 
         // A write holding the order: the load must not read until it lets go.
+        // Polled once by hand rather than spawned and given time, so "it is
+        // waiting" is observed: that poll returns pending without having run
+        // the read.
         let write = order.clone().lock_owned().await;
-        let load = tokio::spawn({
-            let (order, path, remotes) = (order.clone(), path.clone(), remotes.clone());
-            async move {
-                load_snapshot_in_order(&order, move || load_snapshot_at(&path, &remotes)).await
+        let read_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut load = Box::pin(load_snapshot_in_order(&order, {
+            let (read_ran, path, remotes) = (read_ran.clone(), path.clone(), remotes.clone());
+            move || {
+                read_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                load_snapshot_at(&path, &remotes)
             }
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }));
+        let first_poll = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(load.as_mut(), cx))
+        })
+        .await;
         assert!(
-            !load.is_finished(),
+            first_poll.is_pending(),
             "a load must wait for the write holding the order"
+        );
+        assert!(
+            !read_ran.load(std::sync::atomic::Ordering::SeqCst),
+            "a load must not read while a write holds the order"
         );
         std::fs::write(&path, "[appearance]\nmode = \"light\"\n").unwrap();
         let written = next_settings_revision();
         drop(write);
-        let after_write = load.await.unwrap().unwrap();
+        let after_write = load.await.unwrap();
         assert_eq!(after_write.settings.appearance.mode, AppearanceMode::Light);
         assert!(after_write.revision.unwrap() > written);
 
