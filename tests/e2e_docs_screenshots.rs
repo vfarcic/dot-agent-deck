@@ -1690,8 +1690,6 @@ if '-L' not in args:
     # ssh hands its last argument to the remote user's shell.
     done = subprocess.run(['/bin/sh', '-c', args[-1]], env=REMOTE_ENV, cwd=REMOTE_HOME)
     sys.exit(done.returncode)
-with open(PID_LOG, 'a') as log:
-    log.write(str(os.getpid()) + '\n')
 local, remote = args[args.index('-L') + 1].split(':', 1)
 listener = socket.socket(socket.AF_UNIX)
 listener.bind(local)
@@ -1747,7 +1745,6 @@ case "$*" in
     [ "$(sed -n 's/^WorkingDirectory=//p' "$unit")" = "~" ] && cd "$HOME"
     env $envs DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=60 "$bin" daemon serve \
       </dev/null >>"$STUB_DIR/serve.log" 2>&1 &
-    echo $! > "$STUB_DIR/serve.pid"
     ;;
 esac
 exit 0
@@ -1761,38 +1758,22 @@ const REMOTE_CLI_DISPLAY_HOME: &str = "/home/dev";
 /// image shows it: a systemd user service's runtime directory.
 const REMOTE_CLI_DISPLAY_RUN: &str = "/run/user/1000/dot-agent-deck";
 
-/// Stops the daemon the scene's stand-in `systemctl` started, and any `ssh -L`
-/// stand-in still running, each by the pid it recorded (CLAUDE.md rule 12's
-/// teardown bullet), however the scene ends.
+/// Stops the daemon the scene's stand-in `systemctl` started, however the
+/// scene ends, by running `daemon stop` against that daemon's own sockets: the
+/// stop identifies the daemon by the connection it answers on, not by a pid
+/// recorded earlier, so a pid the system has since reused is never signalled.
+/// If the stop fails, the daemon's one-minute idle shutdown ends it.
+///
+/// The `ssh -L` stand-in needs nothing here: it is `remote test`'s tunnel
+/// child, which `remote test` signals by its process group and reaps before
+/// it exits.
 struct RemoteCliGuard {
-    serve_pid: PathBuf,
-    ssh_pids: PathBuf,
+    stop: std::process::Command,
 }
 
 impl Drop for RemoteCliGuard {
     fn drop(&mut self) {
-        let mut pids: Vec<i32> = std::fs::read_to_string(&self.ssh_pids)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.trim().parse().ok())
-            .collect();
-        if let Some(pid) = std::fs::read_to_string(&self.serve_pid)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-        {
-            pids.push(pid);
-        }
-        for pid in pids {
-            if !common::process_running(pid) {
-                continue;
-            }
-            // SAFETY: kill(2) on a pid this scene's own stand-in recorded.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-            if !common::wait_until(Duration::from_secs(10), || !common::process_running(pid)) {
-                // SAFETY: as above.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        let _ = self.stop.output();
     }
 }
 
@@ -1836,11 +1817,6 @@ fn docs_screenshot_remote_add_cli() {
     };
     script(&stubs.join("systemctl"), REMOTE_CLI_SYSTEMCTL);
     script(&stubs.join("loginctl"), "#!/bin/sh\necho yes\n");
-    let _guard = RemoteCliGuard {
-        serve_pid: stubs.join("serve.pid"),
-        ssh_pids: local_stubs.join("ssh-pids"),
-    };
-
     let mut remote_env: Vec<(String, String)> = vec![
         ("HOME".into(), remote_home.display().to_string()),
         (
@@ -1878,15 +1854,23 @@ fn docs_screenshot_remote_add_cli() {
             .into_iter()
             .map(|(key, value)| (key.to_string(), value)),
     );
+    let mut stop = std::process::Command::new(common::contained_deck_binary());
+    stop.args(["daemon", "stop"])
+        .env_clear()
+        .envs(remote_env.iter().map(|(key, value)| (key, value)))
+        .current_dir(&remote_home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _guard = RemoteCliGuard { stop };
     let env_map: serde_json::Map<String, serde_json::Value> = remote_env
         .into_iter()
         .map(|(key, value)| (key, serde_json::Value::String(value)))
         .collect();
     let definitions = format!(
-        "REMOTE_ENV = {}\nREMOTE_HOME = {}\nPID_LOG = {}\n",
+        "REMOTE_ENV = {}\nREMOTE_HOME = {}\n",
         serde_json::Value::Object(env_map),
         serde_json::to_string(&remote_home).unwrap(),
-        serde_json::to_string(&local_stubs.join("ssh-pids")).unwrap(),
     );
     let ssh = local_stubs.join("ssh");
     script(
