@@ -79,10 +79,10 @@ Other `remote` subcommands:
 
 The desktop app shows a remote daemon's agents beside the local ones, through an ssh tunnel. **Add a deck** on the Dashboard installs and registers the deck for you ([Let an agent add the host](#let-an-agent-add-the-host)). To add a host by hand, DOT Deck must already be installed there:
 
-1. Install DOT Deck on the host, most simply with `dot-agent-deck remote add my-vm deck@198.51.100.10` from a machine with the CLI.
-2. Open **Settings → Daemons** and press **Add a daemon**, fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Then press **Test connection** in **Settings → Daemons**, which also finds the daemon's socket and saves it once the daemon answers.
-3. Pick the daemon, or **All daemons**, in the Dashboard's **Daemon** selector. With no daemon running on the host, press **Start daemon** and confirm ([Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)).
-4. A daemon with no agents and no enabled schedules exits about 30 seconds after its last client disconnects. To keep it up, run it as a service: pass `--service` to `remote add`, or run `~/.local/bin/dot-agent-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)).
+1. **Register the host from a terminal**, the simplest route: `dot-agent-deck remote add my-vm deck@198.51.100.10 --service` installs DOT Deck there, runs its daemon as a service and adds it to the list the app shares, so the app shows it within a few seconds. Skip step 2.
+2. **Or add a host whose deck is already installed** in **Settings → Daemons → Add a daemon**: fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Make sure its daemon runs, for example as a service with `~/.local/bin/dot-agent-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)).
+3. **Press Test connection** in **Settings → Daemons** with the daemon chosen. It finds the daemon's socket and saves it once the daemon answers; until then the Dashboard shows **Daemon not configured**.
+4. Pick the daemon, or **All daemons**, in the Dashboard's **Daemon** selector. If its daemon stops later, its section offers **Start daemon** ([Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)). A daemon that is not a service exits about 30 seconds after its last client disconnects when it has no agents and no enabled schedules.
 
 [Daemons](desktop/daemons.md) explains every field and **Test connection** result. The app runs ssh non-interactively and never accepts a new host key on its own, even with `StrictHostKeyChecking accept-new`: the key must verify against your known-hosts files (a host certificate authority included) or a `KnownHostsCommand`, so connect once with a plain `ssh` first.
 

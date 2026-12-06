@@ -53,7 +53,7 @@ The form is enabled once a directory is chosen, shown as **Dir**. **Mode** choos
 | **dispatcher** | A dispatcher agent. See [Dispatcher Mode](../dispatcher-mode.md). |
 | **add a deck** | An agent that installs the deck on another machine and adds it to your Dashboard, asking you for what it needs. The Dashboard's **Add a deck** button starts the same agent with fewer steps, and from a terminal `dot-agent-deck remote setup` does. See [Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine). |
 
-Two orchestrations with the same name show disabled chips asking you to rename one. A daemon from a release before **add a deck** does not offer that chip.
+Two orchestrations with the same name show disabled chips asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing, and a daemon from a release before **add a deck** does not offer that chip.
 
 **Name** is pre-filled with the directory's name. For an orchestration, a name a live orchestration uses on that daemon is refused, and you are warned when the directory already runs an orchestration on that daemon.
 

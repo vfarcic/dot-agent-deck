@@ -25,7 +25,7 @@ Press **Add a deck** at the bottom of the Dashboard (it is always there), or say
 - with several, a picker with one button per agent, which remembers your choice, plus **Other…** to type a command such as `devbox run agent`;
 - with none, a message pointing to installing an agent and to `dot-agent-deck remote add`.
 
-When the Daemon selector shows one remote daemon, choose **This machine** or **All daemons** first; when this machine's daemon is too old to start the agent, the app says to upgrade it. The app checks that the agent is installed, not that it is logged in. Never type an API key, token, password or recovery code into the agent's pane or the **Other…** command, where the agent can read it: sign the agent in from your own terminal instead.
+When the Daemon selector shows one remote daemon, choose **This machine** or **All daemons** first; when this machine's daemon is too old to start the agent, the app says to upgrade it. The app checks that the agent is installed, not that it is logged in: an agent that is not asks you to log in, and a sign-in it opens in your browser is finished there. Never type an API key, token, password or recovery code into the agent's pane or the **Other…** command, where the agent can read it: sign the agent in from your own terminal instead.
 
 In its pane the agent:
 
