@@ -1671,6 +1671,36 @@ fn bundles_split_the_pages_by_area_and_llms_txt_links_each() {
     }
 }
 
+/// Scenario: Build the fixture site and read its `llms.txt`. The area bundles
+/// are offered before `llms-full.txt`, which is described as the everything
+/// file with its size in approximate tokens.
+#[test]
+fn llms_txt_offers_the_bundles_before_the_full_corpus_with_its_size() {
+    let fx = Fixture::new();
+    let site = build(&fx.config).unwrap();
+    let llms = site.text("llms.txt").unwrap();
+    let full = site.text("llms-full.txt").unwrap();
+    let bundle_at = llms
+        .find("(https://example.test/llms-desktop.txt)")
+        .expect("bundle link");
+    let full_at = llms
+        .find("[llms-full.txt](https://example.test/llms-full.txt)")
+        .expect("full link");
+    assert!(bundle_at < full_at, "{llms}");
+    let size = format!("(about {} tokens)", approximate_tokens(full.len()));
+    assert!(llms[full_at..].contains(&size), "{size} missing:\n{llms}");
+    assert!(llms.contains("large context"), "{llms}");
+    assert_eq!(
+        [
+            approximate_tokens(0),
+            approximate_tokens(1_996),
+            approximate_tokens(2_002),
+            approximate_tokens(760_000)
+        ],
+        ["0k", "0k", "1k", "190k"]
+    );
+}
+
 #[test]
 fn the_real_bundles_hold_every_page_once_in_manifest_order() {
     let config = SiteConfig::from_workspace(&workspace_root());

@@ -33,11 +33,11 @@ chmod +x ~/.local/bin/dot-agent-deck
 
 **macOS without Homebrew:** download `dot-agent-deck-darwin-arm64` (Apple silicon) or `dot-agent-deck-darwin-amd64` (Intel) the same way; see [Download Binary](installation.md#download-binary).
 
-**Windows:** native Windows is not supported ([#164](https://github.com/vfarcic/dot-agent-deck/issues/164)). Install [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps inside it.
+**Windows:** native Windows is not supported. Install [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps inside it.
 
 [Installation](installation.md) has the desktop app's details and the other methods (Nix, building from source).
 
-**Check** (the TUI and the CLI, or the desktop app on Linux, whose `.deb` installs `dot-agent-deck`):
+**Check** (the CLI, or the desktop app on Linux):
 
 ```bash
 dot-agent-deck --version    # prints: dot-agent-deck <version>
@@ -47,7 +47,7 @@ With only the desktop app on macOS, `dot-agent-deck` is not on your `PATH`: chec
 
 If this says `command not found` after the Linux download, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
 
-`dot-agent-deck docs` lists the documentation built into this binary, and `dot-agent-deck docs <topic>` prints a page, for example `dot-agent-deck docs orchestration`. That copy matches the installed version. If `dot-agent-deck docs` reports an unrecognized subcommand, the installed version predates it: read the documentation at [deck.devopstoolkit.ai/llms.txt](https://deck.devopstoolkit.ai/llms.txt) instead, which follows the latest release rather than your installed version.
+`dot-agent-deck docs` lists the documentation built into this binary, which matches the installed version, and `dot-agent-deck docs <topic>` prints a page, for example `dot-agent-deck docs orchestration`. If it reports an unrecognized subcommand, read [deck.devopstoolkit.ai/llms.txt](https://deck.devopstoolkit.ai/llms.txt) instead, which follows the latest release.
 
 ## Step 2: Launch the deck
 
@@ -77,7 +77,7 @@ On startup the deck installs its status hooks for the agents it detects (see [Ag
 2. Move with `j`/`k` (or the arrow keys), open the highlighted directory with `l` or `Enter`, and go up with `h`. When you are inside the directory the agent should work in, press `Space` to choose it. (`Enter` on a directory with no subdirectories also chooses it.)
 3. In the **New Agent** form, leave **Mode** on `No mode` and press `Enter` to move to **Name** (pre-filled from the directory), then `Enter` again to move to **Command**. Type the command, for example `claude`, and press `Enter` to submit. `Tab` / `Shift+Tab` also move between fields, and `Esc` cancels.
 
-**Check:** a row (desktop) or card (TUI) appears for the agent. After you give the agent a prompt, its status moves from **Idle** to **Thinking** or **Working**, in both clients. The desktop app shows one row per agent under its daemon's section, with its status, name and uptime; the TUI shows each agent as a card in a column on the left, with its status, directory and last prompt, beside the focused agent's terminal pane. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
+**Check:** a row (desktop) or card (TUI) appears for the agent, and after you give it a prompt its status moves from **Idle** to **Thinking** or **Working**. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
 
 ## Step 4: Type into the agent, and come back
 
@@ -87,7 +87,7 @@ On startup the deck installs its status hooks for the agents it detects (see [Ag
 
 - `Ctrl+d` switches between the two.
 - In command mode, `j`/`k` select a card, `Enter` or `1`–`9` focus a pane, and `?` shows every shortcut.
-- The pane column shows the focused agent's pane at full height; focusing another card shows its pane instead, and `Ctrl+z` gives the pane the whole frame.
+- The pane column shows the focused agent's pane; `Ctrl+z` gives it the whole frame.
 - To copy text out of a pane, drag across it; in command mode `v` opens copy mode (the chip reads ` COPY `) to select with the keyboard. See [Copying text](keyboard-shortcuts.md#copying-text).
 - Everything is clickable too: the buttons along the bottom carry their shortcuts.
 
@@ -111,7 +111,7 @@ After a reboot or a crash, the daemon stays down until a client starts it: **Sta
 
 ## Next steps
 
-This page stops at one running agent. Most setups want more than that, so if the goal is larger, continue with the page for it: several agents working together (for example a coder, a reviewer and an orchestrator that hands them work) is [Orchestration](orchestration.md).
+This page stops at one running agent. For more, continue with the page for your goal:
 
 | Goal | Where |
 |---|---|

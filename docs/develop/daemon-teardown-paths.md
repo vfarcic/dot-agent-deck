@@ -116,3 +116,11 @@ The five rows above stop the **daemon**. `AttachRequest::CloseAgents`, the reque
 - The disclosure is a record, not a prevention. A stray `SIGTERM` still takes the daemon and the agents it manages down; you will simply know which ones they were. Prevention for the specific cause that prompted #1109 — cross-version sandbox teardown with an unscoped `pkill` — is `CLAUDE.md` rule 12's teardown step.
 - #428's "Still open" item 1, the e2e harness's unisolated attach socket, is a separate live problem and is untouched here.
 - Nothing here identifies a `SIGTERM` sender. The inventory says what was lost, not who asked.
+
+## `close` details taken off the user page (issue #2664, second trim)
+
+- `--all --yes` beyond 256 units closes the 256 it listed and says more are running.
+- `--json`: entries of `listed` always carry `panes`, and carry `name`, `unit_id`, `reported`, `completed_at_ms`, `worktree`, `branch` and `clone` only when there is something to report. An entry of `targets` or `listed` carries `truncated: true` when one of its lists, or a long field of a report too large to send whole, was shortened (fields end in `…`); every pane of a closed unit is stopped regardless.
+- `busy` per agent: Pi reports **Needs Input** for another extension's dialog (refused as busy); an `agy` started from a shell in a pane reports **Needs Input** only from its first prompt on; an agent whose status the deck has not heard yet is not refused as busy.
+- `kept: holds other worktrees` names up to 16 of them, and is shown instead of `uncommitted changes` when both apply.
+- An unconfirmed stop keeps the agent's cleanup record, so retrying the same close can finish the stop and its cleanup.

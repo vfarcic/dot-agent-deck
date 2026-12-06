@@ -35,3 +35,10 @@ PRD #120 shipped a scheduled issue dispatch: a `[scheduled_tasks.issue_dispatch]
 What remains of it on purpose: the loader recognises an entry that still carries the table and refuses it with an error naming the entry and saying the feature was removed (`issue_dispatch_removed` in `src/config.rs`), rather than letting serde drop the unknown table: an entry that also set a `command` would then load as an ordinary task and fire its per-issue template, such as `Work on issue {{issue_number}}`, as a plain prompt. The refusal goes through the ordinary malformed-entry path, so the entry is skipped and reported, and its siblings still load.
 
 The same issue fixed scheduled fires that open an orchestration: they now compose the orchestrator's context the way `dispatch --orchestration` does, so the orchestrator is told its role, its team and the delegation protocol, with the task's prompt as its task. Before, the orchestrator received the bare prompt and worked alone.
+
+## Taken off the user page in the second trim (issue #2664)
+
+- A run due while the daemon restarts is not reported as failed: if the restart is called off the run goes ahead, otherwise it is skipped and the next run happens on the new daemon.
+- An orchestration run's name takes the next free number (`team · my-repo · 2`) also when another schedule's run of the same orchestration occupies the directory; a run is never skipped because of its name.
+- Without a `shape`, a `.dot-agent-deck.toml` that does not parse counts as no file. A `shape` value other than the three forms, or `orchestration:` with an empty name, makes the entry invalid.
+- The authoring agent offers to try the prompt in its own session first, and tells you when its pane can be closed.

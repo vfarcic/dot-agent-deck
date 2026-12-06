@@ -294,14 +294,12 @@ pub fn build_dated(config: &SiteConfig, lastmod: &Lastmod) -> Result<Site, Strin
     let images = published_docs::image_dir(&config.docs_dir).map_err(|e| e.to_string())?;
     copy_tree(&images, "img", &mut site)?;
     html_pages(config, &pages, &bodies, lastmod, &mut site)?;
+    let full = llms_full_txt(config, &pages, &bodies);
     site.insert(
         "llms.txt".to_string(),
-        llms_txt(config, &pages).into_bytes(),
+        llms_txt(config, &pages, full.len()).into_bytes(),
     )?;
-    site.insert(
-        "llms-full.txt".to_string(),
-        llms_full_txt(config, &pages, &bodies).into_bytes(),
-    )?;
+    site.insert("llms-full.txt".to_string(), full.into_bytes())?;
     for (area, members) in bundles::grouped(&pages, &bodies) {
         site.insert(
             bundles::bundle_file(area),
@@ -1032,7 +1030,9 @@ pub(crate) fn anchor_base(text: &str) -> String {
 }
 
 /// `llms.txt`: the llms.txt-convention index of every published page.
-pub fn llms_txt(config: &SiteConfig, pages: &[Page]) -> String {
+/// `full_bytes` is the size of `llms-full.txt`, which the index states in
+/// approximate tokens so an agent can tell whether it fits its context.
+pub fn llms_txt(config: &SiteConfig, pages: &[Page], full_bytes: usize) -> String {
     let mut out = String::new();
     out.push_str("# dot-agent-deck\n\n");
     out.push_str(&format!("> {SUMMARY}\n\n"));
@@ -1049,13 +1049,18 @@ pub fn llms_txt(config: &SiteConfig, pages: &[Page]) -> String {
          releases do not have it: if `dot-agent-deck docs` reports an unrecognized subcommand, \
          use these pages, which follow the latest release rather than the installed one.\n\n",
     );
-    out.push_str(&format!(
-        "Every page in one file: [llms-full.txt]({}/llms-full.txt)\n\n",
-        config.base_url
-    ));
-    out.push_str("The same pages in smaller files, one per area:\n\n");
+    out.push_str(
+        "To read a whole area at once, fetch its bundle rather than everything: each holds \
+         that area's pages in one file.\n\n",
+    );
     out.push_str(&bundles::llms_txt_lines(config, pages));
     out.push('\n');
+    out.push_str(&format!(
+        "Every page in one file, for an agent with a large context: \
+         [llms-full.txt]({}/llms-full.txt) (about {} tokens).\n\n",
+        config.base_url,
+        approximate_tokens(full_bytes)
+    ));
     let by_goal: Vec<String> = START_BY_GOAL
         .iter()
         .filter_map(|(goal, slug)| {
@@ -1086,6 +1091,12 @@ pub fn llms_txt(config: &SiteConfig, pages: &[Page]) -> String {
         ));
     }
     out
+}
+
+/// A size in bytes as approximate tokens (bytes / 4) for people and agents,
+/// rounded to the nearest thousand, e.g. `190k`.
+pub fn approximate_tokens(bytes: usize) -> String {
+    format!("{}k", (bytes.div_ceil(4) + 500) / 1000)
 }
 
 /// `llms-full.txt`: every page's Markdown in manifest order, each preceded by

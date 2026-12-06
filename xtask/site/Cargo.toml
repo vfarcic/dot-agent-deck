@@ -30,6 +30,9 @@ tempfile = "3"
 # `cargo test-fast` rather than the browser, and the landing page's JSON-LD in
 # `tests/landing_page_metadata.rs`. Already in Cargo.lock.
 serde_json = "1"
+# Finds tracker references (`#1234`, PRD) in the published pages' prose in
+# `tests/no_tracker_references.rs`. Already in Cargo.lock.
+regex = "1"
 
 # /code-cleanup's false positives for cargo-shear (issue #1819). `toml` is used
 # only by the `#[path]`-shared `src/published_docs.rs` (see `[dependencies]`),

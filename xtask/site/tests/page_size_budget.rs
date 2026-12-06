@@ -3,19 +3,20 @@ use std::path::Path;
 
 use xtask_site::{SiteConfig, build, published_docs};
 
-// Measured 2026-12-06 after the large-page trim: troubleshooting.md was
-// 49,007 bytes / 12,252 approximate tokens; 44 pages totalled 1,216,759 bytes /
-// 304,208 tokens (rounding each page). Rounded caps leave about 14–15% room.
-// When a page reaches its cap, trim implementation detail into docs/develop/
-// or split by user goal, preserving old anchors (CLAUDE.md rule 21); do not
-// simply raise the cap. The total is a growth budget, not a context-window fit.
-const PAGE_TOKENS: usize = 14_000;
-const TOTAL_TOKENS: usize = 350_000;
-// The largest area was orchestration: about 92,000 tokens including generated
-// headers and page markers. 105,000 leaves about 14% room. Split an area when
-// it outgrows this budget. The full corpus shares the total cap, with its
-// generated overhead counted; the small llms.txt index shares the page cap.
-const AREA_TOKENS: usize = 105_000;
+// Measured 2026-12-06 after the second trim, which cut rather than split: the
+// largest page, orchestration.md, was about 6,490 approximate tokens; 44 pages
+// totalled about 174,600 tokens (rounding each page). The caps leave about
+// 13-23% room. When a page reaches its cap, cut repetition and implementation
+// detail (into docs/develop/, CLAUDE.md rule 21) before splitting by user goal,
+// preserving old anchors; do not simply raise the cap. The total is a growth
+// budget, not a context-window fit.
+const PAGE_TOKENS: usize = 8_000;
+const TOTAL_TOKENS: usize = 200_000;
+// The largest area bundle was orchestration: about 49,700 tokens including
+// generated headers and page markers. Split an area when it outgrows this
+// budget. The full corpus shares the total cap, with its generated overhead
+// counted; the small llms.txt index shares the page cap.
+const AREA_TOKENS: usize = 60_000;
 
 /// Approximate tokens as UTF-8 bytes / 4, rounded up per document. This is a
 /// deterministic growth proxy for these mostly English docs without adding a
