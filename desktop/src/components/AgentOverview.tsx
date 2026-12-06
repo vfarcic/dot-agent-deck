@@ -2806,7 +2806,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           ))}
           {openAddDeck && (
             <div className="overview-add-deck" data-testid="overview-add-deck-row">
-              <button type="button" className="button secondary compact" data-testid="overview-add-deck" onClick={() => VOICE_ACTIONS.addDaemon.run({ openAddDaemon: openAddDeck })}><Server size={14} aria-hidden="true" /> Add a deck</button>
+              <button type="button" className="button accent compact" data-testid="overview-add-deck" onClick={() => VOICE_ACTIONS.addDaemon.run({ openAddDaemon: openAddDeck })}><Server size={14} aria-hidden="true" /> Add a deck</button>
             </div>
           )}
           {/* PR #2491 review — last in the scroll region, so it sticks to the region's foot while cards are selected and, scrolled to the end, sits below the last card rather than over it. */}

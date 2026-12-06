@@ -602,6 +602,13 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .button.primary:hover { background: var(--teal-deep); }
 .button.secondary { color: var(--ink); background: var(--paper-strong); border-color: var(--line-strong); }
 .button.secondary:hover { background: var(--paper-sunken); }
+/* Issue #2663 — an accent outline: the teal of .primary on the border and the
+   label, with no fill, for an action that should stand out from .secondary
+   without competing with the screen's one solid primary (the Dashboard's Add a
+   deck). --teal on --paper is 5.4:1 light and 7.2:1 dark; the hover's
+   --teal-deep on --teal-wash is darker in light and brighter in dark. */
+.button.accent { color: var(--teal); background: transparent; border-color: var(--teal); }
+.button.accent:hover { color: var(--teal-deep); background: var(--teal-wash); border-color: var(--teal-deep); }
 .button.danger { color: var(--red); background: var(--paper-strong); border-color: var(--red-rim); }
 .button.danger:hover { color: var(--on-accent); background: var(--red); border-color: var(--red); }
 
