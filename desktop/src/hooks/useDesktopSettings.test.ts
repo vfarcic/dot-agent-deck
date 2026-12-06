@@ -429,6 +429,35 @@ describe("useDesktopSettings deck-list event", () => {
     return { value, fire, listeners, unsubscribe };
   }
 
+  /// Scenario: A deck is registered from a terminal while the window is still starting, and the backend announces the new deck list before the window's listener is registered, so that announcement reaches no one. The window takes its first settings read only once the listener is in place, so the new deck is shown without a restart (Greptile and Qodo, PR #2676).
+  it("desktop/add-deck/006: a deck-list change announced before the listener registered is still shown", async () => {
+    const before = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 1 };
+    const after = { ...withNewDeck(), revision: 3 };
+    // What the backend's settings read returns: the file as it stands.
+    let onDisk: DesktopSettingsDto = before;
+    const getSettings = vi.fn(async () => ({ settings: structuredClone(onDisk), path: "/tmp/desktop.toml" }));
+    const listeners: ((settings: DesktopSettingsDto) => void)[] = [];
+    let register!: () => void;
+    const value = {
+      ...runtime(vi.fn(async (settings: DesktopSettingsDto) => settings)),
+      getSettings,
+      subscribeDeckList: vi.fn((listener: (settings: DesktopSettingsDto) => void) => new Promise<() => void>((resolve) => {
+        register = () => { listeners.push(listener); resolve(vi.fn()); };
+      })),
+    } as unknown as DeckRuntimeState;
+    const hook = renderHook(() => useDesktopSettings(value));
+    await act(async () => { await Promise.resolve(); });
+
+    // The poll publishes while the listener is not registered yet: the event
+    // goes to no listener and is never sent again.
+    onDisk = after;
+    await act(async () => { register(); });
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true));
+    expect(hook.result.current.settings.endpoints?.remote).toEqual([NEW_DECK]);
+    expect(listeners).toHaveLength(1);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: The app is open when a deck is registered from a terminal; the event arrives and the new deck is in the settings document the window shows, with no restart.
   it("shows the deck a terminal registered", async () => {
     const { value, fire, listeners } = withDeckList(vi.fn(async (settings: DesktopSettingsDto) => settings));

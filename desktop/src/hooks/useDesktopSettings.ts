@@ -195,44 +195,6 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     setSettings(next);
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    const generation = accepted.current;
-    void getSettings()
-      .then((snapshot) => {
-        if (cancelled) return;
-        // The path is always worth taking; the document is not, if the user has
-        // already moved on from it.
-        setPath(snapshot.path);
-        // So is the reason the document could not be read: it describes the file
-        // rather than the in-memory document, so an edit made while the read was
-        // in flight does not make it stale — that edit is exactly what the Rust
-        // side is about to refuse to save. A save ACCEPTED while it was in
-        // flight does make it stale, which is what `accepted` is for.
-        if (accepted.current === generation) setDocumentProblem(snapshot.problem);
-        takeNewer(snapshot.settings, !edited.current);
-        setRead(true);
-      })
-      // Swallowed, and `settings` keeps the defaults it was seeded with — a
-      // desktop whose settings could not be read is still usable.
-      //
-      // This is the IPC failing, which is a different thing from the DOCUMENT
-      // being unreadable: that one resolves normally and arrives as
-      // `snapshot.problem` above (issue #1072). There is still no surface for
-      // this one, and inventing a sentence for "the bridge did not answer" would
-      // be inventing one for a condition the user cannot act on.
-      //
-      // This is now the ORDINARY failure path rather than an exotic one, and
-      // issue #845 is what moved it: `TauriDeckBridge.getSettings` used to
-      // answer an IPC failure with the same defaults itself, so a rejection
-      // here could only be a bridge with no settings at all. It propagates now,
-      // because a fabricated document saying mode "system" is indistinguishable
-      // from a real one — which is exactly why `read` below is NOT set here.
-      .catch(() => undefined)
-      .finally(() => { if (!cancelled) setLoaded(true); });
-    return () => { cancelled = true; };
-  }, [getSettings, takeNewer]);
-
   // Issue #2663: a deck list changed outside this app — a deck registered from
   // a terminal or by the Add a deck agent, a socket `remote test` recorded —
   // arrives as the whole document the backend just put into force. Queued
@@ -243,29 +205,75 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // not seen from being deleted by a later save either way. Dropped too when
   // its revision is no newer than a document already taken: it was read
   // before that one, however late it was delivered.
+  //
+  // The backend sends each change once, so a change announced while the
+  // listener was not registered yet reached no one (Greptile and Qodo, PR
+  // #2676). So the listener is registered FIRST and the first read is taken
+  // only after that: a change announced before the read is in the read, and
+  // one announced after it reaches the listener. Without a subscription the
+  // read goes ahead at once, and if registering fails it goes ahead anyway.
   useEffect(() => {
-    if (!subscribeDeckList) return;
     let cancelled = false;
     let stop: (() => void) | undefined;
-    void subscribeDeckList((disk) => {
-      if (cancelled) return;
-      const ticket = newest.current;
-      queue.current = queue.current.then(() => {
-        if (cancelled || newest.current !== ticket || isOlderSettings(disk, revision.current)) return;
-        takeNewer(disk, true);
-        setRead(true);
-      });
-    })
-      .then((unsubscribe) => {
-        if (cancelled) unsubscribe();
-        else stop = unsubscribe;
+    const listening: Promise<unknown> = subscribeDeckList
+      ? subscribeDeckList((disk) => {
+        if (cancelled) return;
+        const ticket = newest.current;
+        queue.current = queue.current.then(() => {
+          if (cancelled || newest.current !== ticket || isOlderSettings(disk, revision.current)) return;
+          takeNewer(disk, true);
+          setRead(true);
+        });
       })
-      .catch(() => undefined);
+        .then((unsubscribe) => {
+          if (cancelled) unsubscribe();
+          else stop = unsubscribe;
+        })
+        .catch(() => undefined)
+      : Promise.resolve();
+    void listening.then(() => {
+      if (cancelled) return;
+      // Taken when the read is sent, as it always was: a save accepted before
+      // this point is already in the file the read sees.
+      const generation = accepted.current;
+      return getSettings()
+        .then((snapshot) => {
+          if (cancelled) return;
+          // The path is always worth taking; the document is not, if the user has
+          // already moved on from it.
+          setPath(snapshot.path);
+          // So is the reason the document could not be read: it describes the file
+          // rather than the in-memory document, so an edit made while the read was
+          // in flight does not make it stale — that edit is exactly what the Rust
+          // side is about to refuse to save. A save ACCEPTED while it was in
+          // flight does make it stale, which is what `accepted` is for.
+          if (accepted.current === generation) setDocumentProblem(snapshot.problem);
+          takeNewer(snapshot.settings, !edited.current);
+          setRead(true);
+        })
+        // Swallowed, and `settings` keeps the defaults it was seeded with — a
+        // desktop whose settings could not be read is still usable.
+        //
+        // This is the IPC failing, which is a different thing from the DOCUMENT
+        // being unreadable: that one resolves normally and arrives as
+        // `snapshot.problem` above (issue #1072). There is still no surface for
+        // this one, and inventing a sentence for "the bridge did not answer" would
+        // be inventing one for a condition the user cannot act on.
+        //
+        // This is now the ORDINARY failure path rather than an exotic one, and
+        // issue #845 is what moved it: `TauriDeckBridge.getSettings` used to
+        // answer an IPC failure with the same defaults itself, so a rejection
+        // here could only be a bridge with no settings at all. It propagates now,
+        // because a fabricated document saying mode "system" is indistinguishable
+        // from a real one — which is exactly why `read` below is NOT set here.
+        .catch(() => undefined)
+        .finally(() => { if (!cancelled) setLoaded(true); });
+    });
     return () => {
       cancelled = true;
       stop?.();
     };
-  }, [subscribeDeckList, takeNewer]);
+  }, [getSettings, subscribeDeckList, takeNewer]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change
