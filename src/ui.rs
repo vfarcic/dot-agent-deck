@@ -2271,10 +2271,12 @@ struct UiState {
     /// PR #2660 fix47: per pane id, the waiting label ([`Self::refused_labels`])
     /// a rename shown here set aside while the deck has not answered it
     /// ([`commit_rename`]). Not retried meanwhile, so a reattach cannot put
-    /// it over the name shown. Dropped when the deck confirms a rename of the
-    /// pane or a newer label for the pane arrives ([`apply_daemon_label`]);
-    /// put back to wait again when the deck refuses the pane's renames and
-    /// they are taken back ([`take_back_rename`]).
+    /// it over the name shown. Dropped when a rename of the pane is kept
+    /// (confirmed, or failed for a reason other than the deck having
+    /// restarted or having no name) or a newer label for the pane arrives
+    /// ([`apply_daemon_label`]); put back to wait again when the deck refuses
+    /// the pane's renames because it restarted or has no name, and they are
+    /// taken back ([`take_back_rename`]).
     held_labels: HashMap<String, RefusedLabel>,
     /// Issue #308: maps pane_id → the agent type its config DECLARED
     /// (`agent = "…"` on the role), for panes that made a declaration.
@@ -11365,7 +11367,9 @@ fn settle_rename(ui: &mut UiState, answer: crate::embedded_pane::RenameSettled) 
         None if answer.last => take_back_rename(ui, &answer.pane_id),
         None => {}
         Some(_) if answer.last => {
-            // fix47: a confirmed rename is newer than a label it set aside.
+            // fix47: a kept rename (confirmed, or failed for a reason other
+            // than the deck having restarted or having no name) is newer
+            // than a label it set aside.
             ui.held_labels.remove(&answer.pane_id);
             ui.renamed_from.remove(&answer.pane_id);
         }
@@ -13118,10 +13122,11 @@ fn commit_rename(
         match pane.rename_pane(pane_id, new_name) {
             Ok(outcome) => {
                 // PR #2660 fix37/fix45/fix47: a rename accepted here is only
-                // shown: the deck has yet to answer it, and may refuse it. So
-                // a label still waiting for the pane is set aside rather than
-                // retried, which would put it over the name shown, and comes
-                // back if the deck refuses the rename ([`settle_rename`]). A
+                // shown: the deck has yet to answer it, and may refuse it
+                // because it restarted or has no name. So a label still
+                // waiting for the pane is set aside rather than retried, which
+                // would put it over the name shown, and comes back if the deck
+                // refuses the rename that way ([`settle_rename`]). A
                 // rejected or failed rename changed nothing, so the waiting
                 // label stays where it is.
                 if matches!(outcome, RenameOutcome::Applied(_) | RenameOutcome::Cleared)
@@ -17091,6 +17096,211 @@ mod saved_restore_tests {
             "a refused daemon label must survive a rejected, failed or taken-back local rename and reach its reattached pane:\n{}",
             missed_names.join("\n")
         );
+    }
+
+    fn assert_p1_names(
+        ui: &mut UiState,
+        embedded: &EmbeddedPaneController,
+        sid: &str,
+        name: Option<&str>,
+        why: &str,
+    ) {
+        assert_eq!(
+            ui.display_names.get(sid).map(String::as_str),
+            name,
+            "{why}: card dashboard name"
+        );
+        assert_eq!(
+            ui.pane_display_names.get("p1").map(String::as_str),
+            name,
+            "{why}: pane dashboard name"
+        );
+        assert_eq!(
+            saved_p1_name(ui),
+            name.unwrap_or_default(),
+            "{why}: saved name"
+        );
+        assert_eq!(
+            embedded.pane_name_for_tests("p1").as_deref(),
+            Some(name.unwrap_or_default()),
+            "{why}: pane title"
+        );
+    }
+
+    /// Scenario: A successor's label waits while its pane still belongs to the predecessor, and the user renames or clears it locally. Reattaching and syncing before the daemon answers must keep the user's dashboard, saved name and title; a later refusal restores the waiting named or cleared label.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn a_held_label_waits_through_reattach_until_the_local_rename_is_refused() {
+        for local in ["local-name", "  "] {
+            for waiting in [Some("successor-renamed"), None] {
+                let context = format!("local {local:?}, waiting {waiting:?}");
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+                let snapshot = state.blocking_read().clone();
+                // This controller's render-only runtime is never polled: the
+                // real optimistic rename updates the title, and its answer
+                // is supplied below without a daemon or background race.
+                commit_rename(local, &mut ui, &embedded, &snapshot, Some(&sid));
+                let expected = (!local.trim().is_empty()).then_some(local.trim());
+                assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+                ui.session_coalescer.record_write(std::time::Duration::ZERO);
+                for _ in 0..2 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+                    assert!(
+                        !ui.session_coalescer
+                            .is_due(std::time::Duration::from_secs(3600)),
+                        "{context}: syncing the held label must not schedule an overwrite"
+                    );
+                }
+
+                settle_rename(
+                    &mut ui,
+                    crate::embedded_pane::RenameSettled {
+                        pane_id: "p1".into(),
+                        label: None,
+                        last: true,
+                    },
+                );
+                for _ in 0..2 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, waiting, &context);
+                }
+                assert!(
+                    ui.session_coalescer
+                        .is_due(std::time::Duration::from_secs(3600))
+                );
+            }
+        }
+    }
+
+    /// Scenario: The user renames or clears a pane while its successor's named or cleared label waits, then the pane reattaches before the answer. Confirming the local rename keeps its dashboard, saved name and title through subsequent label syncs.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn a_held_label_is_superseded_when_the_local_rename_is_kept_after_reattach() {
+        for local in ["local-name", "  "] {
+            for waiting in [Some("successor-renamed"), None] {
+                let context = format!("local {local:?}, waiting {waiting:?}");
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+                let snapshot = state.blocking_read().clone();
+                commit_rename(local, &mut ui, &embedded, &snapshot, Some(&sid));
+                let expected = (!local.trim().is_empty()).then_some(local.trim());
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+                sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+
+                settle_rename(
+                    &mut ui,
+                    crate::embedded_pane::RenameSettled {
+                        pane_id: "p1".into(),
+                        label: Some(local.trim().to_string()),
+                        last: true,
+                    },
+                );
+                for _ in 0..3 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, expected, &context);
+                }
+            }
+        }
+    }
+
+    /// Scenario: Two local renames overlap while a successor's named or cleared label waits. When the daemon keeps the first rename and refuses the second, the dashboard and saved name return to the first, and reattachment and further syncs do not bring back the waiting label.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn a_held_label_stays_superseded_when_an_overlapping_kept_rename_is_restored() {
+        for waiting in [Some("successor-renamed"), None] {
+            let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+            deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+            let snapshot = state.blocking_read().clone();
+            commit_rename("first-local", &mut ui, &embedded, &snapshot, Some(&sid));
+            commit_rename("second-local", &mut ui, &embedded, &snapshot, Some(&sid));
+            assert_p1_names(
+                &mut ui,
+                &embedded,
+                &sid,
+                Some("second-local"),
+                "both unanswered",
+            );
+            settle_rename(
+                &mut ui,
+                crate::embedded_pane::RenameSettled {
+                    pane_id: "p1".into(),
+                    label: Some("first-local".into()),
+                    last: false,
+                },
+            );
+            assert_p1_names(
+                &mut ui,
+                &embedded,
+                &sid,
+                Some("second-local"),
+                "second unanswered",
+            );
+            settle_rename(
+                &mut ui,
+                crate::embedded_pane::RenameSettled {
+                    pane_id: "p1".into(),
+                    label: None,
+                    last: true,
+                },
+            );
+            embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+            for _ in 0..3 {
+                sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                assert_eq!(
+                    ui.display_names.get(&sid).map(String::as_str),
+                    Some("first-local")
+                );
+                assert_eq!(
+                    ui.pane_display_names.get("p1").map(String::as_str),
+                    Some("first-local")
+                );
+                assert_eq!(saved_p1_name(&mut ui), "first-local");
+            }
+        }
+    }
+
+    /// Scenario: A successor sends a newer named or cleared label while an older label is held by an unanswered local rename. Refusing that rename and reattaching the pane must put the newer label on the dashboard, saved name and title, including after further syncs.
+    #[spec("dashboard/rename/005")]
+    #[test]
+    fn a_newer_daemon_label_supersedes_a_held_label_before_a_rename_refusal() {
+        for waiting in [Some("older-successor"), None] {
+            for newer in [Some("newer-successor"), None] {
+                let context = format!("waiting {waiting:?}, newer {newer:?}");
+                let (mut ui, embedded, state, sid, daemon) = successor_card_before_reattach();
+                deliver_p1_label(&mut ui, &embedded, &state, "2", waiting);
+                let snapshot = state.blocking_read().clone();
+                commit_rename("local-name", &mut ui, &embedded, &snapshot, Some(&sid));
+                deliver_p1_label(&mut ui, &embedded, &state, "2", newer);
+                assert_eq!(ui.display_names.get(&sid).map(String::as_str), newer);
+                assert_eq!(
+                    ui.pane_display_names.get("p1").map(String::as_str),
+                    Some("local-name")
+                );
+                assert_eq!(saved_p1_name(&mut ui), "local-name");
+                assert_eq!(
+                    embedded.pane_name_for_tests("p1").as_deref(),
+                    Some("local-name")
+                );
+                settle_rename(
+                    &mut ui,
+                    crate::embedded_pane::RenameSettled {
+                        pane_id: "p1".into(),
+                        label: None,
+                        last: true,
+                    },
+                );
+                embedded.reattach_pane_for_tests("p1", "2", Some(daemon));
+                for _ in 0..3 {
+                    sync_daemon_labels(&mut ui, Some(&embedded), &state);
+                    assert_p1_names(&mut ui, &embedded, &sid, newer, &context);
+                }
+            }
+        }
     }
 
     /// PR #2660 fix37: a label the pane refused waits only for the agent and
