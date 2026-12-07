@@ -363,9 +363,10 @@ tauri = { version = "2.13", features = ["test"] }
 # for them.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "6"
-# PRD #1401: the Linux half of the PR browser's placement (`pr_browser.rs`'s
-# `overlay`). Tauri packs a window's webviews into one `GtkBox`, so the PR
-# webview is moved into a `GtkOverlay` over the main one. NOT a new dependency:
+# PRD #1401's sign-out on Linux: `pr_browser.rs`'s `clear_profile` passes
+# `gtk::glib::TimeSpan` and `gtk::gio::Cancellable` to the `webkit2gtk` call
+# below. (Before Tauri 2.13 it also floated the PR webview in a `GtkOverlay`;
+# Tauri now places child webviews itself, and that code is gone.) NOT a new dependency:
 # `tauri`, `tao` and `wry` all build on this `gtk` on Linux and the lockfile
 # carries one 0.19 (since Tauri 2.13; 0.18 before). Declared for the
 # discipline the `zbus` entry states.
