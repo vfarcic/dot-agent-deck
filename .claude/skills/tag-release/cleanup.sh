@@ -6,12 +6,17 @@ set -euo pipefail
 # without asking, the rest only once the user confirms it:
 #
 # - worktrees and local/remote branches whose work has already been merged;
+# - worktrees on unmerged branches that no open PR uses (abandoned candidates);
 # - other registered worktrees at a detached HEAD (`/verify-pr`'s `-pr-<n>-base`);
 # - tool caches beside the main checkout (`<repo>-land`, `<repo>-xver-*`);
 # - stray sibling directories (`<repo>-*`, `dad-*`) that are neither a
 #   registered worktree nor a known tool cache;
 # - processes owned by this user whose cwd was deleted or lies inside one of the
-#   directories above.
+#   directories above;
+# - unrecognised top-level entries in the sibling root, $HOME and ~/Downloads.
+#
+# Nothing a live deck unit works in (`dot-agent-deck roles --json`) and no
+# branch an open PR or a unit uses is ever listed as a candidate.
 #
 # This script is detection-only: it never removes a worktree, deletes a branch or
 # directory, or signals a process. It does run `git fetch --prune` to refresh
@@ -106,6 +111,35 @@ if [ "${1:-}" = "--holders" ]; then
   exit 1
 fi
 
+# is_build_dir <dir> — a cargo build directory (`target/`, `target-audit7/`, any
+# `--target-dir`): cargo writes CACHEDIR.TAG and .rustc_info.json at its top.
+# Its content is build output, never work, wherever it sits and whatever git
+# thinks of it (untracked or ignored).
+is_build_dir() { [ -f "$1/CACHEDIR.TAG" ] || [ -f "$1/.rustc_info.json" ]; }
+
+# --- `--build-dirs <worktree>`: untracked cargo build dirs to clear first ---
+#
+# `git worktree remove` without `--force` refuses a worktree holding untracked
+# files, and a second build directory (`target-audit7/`) is untracked unless
+# its name happens to be ignored. Prints `BUILD_DIR: <absolute path>` for each
+# untracked top-level entry that is a cargo build dir, so the skill can remove
+# those before `git worktree remove`. Exit 0, or 2 when `git status` failed.
+if [ "${1:-}" = "--build-dirs" ]; then
+  target="${2:?usage: cleanup.sh --build-dirs <worktree>}"
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+  if ! st=$(git -C "$target" status --porcelain --untracked-files=normal 2>/dev/null); then
+    echo "BUILD_DIRS_CHECK=failed"; exit 2
+  fi
+  echo "BUILD_DIRS_CHECK=ok"
+  while IFS= read -r l; do
+    case "$l" in '?? '*/) ;; *) continue ;; esac
+    e="${l#?? }"; e="${e%/}"
+    if is_build_dir "${target}/${e}"; then echo "BUILD_DIR: ${target}/${e}"; fi
+  done <<< "$st"
+  exit 0
+fi
+
 # --- `--ignored <worktree>`: ignored content that is not build output ---
 #
 # `git worktree remove` without `--force` refuses a worktree with modified or
@@ -118,7 +152,8 @@ fi
 # whole (`--directory`), so an exempt path inside one is kept with it: the
 # check errs toward asking.
 #
-# Exempt: `target/`, `node_modules/` and `__pycache__/` at any depth, `.devbox/`,
+# Exempt: any cargo build dir (CACHEDIR.TAG or .rustc_info.json at its top),
+# `target/`, `node_modules/` and `__pycache__/` at any depth, `.devbox/`,
 # `desktop/src-tauri/gen/`, `site/build/`, and of `.dot-agent-deck/` only what
 # the deck itself writes into a dispatched worktree (its `.gitignore`, the task
 # and report files, delivered inbox messages). Test recordings are exempt only
@@ -144,6 +179,7 @@ if [ "${1:-}" = "--ignored" ]; then
   kept=""
   while IFS= read -r e; do
     [ -z "$e" ] && continue
+    case "$e" in */) if is_build_dir "${target}/${e%/}"; then continue; fi ;; esac
     case "$e" in
       target/*|*/target/*|node_modules/*|*/node_modules/*|__pycache__/*|*/__pycache__/*) continue ;;
       .devbox/*|desktop/src-tauri/gen/*|site/build/*) continue ;;
@@ -209,23 +245,33 @@ current_worktree=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
 #
 # A newline is the one delimiter that is safe: git refuses a ref name containing
 # one, so no branch name can forge a record boundary.
-merged_pairs=$'\n'   # lines of "<branch name> <head sha>" for merged PRs
+merged_pairs=$'\n'   # lines of "<branch name> <head sha> <PR number>" for merged PRs
 open_names=$'\n'     # lines of "<branch name>" with an open PR, never candidates
 
 # Both queries name origin's repository explicitly: left to itself, gh picks
 # a repository from GH_REPO or a configured default, which can be another one.
+#
+# GH_CHECK=ok only when BOTH queries succeeded. Without the open list nothing
+# can tell a live PR's branch from a finished one, so `is_merged` then offers
+# nothing at all (fail closed) rather than falling back to ancestry, which would
+# offer a branch whose open PR is still level with the default branch.
+gh_check="unavailable"
 origin_url=$(git remote get-url origin 2>/dev/null || true)
-if [ -n "$origin_url" ] && command -v gh >/dev/null 2>&1; then
+if [ -n "$origin_url" ] && command -v gh >/dev/null 2>&1 \
+   && merged_raw=$(gh pr list -R "$origin_url" --state merged --limit 200 \
+        --json headRefName,headRefOid,isCrossRepository,number \
+        --jq '.[] | select(.isCrossRepository | not) | [.headRefName, .headRefOid, (.number | tostring)] | @tsv' 2>/dev/null) \
+   && open_raw=$(gh pr list -R "$origin_url" --state open --limit 1000 --json headRefName --jq '.[].headRefName' 2>/dev/null); then
+  gh_check="ok"
   # Head SHAs of merged same-repo PRs. Covers squash & rebase merges, where the
   # branch's commits never land verbatim on the default branch and so are
   # invisible to an ancestry test. Cross-repo (fork) PRs are excluded: their
   # head names describe branches in the fork, not ours, so a merged fork PR for
   # `fix/thing` says nothing about our own `fix/thing`.
-  while IFS=$'\t' read -r name sha; do
+  while IFS=$'\t' read -r name sha num; do
     if [ -z "$name" ] || [ -z "$sha" ]; then continue; fi
-    merged_pairs="${merged_pairs}${name} ${sha}"$'\n'
-  done < <(gh pr list -R "$origin_url" --state merged --limit 200 --json headRefName,headRefOid,isCrossRepository \
-             --jq '.[] | select(.isCrossRepository | not) | [.headRefName, .headRefOid] | @tsv' 2>/dev/null || true)
+    merged_pairs="${merged_pairs}${name} ${sha} ${num:-0}"$'\n'
+  done <<< "$merged_raw"
 
   # Any open PR protects its head branch. Deleting the branch closes the PR, so
   # this is the guard that matters most. Fork PRs are deliberately INCLUDED
@@ -237,7 +283,7 @@ if [ -n "$origin_url" ] && command -v gh >/dev/null 2>&1; then
   while IFS= read -r b; do
     if [ -z "$b" ]; then continue; fi
     open_names="${open_names}${b}"$'\n'
-  done < <(gh pr list -R "$origin_url" --state open --limit 1000 --json headRefName --jq '.[].headRefName' 2>/dev/null || true)
+  done <<< "$open_raw"
 fi
 
 # is_merged <branch-name> <ref-to-its-tip>
@@ -246,10 +292,46 @@ fi
 # `foo` does not. On success the vetted tip is left in `vetted_tip`, which the
 # caller records beside the branch so the delete step can confirm the branch has
 # not moved since (see the skill's cleanup step).
+# pr_head_local <sha> <PR number> — 0 once the merged PR's head commit is in
+# this repository, fetching `refs/pull/<n>/head` when it is not (its branch is
+# usually deleted after the merge, and a `gh pr update-branch` merge commit was
+# never fetched here at all). Only FETCH_HEAD changes; no ref is written.
+pr_head_local() {
+  git cat-file -e "${1}^{commit}" 2>/dev/null && return 0
+  [ "${2:-0}" != "0" ] || return 1
+  git fetch --quiet origin "refs/pull/${2}/head" 2>/dev/null || return 1
+  git cat-file -e "${1}^{commit}" 2>/dev/null
+}
+
+# residue <tip> <exclude…> — the commits reachable from <tip> and from none of
+# <exclude…> (rev-list arguments, after an implied --not), minus MERGE commits
+# that have a parent on the default branch: merging `main` into a branch adds
+# nothing that is not already on `main`. One line per remaining commit; exit 1
+# when git could not answer.
+residue() {
+  local tip="$1" list c parents p keep
+  shift
+  list=$(git rev-list --parents "$tip" --not "refs/remotes/origin/${default_branch}" "$@" 2>/dev/null) || return 1
+  while read -r c parents; do
+    [ -z "$c" ] && continue
+    keep=true
+    case "$parents" in
+      *" "*)
+        for p in $parents; do
+          if git merge-base --is-ancestor "$p" "refs/remotes/origin/${default_branch}" 2>/dev/null; then
+            keep=false; break
+          fi
+        done ;;
+    esac
+    if $keep; then echo "$c"; fi
+  done <<< "$list"
+}
+
 vetted_tip=""
 is_merged() {
-  local name="$1" ref="$2" tip mname msha
+  local name="$1" ref="$2" tip mname msha mnum left
   vetted_tip=""
+  [ "$gh_check" = "ok" ] || return 1
   case "$open_names" in
     *$'\n'"$name"$'\n'*) return 1 ;;
   esac
@@ -260,12 +342,21 @@ is_merged() {
     vetted_tip="$tip"
     return 0
   fi
-  # Squash/rebase merge: the tip must still be exactly what the merged PR
-  # carried. A recreated or advanced branch has moved on and is not merged.
-  while IFS=' ' read -r mname msha; do
-    if [ "$mname" = "$name" ] && [ "$msha" = "$tip" ]; then
-      vetted_tip="$tip"
-      return 0
+  # Squash/rebase merge: everything the tip carries must be in what a merged PR
+  # of that branch carried — the tip is the PR's head, an earlier commit of it
+  # (the remote branch was deleted, or `gh pr update-branch` added a merge
+  # commit this checkout never fetched), or that plus local merges of the
+  # default branch. `/verify-pr`'s `pr-<n>-verify` branch is matched to PR <n>.
+  # A recreated or advanced branch carries a commit the PR did not, and is not
+  # merged.
+  while IFS=' ' read -r mname msha mnum; do
+    [ -z "$mname" ] && continue
+    if [ "$mname" = "$name" ] || [ "pr-${mnum}-verify" = "$name" ]; then
+      if [ "$msha" = "$tip" ]; then vetted_tip="$tip"; return 0; fi
+      pr_head_local "$msha" "$mnum" || continue
+      if left=$(residue "$tip" "$msha") && [ -z "$left" ]; then
+        vetted_tip="$tip"; return 0
+      fi
     fi
   done <<< "$merged_pairs"
   return 1
@@ -304,6 +395,21 @@ dgit() {
   )
 }
 
+# merged_heads_local — the merged PRs' head SHAs this repository holds, once.
+merged_heads_cache=""
+merged_heads_done=false
+merged_heads_local() {
+  local m s num
+  if ! $merged_heads_done; then
+    while IFS=' ' read -r m s num; do
+      [ -z "$s" ] && continue
+      if git cat-file -e "${s}^{commit}" 2>/dev/null; then merged_heads_cache="${merged_heads_cache} ${s}"; fi
+    done <<< "$merged_pairs"
+    merged_heads_done=true
+  fi
+  printf '%s' "$merged_heads_cache"
+}
+
 # unpushed <dir> <sha> — empty when <sha> is on a remote or is a merged PR's
 # head; otherwise a label that NAMES the commits removal would lose. Asked of
 # this repository first (a worktree or a clone of it usually shares the object),
@@ -313,9 +419,18 @@ unpushed() {
   local d="$1" sha="$2" n list where
   if git cat-file -e "${sha}^{commit}" 2>/dev/null; then
     [ -n "$(git for-each-ref --count=1 --contains "$sha" refs/remotes 2>/dev/null)" ] && return 0
-    case "$merged_pairs" in *" ${sha}"$'\n'*) return 0 ;; esac
-    n=$(git rev-list --count "$sha" --not --remotes 2>/dev/null || echo "?")
-    list=$(git log --format='%h %s' -n 3 "$sha" --not --remotes 2>/dev/null | paste -s -d ';' - || true)
+    case "$merged_pairs" in *" ${sha} "*) return 0 ;; esac
+    # Commits a merged PR carried, and merges of the default branch, are not
+    # lost with the directory: a `/verify-pr` checkout of a merged PR holds
+    # exactly those. Only what is left counts.
+    if left=$(residue "$sha" --remotes $(merged_heads_local)); then
+      [ -z "$left" ] && return 0
+      n=$(printf '%s\n' "$left" | wc -l | tr -d ' ')
+      list=$(printf '%s\n' "$left" | head -n 3 | while read -r c; do git log -1 --format='%h %s' "$c" 2>/dev/null; done | paste -s -d ';' - || true)
+    else
+      n="?"
+      list=$(git log --format='%h %s' -n 3 "$sha" --not --remotes 2>/dev/null | paste -s -d ';' - || true)
+    fi
     where="this repository"
   elif [ -n "$(dgit "$d" for-each-ref --count=1 refs/remotes 2>/dev/null)" ]; then
     n=$(dgit "$d" rev-list --count "$sha" --not --remotes 2>/dev/null || echo "?")
@@ -335,7 +450,7 @@ unpushed() {
 # its refs inside the directory, so HEAD and every local branch, tag and stash
 # entry is checked.
 git_label_one() {
-  local d="$1" head br tips="" t u out="" dirty="" tags="" ntags=0 ref obj name
+  local d="$1" head br="" tips="" t u out="" dirty="" tags="" ntags=0 ref obj name
   # Status first: a repository with no commit yet can still hold staged and
   # untracked files, and those are exactly what removal would lose.
   # A status that fails (a corrupt or unreadable index) is not a clean one.
@@ -343,15 +458,35 @@ git_label_one() {
   # `--untracked-files=normal` overrides a `status.showUntrackedFiles=no` in the
   # checkout's config, which would otherwise hide untracked work.
   if st=$(dgit "$d" status --porcelain --untracked-files=normal 2>/dev/null); then
-    if [ -n "$st" ]; then dirty="; UNCOMMITTED CHANGES"; fi
+    # A cargo build dir is build output, not uncommitted work. What is left is
+    # counted, so a removal's report can say what went with it.
+    local l e nmod=0 nunt=0
+    while IFS= read -r l; do
+      [ -z "$l" ] && continue
+      case "$l" in
+        '?? '*)
+          e="${l#?? }"
+          case "$e" in */) if is_build_dir "${d}/${e%/}"; then continue; fi ;; esac
+          nunt=$((nunt + 1)) ;;
+        *) nmod=$((nmod + 1)) ;;
+      esac
+    done <<< "$st"
+    if [ $((nmod + nunt)) -gt 0 ]; then
+      dirty="; UNCOMMITTED CHANGES: ${nmod} modified or staged, ${nunt} untracked"
+    fi
   else
     dirty="; COULD NOT VERIFY uncommitted changes (git status failed)"
   fi
   if ! head=$(dgit "$d" rev-parse --verify --quiet HEAD 2>/dev/null); then
     echo "git: no commits${dirty}"; return
   fi
+  if br=$(dgit "$d" symbolic-ref --quiet --short HEAD 2>/dev/null); then
+    case "$open_names" in
+      *$'\n'"$br"$'\n'*) dirty="${dirty}; OPEN PR on branch ${br}" ;;
+    esac
+  fi
   if [ -f "$d/.git" ]; then
-    if br=$(dgit "$d" symbolic-ref --quiet --short HEAD 2>/dev/null); then
+    if [ -n "$br" ]; then
       echo "git: on branch ${br}, which outlives the directory${dirty}"; return
     fi
     tips="$head"
@@ -464,6 +599,33 @@ vet() {
 
 canon() { (cd "$1" 2>/dev/null && pwd -P); }
 
+# --- Folders the deck is running a unit or agent in ---
+#
+# A directory a live deck agent works in is NEVER offered, whatever git says of
+# it: a unit dispatched a minute ago sits on a branch still level with `main`,
+# which ancestry alone reads as merged. Read from `dot-agent-deck roles --json`,
+# the live agents and their folders. DECK_CHECK=unavailable when the CLI is
+# missing or fails; the skill then removes nothing without asking.
+deck_check="unavailable"
+unit_folders=$'\n'
+if deck_bin=$(command -v dot-agent-deck 2>/dev/null) \
+   && roles_json=$("$deck_bin" roles --json 2>/dev/null); then
+  deck_check="ok"
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    c=$(canon "$f" || true)
+    unit_folders="${unit_folders}${c:-$f}"$'\n'
+  done < <(printf '%s' "$roles_json" | grep -o '"folder": *"[^"]*"' | sed 's/^"folder": *"//; s/"$//')
+fi
+
+# deck_unit <dir> — 0 when a live deck agent's folder is <dir> or below it.
+deck_unit() {
+  local c
+  c=$(canon "$1" || true); c="${c:-$1}"
+  case "$unit_folders" in *$'\n'"$c"$'\n'*|*$'\n'"$c"/*) return 0 ;; esac
+  return 1
+}
+
 # --- Registered worktrees ---
 #
 # Merged-branch worktrees keep the original rule (never the current worktree,
@@ -486,6 +648,7 @@ canon() { (cd "$1" 2>/dev/null && pwd -P); }
 # checkout on `chore/gpt-6.1-sol`. The first porcelain record is always the main
 # working tree, so it is now excluded by position as well as by branch.
 worktrees_out=()
+abandoned_out=()
 detached_out=()
 caches_out=()
 registered=$'\n'   # canonical paths of every registered worktree
@@ -503,24 +666,44 @@ while IFS= read -r line; do
     "HEAD "*) wt_head="${line#HEAD }" ;;
     "branch refs/heads/"*)
       br="${line#branch refs/heads/}"
-      if [ "$wt_path" != "$current_worktree" ] && [ "$wt_path" != "$main_worktree" ] \
-         && [ "$br" != "$default_branch" ] && is_merged "$br" "refs/heads/${br}"; then
+      if [ "$wt_path" = "$current_worktree" ] || [ "$wt_path" = "$main_worktree" ] \
+         || [ "$br" = "$default_branch" ]; then
+        :
+      elif deck_unit "$wt_path"; then
+        # Its branch is the unit's too: protected like an open PR's.
+        open_names="${open_names}${br}"$'\n'
+        held_out+=("${wt_path}|worktree|held by a live deck unit")
+      elif is_merged "$br" "refs/heads/${br}"; then
         if vet "$wt_path" "worktree"; then worktrees_out+=("${wt_path}|${br}"); fi
+      elif [ "$gh_check" = "ok" ] && [ -d "$wt_path" ]; then
+        # Not merged. Listed only when no open PR uses the branch; removing
+        # the worktree keeps the branch, so what it loses is uncommitted work.
+        case "$open_names" in
+          *$'\n'"$br"$'\n'*) ;;
+          *)
+            if vet "$wt_path" "abandoned-worktree"; then
+              abandoned_out+=("${wt_path}|${br}|size=$(dir_size "$wt_path")|modified=$(dir_modified "$wt_path")|${proc_label}|$(git_label "$wt_path")")
+            fi ;;
+        esac
       fi
       ;;
     "detached")
       if [ "$wt_path" != "$current_worktree" ] && [ "$wt_path" != "$main_worktree" ] \
          && [ -d "$wt_path" ]; then
+        if deck_unit "$wt_path"; then
+          held_out+=("${wt_path}|detached-worktree|held by a live deck unit")
+          continue
+        fi
         case "${wt_path##*/}" in
           *-land)
             # `/land-prs` keeps this detached worktree for resolving conflicts.
             if vet "$wt_path" "tool-cache land-worktree"; then
-              caches_out+=("${wt_path}|land-worktree|size=$(dir_size "$wt_path")|${proc_label}|$(git_label "$wt_path")")
+              caches_out+=("${wt_path}|land-worktree|size=$(dir_size "$wt_path")|modified=$(dir_modified "$wt_path")|${proc_label}|$(git_label "$wt_path")")
             fi
             ;;
           *)
             if vet "$wt_path" "detached-worktree"; then
-              detached_out+=("${wt_path}|HEAD ${wt_head:0:12}|size=$(dir_size "$wt_path")|${proc_label}|$(git_label "$wt_path")")
+              detached_out+=("${wt_path}|HEAD ${wt_head:0:12}|size=$(dir_size "$wt_path")|modified=$(dir_modified "$wt_path")|${proc_label}|$(git_label "$wt_path")")
             fi
             ;;
         esac
@@ -535,9 +718,10 @@ done < <(git worktree list --porcelain 2>/dev/null || true)
 # deletable once its worktree is removed, hence the worktree-first ordering in
 # the skill's cleanup step.
 #
-# Every branch offered here or below has a tip that is on a remote or is a merged
-# PR's head — those are `is_merged`'s only two ways to succeed — so none carries
-# the UNPUSHED label the directory lists can.
+# Every branch offered here or below has a tip that is on the default branch or
+# carries nothing beyond a merged PR's commits and merges of the default branch
+# — `is_merged`'s only ways to succeed — so none carries the UNPUSHED label the
+# directory lists can.
 local_out=()
 while IFS= read -r b; do
   [ -z "$b" ] && continue
@@ -584,10 +768,14 @@ if [ -n "$main_worktree" ] && sibling_root=$(canon "${main_worktree}/.."); then
     [ "$d" = "$main_canon" ] && continue
     [ "$d" = "$current_canon" ] && continue
     case "$registered" in *$'\n'"$d"$'\n'*) continue ;; esac
+    if deck_unit "$d"; then
+      held_out+=("${d}|directory|held by a live deck unit")
+      continue
+    fi
     case "${d##*/}" in
       "${repo_name}"-xver-*)
         if vet "$d" "tool-cache xver"; then
-          caches_out+=("${d}|xver|size=$(dir_size "$d")|${proc_label}|$(git_label "$d")")
+          caches_out+=("${d}|xver|size=$(dir_size "$d")|modified=$(dir_modified "$d")|${proc_label}|$(git_label "$d")")
         fi
         ;;
       *)
@@ -597,6 +785,42 @@ if [ -n "$main_worktree" ] && sibling_root=$(canon "${main_worktree}/.."); then
         ;;
     esac
   done
+fi
+
+# --- Unrecognised entries in the sibling root, $HOME and ~/Downloads ---
+#
+# Listed for ONE batch decision and never removed by the skill on its own:
+# nothing tells what they are. Recognised, and so left out: hidden entries,
+# symlinks, any git checkout (a project), this repository's own siblings
+# (handled above), the sibling root itself, and $HOME's standard folders.
+# At most 40 per place, with a count of the rest.
+unrecognised_out=()
+unrec_more=""
+scan_unrecognised() { # <dir> <kind>
+  local root="$1" kind="$2" e base n=0 over=0
+  [ -d "$root" ] || return 0
+  for e in "$root"/*; do
+    [ -e "$e" ] || continue
+    [ -L "$e" ] && continue
+    base="${e##*/}"
+    [ -e "$e/.git" ] && continue
+    case "$kind" in
+      sibling)
+        case "$base" in "$repo_name"|"$repo_name"-*|dad-*) continue ;; esac ;;
+      home)
+        case "$base" in Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;; esac
+        [ -n "$sibling_root" ] && [ "$(canon "$e" || true)" = "$sibling_root" ] && continue ;;
+    esac
+    n=$((n + 1))
+    if [ "$n" -gt 40 ]; then over=$((over + 1)); continue; fi
+    unrecognised_out+=("${e}|size=$(dir_size "$e")|modified=$(dir_modified "$e")")
+  done
+  if [ "$over" -gt 0 ]; then unrec_more="${unrec_more}${unrec_more:+, }${over} more in ${root}"; fi
+}
+if [ -n "$sibling_root" ]; then scan_unrecognised "$sibling_root" sibling; fi
+if [ -n "${HOME:-}" ]; then
+  scan_unrecognised "$HOME" home
+  scan_unrecognised "$HOME/Downloads" downloads
 fi
 
 # --- Processes whose working directory was deleted ---
@@ -633,10 +857,13 @@ done <<< "$proc_pids"
 # command lines) in the LAST field so a `|` inside it cannot shift the others.
 echo "DEFAULT_BRANCH=${default_branch}"
 echo "PROC_CHECK=${proc_check}"
+echo "GH_CHECK=${gh_check}"
+echo "DECK_CHECK=${deck_check}"
 [ -n "$sibling_root" ] && echo "SIBLING_ROOT=${sibling_root}"
 
 total=$(( ${#worktrees_out[@]} + ${#local_out[@]} + ${#remote_out[@]} + ${#detached_out[@]} \
-        + ${#caches_out[@]} + ${#strays_out[@]} + ${#held_out[@]} + ${#processes_out[@]} ))
+        + ${#caches_out[@]} + ${#strays_out[@]} + ${#held_out[@]} + ${#processes_out[@]} \
+        + ${#abandoned_out[@]} + ${#unrecognised_out[@]} ))
 if [ "$total" -eq 0 ]; then
   echo "NOTHING_TO_CLEAN=true"
   exit 0
@@ -654,6 +881,7 @@ print_list() { # <header> <items...>
 }
 
 print_list WORKTREES "${worktrees_out[@]:-}"
+print_list ABANDONED_WORKTREES "${abandoned_out[@]:-}"
 print_list LOCAL_BRANCHES "${local_out[@]:-}"
 print_list REMOTE_BRANCHES "${remote_out[@]:-}"
 print_list DETACHED_WORKTREES "${detached_out[@]:-}"
@@ -661,5 +889,7 @@ print_list TOOL_CACHES "${caches_out[@]:-}"
 print_list STRAY_DIRS "${strays_out[@]:-}"
 print_list HELD_DIRS "${held_out[@]:-}"
 print_list PROCESSES "${processes_out[@]:-}"
+print_list UNRECOGNISED "${unrecognised_out[@]:-}"
+if [ -n "$unrec_more" ]; then echo "UNRECOGNISED_MORE=${unrec_more}"; fi
 
 exit 0
