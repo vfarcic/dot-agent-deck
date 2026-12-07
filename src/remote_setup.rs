@@ -182,6 +182,16 @@ pub async fn run(
         .start_form_authoring_agent(opts, AuthoringKind::AddDeck)
         .await
     {
+        Ok(GatedQuery::Answered(start))
+            if stopped_at_launch(client, &start.agent_id, LAUNCH_SETTLE).await =>
+        {
+            SetupOutput::failed(format!(
+                "Started `{command}` in {home} to add a deck, but the agent stopped as soon as it \
+                 started, so there is no \"{DISPLAY_NAME}\" agent to open on the dashboard. Run \
+                 `{command}` in a terminal in {home} to see why, or name another agent with \
+                 `--command`."
+            ))
+        }
         Ok(GatedQuery::Answered(_)) => SetupOutput {
             stdout: format!(
                 "Started an agent (`{command}`) to add a deck, in a new pane on this machine's \
@@ -210,6 +220,36 @@ pub async fn run(
              daemon may have started it. Check the Dashboard, or run `dot-agent-deck list`, for \
              a card named \"{DISPLAY_NAME}\" before you retry, so you do not start a second one."
         )),
+    }
+}
+
+/// How long `remote setup` watches the agent it started before it reports it
+/// started (reported 2026-12-07). A command that fails as it launches (a
+/// launcher that works only inside a project, such as `devbox run agent` in
+/// HOME, or one the daemon's PATH lacks) can outlive the daemon's acceptance of
+/// the start by a moment; the daemon drops an exited agent from its own listing
+/// at once, so a short watch tells it apart from an agent that is running.
+const LAUNCH_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the agent `agent_id` left the daemon's listing within `settle` of
+/// its start. A listing that cannot be read says nothing either way, so it
+/// reads as running: the start itself was accepted.
+async fn stopped_at_launch(
+    client: &DaemonClient,
+    agent_id: &str,
+    settle: std::time::Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + settle;
+    loop {
+        match client.list_agents().await {
+            Ok(records) if !records.iter().any(|record| record.id == agent_id) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 }
 

@@ -6,8 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
-import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "../types";
-import { ADD_DECK_AGENT_NAME } from "./AddDeck";
+import type { DeckDirectoryListing, DeckFleet, DeckRuntimeState, NewAgentOptions } from "../types";
+import { ADD_DECK_AGENT_NAME, ADD_DECK_STARTING, AddDeckDialog } from "./AddDeck";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
 
@@ -320,5 +320,88 @@ describe("Add a deck from the Dashboard", () => {
     fireEvent.click(addDeck());
     await waitFor(() => expect(value.runAction).toHaveBeenCalledTimes(1));
     expect(value.runAction).toHaveBeenCalledWith(expect.objectContaining({ displayName: shared, authoringKind: "add-deck" }));
+  });
+});
+
+/*
+ * Reported 2026-12-07 — Add a deck flashed and nothing appeared: the daemon
+ * accepted the start, the dialog closed, and the agent exited a moment later,
+ * so its row vanished. These drive the dialog itself, with a fleet the test
+ * edits and short settle and appearance bounds; `driver/add-deck.test.ts`
+ * covers the same in the real window against a real daemon.
+ */
+describe("Add a deck watches the agent it started", () => {
+  const AGENT_ID = "41";
+  const SETTLE_MS = 300;
+
+  /** The fixture fleet with the started agent added to, or left out of, the local deck. */
+  function fleetWith(base: DeckFleet, listed: boolean): DeckFleet {
+    return base.map((deck) => {
+      if (deck.connection.deckId !== FIXTURE_DAEMON_ID || !listed) return deck;
+      return { ...deck, agents: [...deck.agents, { ...deck.agents[0], id: AGENT_ID, incarnation: undefined }] };
+    });
+  }
+
+  function started(options: Partial<Options>) {
+    const current = runtime(options);
+    vi.mocked(current.runAction).mockResolvedValue({ ok: true, agentId: AGENT_ID });
+    const base = current.fleet;
+    const onClose = vi.fn();
+    const onStarted = vi.fn();
+    const view = render(<AddDeckDialog runtime={current} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
+    const list = (listed: boolean) => view.rerender(<AddDeckDialog runtime={{ ...current, fleet: fleetWith(base, listed) }} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
+    return { current, onClose, onStarted, list };
+  }
+
+  /// Scenario: The local daemon has a default command, so Add a deck starts it at once and the daemon accepts. The dialog stays open saying the agent was started while the daemon lists it, and only once the agent has stayed listed does it hand over to the agent's pane; it never closes without opening one.
+  it("desktop/add-deck/010: opens the started agent's pane once it has stayed up", async () => {
+    const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent" });
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("add-deck-waiting")).toHaveTextContent("devbox run agent");
+    list(true);
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: /Add a deck/i })).toBeVisible();
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ deckId: FIXTURE_DAEMON_ID, agentId: AGENT_ID }));
+    expect(onStarted).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Add a deck starts the default command at once (several agents are installed too); the daemon accepts and lists the agent, and the agent then disappears from the listing before it has stayed up. The dialog stays open over the picker, says the agent stopped as soon as it started and names the command; it opens no pane and does not close. A named voice request while it waits is refused with the starting sentence.
+  it("desktop/add-deck/011: an agent gone right after its start leaves the dialog open saying so", async () => {
+    const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] });
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("add-deck-waiting");
+    list(true);
+    // Listed long enough for the watch to see it, not long enough to settle.
+    await new Promise((settle) => setTimeout(settle, SETTLE_MS / 2));
+    list(false);
+    const alert = await screen.findByTestId("add-deck-error", {}, { timeout: 500 });
+    expect(alert).toHaveTextContent(/stopped as soon as it started/);
+    expect(alert).toHaveTextContent("devbox run agent");
+    expect(alert).toHaveTextContent(HOME.path);
+    expect(screen.getByTestId("add-deck-picker")).toBeVisible();
+    await new Promise((settle) => setTimeout(settle, SETTLE_MS * 2));
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Add a deck starts the one installed agent at once; the daemon accepts, and the agent is never listed before the appearance bound runs out. The dialog says the agent stopped, instead of closing on an agent nobody can see.
+  it("desktop/add-deck/011: an accepted agent that is never listed leaves the dialog open saying so", async () => {
+    const { current, onClose, onStarted } = started({ installedAgents: ["codex"] });
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("add-deck-error", {}, { timeout: 4_000 })).toHaveTextContent(/stopped as soon as it started/);
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: While Add a deck waits for the agent it started, voice names another agent. The dialog refuses with the starting sentence and starts nothing else.
+  it("desktop/add-deck/011: refuses a named voice request while it waits for the started agent", async () => {
+    const current = runtime({ defaultCommand: "devbox run agent", installedAgents: ["codex"] });
+    vi.mocked(current.runAction).mockResolvedValue({ ok: true, agentId: AGENT_ID });
+    const requests: { current: ((agent: string) => string | undefined) | undefined } = { current: undefined };
+    render(<AddDeckDialog runtime={current} onClose={vi.fn()} onStarted={vi.fn()} voiceRequests={requests} settleMs={SETTLE_MS} appearTimeoutMs={60_000} />);
+    await screen.findByTestId("add-deck-waiting");
+    expect(requests.current?.("codex")).toBe(ADD_DECK_STARTING);
+    expect(current.runAction).toHaveBeenCalledTimes(1);
   });
 });

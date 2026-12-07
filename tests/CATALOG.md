@@ -9421,7 +9421,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/setup/001 — Remote setup starts a local add-deck agent in HOME.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
 - **Agent:** synthetic inbox-reading command; no credential.
-- **Asserts:** `remote setup --command` succeeds against a sandbox daemon, reports where the started agent can be found, creates one pane with `authoring_kind: add-deck` in HOME despite invocation elsewhere, and posts one remote-add briefing.
+- **Asserts:** `remote setup --command` succeeds against a sandbox daemon, reports where the started agent can be found, creates one pane with `authoring_kind: add-deck` in HOME despite invocation elsewhere, and posts one remote-add briefing; run again with `sh -c 'sleep 1; exit 3'`, an agent the daemon accepts and that then exits, it fails, says on stderr that the agent stopped as soon as it started and names the command, does not point at the dashboard, and leaves only the first agent running (reported 2026-12-07).
 - **Does not assert:** default-command fallback or real remote installation.
 - **Platform coverage:** mac+linux.
 
@@ -19610,6 +19610,20 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the settings hook's own fallback to the disk deck list (`desktop/add-deck/006`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
+##### desktop/add-deck/010 — Add a deck opens the started agent's pane once it has stayed up.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; a stubbed runtime whose start answers with an agent id, and a fleet the test lists the agent in, with short settle and appearance bounds.
+- **Asserts:** after an accepted start of the default command, made without asking, the dialog stays open showing the command it started; once the fleet lists the agent, the dialog does not hand over at once, and then calls the shell's opener exactly once with the local deck and the started agent's id, never closing without it (reported 2026-12-07).
+- **Does not assert:** that the shell then opens the pane with the keyboard in its terminal (`desktop/add-deck/012` drives that in the real window), or the length of `ADD_DECK_SETTLE_MS`.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/011 — An agent gone right after its start leaves Add a deck open saying so.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; as `desktop/add-deck/010`.
+- **Asserts:** an accepted start whose agent is listed and then dropped before it settled leaves the dialog open over the picker with an alert saying the agent stopped as soon as it started, naming the command and HOME, and neither opens a pane nor closes; an accepted agent that is never listed within the appearance bound does the same; a named voice request while the dialog waits is refused with `ADD_DECK_STARTING` and starts nothing.
+- **Does not assert:** the agent's own output, which the dialog does not show; a real daemon (`desktop/add-deck/012`).
+- **Platform coverage:** jsdom on Node.
+
 ## Desktop native driver scenarios
 
 These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[spec]` scanner, and run in CI's advisory `desktop-driver` job. `docs/develop/desktop-gui.md` ("The driver tier") describes the harness.
@@ -19622,6 +19636,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** both daemons give their agent the same id (required, not assumed); with All Decks selected the window shows two connected sections, each holding only its own deck's row, with both lamps connected and the deck counter at `2/2`; after the far daemon is stopped, its section stays, reads disconnected with a disconnected lamp and lists no agents, while the local deck keeps exactly its own row and its connected lamp, and the counter reads `1/2`.
 - **Does not assert:** three or more decks, a deck waiting to report, an unconfigured deck-list row, a deck coming back, New agent or a pane on the far deck, or a far deck on another machine; the far deck shares this machine's filesystem, so it says nothing about a window rendering a far host's paths.
 - **Platform coverage:** Linux WebKitGTK only. Needs a system `sshd` (`DAD_DRIVER_SSHD`) and `libnss_wrapper.so` (`DAD_DRIVER_NSS_WRAPPER`); the scenario fails naming whichever is missing.
+
+##### desktop/add-deck/012 — Add a deck in the real window: the agent's pane opens, or the dialog goes back to the picker saying why.
+
+- **Test:** `desktop/driver/add-deck.test.ts`, `add_deck_012_1` to `add_deck_012_5`.
+- **Layer:** native Tauri/WebKitGTK driver against a real `daemon serve` per case. Which agents count as installed is built per case: the inherited PATH minus every directory holding an agent binary, plus stand-in executables, and `~/.claude` in the sandbox HOME for Claude Code.
+- **Agent:** none; stand-ins named `devbox`, `deck-agent`, `claude` and `codex` that run `bash`. `add_deck_012_1`'s `devbox` sleeps a second and then fails without a devbox.json, standing in for the reporter's `devbox run agent` on a Mac, whose zsh login shell and devbox are slower to fail than this box's stub (a stub that fails within milliseconds is refused by the daemon itself, which the dialog already showed).
+- **Asserts:** in the reporter's configuration (`default_command = "devbox run agent"`, Claude Code and Codex installed), pressing the Dashboard's Add a deck starts the launcher, which the daemon accepts and which then dies in HOME; the dialog goes back to the picker saying the agent stopped and naming the command, with Codex offered, no pane open and nothing left running (reported 2026-12-07: the dialog had closed at once and no row or pane remained). With a working `default_command`, and with exactly one installed agent, the dialog starts it without asking and the started agent's pane opens with the keyboard in its terminal, the stand-in's output reaches that terminal, the daemon runs exactly that one agent in HOME, and the Dashboard lists `add a deck` after the pane is closed; with two installed agents the picker starts nothing and pre-selects nothing, then with a remembered Codex pre-selects it and still starts nothing, and Start opens Codex's pane as above; with none installed the dialog stays open saying so, offers Other…, and starts nothing.
+- **Does not assert:** a real agent or a real devbox, macOS, the voice doors (`desktop/add-deck/003`), a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
+- **Platform coverage:** Linux WebKitGTK only.
 
 ## Desktop configuration generation scenarios
 
