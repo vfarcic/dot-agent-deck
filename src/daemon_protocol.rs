@@ -2081,17 +2081,17 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // and an older client receives updates with an extra sentence. Listing it
     // would only make the desktop refuse every mixed-version connection. Its
     // fragment is `changelog.d/2485.feature.md`.
-    // PRD #1790 (the maintainer's decision of 2026-12-03, audit B4), at the
-    // current PROTOCOL_VERSION without moving it. Restore, Start over, Send
-    // saved task, Reclaim and Dismiss of interrupted work used to read an
-    // absent `caller` as the person's request; a daemon now refuses them
-    // whenever the process that sent the request runs in one of its panes or
-    // cannot be placed (`crate::request_origin`). Nothing on the wire moved;
-    // what moved is which requests are refused: an older TUI or desktop app
-    // run inside one of the daemon's own panes, whose request a released
-    // daemon carried out, is now refused. `changelog.d/1790.breaking.md` is
-    // its fragment.
-    "1790-person-only-verbs-refused-from-panes",
+    // PRD #1790's refusal of Restore, Start over, Send saved task, Reclaim and
+    // Dismiss of interrupted work from a process that runs in one of the
+    // daemon's panes or cannot be placed (`crate::request_origin`, audit B4)
+    // is deliberately NOT listed either. The maintainer reclassified it on
+    // 2026-12-07, before any release carried an entry for it: the refusal
+    // depends on where the client runs, not on its version. A TUI or desktop
+    // app of this build inside a pane is refused exactly as an older one is,
+    // and one outside the panes is served whichever build it is, so neither
+    // pairing misbehaves in a version-specific way. Listing it would only make
+    // the desktop refuse every mixed-version connection. Its user-facing note
+    // is in `changelog.d/1790.bugfix.md`.
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
