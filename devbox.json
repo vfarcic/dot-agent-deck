@@ -33,7 +33,7 @@
   },
   "shell": {
     "init_hook": [
-      "export PATH=\"$HOME/.local/bin:$PATH\"",
+      "case \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac",
       "[ -n \"$DAD_DEV_BIN\" ] && export PATH=\"$DAD_DEV_BIN:$PATH\" || true",
       "[ -n \"$USE_VALS\" ] && [ -z \"$GOOGLE_APPLICATION_CREDENTIALS\" ] && [ -f \"$HOME/.config/gcloud/dot-agent-deck-secrets.json\" ] && export GOOGLE_APPLICATION_CREDENTIALS=\"$HOME/.config/gcloud/dot-agent-deck-secrets.json\" || true",
       "[ -n \"$USE_VALS\" ] && { _dad_otel_endpoint=\"$OTEL_EXPORTER_OTLP_ENDPOINT\"; eval \"$(vals env -export -f .env.vals.yaml)\"; [ -n \"$_dad_otel_endpoint\" ] && export OTEL_EXPORTER_OTLP_ENDPOINT=\"$_dad_otel_endpoint\"; unset _dad_otel_endpoint; } || true",
