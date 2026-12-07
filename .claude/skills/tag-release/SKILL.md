@@ -202,10 +202,11 @@ An entry is **finished** only when every condition in its row holds:
 
 | list | finished when |
 | --- | --- |
-| `WORKTREES` | `PROC_CHECK=ok`. Its entries carry no labels: the branch is merged, a worktree a process is in goes to `HELD_DIRS` instead, and `git worktree remove` without `--force` refuses one with uncommitted changes. |
-| `DETACHED_WORKTREES`, and `TOOL_CACHES` of both kinds (`land-worktree`, `xver`) | `processes: none`, and none of `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES` appears anywhere in the entry, its `nested …` labels included |
-| `LOCAL_BRANCHES`, `REMOTE_BRANCHES` | always: `cleanup.sh` offers only a merged branch (below), and each delete is gated on the SHA it vetted |
-| `STRAY_DIRS` | the same as a detached worktree, and `modified=` at least 24 hours ago. A `modified=?` counts as recent. |
+| `WORKTREES` | `PROC_CHECK=ok`, and it holds no ignored content other than build output (the check below). Its entries carry no labels: the branch is merged, a worktree a process is in goes to `HELD_DIRS` instead, and `git worktree remove` without `--force` refuses one with modified tracked files or untracked files. Git does not refuse over *ignored* files, which is why the ignored-content check exists. |
+| `DETACHED_WORKTREES`, `TOOL_CACHES` `land-worktree` | `processes: none`, none of `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES` anywhere in the entry, its `nested …` labels included, and no ignored content other than build output |
+| `TOOL_CACHES` `xver` | `processes: none`, none of those four labels, and nothing below it modified in the last 24 hours. `cargo xver` keeps a run's sandbox under `-xver-runs` when the run did not pass cleanly, so a fresh one is a failure someone may still be reading. |
+| `LOCAL_BRANCHES`, `REMOTE_BRANCHES` | `gh` answers, immediately before the delete, that no PR is open with that head branch (step 4). `cleanup.sh` offers only a merged branch (below), and each delete is gated on the SHA it vetted; but its open-PR guard silently falls back to ancestry alone when `gh` fails, so that guard is checked again per branch, failing closed. |
+| `STRAY_DIRS` | `processes: none`, none of those four labels, and `modified=` at least 24 hours ago. A `modified=?` counts as recent. |
 | e2e temp roots (`clean-e2e-tmp`), idle build trees (`clean-targets`) | always: they hold build output and harness temp roots, not work, and each tool already decides by owning process and idleness |
 
 To test a stray's age, strip a trailing ` (directory mtime)` from its `modified=` value and compare (GNU `date`; on a host without it, treat the stray as recent):
@@ -214,11 +215,26 @@ To test a stray's age, strip a trailing ` (directory mtime)` from its `modified=
 [ $(( $(date +%s) - $(date -d "[modified]" +%s) )) -ge 86400 ] && echo finished
 ```
 
+To test an `xver` cache's age, it is finished when this prints nothing:
+
+```bash
+find "[path]" -xdev -mmin -1440 -print -quit
+```
+
+To test a worktree for ignored content, list what git ignores in it and drop what the repository's own tooling regenerates. It is finished when this prints nothing:
+
+```bash
+git -C "[path]" ls-files --others --ignored --exclude-standard --directory \
+  | grep -Ev '^(\.devbox|\.dot-agent-deck|desktop/src-tauri/gen|site/build)/|(^|/)(target|node_modules|__pycache__)/'
+```
+
+A directory with its own `.gitignore`, such as `.dot-agent-deck/`, is listed file by file, which is why the patterns match a prefix. `.dot-agent-deck/` counts as disposable in a linked worktree because the deck tells every dispatched unit that its worktree, and anything left in it, goes once the work lands. Anything else the command prints, such as a local `.env`, notes or a second build directory, makes the worktree an asked entry, with that list shown beside it.
+
 **Everything else is asked about, one entry at a time, with its label in front of the user:**
 
-- an entry that fails its row: one carrying any of those four labels, or `processes:` other than `none`;
+- an entry that fails its row: one carrying any of those four labels, `processes:` other than `none`, a worktree holding ignored content, or a branch `gh` could not clear;
 - under `PROC_CHECK=unavailable`, every directory, the `WORKTREES` included, each presented as "could not check for running processes";
-- a stray modified less than 24 hours ago: its purpose cannot be inferred, and a session may still be working in it without a process inside it right now;
+- a stray or `xver` cache modified less than 24 hours ago: a stray's purpose cannot be inferred, a session may still be working in it without a process inside it right now, and a recent `xver` sandbox is a failed run's evidence;
 - every `PROCESSES` entry: killing a process stays a confirmed action.
 
 Give each asked directory its size, last modification, process status and git label, and say of a tool cache that it is recreated on demand at the cost of a cold build. Show `HELD_DIRS` as not removable now, with what holds them; a held directory becomes removable only if its holders are stopped and a fresh run lists it.
@@ -248,20 +264,24 @@ Remove the finished entries and the asked entries the user confirmed, in this or
 
    If a worktree has uncommitted changes git refuses. Report it and skip rather than reaching for `--force`, unless the user explicitly asks. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
-4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm the branch still points at it and then use `-D`:
+4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm that no PR is open on that name and that the branch still points at it, and then use `-D`:
 
    ```bash
-   [ "$(git rev-parse "[branch]")" = "[sha]" ] && git branch -D "[branch]"
+   open=$(gh pr list --head "[branch]" --state open --json number --jq length) && [ "$open" = 0 ] \
+     && [ "$(git rev-parse "[branch]")" = "[sha]" ] && git branch -D "[branch]"
    ```
+
+   The open-PR half fails closed: when `gh` errors, `open` is never `0` and nothing is deleted. A branch it stops is reported, and asked about rather than retried. It also covers a PR opened after the fresh run, which `cleanup.sh` cannot see.
 
    **`-D`, and the `-d` this used to recommend was not the safety net it read as.** `git branch -d` tests *ancestry* — is this tip reachable from the branch's upstream, or from `HEAD` — and a squash merge never lands the branch's commits on `main`, so it refuses every correctly squash-merged branch and hints the operator straight to `-D`. Measured 2026-09-14: it would have refused all 13 correctly-merged dispatch branches. Re-measured while forking this skill on PR #1081's merged head: `error: the branch 'agent/dispatch-prd-220' is not fully merged`. A check that is wrong that often does not make anyone careful — it teaches them to type `-D` on everything, including the one branch that genuinely was not merged. The same trap is on the record at `src/main.rs:238`, where the deck's own `worktree` reclaim command says it *"never inspects git ancestry for merge state — squash-merges never enter `main`'s ancestry, and an ancestor branch with no PR must never be removed"*. Note that command drops the ancestry test in **both** directions, and this one does not: it removes worktree *directories*, which can hold work that is nowhere else, so an unmerged ancestor branch matters to it. Deleting a branch whose tip is reachable from `origin/main` loses no commit, so that arm is kept here.
 
    The check that does hold is the one `cleanup.sh` already made, from PR state rather than ancestry: it offers a branch only when its tip is either reachable from `origin/<default>` or is exactly the head SHA of a merged, same-repo PR, and never when an open PR points at that name. The SHA comparison above is what carries that verdict to the delete — it is what catches the branch having moved since the scan, which is the one thing the scan cannot see. So delete only names `cleanup.sh` printed, and re-run it rather than reusing a stale list.
 
-5. **Remote branches**, gated the same way against their vetted SHA:
+5. **Remote branches**, gated the same way, on the open-PR check and their vetted SHA. Deleting a PR's head branch closes the PR, so this check matters most here:
 
    ```bash
-   [ "$(git rev-parse "refs/remotes/origin/[branch]")" = "[sha]" ] && git push origin --delete "[branch]"
+   open=$(gh pr list --head "[branch]" --state open --json number --jq length) && [ "$open" = 0 ] \
+     && [ "$(git rev-parse "refs/remotes/origin/[branch]")" = "[sha]" ] && git push origin --delete "[branch]"
    ```
 
    That compares the remote-tracking ref `cleanup.sh` refreshed with its own `git fetch --prune`, so it catches a list gone stale in your hands but not the remote advancing since that fetch. Re-run `cleanup.sh` rather than working from an old list.
