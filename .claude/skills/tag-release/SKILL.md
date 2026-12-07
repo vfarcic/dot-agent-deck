@@ -251,17 +251,22 @@ Remove the finished entries and the asked entries the user confirmed, in this or
 
    ```bash
    mkdir -p .dot-agent-deck/verify-pr && copy_failed=false
-   while IFS= read -r w; do
-     for f in "$w"/target/verify-pr/*.md; do
-       [ -e "$f" ] || continue
-       cp "$f" ".dot-agent-deck/verify-pr/$(printf '%s' "${w#/}" | tr '/' '_')-${f##*/}" \
-         || { echo "NOT KEPT: $f"; copy_failed=true; }
-     done
-   done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
+   if wts=$(git worktree list --porcelain); then
+     while IFS= read -r w; do
+       for f in "$w"/target/verify-pr/*.md; do
+         [ -e "$f" ] || continue
+         id=$(printf '%s' "$w" | git hash-object --stdin | cut -c1-16) || id=''
+         [ -n "$id" ] && cp "$f" ".dot-agent-deck/verify-pr/${w##*/}-${id}-${f##*/}" \
+           || { echo "NOT KEPT: $f"; copy_failed=true; }
+       done
+     done < <(printf '%s\n' "$wts" | sed -n 's/^worktree //p')
+   else
+     echo "NOT KEPT: could not list the worktrees"; copy_failed=true
+   fi
    echo "copy_failed=${copy_failed}"
    ```
 
-   Skip every worktree a `NOT KEPT` line names, and when `copy_failed=true`, skip step 8 as well: `clean-targets --apply` would delete the build tree still holding that report. Report both. Worktrees must go before branches, because a branch checked out in a worktree cannot be deleted:
+   Each copy is named after its worktree's basename plus a hash of its whole path, so two worktrees cannot map to one file, and a re-copy replaces only the same worktree's report. Skip every worktree a `NOT KEPT` line names, and when `copy_failed=true`, skip step 8 as well: `clean-targets --apply` would delete the build tree still holding that report. Report both. Worktrees must go before branches, because a branch checked out in a worktree cannot be deleted:
 
    ```bash
    bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' && git worktree remove '[worktree_path]'
@@ -288,12 +293,14 @@ Remove the finished entries and the asked entries the user confirmed, in this or
    fetch=$(git remote get-url origin) && push=$(git remote get-url --push --all origin) && [ "$push" = "$fetch" ] \
      && open=$(gh pr list -R "$fetch" --head '[branch]' --state open --json number --jq length) \
      && [ "$open" = 0 ] && [ "$(git rev-parse 'refs/remotes/origin/[branch]')" = '[sha]' ] \
-     && git push origin --delete '[branch]'
+     && git push --force-with-lease='refs/heads/[branch]:[sha]' origin --delete '[branch]'
    ```
+
+   The lease makes the server refuse the delete unless the branch still points at the vetted SHA there, so a push someone made after `cleanup.sh`'s fetch survives.
 
    The first line requires `origin` to push to exactly the one repository it fetches from, which is the one whose refs `cleanup.sh` vetted and whose PRs the lookup reads. With a separate or second push URL the delete could land, and close a PR, in a repository nothing checked, so the branch is reported as blocked instead.
 
-   That compares the remote-tracking ref `cleanup.sh` refreshed with its own `git fetch --prune`, so it catches a list gone stale in your hands but not the remote advancing since that fetch. Re-run `cleanup.sh` rather than working from an old list.
+   The local comparison catches a list gone stale in your hands, and the lease catches the remote advancing since `cleanup.sh`'s fetch. Re-run `cleanup.sh` rather than working from an old list.
 
 6. **Directories** — `xver` caches and strays — by the exact path the fresh run printed:
 
@@ -319,7 +326,7 @@ Remove the finished entries and the asked entries the user confirmed, in this or
    cargo xtask clean-targets --apply
    ```
 
-   No confirmation: a `target/` is build output, once step 3's copy has kept the review reports out of it. Skipped entirely when that copy printed `copy_failed=true`. Like the reaper, `--apply` decides each tree afresh, and it re-checks for processes holding a tree immediately before deleting it. So run the dry run again right before applying and compare its `reclaim` lines with the Detect run's; name any tree that was added in the report. A worktree step 3 removed took its tree with it, so it is no longer listed. Report the `deleted` lines and the `reclaimed` total.
+   No confirmation: a `target/` is build output, once the review reports are kept out of it. So run step 3's copy again immediately before this step, which also catches a report written since; skip this step entirely when either run printed `copy_failed=true`. Like the reaper, `--apply` decides each tree afresh, and it re-checks for processes holding a tree immediately before deleting it. So run the dry run again right before applying and compare its `reclaim` lines with the Detect run's; name any tree that was added in the report. A worktree step 3 removed took its tree with it, so it is no longer listed. Report the `deleted` lines and the `reclaimed` total.
 
 Finally, prune stale worktree metadata:
 

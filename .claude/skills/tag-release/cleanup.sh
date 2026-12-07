@@ -126,6 +126,9 @@ fi
 # the window the e2e harness itself protects a failed run's recording for.
 if [ "${1:-}" = "--ignored" ]; then
   target="${2:?usage: cleanup.sh --ignored <worktree>}"
+  # The ambient location variables would point git at another checkout's index.
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
   if ! out=$(git -C "$target" ls-files --others --ignored --exclude-standard --directory 2>/dev/null); then
     echo "IGNORED_CHECK=failed"; exit 2
   fi
@@ -209,7 +212,10 @@ current_worktree=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
 merged_pairs=$'\n'   # lines of "<branch name> <head sha>" for merged PRs
 open_names=$'\n'     # lines of "<branch name>" with an open PR, never candidates
 
-if command -v gh >/dev/null 2>&1; then
+# Both queries name origin's repository explicitly: left to itself, gh picks
+# a repository from GH_REPO or a configured default, which can be another one.
+origin_url=$(git remote get-url origin 2>/dev/null || true)
+if [ -n "$origin_url" ] && command -v gh >/dev/null 2>&1; then
   # Head SHAs of merged same-repo PRs. Covers squash & rebase merges, where the
   # branch's commits never land verbatim on the default branch and so are
   # invisible to an ancestry test. Cross-repo (fork) PRs are excluded: their
@@ -218,7 +224,7 @@ if command -v gh >/dev/null 2>&1; then
   while IFS=$'\t' read -r name sha; do
     if [ -z "$name" ] || [ -z "$sha" ]; then continue; fi
     merged_pairs="${merged_pairs}${name} ${sha}"$'\n'
-  done < <(gh pr list --state merged --limit 200 --json headRefName,headRefOid,isCrossRepository \
+  done < <(gh pr list -R "$origin_url" --state merged --limit 200 --json headRefName,headRefOid,isCrossRepository \
              --jq '.[] | select(.isCrossRepository | not) | [.headRefName, .headRefOid] | @tsv' 2>/dev/null || true)
 
   # Any open PR protects its head branch. Deleting the branch closes the PR, so
@@ -231,7 +237,7 @@ if command -v gh >/dev/null 2>&1; then
   while IFS= read -r b; do
     if [ -z "$b" ]; then continue; fi
     open_names="${open_names}${b}"$'\n'
-  done < <(gh pr list --state open --limit 1000 --json headRefName --jq '.[].headRefName' 2>/dev/null || true)
+  done < <(gh pr list -R "$origin_url" --state open --limit 1000 --json headRefName --jq '.[].headRefName' 2>/dev/null || true)
 fi
 
 # is_merged <branch-name> <ref-to-its-tip>
@@ -332,8 +338,12 @@ git_label_one() {
   local d="$1" head br tips="" t u out="" dirty="" tags="" ntags=0 ref obj name
   # Status first: a repository with no commit yet can still hold staged and
   # untracked files, and those are exactly what removal would lose.
-  if [ -n "$(dgit "$d" status --porcelain 2>/dev/null | head -1)" ]; then
-    dirty="; UNCOMMITTED CHANGES"
+  # A status that fails (a corrupt or unreadable index) is not a clean one.
+  local st
+  if st=$(dgit "$d" status --porcelain 2>/dev/null); then
+    if [ -n "$st" ]; then dirty="; UNCOMMITTED CHANGES"; fi
+  else
+    dirty="; COULD NOT VERIFY uncommitted changes (git status failed)"
   fi
   if ! head=$(dgit "$d" rev-parse --verify --quiet HEAD 2>/dev/null); then
     echo "git: no commits${dirty}"; return
