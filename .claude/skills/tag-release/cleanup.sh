@@ -227,8 +227,12 @@ if [ "${1:-}" = "--recent" ]; then
   extra=()
   if [ -f "${target}/.git" ]; then
     gd=$(sed -n 's/^gitdir: //p' "${target}/.git" 2>/dev/null | head -n 1)
-    case "$gd" in "") ;; /*) extra=("$gd") ;; *) extra=("${target}/${gd}") ;; esac
-    if [ "${#extra[@]}" -gt 0 ] && [ ! -d "${extra[0]}" ]; then echo "RECENT_CHECK=failed"; exit 2; fi
+    case "$gd" in "") ;; /*) ;; *) gd="${target}/${gd}" ;; esac
+    if [ -n "$gd" ]; then
+      # Resolved, so `find` walks the directory even when the path is a symlink.
+      gd=$(cd "$gd" 2>/dev/null && pwd -P) || { echo "RECENT_CHECK=failed"; exit 2; }
+      extra=("$gd")
+    fi
   fi
   # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
   if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} -mmin -1440 -print -quit 2>/dev/null); then

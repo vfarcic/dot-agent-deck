@@ -285,23 +285,28 @@ Remove the finished and abandoned entries, and the asked entries the user confir
 
    ```bash
    lost=$(GIT_OPTIONAL_LOCKS=0 git -C '[worktree_path]' status --short --untracked-files=all) \
-     && { bash .claude/skills/tag-release/cleanup.sh --ignored '[worktree_path]'; [ $? -ne 2 ]; } \
+     && { bash .claude/skills/tag-release/cleanup.sh --ignored '[worktree_path]'; r=$?; [ "$r" -eq 0 ] || [ "$r" -eq 1 ]; } \
      && printf 'lost:\n%s\n' "$lost" \
-     && open=$(gh pr list -R "$(git remote get-url origin)" --head '[branch]' --state open --json number --jq length) \
+     && origin=$(git remote get-url origin) && [ -n "$origin" ] \
+     && open=$(gh pr list -R "$origin" --head '[branch]' --state open --json number --jq length) \
      && [ "$open" = 0 ] \
+     && state=$(gh pr view -R "$origin" '[n]' --json state --jq .state) && [ "$state" != OPEN ] \
      && bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
      && bash .claude/skills/tag-release/cleanup.sh --recent '[worktree_path]' \
      && git worktree remove --force '[worktree_path]'
    ```
 
-   `lost:` and the `KEEP:` lines are what the report names. A detached worktree has no branch to check; leave the `gh` lines out for it. `--recent` also reads the worktree's own index and `HEAD`, which live in the main repository, so a file staged there since counts as a touch. When the chain stops — a check that could not run, an open PR, a holder, or a touch since the sort — skip the worktree and ask about it, as rule 5 would have.
+   `lost:` and the `KEEP:` lines are what the report names; `--ignored` counts only when it completed (0 or 1). The `--head` lines apply to a worktree on a branch; leave them out for a detached one. The `state=` line applies to a `/verify-pr` checkout, whose PR is known by number — a `pr-<n>-verify` branch or a `*-pr-<n>-base` directory, with `[n]` that number; leave it out for any other. `--recent` also reads the worktree's own index and `HEAD`, which live in the main repository, so a file staged there since counts as a touch.
 
-   An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing its `UNCOMMITTED CHANGES` label. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
+   When the chain stops on an open PR, the worktree is kept and reported like an `OPEN PR` entry under rule 1: never asked about, and never removed this run. When it stops on anything else — a check that could not run, a holder, or a touch since the sort — skip it and ask about it, as rule 5 would have; a confirmed one then goes the asked way below, after the same `gh` lines.
+
+   An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing its `UNCOMMITTED CHANGES` label; either way, run the open-PR lines above first and keep it if they find one open or cannot answer. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
 4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm that no PR is open on that name and that the branch still points at it, and then use `-D`:
 
    ```bash
-   open=$(gh pr list -R "$(git remote get-url origin)" --head '[branch]' --state open --json number --jq length) \
+   origin=$(git remote get-url origin) && [ -n "$origin" ] \
+     && open=$(gh pr list -R "$origin" --head '[branch]' --state open --json number --jq length) \
      && [ "$open" = 0 ] && [ "$(git rev-parse '[branch]')" = '[sha]' ] && git branch -D '[branch]'
    ```
 

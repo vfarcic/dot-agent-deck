@@ -886,6 +886,27 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     let (code, out) = check("--recent", &linked);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains(".git/worktrees/linked"), "{out}");
+
+    // The same when that metadata directory is reached through a symlink.
+    let moved = sb.at("moved-gitdir");
+    fs::rename(&gitdir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &gitdir).unwrap();
+    // Its relative `commondir` would now resolve from the new place.
+    fs::write(
+        moved.join("commondir"),
+        format!("{}\n", repo.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(linked.join("second.md"), "work").unwrap();
+    backdate_tree(&linked);
+    backdate_tree(&moved);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 0, "{out}");
+    sb.git(&linked, &["add", "second.md"]);
+    backdate_tree(&linked);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("moved-gitdir"), "{out}");
 }
 
 /// Scenario: on top of the standard sandbox, start deck "units" in a merged
