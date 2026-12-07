@@ -249,31 +249,36 @@ if [ "${1:-}" = "--recent" ]; then
     fi
   fi
   # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
-  # find's own error names the path it could not read, so stderr is kept with
-  # stdout and its first line printed with the failure. No temp file is
-  # written, since one could land inside the tree being scanned and read as a
-  # change. `-print` is find's own action, so a hit cannot go missing the way
-  # an `-exec` that fails would; every hit begins with a starting point,
-  # which tells it from an error line.
+  # A starting point holding a line break cannot be told apart in line-based
+  # output, so it is refused rather than half-checked.
+  for sp in "$target" ${extra[@]+"${extra[@]}"}; do
+    case "$sp" in *$'\n'*)
+      echo "RECENT_CHECK=failed"; echo "RECENT_ERROR: a path to scan holds a line break"; exit 2 ;;
+    esac
+  done
+  # stdout and stderr in one stream, so find's own error (naming what it
+  # could not read) is printed with the failure; no temp file is written,
+  # since one could land inside the tree being scanned. `-print` is find's own
+  # action, so a hit cannot go missing the way a failing `-exec` would. On
+  # success any output at all is a hit; only a failure is sorted into hits
+  # and errors, by whether a line begins with a starting point.
   rc=0
   res=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -print -quit 2>&1) || rc=$?
-  hit=""; e=""
-  while IFS= read -r l; do
-    case "$l" in
-      "$target"|"$target"/*) [ -z "$hit" ] && hit="$l" ;;
-      *)
-        if [ "${#extra[@]}" -gt 0 ] && case "$l" in "${extra[0]}"|"${extra[0]}"/*) true ;; *) false ;; esac; then
-          [ -z "$hit" ] && hit="$l"
-        elif [ -z "$e" ]; then
-          e="$l"
-        fi ;;
-    esac
-  done <<< "$res"
+  hit=""
   if [ "$rc" -ne 0 ]; then
+    e=""
+    while IFS= read -r l; do
+      case "$l" in "$target"|"$target"/*) continue ;; esac
+      if [ "${#extra[@]}" -gt 0 ]; then
+        case "$l" in "${extra[0]}"|"${extra[0]}"/*) continue ;; esac
+      fi
+      e="$l"; break
+    done <<< "$res"
     echo "RECENT_CHECK=failed"
     echo "RECENT_ERROR: ${e:-find exited ${rc}}"
     exit 2
   fi
+  hit="${res%%$'\n'*}"
   echo "RECENT_CHECK=ok"
   [ -z "$hit" ] && exit 0
   echo "RECENT: ${hit}"
