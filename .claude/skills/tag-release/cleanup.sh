@@ -230,7 +230,10 @@ if [ "${1:-}" = "--recent" ]; then
     case "$gd" in "") ;; /*) ;; *) gd="${target}/${gd}" ;; esac
     if [ -n "$gd" ]; then
       # Resolved, so `find` walks the directory even when the path is a symlink.
-      gd=$(cd "$gd" 2>/dev/null && pwd -P) || { echo "RECENT_CHECK=failed"; exit 2; }
+      # `cd -P`: physical, so a `..` after a symlink is not undone textually;
+      # the trailing `x` keeps a name ending in a line break intact.
+      gd=$(cd -P -- "$gd" 2>/dev/null && pwd -P && echo x) || { echo "RECENT_CHECK=failed"; exit 2; }
+      gd="${gd%$'\n'x}"
       extra=("$gd")
     fi
   fi

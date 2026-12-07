@@ -298,9 +298,9 @@ Remove the finished and abandoned entries, and the asked entries the user confir
 
    `lost:` and the `KEEP:` lines are what the report names; `--ignored` counts only when it completed (0 or 1). The `--head` lines apply to a worktree on a branch; leave them out for a detached one. The `state=` line applies to a `/verify-pr` checkout, whose PR is known by number — a `pr-<n>-verify` branch or a `*-pr-<n>-base` directory, with `[n]` that number; leave it out for any other. `--recent` also reads the worktree's own index and `HEAD`, which live in the main repository, so a file staged there since counts as a touch.
 
-   When the chain stops on an open PR, the worktree is kept and reported like an `OPEN PR` entry under rule 1: never asked about, and never removed this run. When it stops on anything else — a check that could not run, a holder, or a touch since the sort — skip it and ask about it, as rule 5 would have; a confirmed one then goes the asked way below, after the same `gh` lines.
+   When the chain stops on an open PR, the worktree is kept and reported like an `OPEN PR` entry under rule 1: never asked about, and never removed this run. When it stops on a holder, it is kept and reported as held, like a `HELD_DIRS` entry: it becomes removable only when a later run lists it free. When it stops on anything else — a check that could not run, or a touch since the sort — skip it and ask about it, as rule 5 would have, showing the `lost:` and `KEEP:` lines it printed.
 
-   An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing its `UNCOMMITTED CHANGES` label; either way, run the open-PR lines above first and keep it if they find one open or cannot answer. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
+   An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing what it would lose. Either way, run the chain above again first, with `--recent` left out since the user has now seen it: it keeps the worktree on an open PR or a holder as above, and if its `lost:` or `KEEP:` lines name anything the user was not shown, stop and ask again with the new lines rather than remove it. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
 4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm that no PR is open on that name and that the branch still points at it, and then use `-D`:
 
@@ -309,6 +309,8 @@ Remove the finished and abandoned entries, and the asked entries the user confir
      && open=$(gh pr list -R "$origin" --head '[branch]' --state open --json number --jq length) \
      && [ "$open" = 0 ] && [ "$(git rev-parse '[branch]')" = '[sha]' ] && git branch -D '[branch]'
    ```
+
+   For a `pr-<n>-verify` branch, whose PR has a different head name, add the numbered check from step 3 before the delete: `&& state=$(gh pr view -R "$origin" '[n]' --json state --jq .state) && [ "$state" != OPEN ]`.
 
    The open-PR half fails closed: when `gh` errors, `open` is never `0` and nothing is deleted. `-R` ties the lookup to the repository `git push origin` would delete from, rather than to `GH_REPO` or a configured default. A branch it stops is reported as blocked, with whether a PR is open or `gh` could not answer; it is not offered for confirmation, since no answer from the user makes the PR state known. The check also covers a PR opened after the fresh run, which `cleanup.sh` cannot see.
 
