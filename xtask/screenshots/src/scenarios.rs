@@ -303,8 +303,13 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "add-deck-starting",
+        description: "The desktop Add a deck dialog just after it was pressed with only Codex installed and no default command: no picker, and Starting the agent… naming `codex` and the home directory, until the agent has stayed up.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "add-deck-single",
-        description: "The desktop Dashboard just after Add a deck was pressed with only Codex installed and no default command: no picker, the dialog closed, and the briefed add a deck agent on this machine's daemon.",
+        description: "The desktop app once Add a deck, pressed with only Codex installed and no default command, has started Codex and it stayed up: the dialog gone and the briefed add a deck agent's pane open on this machine's daemon.",
         clients: &[Client::Desktop],
     },
     Scenario {

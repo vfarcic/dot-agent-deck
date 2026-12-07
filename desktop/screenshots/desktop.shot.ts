@@ -1089,17 +1089,25 @@ desktopScenario("add-deck-picker", async (page) => {
 });
 
 // Issue #2663 — Add a deck with only Codex installed and no default command:
-// pressing it starts Codex at once, with no picker. The fixture daemon answers
-// the start at once, so what the user sees is the dialog gone and the briefed
-// `add a deck` agent on this machine's daemon.
+// pressing it starts Codex at once, with no picker. Reported 2026-12-07: the
+// dialog stays on Starting the agent… until the agent has stayed up, so a
+// launch that fails at once is shown rather than closed over.
+desktopScenario("add-deck-starting", async (page) => {
+  await overview(page, "docs", "&installed=codex");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
+});
+
+// Issue #2663 — the same start, once the agent has stayed up: the dialog hands
+// over to the briefed `add a deck` agent's pane on this machine's daemon.
 desktopScenario("add-deck-single", async (page) => {
   await overview(page, "docs", "&installed=codex");
   await page.getByTestId("overview-add-deck").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible({ timeout: 20_000 });
+  await expect(pane).toContainText("add a deck");
   await expect(page.getByRole("dialog", { name: "Add a deck" })).toHaveCount(0);
-  await expect(page.locator(".overview-row")).toHaveCount(5);
-  const started = page.locator(".overview-row").filter({ hasText: "add a deck" });
-  await expect(started).toBeVisible();
-  await started.scrollIntoViewIfNeeded();
 });
 
 // Issue #2663 — Add a deck when no supported agent is installed: the

@@ -11,6 +11,12 @@
  * choice and pre-selects it next time; with none, an explanation, the
  * installation docs and `dot-agent-deck remote add` as the manual route.
  *
+ * Once the daemon accepts a start, the dialog stays on it until the agent has
+ * stayed up (`ADD_DECK_SETTLE_MS`) and then hands over to the agent's pane
+ * (`onStarted`). A start the daemon refuses, or an agent that stops in that
+ * window, returns the dialog to the picker with the reason, for another agent
+ * or Other… (the maintainer's decision of 2026-12-07).
+ *
  * The Dashboard's **Add a deck** button, the Daemon selector's **Add a deck…**
  * entry and voice's `add_daemon` all open this, through
  * `VOICE_ACTIONS.addDaemon`. Voice's `add_deck_with_agent` ("add a deck
@@ -26,6 +32,7 @@
 import { Play, Server, X } from "lucide-react";
 import { createContext, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { fleetLists, NEW_AGENT_APPEAR_TIMEOUT_MS } from "../lib/newAgent";
 import type { DeckRuntimeState, NewAgentOption } from "../types";
 
 /**
@@ -43,7 +50,26 @@ export const AddDeckOpener = createContext<(() => void) | undefined>(undefined);
 export type AddDeckVoiceRequests = MutableRefObject<((agent: string) => string | undefined) | undefined>;
 
 /** What an open dialog says to a named request while its agent is starting. */
-export const ADD_DECK_STARTING = "The agent is starting; the dialog closes once the daemon answers.";
+export const ADD_DECK_STARTING = "The agent is starting; its pane opens once it is running.";
+
+/**
+ * How long a started agent must stay listed before its pane opens (reported
+ * 2026-12-07). An agent whose command fails as it launches (a launcher that
+ * works only inside a project, a command the daemon's PATH lacks) can outlive
+ * the daemon's acceptance of the start by a moment, and its row then simply
+ * vanishes: the window learns of an exit only on its next re-read of the
+ * deck's agents (`RECONCILE_INTERVAL` in `desktop/src-tauri/src/agent_view.rs`,
+ * five seconds), so the dialog stays until one such re-read has had time to
+ * happen after the launch. An agent that exits later is the user's to see in
+ * its own pane.
+ */
+export const ADD_DECK_SETTLE_MS = 7_000;
+
+/** How often the dialog looks for the agent it started. */
+const WATCH_TICK_MS = 100;
+
+/** Where the started agent is, as the shell opens its pane. */
+export type AddDeckStarted = { deckId: string; agentId: string; incarnation?: string };
 
 /** The authoring kind the deck briefs the agent with. */
 export const ADD_DECK_KIND = "add-deck";
@@ -78,6 +104,25 @@ function rememberAgent(id: string) {
   }
 }
 
+/**
+ * The dialog's words when this machine's daemon could not be read for longer
+ * than the watch waits, after it accepted the start: it stopped answering, or
+ * it answered as a build this app refuses (`daemonDetected` on an `error`
+ * connection), whose own sentence (`reason`) says why and the Dashboard
+ * offers the remedy.
+ */
+function unreachableMessage(command: string, home: string, incompatible: boolean, reason: string | undefined): string {
+  if (incompatible) {
+    return `This machine's daemon changed to a build this app cannot use after it started \`${command}\` in ${home}, so whether the agent is running is not known.${reason ? ` ${reason}` : ""} Fix that from the Dashboard; once it shows this machine connected again, look for an "add a deck" agent there before you start another.`;
+  }
+  return `The daemon on this machine stopped answering after it started \`${command}\` in ${home}, so whether the agent is running is not known. Once the Dashboard shows this machine connected again, look for an "add a deck" agent there before you start another.`;
+}
+
+/** What the dialog says when the agent it started is gone as soon as it launched. */
+function stoppedMessage(command: string, home: string): string {
+  return `The agent stopped as soon as it started: \`${command}\` did not keep running in ${home}. Run it there in a terminal to see why, or choose another agent.`;
+}
+
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -87,7 +132,10 @@ type Phase =
   | { kind: "loading" }
   | { kind: "blocked"; message: string }
   | { kind: "pick"; deckId: string; home: string; agents: NewAgentOption[]; installed: NewAgentOption[] }
-  | { kind: "starting" };
+  | { kind: "starting" }
+  /* The daemon accepted the start: the dialog watches the deck's listing
+     until the agent has stayed up for `settleMs`, then opens its pane. */
+  | { kind: "waiting"; deckId: string; home: string; agentId: string; incarnation?: string; command: string; remember?: string; fallback: Phase };
 
 /** `other` is the typed command; anything else is an installed agent's id. */
 type Choice = string | undefined;
@@ -138,7 +186,24 @@ function notStartedNotice(requested: string, named: { agent: NewAgentOption; ins
  * why it did not. `voiceRequests` is where later named requests reach the
  * open dialog (see {@link AddDeckVoiceRequests}).
  */
-export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose }: { runtime: DeckRuntimeState; requestedAgent?: string; voiceRequests?: AddDeckVoiceRequests; onClose: () => void }) {
+export function AddDeckDialog({
+  runtime,
+  requestedAgent,
+  voiceRequests,
+  onClose,
+  onStarted,
+  settleMs = ADD_DECK_SETTLE_MS,
+  appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS,
+}: {
+  runtime: DeckRuntimeState;
+  requestedAgent?: string;
+  voiceRequests?: AddDeckVoiceRequests;
+  onClose: () => void;
+  /** Opens the started agent's pane, and closes the dialog. Absent, the dialog only closes. */
+  onStarted?: (target: AddDeckStarted) => void;
+  settleMs?: number;
+  appearTimeoutMs?: number;
+}) {
   const [phase, setPhaseState] = useState<Phase>({ kind: "loading" });
   /* The phase as the last update left it, for a voice request that arrives
      between renders. */
@@ -172,6 +237,7 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
     starting.current = true;
     setError(undefined);
     const previous = phaseRef.current;
+    const refused = (message: string): Phase => fallback ?? (previous.kind === "pick" ? previous : { kind: "blocked", message });
     setPhase({ kind: "starting" });
     try {
       const result = await runtime.runAction({
@@ -183,15 +249,109 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
         authoringKind: ADD_DECK_KIND,
       });
       if (result.ok === false) throw new Error(result.message ?? "The daemon did not start the agent.");
-      if (remember) rememberAgent(remember);
-      if (mounted.current) onClose();
+      if (!mounted.current) return;
+      if (result.agentId === undefined) {
+        /* A deck that names no agent for its start: there is nothing to
+           watch or open. */
+        if (remember) rememberAgent(remember);
+        onClose();
+        return;
+      }
+      setPhase({
+        kind: "waiting",
+        deckId: target.deckId,
+        home: target.home,
+        agentId: result.agentId,
+        incarnation: result.agentIncarnation,
+        command,
+        remember,
+        fallback: refused(stoppedMessage(command, target.home)),
+      });
     } catch (cause) {
       starting.current = false;
       if (!mounted.current) return;
       setError(messageOf(cause));
-      setPhase(fallback ?? (previous.kind === "pick" ? previous : { kind: "blocked", message: messageOf(cause) }));
+      setPhase(refused(messageOf(cause)));
     }
   };
+
+  /* The started agent, watched until it has stayed listed for `settleMs`:
+     then its pane opens. Gone from the listing, or never listed, it stopped
+     as it launched, and the dialog says so over the picker (or the reason
+     alone, where nothing can be picked). Polled, so the watch reads the
+     fleet as it is when each check runs. Time is the larger of the watch's
+     own ticks and the monotonic clock: ticks keep it moving under a clock a
+     screenshot holds still, and the clock keeps it honest when the webview
+     throttles its timers, while a wall-clock adjustment moves neither. While
+     the deck is not connected the watch decides nothing about the agent,
+     since a deck it cannot read lists no agents whether or not they run; a
+     disconnect that outlasts the appearance bound ends the wait saying the
+     agent's state is not known. The outage is timed from the render that
+     first shows the deck not connected, as well as from the first check that
+     sees it, so a late timer does not restart the wait. */
+  const fleetRef = useRef(runtime.fleet);
+  fleetRef.current = runtime.fleet;
+  const offlineSince = useRef<number | undefined>(undefined);
+  const watchedDeck = phase.kind === "waiting" ? runtime.fleet.find((candidate) => candidate.connection.deckId === phase.deckId) : undefined;
+  if (phase.kind !== "waiting" || watchedDeck?.connection.status === "connected") offlineSince.current = undefined;
+  else offlineSince.current ??= performance.now();
+  const callbacks = useRef({ onClose, onStarted });
+  callbacks.current = { onClose, onStarted };
+  useEffect(() => {
+    if (phase.kind !== "waiting") return undefined;
+    const watched = phase;
+    const began = performance.now();
+    let ticks = 0;
+    let elapsed = 0;
+    let listedAt: number | undefined;
+    let offlineAt: number | undefined;
+    const settle = (next: () => void) => {
+      window.clearInterval(timer);
+      if (phaseRef.current !== watched || !mounted.current) return;
+      next();
+    };
+    const check = () => {
+      const deck = fleetRef.current.find((candidate) => candidate.connection.deckId === watched.deckId);
+      if (deck?.connection.status !== "connected") {
+        offlineAt ??= elapsed;
+        const since = offlineSince.current;
+        const outage = Math.max(elapsed - offlineAt, since === undefined ? 0 : performance.now() - since);
+        if (outage < appearTimeoutMs) return;
+        const incompatible = deck?.connection.status === "error" && deck.connection.daemonDetected === true;
+        settle(() => {
+          starting.current = false;
+          setError(undefined);
+          setPhase({ kind: "blocked", message: unreachableMessage(watched.command, watched.home, incompatible, deck?.connection.message) });
+        });
+        return;
+      }
+      offlineAt = undefined;
+      if (fleetLists(fleetRef.current, watched.deckId, watched.agentId, watched.incarnation)) {
+        listedAt ??= elapsed;
+        if (elapsed - listedAt < settleMs) return;
+        settle(() => {
+          if (watched.remember) rememberAgent(watched.remember);
+          const { onStarted: open, onClose: close } = callbacks.current;
+          if (open) open({ deckId: watched.deckId, agentId: watched.agentId, ...(watched.incarnation === undefined ? {} : { incarnation: watched.incarnation }) });
+          else close();
+        });
+        return;
+      }
+      if (listedAt === undefined && elapsed < appearTimeoutMs) return;
+      settle(() => {
+        starting.current = false;
+        setError(stoppedMessage(watched.command, watched.home));
+        setPhase(watched.fallback);
+      });
+    };
+    const timer = window.setInterval(() => {
+      ticks += WATCH_TICK_MS;
+      elapsed = Math.max(ticks, performance.now() - began);
+      check();
+    }, WATCH_TICK_MS);
+    check();
+    return () => window.clearInterval(timer);
+  }, [phase, settleMs, appearTimeoutMs]);
 
   /* Ask the local daemon once, as the dialog opens, and start at once when
      nothing needs choosing. */
@@ -278,7 +438,7 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
      dialog's own reason when it is blocked. */
   const takeVoiceRequest = (agent: string): string | undefined => {
     const current = phaseRef.current;
-    if (starting.current || current.kind === "starting") return ADD_DECK_STARTING;
+    if (starting.current || current.kind === "starting" || current.kind === "waiting") return ADD_DECK_STARTING;
     if (current.kind === "loading") {
       requested.current = agent;
       return undefined;
@@ -359,6 +519,7 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
         </p>
         {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
         {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}
+        {phase.kind === "waiting" && <p className="add-deck-status" role="status" data-testid="add-deck-waiting">Starting the agent… <code>{phase.command}</code> in {phase.home}; its pane opens once it is running. Close leaves the agent running on the Dashboard.</p>}
         {phase.kind === "blocked" && <p className="settings-error" role="alert" data-testid="add-deck-blocked">{phase.message}</p>}
         {notice && picked && <p className="add-deck-status" role="status" data-testid="add-deck-notice">{notice}</p>}
         {picked && picked.installed.length === 0 && (
@@ -416,7 +577,9 @@ export function AddDeckDialog({ runtime, requestedAgent, voiceRequests, onClose 
         {error && phase.kind === "pick" && <p className="settings-error" role="alert" data-testid="add-deck-error">{error}</p>}
         <div className="add-daemon-actions">
           <button className="button secondary" data-testid="add-deck-cancel" disabled={busy} onClick={() => void dismiss()}>
-            <X size={14} /> Cancel
+            {/* Once the daemon has accepted the start there is nothing left to
+                cancel: the agent runs whether or not the dialog stays. */}
+            <X size={14} /> {phase.kind === "waiting" ? "Close" : "Cancel"}
           </button>
           {picked && (
             <button className="button primary" data-testid="add-deck-start" disabled={!canStart} onClick={startChosen}>

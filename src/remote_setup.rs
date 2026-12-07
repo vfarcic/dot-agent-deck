@@ -165,6 +165,7 @@ pub async fn run(
             );
         }
     };
+    let pane_id = mint_pane_id();
     let opts = StartAgentOptions {
         agent_type: crate::event::AgentType::from_command(Some(command.as_str())),
         command: Some(command.clone()),
@@ -174,7 +175,7 @@ pub async fn run(
         cols: 80,
         env: vec![(
             crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
-            mint_pane_id(),
+            pane_id.clone(),
         )],
         ..Default::default()
     };
@@ -182,6 +183,16 @@ pub async fn run(
         .start_form_authoring_agent(opts, AuthoringKind::AddDeck)
         .await
     {
+        Ok(GatedQuery::Answered(start))
+            if stopped_at_launch(client, &start.agent_id, &pane_id, LAUNCH_SETTLE).await =>
+        {
+            SetupOutput::failed(format!(
+                "Started `{command}` in {home} to add a deck, but the agent stopped as soon as it \
+                 started, so there is no \"{DISPLAY_NAME}\" agent to open on the dashboard. Run \
+                 `{command}` in a terminal in {home} to see why, or name another agent with \
+                 `--command`."
+            ))
+        }
         Ok(GatedQuery::Answered(_)) => SetupOutput {
             stdout: format!(
                 "Started an agent (`{command}`) to add a deck, in a new pane on this machine's \
@@ -210,6 +221,49 @@ pub async fn run(
              daemon may have started it. Check the Dashboard, or run `dot-agent-deck list`, for \
              a card named \"{DISPLAY_NAME}\" before you retry, so you do not start a second one."
         )),
+    }
+}
+
+/// How long `remote setup` watches the agent it started before it reports it
+/// started (reported 2026-12-07). A command that fails as it launches (a
+/// launcher that works only inside a project, such as `devbox run agent` in
+/// HOME, or one the daemon's PATH lacks) can outlive the daemon's acceptance of
+/// the start by a moment, longer behind a slow login shell; the daemon drops an
+/// exited agent from its own listing at once, so a watch of a few seconds tells
+/// it apart from an agent that is running.
+const LAUNCH_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the agent this start made (`agent_id`, launched with `pane_id`) is
+/// seen gone from the daemon's listing within `settle`. Only a listing the
+/// daemon answered can say so: a failed read is retried, and a read that does
+/// not answer by the deadline ends the watch, which then reports nothing seen,
+/// as the start itself was accepted. A record under the same id with another
+/// pane id is another agent (a restarted daemon numbering from the start).
+async fn stopped_at_launch(
+    client: &DaemonClient,
+    agent_id: &str,
+    pane_id: &str,
+    settle: std::time::Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + settle;
+    let ours = |record: &crate::agent_pty::AgentRecord| {
+        record.id == agent_id
+            && record
+                .pane_id_env
+                .as_deref()
+                .is_none_or(|listed| listed == pane_id)
+    };
+    loop {
+        match tokio::time::timeout_at(deadline, client.list_agents()).await {
+            Err(_) => return false,
+            Ok(Ok(records)) if !records.iter().any(ours) => return true,
+            Ok(_) => {}
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        tokio::time::sleep((deadline - now).min(std::time::Duration::from_millis(200))).await;
     }
 }
 

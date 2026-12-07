@@ -192,7 +192,8 @@ for (const screen of SCREENS) {
       Issue #2663 — the menu's last entry is Add a deck, which starts the
       agent that installs the deck on another machine. With no default command
       on this machine's daemon and two agents installed, it asks which; the
-      start goes to this machine's daemon and stores no setting.
+      start goes to this machine's daemon, opens the started agent's pane and
+      stores no setting.
     */
     test("Add a deck… starts the briefed agent from the menu", async ({ page }) => {
       await screen.open(page);
@@ -209,6 +210,13 @@ for (const screen of SCREENS) {
       await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");
       await dialog.getByTestId("add-deck-start").click();
 
+      /* Reported 2026-12-07 — the dialog stays until the started agent has
+         stayed up (`ADD_DECK_SETTLE_MS`, seven seconds), then hands over to
+         that agent's pane, which opens as `add a deck`. */
+      await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
+      const overlay = page.getByTestId("agent-pane-overlay");
+      await expect(overlay).toBeVisible({ timeout: 20_000 });
+      await expect(overlay).toContainText("add a deck");
       await expect(dialog).toBeHidden();
       await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
       await expect.poll(() => storedSelection(page)).toBe("local");
