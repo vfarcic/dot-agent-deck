@@ -340,7 +340,9 @@ git_label_one() {
   # untracked files, and those are exactly what removal would lose.
   # A status that fails (a corrupt or unreadable index) is not a clean one.
   local st
-  if st=$(dgit "$d" status --porcelain 2>/dev/null); then
+  # `--untracked-files=normal` overrides a `status.showUntrackedFiles=no` in the
+  # checkout's config, which would otherwise hide untracked work.
+  if st=$(dgit "$d" status --porcelain --untracked-files=normal 2>/dev/null); then
     if [ -n "$st" ]; then dirty="; UNCOMMITTED CHANGES"; fi
   else
     dirty="; COULD NOT VERIFY uncommitted changes (git status failed)"

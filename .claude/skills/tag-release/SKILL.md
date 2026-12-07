@@ -250,6 +250,7 @@ Remove the finished entries and the asked entries the user confirmed, in this or
 3. **Worktrees** — `WORKTREES`, `DETACHED_WORKTREES` and the `land-worktree` cache. First keep the review reports: `/verify-pr` writes them to `target/verify-pr/` inside a worktree, which this step and step 8 both delete. From the main checkout, copy each one into `.dot-agent-deck/verify-pr/`, named after its worktree's whole path so two worktrees with one basename cannot overwrite each other's copy:
 
    ```bash
+   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
    mkdir -p .dot-agent-deck/verify-pr && copy_failed=false
    if wts=$(git worktree list --porcelain); then
      while IFS= read -r w; do
@@ -266,7 +267,7 @@ Remove the finished entries and the asked entries the user confirmed, in this or
    echo "copy_failed=${copy_failed}"
    ```
 
-   Each copy is named after its worktree's basename plus a hash of its whole path, so two worktrees cannot map to one file, and a re-copy replaces only the same worktree's report. Skip every worktree a `NOT KEPT` line names, and when `copy_failed=true`, skip step 8 as well: `clean-targets --apply` would delete the build tree still holding that report. Report both. Worktrees must go before branches, because a branch checked out in a worktree cannot be deleted:
+   Each copy is named after its worktree's basename plus a hash of its whole path, so two worktrees cannot map to one file, and a re-copy replaces only the same worktree's report. Skip every worktree a `NOT KEPT` line names, and every worktree at all when the line says the worktrees could not be listed. When `copy_failed=true`, skip step 8 as well: `clean-targets --apply` would delete the build tree still holding that report. Report both. Worktrees must go before branches, because a branch checked out in a worktree cannot be deleted:
 
    ```bash
    bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' && git worktree remove '[worktree_path]'
@@ -293,10 +294,10 @@ Remove the finished entries and the asked entries the user confirmed, in this or
    fetch=$(git remote get-url origin) && push=$(git remote get-url --push --all origin) && [ "$push" = "$fetch" ] \
      && open=$(gh pr list -R "$fetch" --head '[branch]' --state open --json number --jq length) \
      && [ "$open" = 0 ] && [ "$(git rev-parse 'refs/remotes/origin/[branch]')" = '[sha]' ] \
-     && git push --force-with-lease='refs/heads/[branch]:[sha]' origin --delete '[branch]'
+     && git push --force-with-lease='refs/heads/[branch]:[sha]' origin --delete 'refs/heads/[branch]'
    ```
 
-   The lease makes the server refuse the delete unless the branch still points at the vetted SHA there, so a push someone made after `cleanup.sh`'s fetch survives.
+   The lease makes the server refuse the delete unless the branch still points at the vetted SHA there, so a push someone made after `cleanup.sh`'s fetch survives; the fully qualified `refs/heads/…` keeps a same-named tag from being what gets deleted.
 
    The first line requires `origin` to push to exactly the one repository it fetches from, which is the one whose refs `cleanup.sh` vetted and whose PRs the lookup reads. With a separate or second push URL the delete could land, and close a PR, in a repository nothing checked, so the branch is reported as blocked instead.
 
