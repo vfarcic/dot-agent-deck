@@ -860,6 +860,32 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     let (code, out) = check("--recent", &sb.at("no-such-path"));
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("RECENT_CHECK=failed"), "{out}");
+
+    // A linked worktree whose files are all old is still recent once a file is
+    // staged there: the index lives in the main repository, not below it.
+    sb.git(&repo, &["worktree", "add", "-q", "--detach", "../linked"]);
+    let linked = sb.at("work/linked");
+    let gitdir = repo.join(".git/worktrees/linked");
+    let backdate_tree = |p: &Path| {
+        let ok = Command::new("find")
+            .arg(p)
+            .args(["-exec", "touch", "-t", "202001010000", "{}", "+"])
+            .status()
+            .expect("run find")
+            .success();
+        assert!(ok, "backdating {} failed", p.display());
+    };
+    fs::write(linked.join("staged.md"), "work").unwrap();
+    backdate_tree(&linked);
+    backdate_tree(&gitdir);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 0, "{out}");
+    sb.git(&linked, &["add", "staged.md"]);
+    fs::write(linked.join("staged.md"), "work").unwrap();
+    backdate_tree(&linked);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains(".git/worktrees/linked"), "{out}");
 }
 
 /// Scenario: on top of the standard sandbox, start deck "units" in a merged
@@ -948,6 +974,11 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
     fs::create_dir_all(w("repo-advanced").join("drafts")).unwrap();
     for f in ["a.md", "b.md", "c.md"] {
         fs::write(w("repo-advanced").join("drafts").join(f), "draft").unwrap();
+    }
+    // A name git quotes in plain porcelain output is still one directory.
+    fs::create_dir_all(w("repo-advanced").join("dr\u{e4}fts")).unwrap();
+    for f in ["x.md", "y.md"] {
+        fs::write(w("repo-advanced").join("dr\u{e4}fts").join(f), "draft").unwrap();
     }
     fs::create_dir_all(w("repo-advanced").join("fake-cache")).unwrap();
     fs::write(
@@ -1071,6 +1102,18 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
             "origin/main",
         ],
     );
+    // `/verify-pr` run from a linked checkout names the baseline after it.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            "../repo-verify-pr-12-base",
+            "origin/main",
+        ],
+    );
 
     // 4. Deck units: one in a merged worktree, one in a worktree created a
     // moment ago on a branch level with `main`.
@@ -1165,7 +1208,7 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
         "{adv}"
     );
     assert!(
-        adv.contains("UNCOMMITTED CHANGES: 0 modified or staged, 5 untracked"),
+        adv.contains("UNCOMMITTED CHANGES: 0 modified or staged, 7 untracked"),
         "{adv}"
     );
     let out = sb.run_raw(
@@ -1205,12 +1248,14 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
         .entry("HELD_DIRS", &w("repo-pr-12-base"))
         .unwrap_or_else(|| panic!("repo-pr-12-base not held:\n{}", r.stdout));
     assert!(b12.contains("open PR #12"), "{b12}");
-    assert_eq!(
-        r.lists_naming(&w("repo-pr-12-base")),
-        vec!["HELD_DIRS"],
-        "{}",
-        r.stdout
-    );
+    for d in ["repo-pr-12-base", "repo-verify-pr-12-base"] {
+        assert_eq!(
+            r.lists_naming(&w(d)),
+            vec!["HELD_DIRS"],
+            "{d}\n{}",
+            r.stdout
+        );
+    }
     assert!(
         !r.list("LOCAL_BRANCHES")
             .iter()

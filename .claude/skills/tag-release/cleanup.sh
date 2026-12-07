@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Read-only git: `git status` may otherwise rewrite a checkout's index to
+# refresh it, and that write would make an idle worktree look touched to
+# `--recent`, which reads the index's modification time.
+export GIT_OPTIONAL_LOCKS=0
+
 # Detect what a working session leaves behind on this box, so the tag-release
 # skill (or anyone asking to "clean up the box") can prune it: what is finished
 # without asking, the rest only once the user confirms it:
@@ -134,15 +139,22 @@ if [ "${1:-}" = "--build-dirs" ]; then
   target="${2:?usage: cleanup.sh --build-dirs <worktree>}"
   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
         GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
-  if ! st=$(git -C "$target" status --porcelain --untracked-files=normal 2>/dev/null); then
-    echo "BUILD_DIRS_CHECK=failed"; exit 2
-  fi
+  # `-z`: paths unquoted, so a name git would quote is still read as itself.
+  # The `OK` record, which no status record can be (each opens with `XY `),
+  # arrives only when `git status` succeeded.
+  ok=false; dirs=""
+  while IFS= read -r -d '' l; do
+    if [ "$l" = "OK" ]; then ok=true; continue; fi
+    case "$l" in
+      '?? '*/) e="${l#?? }"; e="${e%/}"
+        if is_build_dir "${target}/${e}"; then dirs="${dirs}BUILD_DIR: ${target}/${e}"$'\n'; fi ;;
+      '?? '*) ;;
+      [RC]?' '*|?[RC]' '*) IFS= read -r -d '' _ || true ;;
+    esac
+  done < <(git -C "$target" status --porcelain -z --untracked-files=normal 2>/dev/null && printf 'OK\0')
+  if ! $ok; then echo "BUILD_DIRS_CHECK=failed"; exit 2; fi
   echo "BUILD_DIRS_CHECK=ok"
-  while IFS= read -r l; do
-    case "$l" in '?? '*/) ;; *) continue ;; esac
-    e="${l#?? }"; e="${e%/}"
-    if is_build_dir "${target}/${e}"; then echo "BUILD_DIR: ${target}/${e}"; fi
-  done <<< "$st"
+  printf '%s' "$dirs"
   exit 0
 fi
 
@@ -209,7 +221,17 @@ fi
 # 24 hours, 1 naming the first recent path found, 2 when the scan failed.
 if [ "${1:-}" = "--recent" ]; then
   target="${2:?usage: cleanup.sh --recent <path>}"
-  if ! recent=$(find "$target" -mmin -1440 -print -quit 2>/dev/null); then
+  # A linked worktree keeps its index and HEAD in the main repository's
+  # `.git/worktrees/<name>/`, outside <path>: staging a file or committing
+  # there changes nothing below <path>, so that directory is checked too.
+  extra=()
+  if [ -f "${target}/.git" ]; then
+    gd=$(sed -n 's/^gitdir: //p' "${target}/.git" 2>/dev/null | head -n 1)
+    case "$gd" in "") ;; /*) extra=("$gd") ;; *) extra=("${target}/${gd}") ;; esac
+    if [ "${#extra[@]}" -gt 0 ] && [ ! -d "${extra[0]}" ]; then echo "RECENT_CHECK=failed"; exit 2; fi
+  fi
+  # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
+  if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} -mmin -1440 -print -quit 2>/dev/null); then
     echo "RECENT_CHECK=failed"; exit 2
   fi
   echo "RECENT_CHECK=ok"
@@ -492,37 +514,36 @@ git_label_one() {
   # Status first: a repository with no commit yet can still hold staged and
   # untracked files, and those are exactly what removal would lose.
   # A status that fails (a corrupt or unreadable index) is not a clean one.
-  local st
   # `--untracked-files=normal` overrides a `status.showUntrackedFiles=no` in the
-  # checkout's config, which would otherwise hide untracked work.
-  if st=$(dgit "$d" status --porcelain --untracked-files=normal 2>/dev/null); then
-    # A cargo build dir is build output, not uncommitted work. What is left is
-    # counted, so a removal's report can say what went with it. `normal` mode
-    # shows a wholly untracked directory as one entry, so its files are
-    # counted with `ls-files`; a directory that answers 0 there (git quoted
-    # its name, say) still counts as one.
-    local l e k nmod=0 nunt=0
-    while IFS= read -r l; do
-      [ -z "$l" ] && continue
-      case "$l" in
-        '?? '*)
-          e="${l#?? }"
-          case "$e" in
-            */)
-              if is_build_dir "${d}/${e%/}"; then continue; fi
-              k=$(dgit "$d" ls-files --others --exclude-standard -- "$e" 2>/dev/null | wc -l | tr -d ' ' || true)
-              [ "${k:-0}" -gt 0 ] 2>/dev/null || k=1
-              nunt=$((nunt + k)) ;;
-            *) nunt=$((nunt + 1)) ;;
-          esac ;;
-        *) nmod=$((nmod + 1)) ;;
-      esac
-    done <<< "$st"
-    if [ $((nmod + nunt)) -gt 0 ]; then
-      dirty="; UNCOMMITTED CHANGES: ${nmod} modified or staged, ${nunt} untracked"
-    fi
-  else
+  # checkout's config, which would otherwise hide untracked work. `-z` keeps
+  # paths unquoted, so a directory git would quote is still seen as one; the
+  # `OK` record, which no status record can be (each opens with `XY `),
+  # arrives only when `git status` succeeded.
+  #
+  # A cargo build dir is build output, not uncommitted work. What is left is
+  # counted, so a removal's report can say what went with it. `normal` mode
+  # shows a wholly untracked directory as one entry, so its files are counted
+  # with `ls-files`; one that answers 0 there still counts as one.
+  local l e k nmod=0 nunt=0 st_ok=false
+  while IFS= read -r -d '' l; do
+    if [ "$l" = "OK" ]; then st_ok=true; continue; fi
+    case "$l" in
+      '?? '*/)
+        e="${l#?? }"
+        if is_build_dir "${d}/${e%/}"; then continue; fi
+        k=$(dgit "$d" ls-files --others --exclude-standard -z -- ":(literal)${e}" 2>/dev/null | tr -cd '\0' | wc -c | tr -d ' ' || true)
+        [ "${k:-0}" -gt 0 ] 2>/dev/null || k=1
+        nunt=$((nunt + k)) ;;
+      '?? '*) nunt=$((nunt + 1)) ;;
+      # A rename or copy is followed by its source path as a field of its own.
+      [RC]?' '*|?[RC]' '*) nmod=$((nmod + 1)); IFS= read -r -d '' _ || true ;;
+      ?*) nmod=$((nmod + 1)) ;;
+    esac
+  done < <(dgit "$d" status --porcelain -z --untracked-files=normal 2>/dev/null && printf 'OK\0')
+  if ! $st_ok; then
     dirty="; COULD NOT VERIFY uncommitted changes (git status failed)"
+  elif [ $((nmod + nunt)) -gt 0 ]; then
+    dirty="; UNCOMMITTED CHANGES: ${nmod} modified or staged, ${nunt} untracked"
   fi
   if ! head=$(dgit "$d" rev-parse --verify --quiet HEAD 2>/dev/null); then
     echo "git: no commits${dirty}"; return
@@ -774,9 +795,11 @@ while IFS= read -r -d '' line; do
         fi
         # `/verify-pr --baseline`'s merge-base checkout belongs to its PR's
         # review, which is still going while the PR is open.
+        # setup.sh names it after the checkout it ran from, which need not be
+        # the main one, so any `*-pr-<n>-base` is matched.
         case "${wt_path##*/}" in
-          "${main_worktree##*/}"-pr-*-base)
-            n="${wt_path##*/}"; n="${n#"${main_worktree##*/}"-pr-}"; n="${n%-base}"
+          *-pr-*-base)
+            n="${wt_path##*/}"; n="${n##*-pr-}"; n="${n%-base}"
             case "$open_nums" in
               *$'\n'"$n"$'\n'*)
                 held_out+=("${wt_path}|detached-worktree|held: baseline of open PR #${n}")
@@ -891,6 +914,8 @@ unrec_more=""
 scan_unrecognised() { # <dir> <kind>
   local root="$1" kind="$2" e base c n=0 over=0
   [ -d "$root" ] || return 0
+  # The filesystem root is never scanned: what sits there is the system's.
+  [ "$(canon "$root" || true)" = "/" ] && return 0
   for e in "$root"/*; do
     [ -e "$e" ] || continue
     [ -L "$e" ] && continue
@@ -900,12 +925,14 @@ scan_unrecognised() { # <dir> <kind>
       sibling)
         case "$base" in "$repo_name"|"$repo_name"-*|dad-*) continue ;; esac ;;
       home)
-        case "$base" in Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;; esac
-        if [ -n "$sibling_root" ] && [ -d "$e" ]; then
-          c=$(canon "$e" || true)
-          case "$sibling_root" in "$c"|"$c"/*) continue ;; esac
-        fi ;;
+        case "$base" in Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;; esac ;;
     esac
+    # Wherever it is scanned, an entry that is or contains the sibling root
+    # holds this repository and its worktrees.
+    if [ -n "$sibling_root" ] && [ -d "$e" ]; then
+      c=$(canon "$e" || true)
+      case "$sibling_root" in "$c"|"$c"/*) continue ;; esac
+    fi
     if odd_path "$e"; then hold_odd "$e" unrecognised; continue; fi
     if [ -d "$e" ]; then
       if deck_unit "$e"; then held_out+=("${e}|unrecognised|held by a live deck unit"); continue; fi

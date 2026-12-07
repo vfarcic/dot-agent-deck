@@ -214,7 +214,7 @@ bash .claude/skills/tag-release/cleanup.sh --recent '[path]'    # 0: nothing bel
 bash .claude/skills/tag-release/cleanup.sh --ignored '[path]'   # 0: a worktree holds no ignored content but build output
 ```
 
-- `--recent` is the 24-hour gate. It does not stop at a filesystem boundary, so it reaches everything `rm -rf` would, mounts included.
+- `--recent` is the 24-hour gate. It does not stop at a filesystem boundary, so it reaches everything `rm -rf` would, mounts included, and for a linked worktree it also reads the worktree's own index and `HEAD`, which git keeps in the main repository.
 - `--ignored` lists what git ignores in a worktree and keeps quiet only about what the repository's own tooling regenerates: any cargo build directory, `target/`, `node_modules/` and `__pycache__/` anywhere, `.devbox/`, `desktop/src-tauri/gen/`, `site/build/`, and of `.dot-agent-deck/` only the deck's own files in a dispatched worktree (its `.gitignore`, task and report files, delivered inbox messages). Test recordings count as regenerable only when nothing under `.dot-agent-deck/recordings` changed in the last 7 days, the window the e2e harness protects a failed run's recording for. Anything else it prints as `KEEP: <path>`. `/verify-pr`'s reports under `target/verify-pr/` are copied out before anything is removed (step 3).
 
 Sort every directory entry by the first rule that applies:
@@ -281,17 +281,20 @@ Remove the finished and abandoned entries, and the asked entries the user confir
    bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' && git worktree remove '[worktree_path]'
    ```
 
-   If git still refuses, the worktree changed since the scan: report it and skip, never reaching for `--force`. An **abandoned** worktree goes with `--force`, because its uncommitted work is exactly what the decision accepts losing and the report lists; nothing else gets `--force`. Immediately before it goes, take what the report will list as lost from the worktree as it is now, not from the scan, since a `WORKTREES` row carries no labels and a scan can be minutes old: the uncommitted and untracked files, and the ignored content `--ignored` keeps. Then remove it only if nothing touched it in the meantime:
+   If git still refuses, the worktree changed since the scan: report it and skip, never reaching for `--force`. An **abandoned** worktree goes with `--force`, because its uncommitted work is exactly what the decision accepts losing and the report lists; nothing else gets `--force`. In one command, immediately before it goes: take what the report will list as lost from the worktree as it is now, not from the scan, since a `WORKTREES` row carries no labels and a scan can be minutes old (the uncommitted and untracked files, and the ignored content `--ignored` keeps); confirm that no PR has been opened on its branch since the fresh run; and confirm that nothing touched it in the meantime. A step that cannot answer stops the removal, so nothing is removed without a known loss:
 
    ```bash
-   git -C '[worktree_path]' status --short --untracked-files=all          # what goes, for the report
-   bash .claude/skills/tag-release/cleanup.sh --ignored '[worktree_path]'  # KEEP: lines, for the report
-   bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
+   lost=$(GIT_OPTIONAL_LOCKS=0 git -C '[worktree_path]' status --short --untracked-files=all) \
+     && { bash .claude/skills/tag-release/cleanup.sh --ignored '[worktree_path]'; [ $? -ne 2 ]; } \
+     && printf 'lost:\n%s\n' "$lost" \
+     && open=$(gh pr list -R "$(git remote get-url origin)" --head '[branch]' --state open --json number --jq length) \
+     && [ "$open" = 0 ] \
+     && bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
      && bash .claude/skills/tag-release/cleanup.sh --recent '[worktree_path]' \
      && git worktree remove --force '[worktree_path]'
    ```
 
-   A `--recent` that exits 1 or 2 here means the worktree was touched since the sort: skip it and ask about it, as rule 5 would have.
+   `lost:` and the `KEEP:` lines are what the report names. A detached worktree has no branch to check; leave the `gh` lines out for it. `--recent` also reads the worktree's own index and `HEAD`, which live in the main repository, so a file staged there since counts as a touch. When the chain stops — a check that could not run, an open PR, a holder, or a touch since the sort — skip the worktree and ask about it, as rule 5 would have.
 
    An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing its `UNCOMMITTED CHANGES` label. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
