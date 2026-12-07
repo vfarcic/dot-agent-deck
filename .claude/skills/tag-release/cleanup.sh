@@ -213,14 +213,22 @@ if [ "${1:-}" = "--ignored" ]; then
   exit 1
 fi
 
-# --- `--recent <path>`: anything below <path> changed in the last 24 hours ---
+# --- `--recent <path> [<mark>]`: anything below <path> changed recently ---
 #
 # The age gate for an `xver` cache and a stray before they go without asking.
 # It does not stop at filesystem boundaries, because `rm -rf` does not either.
 # Exit 0 when nothing below <path> (itself included) was modified in the last
 # 24 hours, 1 naming the first recent path found, 2 when the scan failed.
+# With <mark>, a file the skill touched when it asked the user, "recent"
+# means modified after <mark> instead: what changed while the question was
+# open, which the user's answer did not cover.
 if [ "${1:-}" = "--recent" ]; then
-  target="${2:?usage: cleanup.sh --recent <path>}"
+  target="${2:?usage: cleanup.sh --recent <path> [<mark>]}"
+  age=(-mmin -1440)
+  if [ -n "${3:-}" ]; then
+    [ -f "$3" ] || { echo "RECENT_CHECK=failed"; exit 2; }
+    age=(-newer "$3")
+  fi
   # A linked worktree keeps its index and HEAD in the main repository's
   # `.git/worktrees/<name>/`, outside <path>: staging a file or committing
   # there changes nothing below <path>, so that directory is checked too.
@@ -238,7 +246,7 @@ if [ "${1:-}" = "--recent" ]; then
     fi
   fi
   # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
-  if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} -mmin -1440 -print -quit 2>/dev/null); then
+  if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -print -quit 2>/dev/null); then
     echo "RECENT_CHECK=failed"; exit 2
   fi
   echo "RECENT_CHECK=ok"

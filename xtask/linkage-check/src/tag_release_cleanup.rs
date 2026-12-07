@@ -861,6 +861,43 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("RECENT_CHECK=failed"), "{out}");
 
+    // With a mark, "recent" means changed after the mark: a file already
+    // there and edited while the question was open counts, an old one not.
+    // Edited today but before the question was asked: not recent by the mark.
+    fs::write(old.join("file"), "seen").unwrap();
+    let mark = sb.at("asked.mark");
+    fs::write(&mark, "").unwrap();
+    let check_since = |p: &Path, m: &Path| -> (i32, String) {
+        let out = sb.run_raw(
+            &repo,
+            &["--recent", p.to_str().unwrap(), m.to_str().unwrap()],
+            None,
+        );
+        (
+            out.status.code().expect("cleanup.sh exited by signal"),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let (code, out) = check_since(&old, &mark);
+    assert_eq!(code, 0, "{out}");
+    let back = Command::new("touch")
+        .args(["-t", "202001010000"])
+        .arg(&mark)
+        .status()
+        .expect("run touch")
+        .success();
+    assert!(back, "backdating the mark failed");
+    fs::write(old.join("file"), "edited").unwrap();
+    backdate(&old);
+    let (code, out) = check_since(&old, &mark);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("RECENT: ") && out.contains("old-stray/file"),
+        "{out}"
+    );
+    let (code, out) = check_since(&old, &sb.at("no-such-mark"));
+    assert_eq!(code, 2, "{out}");
+
     // A linked worktree whose files are all old is still recent once a file is
     // staged there: the index lives in the main repository, not below it.
     sb.git(&repo, &["worktree", "add", "-q", "--detach", "../linked"]);

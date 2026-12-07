@@ -214,7 +214,7 @@ bash .claude/skills/tag-release/cleanup.sh --recent '[path]'    # 0: nothing bel
 bash .claude/skills/tag-release/cleanup.sh --ignored '[path]'   # 0: a worktree holds no ignored content but build output
 ```
 
-- `--recent` is the 24-hour gate. It does not stop at a filesystem boundary, so it reaches everything `rm -rf` would, mounts included, and for a linked worktree it also reads the worktree's own index and `HEAD`, which git keeps in the main repository.
+- `--recent` is the 24-hour gate. It does not stop at a filesystem boundary, so it reaches everything `rm -rf` would, mounts included, and for a linked worktree it also reads the worktree's own index and `HEAD`, which git keeps in the main repository. Given a second argument, a mark file, it asks instead whether anything changed after the mark (step 3 uses this for a worktree confirmed after a question).
 - `--ignored` lists what git ignores in a worktree and keeps quiet only about what the repository's own tooling regenerates: any cargo build directory, `target/`, `node_modules/` and `__pycache__/` anywhere, `.devbox/`, `desktop/src-tauri/gen/`, `site/build/`, and of `.dot-agent-deck/` only the deck's own files in a dispatched worktree (its `.gitignore`, task and report files, delivered inbox messages). Test recordings count as regenerable only when nothing under `.dot-agent-deck/recordings` changed in the last 7 days, the window the e2e harness protects a failed run's recording for. Anything else it prints as `KEEP: <path>`. `/verify-pr`'s reports under `target/verify-pr/` are copied out before anything is removed (step 3).
 
 Sort every directory entry by the first rule that applies:
@@ -300,7 +300,30 @@ Remove the finished and abandoned entries, and the asked entries the user confir
 
    When the chain stops on an open PR, the worktree is kept and reported like an `OPEN PR` entry under rule 1: never asked about, and never removed this run. When it stops on a holder, it is kept and reported as held, like a `HELD_DIRS` entry: it becomes removable only when a later run lists it free. When it stops on anything else — a check that could not run, or a touch since the sort — skip it and ask about it, as rule 5 would have, showing the `lost:` and `KEEP:` lines it printed.
 
-   An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing what it would lose. Either way, run the chain above again first, with `--recent` left out since the user has now seen it: it keeps the worktree on an open PR or a holder as above, and if its `lost:` or `KEEP:` lines name anything the user was not shown, stop and ask again with the new lines rather than remove it. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
+   **Asking about a worktree marks the moment.** Right before you put the question, touch a mark file for it in your scratch directory (one per worktree, never inside the worktree), and keep the `lost:` and `KEEP:` lines you showed:
+
+   ```bash
+   touch '[mark]'
+   ```
+
+   An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing what it would lose. Either way, in two commands. First, everything in the chain above except the last two lines, which removes nothing; it stops on an open PR or a holder as above:
+
+   ```bash
+   lost=$(GIT_OPTIONAL_LOCKS=0 git -C '[worktree_path]' status --short --untracked-files=all) \
+     && { bash .claude/skills/tag-release/cleanup.sh --ignored '[worktree_path]'; r=$?; [ "$r" -eq 0 ] || [ "$r" -eq 1 ]; } \
+     && printf 'lost:\n%s\n' "$lost"
+   # … and the origin, --head, state= and --holders lines from the chain above
+   ```
+
+   Compare its `lost:` and `KEEP:` lines with the ones you showed. If they differ in any line, ask again with the new lines and a fresh mark. If they match, remove it, gated on nothing having changed since the mark, which also catches an edit to a file that was already listed:
+
+   ```bash
+   bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
+     && bash .claude/skills/tag-release/cleanup.sh --recent '[worktree_path]' '[mark]' \
+     && git worktree remove --force '[worktree_path]'
+   ```
+
+   Leave out `--force` when the user's confirmation did not cover lost work. A `--recent` exit of 1 or 2 here means the worktree changed while the question was open: ask again. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
 4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm that no PR is open on that name and that the branch still points at it, and then use `-D`:
 
@@ -310,7 +333,15 @@ Remove the finished and abandoned entries, and the asked entries the user confir
      && [ "$open" = 0 ] && [ "$(git rev-parse '[branch]')" = '[sha]' ] && git branch -D '[branch]'
    ```
 
-   For a `pr-<n>-verify` branch, whose PR has a different head name, add the numbered check from step 3 before the delete: `&& state=$(gh pr view -R "$origin" '[n]' --json state --jq .state) && [ "$state" != OPEN ]`.
+   For a `pr-<n>-verify` branch, whose PR has a different head name, the numbered check from step 3 also runs, and like every network check it comes before the SHA comparison, so the comparison and the delete stay back to back:
+
+   ```bash
+   origin=$(git remote get-url origin) && [ -n "$origin" ] \
+     && open=$(gh pr list -R "$origin" --head '[branch]' --state open --json number --jq length) \
+     && [ "$open" = 0 ] \
+     && state=$(gh pr view -R "$origin" '[n]' --json state --jq .state) && [ "$state" != OPEN ] \
+     && [ "$(git rev-parse '[branch]')" = '[sha]' ] && git branch -D '[branch]'
+   ```
 
    The open-PR half fails closed: when `gh` errors, `open` is never `0` and nothing is deleted. `-R` ties the lookup to the repository `git push origin` would delete from, rather than to `GH_REPO` or a configured default. A branch it stops is reported as blocked, with whether a PR is open or `gh` could not answer; it is not offered for confirmation, since no answer from the user makes the PR state known. The check also covers a PR opened after the fresh run, which `cleanup.sh` cannot see.
 
