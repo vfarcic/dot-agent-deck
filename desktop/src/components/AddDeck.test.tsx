@@ -399,8 +399,26 @@ describe("Add a deck watches the agent it started", () => {
     await new Promise((settle) => setTimeout(settle, SETTLE_MS));
     expect(screen.queryByTestId("add-deck-error")).toBeNull();
     expect(screen.getByTestId("add-deck-waiting")).toBeVisible();
+    // Past the settle bound while offline, and still no pane: only a deck the window can read hands over.
+    expect(onStarted).not.toHaveBeenCalled();
     list(true);
     await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ deckId: FIXTURE_DAEMON_ID, agentId: AGENT_ID }));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Add a deck starts the default command at once and the daemon accepts; then the window loses the local deck and does not get it back. Once the disconnect outlasts the appearance bound, the dialog stops saying the agent is starting: it says the daemon stopped answering, that whether the agent runs is not known, and to look for it on the Dashboard before starting another. It opens no pane, offers no picker and does not close.
+  it("desktop/add-deck/011: a deck that stays unreachable ends the wait saying the agent's state is not known", async () => {
+    const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] });
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("add-deck-waiting");
+    list(true);
+    list(false, false);
+    const blocked = await screen.findByTestId("add-deck-blocked", {}, { timeout: 4_000 });
+    expect(blocked).toHaveTextContent(/stopped answering/);
+    expect(blocked).toHaveTextContent("devbox run agent");
+    expect(screen.queryByTestId("add-deck-waiting")).toBeNull();
+    expect(screen.queryByTestId("add-deck-picker")).toBeNull();
+    expect(onStarted).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 

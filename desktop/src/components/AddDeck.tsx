@@ -105,6 +105,11 @@ function rememberAgent(id: string) {
 }
 
 /** What the dialog says when the agent it started is gone as soon as it launched. */
+/** The dialog's words when this machine's daemon stopped answering after it accepted the start, for longer than the watch waits. */
+function unreachableMessage(command: string, home: string): string {
+  return `The daemon on this machine stopped answering after it started \`${command}\` in ${home}, so whether the agent is running is not known. Once the Dashboard shows this machine connected again, look for an "add a deck" agent there before you start another.`;
+}
+
 function stoppedMessage(command: string, home: string): string {
   return `The agent stopped as soon as it started: \`${command}\` did not keep running in ${home}. Run it there in a terminal to see why, or choose another agent.`;
 }
@@ -266,10 +271,13 @@ export function AddDeckDialog({
      as it launched, and the dialog says so over the picker (or the reason
      alone, where nothing can be picked). Polled, so the watch reads the
      fleet as it is when each check runs. Time is the larger of the watch's
-     own ticks and the clock: ticks keep it moving under a clock a screenshot
-     holds still, and the clock keeps it honest when the webview throttles
-     its timers. While the deck is not connected the watch decides nothing,
-     since a deck it cannot read lists no agents whether or not they run. */
+     own ticks and the monotonic clock: ticks keep it moving under a clock a
+     screenshot holds still, and the clock keeps it honest when the webview
+     throttles its timers, while a wall-clock adjustment moves neither. While
+     the deck is not connected the watch decides nothing about the agent,
+     since a deck it cannot read lists no agents whether or not they run; a
+     disconnect that outlasts the appearance bound ends the wait saying the
+     agent's state is not known. */
   const fleetRef = useRef(runtime.fleet);
   fleetRef.current = runtime.fleet;
   const callbacks = useRef({ onClose, onStarted });
@@ -277,10 +285,11 @@ export function AddDeckDialog({
   useEffect(() => {
     if (phase.kind !== "waiting") return undefined;
     const watched = phase;
-    const began = Date.now();
+    const began = performance.now();
     let ticks = 0;
     let elapsed = 0;
     let listedAt: number | undefined;
+    let offlineAt: number | undefined;
     const settle = (next: () => void) => {
       window.clearInterval(timer);
       if (phaseRef.current !== watched || !mounted.current) return;
@@ -288,7 +297,17 @@ export function AddDeckDialog({
     };
     const check = () => {
       const deck = fleetRef.current.find((candidate) => candidate.connection.deckId === watched.deckId);
-      if (deck?.connection.status !== "connected") return;
+      if (deck?.connection.status !== "connected") {
+        offlineAt ??= elapsed;
+        if (elapsed - offlineAt < appearTimeoutMs) return;
+        settle(() => {
+          starting.current = false;
+          setError(undefined);
+          setPhase({ kind: "blocked", message: unreachableMessage(watched.command, watched.home) });
+        });
+        return;
+      }
+      offlineAt = undefined;
       if (fleetLists(fleetRef.current, watched.deckId, watched.agentId, watched.incarnation)) {
         listedAt ??= elapsed;
         if (elapsed - listedAt < settleMs) return;
@@ -309,7 +328,7 @@ export function AddDeckDialog({
     };
     const timer = window.setInterval(() => {
       ticks += WATCH_TICK_MS;
-      elapsed = Math.max(ticks, Date.now() - began);
+      elapsed = Math.max(ticks, performance.now() - began);
       check();
     }, WATCH_TICK_MS);
     check();
