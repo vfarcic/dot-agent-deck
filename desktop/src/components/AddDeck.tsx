@@ -104,12 +104,21 @@ function rememberAgent(id: string) {
   }
 }
 
-/** What the dialog says when the agent it started is gone as soon as it launched. */
-/** The dialog's words when this machine's daemon stopped answering after it accepted the start, for longer than the watch waits. */
-function unreachableMessage(command: string, home: string): string {
+/**
+ * The dialog's words when this machine's daemon could not be read for longer
+ * than the watch waits, after it accepted the start: it stopped answering, or
+ * it answered as a build this app refuses (`daemonDetected` on an `error`
+ * connection), whose own sentence (`reason`) says why and the Dashboard
+ * offers the remedy.
+ */
+function unreachableMessage(command: string, home: string, incompatible: boolean, reason: string | undefined): string {
+  if (incompatible) {
+    return `This machine's daemon changed to a build this app cannot use after it started \`${command}\` in ${home}, so whether the agent is running is not known.${reason ? ` ${reason}` : ""} Fix that from the Dashboard; once it shows this machine connected again, look for an "add a deck" agent there before you start another.`;
+  }
   return `The daemon on this machine stopped answering after it started \`${command}\` in ${home}, so whether the agent is running is not known. Once the Dashboard shows this machine connected again, look for an "add a deck" agent there before you start another.`;
 }
 
+/** What the dialog says when the agent it started is gone as soon as it launched. */
 function stoppedMessage(command: string, home: string): string {
   return `The agent stopped as soon as it started: \`${command}\` did not keep running in ${home}. Run it there in a terminal to see why, or choose another agent.`;
 }
@@ -277,9 +286,15 @@ export function AddDeckDialog({
      the deck is not connected the watch decides nothing about the agent,
      since a deck it cannot read lists no agents whether or not they run; a
      disconnect that outlasts the appearance bound ends the wait saying the
-     agent's state is not known. */
+     agent's state is not known. The outage is timed from the render that
+     first shows the deck not connected, as well as from the first check that
+     sees it, so a late timer does not restart the wait. */
   const fleetRef = useRef(runtime.fleet);
   fleetRef.current = runtime.fleet;
+  const offlineSince = useRef<number | undefined>(undefined);
+  const watchedDeck = phase.kind === "waiting" ? runtime.fleet.find((candidate) => candidate.connection.deckId === phase.deckId) : undefined;
+  if (phase.kind !== "waiting" || watchedDeck?.connection.status === "connected") offlineSince.current = undefined;
+  else offlineSince.current ??= performance.now();
   const callbacks = useRef({ onClose, onStarted });
   callbacks.current = { onClose, onStarted };
   useEffect(() => {
@@ -299,11 +314,14 @@ export function AddDeckDialog({
       const deck = fleetRef.current.find((candidate) => candidate.connection.deckId === watched.deckId);
       if (deck?.connection.status !== "connected") {
         offlineAt ??= elapsed;
-        if (elapsed - offlineAt < appearTimeoutMs) return;
+        const since = offlineSince.current;
+        const outage = Math.max(elapsed - offlineAt, since === undefined ? 0 : performance.now() - since);
+        if (outage < appearTimeoutMs) return;
+        const incompatible = deck?.connection.status === "error" && deck.connection.daemonDetected === true;
         settle(() => {
           starting.current = false;
           setError(undefined);
-          setPhase({ kind: "blocked", message: unreachableMessage(watched.command, watched.home) });
+          setPhase({ kind: "blocked", message: unreachableMessage(watched.command, watched.home, incompatible, deck?.connection.message) });
         });
         return;
       }
