@@ -75,7 +75,7 @@ You can ask for up to three things in one sentence, joined by "and", "then", "af
 | **Speech** | **On this machine — speech container, no key** (endpoint must be on this machine), or **OpenAI — needs an OpenAI API key**, which sends your audio to OpenAI. | On this machine |
 | **Commands** | **OpenAI-compatible API — needs that provider's API key**, or **Anthropic API — needs an Anthropic API key**. | OpenAI-compatible API |
 | **Endpoint**, **Model** | Each service's URL and model. Choosing a service fills them in (table below). An endpoint must be `https`, or `http` to this machine (`localhost`, `127.x.x.x`, `::1`). | See below |
-| **Language** | The language you speak. Commands are English, so another language is for dictating prompts, and commands may then be misheard. **Auto-detect** lets the Speech service guess each time. A model ending in `.en`, such as the default `Systran/faster-whisper-tiny.en`, understands only English; choose a multilingual one such as `Systran/faster-whisper-small`. | English |
+| **Language** | The language you speak. Commands are English, so another language is for dictating prompts, and commands may then be misheard. **Auto-detect** lets the Speech service guess each time. A model ending in `.en`, such as the default `Systran/faster-whisper-tiny.en`, understands only English; choose a multilingual one such as `Systran/faster-whisper-small`, or OpenAI's `gpt-transcribe`. | English |
 | **Max tokens** | The longest answer the Commands model may give, 64 to 32768. Raise it if a reasoning model's answers come back cut off. | 4096 |
 | **Send on-screen names** | **On** sends the names on screen so "open the tester" finds the agent, daemon or folder you name. **Off** keeps them on this computer, and commands that need one are refused. | On |
 | **Reading**, **Speech source**, **Read-aloud route**, **Read-aloud model**, **Read-aloud voice** | [Reading Agents Aloud](voice-reading.md#turn-reading-on) and [Where the voice comes from](voice-reading.md#where-the-voice-comes-from). | Off, Auto, Auto, empty, empty |
@@ -140,7 +140,7 @@ What went wrong is shown beside the Voice button. Area-specific problems are on 
 | "could not check that this asks to …" | Check the Commands settings and your connection, then say it again. |
 | Commands that name agents or directories never work | Set **Send on-screen names** to **On**, or say the number. |
 | Commands misheard since you changed **Language** | Set **Language** back to **English** while you give commands. |
-| Another language comes back as English or nonsense | Choose a multilingual Speech model, such as `Systran/faster-whisper-small`. |
+| Another language comes back as English or nonsense | Choose a multilingual Speech model, such as `Systran/faster-whisper-small` or OpenAI's `gpt-transcribe`. |
 | A paused command was answered in two halves | Say it again with a shorter pause. |
 | Nothing happened and nothing is shown | It was taken for noise: say it again louder or at a steadier pace. |
 | Answers are cut off with a reasoning model | Raise **Max tokens**. |
