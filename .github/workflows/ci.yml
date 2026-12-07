@@ -669,7 +669,7 @@ jobs:
       # tauri-driver customManager bumps this line, and
       # `desktop/scripts/driver-test.sh` reads it from here for a local run
       # instead of restating it.
-      TAURI_DRIVER_VERSION: 2.0.6
+      TAURI_DRIVER_VERSION: 2.2.0
       # Issue #326: see the `changes` job's `version` step.
       DAD_VERSION: ${{ needs.changes.outputs.dad_version }}
     steps:
