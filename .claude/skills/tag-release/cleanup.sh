@@ -249,16 +249,28 @@ if [ "${1:-}" = "--recent" ]; then
     fi
   fi
   # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
-  # find's own error names the path it could not read, so it is kept and its
-  # first line printed with the failure. A hit is tagged `HIT:` to tell it
-  # from an error line; no temp file is written, since one could land inside
-  # the tree being scanned and read as a change.
+  # find's own error names the path it could not read, so stderr is kept with
+  # stdout and its first line printed with the failure. No temp file is
+  # written, since one could land inside the tree being scanned and read as a
+  # change. `-print` is find's own action, so a hit cannot go missing the way
+  # an `-exec` that fails would; every hit begins with a starting point,
+  # which tells it from an error line.
   rc=0
-  res=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -exec printf 'HIT:%s\n' {} \; -quit 2>&1) || rc=$?
-  hit=$(printf '%s\n' "$res" | sed -n 's/^HIT://p' | head -n 1)
+  res=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -print -quit 2>&1) || rc=$?
+  hit=""; e=""
+  while IFS= read -r l; do
+    case "$l" in
+      "$target"|"$target"/*) [ -z "$hit" ] && hit="$l" ;;
+      *)
+        if [ "${#extra[@]}" -gt 0 ] && case "$l" in "${extra[0]}"|"${extra[0]}"/*) true ;; *) false ;; esac; then
+          [ -z "$hit" ] && hit="$l"
+        elif [ -z "$e" ]; then
+          e="$l"
+        fi ;;
+    esac
+  done <<< "$res"
   if [ "$rc" -ne 0 ]; then
     echo "RECENT_CHECK=failed"
-    e=$(printf '%s\n' "$res" | grep -v '^HIT:' | head -n 1 || true)
     echo "RECENT_ERROR: ${e:-find exited ${rc}}"
     exit 2
   fi
