@@ -334,10 +334,12 @@ describe("Add a deck watches the agent it started", () => {
   const AGENT_ID = "41";
   const SETTLE_MS = 300;
 
-  /** The fixture fleet with the started agent added to, or left out of, the local deck. */
-  function fleetWith(base: DeckFleet, listed: boolean): DeckFleet {
+  /** The fixture fleet with the started agent added to, or left out of, the local deck; a local deck that is not `connected` lists nothing, as a failed read does. */
+  function fleetWith(base: DeckFleet, listed: boolean, connected = true): DeckFleet {
     return base.map((deck) => {
-      if (deck.connection.deckId !== FIXTURE_DAEMON_ID || !listed) return deck;
+      if (deck.connection.deckId !== FIXTURE_DAEMON_ID) return deck;
+      if (!connected) return { ...deck, connection: { ...deck.connection, status: "disconnected" }, agents: [] };
+      if (!listed) return deck;
       return { ...deck, agents: [...deck.agents, { ...deck.agents[0], id: AGENT_ID, incarnation: undefined }] };
     });
   }
@@ -349,7 +351,7 @@ describe("Add a deck watches the agent it started", () => {
     const onClose = vi.fn();
     const onStarted = vi.fn();
     const view = render(<AddDeckDialog runtime={current} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
-    const list = (listed: boolean) => view.rerender(<AddDeckDialog runtime={{ ...current, fleet: fleetWith(base, listed) }} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
+    const list = (listed: boolean, connected = true) => view.rerender(<AddDeckDialog runtime={{ ...current, fleet: fleetWith(base, listed, connected) }} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
     return { current, onClose, onStarted, list };
   }
 
@@ -382,6 +384,23 @@ describe("Add a deck watches the agent it started", () => {
     expect(screen.getByTestId("add-deck-picker")).toBeVisible();
     await new Promise((settle) => setTimeout(settle, SETTLE_MS * 2));
     expect(onStarted).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Add a deck starts the default command at once and the daemon lists the agent; then the window loses the local deck for a moment, so its listing is empty, and gets it back with the agent still there. The dialog does not take the lost connection for the agent stopping: it keeps waiting, and then opens the agent's pane. While it waits, its button reads Close, since the agent runs whether or not the dialog stays.
+  it("desktop/add-deck/011: a deck the window briefly cannot read is not the agent stopping", async () => {
+    const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent" });
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("add-deck-waiting");
+    expect(screen.getByTestId("add-deck-cancel")).toHaveTextContent("Close");
+    list(true);
+    await new Promise((settle) => setTimeout(settle, SETTLE_MS / 2));
+    list(false, false);
+    await new Promise((settle) => setTimeout(settle, SETTLE_MS));
+    expect(screen.queryByTestId("add-deck-error")).toBeNull();
+    expect(screen.getByTestId("add-deck-waiting")).toBeVisible();
+    list(true);
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ deckId: FIXTURE_DAEMON_ID, agentId: AGENT_ID }));
     expect(onClose).not.toHaveBeenCalled();
   });
 

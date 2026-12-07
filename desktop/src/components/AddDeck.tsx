@@ -265,10 +265,11 @@ export function AddDeckDialog({
      then its pane opens. Gone from the listing, or never listed, it stopped
      as it launched, and the dialog says so over the picker (or the reason
      alone, where nothing can be picked). Polled, so the watch reads the
-     fleet as it is when each check runs; time is counted in its own ticks
-     rather than read from the clock, so a clock that jumps (or one a
-     screenshot holds still) neither cuts the window short nor stretches it
-     forever. */
+     fleet as it is when each check runs. Time is the larger of the watch's
+     own ticks and the clock: ticks keep it moving under a clock a screenshot
+     holds still, and the clock keeps it honest when the webview throttles
+     its timers. While the deck is not connected the watch decides nothing,
+     since a deck it cannot read lists no agents whether or not they run. */
   const fleetRef = useRef(runtime.fleet);
   fleetRef.current = runtime.fleet;
   const callbacks = useRef({ onClose, onStarted });
@@ -276,6 +277,8 @@ export function AddDeckDialog({
   useEffect(() => {
     if (phase.kind !== "waiting") return undefined;
     const watched = phase;
+    const began = Date.now();
+    let ticks = 0;
     let elapsed = 0;
     let listedAt: number | undefined;
     const settle = (next: () => void) => {
@@ -284,6 +287,8 @@ export function AddDeckDialog({
       next();
     };
     const check = () => {
+      const deck = fleetRef.current.find((candidate) => candidate.connection.deckId === watched.deckId);
+      if (deck?.connection.status !== "connected") return;
       if (fleetLists(fleetRef.current, watched.deckId, watched.agentId, watched.incarnation)) {
         listedAt ??= elapsed;
         if (elapsed - listedAt < settleMs) return;
@@ -303,7 +308,8 @@ export function AddDeckDialog({
       });
     };
     const timer = window.setInterval(() => {
-      elapsed += WATCH_TICK_MS;
+      ticks += WATCH_TICK_MS;
+      elapsed = Math.max(ticks, Date.now() - began);
       check();
     }, WATCH_TICK_MS);
     check();
@@ -476,7 +482,7 @@ export function AddDeckDialog({
         </p>
         {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
         {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}
-        {phase.kind === "waiting" && <p className="add-deck-status" role="status" data-testid="add-deck-waiting">Starting the agent… <code>{phase.command}</code> in {phase.home}; its pane opens once it is running.</p>}
+        {phase.kind === "waiting" && <p className="add-deck-status" role="status" data-testid="add-deck-waiting">Starting the agent… <code>{phase.command}</code> in {phase.home}; its pane opens once it is running. Close leaves the agent running on the Dashboard.</p>}
         {phase.kind === "blocked" && <p className="settings-error" role="alert" data-testid="add-deck-blocked">{phase.message}</p>}
         {notice && picked && <p className="add-deck-status" role="status" data-testid="add-deck-notice">{notice}</p>}
         {picked && picked.installed.length === 0 && (
@@ -534,7 +540,9 @@ export function AddDeckDialog({
         {error && phase.kind === "pick" && <p className="settings-error" role="alert" data-testid="add-deck-error">{error}</p>}
         <div className="add-daemon-actions">
           <button className="button secondary" data-testid="add-deck-cancel" disabled={busy} onClick={() => void dismiss()}>
-            <X size={14} /> Cancel
+            {/* Once the daemon has accepted the start there is nothing left to
+                cancel: the agent runs whether or not the dialog stays. */}
+            <X size={14} /> {phase.kind === "waiting" ? "Close" : "Cancel"}
           </button>
           {picked && (
             <button className="button primary" data-testid="add-deck-start" disabled={!canStart} onClick={startChosen}>

@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { type Deck, waitFor, withDeck } from "./harness.ts";
+import { ENTER } from "./webdriver.ts";
 
 const connected = '[data-testid="daemon-group"][data-deck-connected="yes"]';
 const dialog = '[data-testid="add-deck-dialog"]';
@@ -103,6 +104,11 @@ async function pressAddDeck(deck: Deck): Promise<void> {
 async function assertAgentOpened(deck: Deck, ready: string): Promise<void> {
   await until(deck, "the add-a-deck agent's pane to open with the keyboard in its terminal", (view) => view.dialog === null && view.pane && view.terminalFocused);
   await waitFor(`the stand-in's ${ready} line to reach the pane's terminal`, async () => (await deck.terminalTexts()).some(({ text }) => text.includes(ready)));
+  // Typed with nothing clicked first, to wherever the app left the keyboard:
+  // the stand-in's shell computes 6*7 itself, so `-42-` reaches the screen
+  // only through keystrokes → daemon → PTY → bash and back.
+  await deck.session.keys(`echo add-deck-typed-$((6*7))-ok${ENTER}`);
+  await waitFor("what was typed to run in the agent's terminal", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("add-deck-typed-42-ok")));
   const agents = await deck.daemonAgents();
   assert.equal(agents.length, 1, `the daemon runs exactly one agent: ${JSON.stringify(agents)}`);
   assert.equal(agents[0].cwd, join(deck.sandbox, "home"), "the agent runs in the daemon's home directory");
