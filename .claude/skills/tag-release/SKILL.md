@@ -163,7 +163,10 @@ Once the release is tagged, the branches and worktrees whose work it contains ar
 
 ### Detect
 
+**Every command in this step runs with git's ambient location variables cleared**, so detection, the report copy and each removal all read the checkout you run them in, not one a `GIT_DIR` inherited from a hook or another tool points at. A shell variable does not carry from one tool call to the next, so start each command block of this step with the `unset` line below.
+
 ```bash
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 bash .claude/skills/tag-release/cleanup.sh
 cargo xtask clean-e2e-tmp
 cargo xtask clean-targets
