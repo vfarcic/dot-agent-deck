@@ -731,3 +731,123 @@ fn without_proc_every_directory_says_the_process_check_could_not_run() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("PROC_CHECK=unavailable"), "{out}");
 }
+
+/// Scenario: build a checkout whose ignored files are build output and the
+/// deck's own files, add a note, a lone file named `finished`, a kept report and
+/// fresh then week-old test recordings one at a time, and run `cleanup.sh
+/// --ignored` and `--recent` after each; the verdict is the exit code, 0 only
+/// for regenerable or old content, 1 naming what to keep, 2 when the scan fails.
+#[test]
+fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
+    if !tool_present("bash") || !tool_present("git") || !tool_present("touch") {
+        eprintln!("SKIP: cleanup.sh's check-mode test needs bash, git and touch on PATH");
+        return;
+    }
+    let sb = Sandbox::new();
+    let repo = sb.at("work/plain");
+    fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q"]);
+    fs::write(
+        repo.join(".gitignore"),
+        "target/\n.dot-agent-deck/\nnode_modules/\nfinished\nnotes.txt\n",
+    )
+    .unwrap();
+    for d in ["target/debug", "desktop/node_modules/x", ".dot-agent-deck"] {
+        fs::create_dir_all(repo.join(d)).unwrap();
+    }
+    for (f, body) in [
+        ("target/debug/out", "x"),
+        ("desktop/node_modules/x/i.js", "x"),
+        (".dot-agent-deck/.gitignore", "*\n"),
+        (".dot-agent-deck/dispatch-task-w-1.md", "task"),
+        (".dot-agent-deck/inbox-message-1.md", "message"),
+    ] {
+        fs::write(repo.join(f), body).unwrap();
+    }
+    // As in this repository, tracked files sit under `desktop/` and
+    // `.dot-agent-deck/`, so git lists their ignored content entry by entry
+    // rather than collapsing each into one untracked directory.
+    fs::write(repo.join("desktop/package.json"), "{}").unwrap();
+    fs::write(repo.join(".dot-agent-deck/tracked.md"), "tracked").unwrap();
+    sb.git(
+        &repo,
+        &[
+            "add",
+            "-f",
+            ".gitignore",
+            "desktop/package.json",
+            ".dot-agent-deck/tracked.md",
+        ],
+    );
+    sb.git(&repo, &["commit", "-q", "-m", "tracked"]);
+    let check = |mode: &str, p: &Path| -> (i32, String) {
+        let out = sb.run_raw(&repo, &[mode, p.to_str().unwrap()], None);
+        (
+            out.status.code().expect("cleanup.sh exited by signal"),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    // Backdate a path well past both windows (24 hours, 7 days).
+    let backdate = |p: &Path| {
+        let ok = Command::new("touch")
+            .args(["-t", "202001010000"])
+            .arg(p)
+            .status()
+            .expect("run touch")
+            .success();
+        assert!(ok, "touch -t failed on {}", p.display());
+    };
+
+    // Only regenerable content: finished.
+    let (code, out) = check("--ignored", &repo);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("IGNORED_CHECK=ok"), "{out}");
+
+    // Each kind of real content is named and keeps the worktree, a file whose
+    // name is the word a success might print included.
+    for f in ["notes.txt", "finished", ".dot-agent-deck/kept-report.md"] {
+        fs::write(repo.join(f), "keep me").unwrap();
+        let (code, out) = check("--ignored", &repo);
+        assert_eq!(code, 1, "{f}: {out}");
+        assert!(out.contains(&format!("KEEP: {f}\n")), "{f}: {out}");
+        fs::remove_file(repo.join(f)).unwrap();
+    }
+
+    // Recordings are kept while fresh and exempt once a week old.
+    let rec = repo.join(".dot-agent-deck/recordings");
+    let run = rec.join("some_test");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("full-stream.cast"), "cast").unwrap();
+    let (code, out) = check("--ignored", &repo);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("KEEP: .dot-agent-deck/recordings/"), "{out}");
+    for p in [run.join("full-stream.cast"), run.clone(), rec.clone()] {
+        backdate(&p);
+    }
+    let (code, out) = check("--ignored", &repo);
+    assert_eq!(code, 0, "{out}");
+
+    // A directory git cannot read as a checkout is "could not check", not clean.
+    let plain = sb.at("not-a-checkout");
+    fs::create_dir_all(&plain).unwrap();
+    let (code, out) = check("--ignored", &plain);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("IGNORED_CHECK=failed"), "{out}");
+
+    // `--recent`: a fresh tree names what is recent, an old one passes, and a
+    // path it cannot scan is "could not check".
+    let (code, out) = check("--recent", &repo);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("RECENT: "), "{out}");
+    let old = sb.at("old-stray");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("file"), "x").unwrap();
+    backdate(&old.join("file"));
+    backdate(&old);
+    let (code, out) = check("--recent", &old);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("RECENT_CHECK=ok"), "{out}");
+    let (code, out) = check("--recent", &sb.at("no-such-path"));
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("RECENT_CHECK=failed"), "{out}");
+}

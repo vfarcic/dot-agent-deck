@@ -106,6 +106,73 @@ if [ "${1:-}" = "--holders" ]; then
   exit 1
 fi
 
+# --- `--ignored <worktree>`: ignored content that is not build output ---
+#
+# `git worktree remove` without `--force` refuses a worktree with modified or
+# untracked files, but not one holding IGNORED files, so the skill removes a
+# finished worktree only after this check. It lists what git ignores there,
+# drops what the repository's own tooling regenerates, and prints each other
+# entry as `KEEP: <path>`. Exit 0 when nothing is left, 1 when something is,
+# 2 when it could not tell. The verdict is the exit code, never the output, so
+# no file name can pass for it. A directory holding no tracked file is listed
+# whole (`--directory`), so an exempt path inside one is kept with it: the
+# check errs toward asking.
+#
+# Exempt: `target/`, `node_modules/` and `__pycache__/` at any depth, `.devbox/`,
+# `desktop/src-tauri/gen/`, `site/build/`, and of `.dot-agent-deck/` only what
+# the deck itself writes into a dispatched worktree (its `.gitignore`, the task
+# and report files, delivered inbox messages). Test recordings are exempt only
+# when nothing below `.dot-agent-deck/recordings` changed in the last 7 days,
+# the window the e2e harness itself protects a failed run's recording for.
+if [ "${1:-}" = "--ignored" ]; then
+  target="${2:?usage: cleanup.sh --ignored <worktree>}"
+  if ! out=$(git -C "$target" ls-files --others --ignored --exclude-standard --directory 2>/dev/null); then
+    echo "IGNORED_CHECK=failed"; exit 2
+  fi
+  old_recordings=false
+  rec="${target}/.dot-agent-deck/recordings"
+  if [ ! -e "$rec" ]; then
+    old_recordings=true
+  elif fresh=$(find "$rec" -mtime -7 -print -quit 2>/dev/null); then
+    [ -z "$fresh" ] && old_recordings=true
+  else
+    echo "IGNORED_CHECK=failed"; exit 2
+  fi
+  kept=""
+  while IFS= read -r e; do
+    [ -z "$e" ] && continue
+    case "$e" in
+      target/*|*/target/*|node_modules/*|*/node_modules/*|__pycache__/*|*/__pycache__/*) continue ;;
+      .devbox/*|desktop/src-tauri/gen/*|site/build/*) continue ;;
+      .dot-agent-deck/.gitignore|.dot-agent-deck/dispatch-task-*|.dot-agent-deck/dispatch-report-*|.dot-agent-deck/inbox-message-*)
+        case "${e#.dot-agent-deck/}" in */*) ;; *) continue ;; esac ;;
+      .dot-agent-deck/recordings/*) if $old_recordings; then continue; fi ;;
+    esac
+    kept="${kept}KEEP: ${e}"$'\n'
+  done <<< "$out"
+  echo "IGNORED_CHECK=ok"
+  [ -z "$kept" ] && exit 0
+  printf '%s' "$kept"
+  exit 1
+fi
+
+# --- `--recent <path>`: anything below <path> changed in the last 24 hours ---
+#
+# The age gate for an `xver` cache and a stray before they go without asking.
+# It does not stop at filesystem boundaries, because `rm -rf` does not either.
+# Exit 0 when nothing below <path> (itself included) was modified in the last
+# 24 hours, 1 naming the first recent path found, 2 when the scan failed.
+if [ "${1:-}" = "--recent" ]; then
+  target="${2:?usage: cleanup.sh --recent <path>}"
+  if ! recent=$(find "$target" -mmin -1440 -print -quit 2>/dev/null); then
+    echo "RECENT_CHECK=failed"; exit 2
+  fi
+  echo "RECENT_CHECK=ok"
+  [ -z "$recent" ] && exit 0
+  echo "RECENT: ${recent}"
+  exit 1
+fi
+
 # --- Determine the default branch ---
 default_branch="main"
 if ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null); then

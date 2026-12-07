@@ -204,41 +204,26 @@ An entry is **finished** only when every condition in its row holds:
 
 | list | finished when |
 | --- | --- |
-| `WORKTREES` | `PROC_CHECK=ok`, and it holds no ignored content other than build output (the check below). Its entries carry no labels: the branch is merged, a worktree a process is in goes to `HELD_DIRS` instead, and `git worktree remove` without `--force` refuses one with modified tracked files or untracked files. Git does not refuse over *ignored* files, which is why the ignored-content check exists. |
-| `DETACHED_WORKTREES`, `TOOL_CACHES` `land-worktree` | `processes: none`, none of `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES` anywhere in the entry, its `nested …` labels included, and no ignored content other than build output |
-| `TOOL_CACHES` `xver` | `processes: none`, none of those four labels, and nothing below it modified in the last 24 hours. `cargo xver` keeps a run's sandbox under `-xver-runs` when the run did not pass cleanly, so a fresh one is a failure someone may still be reading. |
-| `LOCAL_BRANCHES`, `REMOTE_BRANCHES` | `gh`, pointed at `origin`'s repository, answers immediately before the delete that no PR is open with that head branch (step 4). `cleanup.sh` offers only a merged branch (below), and each delete is gated on the SHA it vetted; but its open-PR guard silently falls back to ancestry alone when `gh` fails, so that guard is checked again per branch, failing closed. A branch the check cannot clear is not deleted at all, asked or not: it is reported as blocked until `gh` works. |
-| `STRAY_DIRS` | `processes: none`, none of those four labels, and `modified=` at least 24 hours ago. A `modified=?` counts as recent. |
+| `WORKTREES` | `PROC_CHECK=ok`, and `cleanup.sh --ignored` exits 0 (no ignored content other than build output). Its entries carry no labels: the branch is merged, a worktree a process is in goes to `HELD_DIRS` instead, and `git worktree remove` without `--force` refuses one with modified tracked files or untracked files. Git does not refuse over *ignored* files, which is why the ignored-content check exists. |
+| `DETACHED_WORKTREES`, `TOOL_CACHES` `land-worktree` | `processes: none`, none of `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES` anywhere in the entry, its `nested …` labels included, and `cleanup.sh --ignored` exits 0 |
+| `TOOL_CACHES` `xver` | `processes: none`, none of those four labels, and `cleanup.sh --recent` exits 0 (nothing below it modified in the last 24 hours). `cargo xver` keeps a run's sandbox under `-xver-runs` when the run did not pass cleanly, so a fresh one is a failure someone may still be reading. |
+| `LOCAL_BRANCHES`, `REMOTE_BRANCHES` | `gh`, pointed at `origin`'s repository, answers immediately before the delete that no PR is open with that head branch, and for a remote branch `origin` pushes to exactly the repository it fetches from (steps 4 and 5). `cleanup.sh` offers only a merged branch (below), and each delete is gated on the SHA it vetted; but its open-PR guard silently falls back to ancestry alone when `gh` fails, so that guard is checked again per branch, failing closed. A branch the check cannot clear is not deleted at all, asked or not: it is reported as blocked until `gh` works. |
+| `STRAY_DIRS` | `processes: none`, none of those four labels, and `cleanup.sh --recent` exits 0 (nothing below it modified in the last 24 hours). |
 | e2e temp roots (`clean-e2e-tmp`), idle build trees (`clean-targets`) | always: they hold build output and harness temp roots, not work, and each tool already decides by owning process and idleness |
 
-To test a stray's age, strip a trailing ` (directory mtime)` from its `modified=` value and compare (GNU `date`; on a host without it, treat the stray as recent):
+The age and ignored-content checks are modes of `cleanup.sh` itself. They read and remove nothing, and give their verdict as an exit code like `--holders` does: 0 finished, 1 keep (with what to keep printed), 2 could not check. An exit of 1 or 2 makes the entry an asked one, shown beside what the check printed.
 
 ```bash
-[ $(( $(date +%s) - $(date -d '[modified]' +%s) )) -ge 86400 ] && echo finished
+bash .claude/skills/tag-release/cleanup.sh --recent '[path]'    # a stray or an xver cache
+bash .claude/skills/tag-release/cleanup.sh --ignored '[path]'   # a worktree of any kind
 ```
 
-To test an `xver` cache's age (no `-xdev`, so the scan reaches everything `rm -rf` would, mounts included):
-
-```bash
-recent=$(find '[path]' -mmin -1440 -print -quit) && [ -z "$recent" ] && echo finished
-```
-
-To test a worktree for ignored content, list what git ignores in it and drop what the repository's own tooling regenerates:
-
-```bash
-if out=$(git -C '[path]' ls-files --others --ignored --exclude-standard --directory); then
-  left=$(printf '%s\n' "$out" | grep -Ev '^$|^(\.devbox|desktop/src-tauri/gen|site/build)/|(^|/)(target|node_modules|__pycache__)/|^\.dot-agent-deck/(\.gitignore$|dispatch-task-[^/]*$|dispatch-report-[^/]*$|inbox-message-[^/]*$|recordings/)')
-  if [ -z "$left" ]; then echo finished; else printf '%s\n' "$left"; fi
-else
-  echo 'COULD NOT VERIFY'
-fi
-```
-
-Each check above counts only when it prints `finished`; a scan that fails says so instead, and the entry is asked about. A directory with its own `.gitignore`, such as `.dot-agent-deck/`, is listed file by file, which is why most patterns match a prefix. Of `.dot-agent-deck/`, only what the deck itself writes into a dispatched worktree is exempt: the task and report files, delivered inbox messages and test recordings. `/verify-pr`'s reports under `target/verify-pr/` are build-tree content, so they are copied out before anything is removed (step 3). Anything else the command prints, such as a local `.env`, notes, a kept report or a second build directory, makes the worktree an asked entry, with that list shown beside it.
+- `--recent` is the 24-hour age gate. It does not stop at a filesystem boundary, so it reaches everything `rm -rf` would, mounts included.
+- `--ignored` lists what git ignores in the worktree and keeps quiet only about what the repository's own tooling regenerates: `target/`, `node_modules/` and `__pycache__/` anywhere, `.devbox/`, `desktop/src-tauri/gen/`, `site/build/`, and of `.dot-agent-deck/` only the deck's own files in a dispatched worktree (its `.gitignore`, task and report files, delivered inbox messages). Test recordings count as regenerable only when nothing under `.dot-agent-deck/recordings` changed in the last 7 days, the window the e2e harness protects a failed run's recording for. Anything else it prints as `KEEP: <path>`, such as a local `.env`, notes, a kept report or a second build directory. `/verify-pr`'s reports under `target/verify-pr/` are copied out before anything is removed (step 3).
 
 **Everything else is asked about, one entry at a time, with its label in front of the user:**
 
-- an entry that fails its row: one carrying any of those four labels, `processes:` other than `none`, a worktree holding ignored content, or a check that printed `COULD NOT VERIFY`;
+- an entry that fails its row: one carrying any of those four labels, `processes:` other than `none`, or a `--recent` or `--ignored` check that exited 1 or 2;
 - under `PROC_CHECK=unavailable`, every directory, the `WORKTREES` included, each presented as "could not check for running processes";
 - a stray or `xver` cache modified less than 24 hours ago: a stray's purpose cannot be inferred, a session may still be working in it without a process inside it right now, and a recent `xver` sandbox is a failed run's evidence;
 - every `PROCESSES` entry: killing a process stays a confirmed action.
@@ -262,7 +247,21 @@ Remove the finished entries and the asked entries the user confirmed, in this or
 
 2. **Re-run `cleanup.sh`** and work from the fresh output for everything below. It drops what has gone or moved since the first run, and a held directory whose holders are now stopped appears in its own list. Sort the fresh run again by the table above: an entry is removed without asking only if it is finished on the fresh run, and an asked entry only if the user confirmed it with the label the fresh run still prints. An entry that was finished on the first run and is not on this one, such as a stray that gained a label, is asked about now or skipped and reported, never removed on the first run's word. Even the fresh run is a snapshot, so each directory removal below is gated on `cleanup.sh --holders <path>`, which re-reads `/proc` at that moment and exits 0 only when it could check and found no process of yours inside the path (1 when one is there, listing it; 2 when it could not check). On a non-zero exit, skip that directory and report why; on 2, removing it anyway is the user's call, made knowing nothing was checked, so a finished entry that hits it becomes an asked one.
 
-3. **Worktrees** — `WORKTREES`, `DETACHED_WORKTREES` and the `land-worktree` cache. First keep the review reports: `/verify-pr` writes them to `target/verify-pr/` inside a worktree, which this step and step 8 both delete, so run [`dispatch-base`](../dispatch-base/SKILL.md#before-each-dispatch-check-the-disk)'s "Keep the review reports first" copy from the main checkout, and skip any worktree whose report it could not copy. Worktrees must go before branches, because a branch checked out in a worktree cannot be deleted:
+3. **Worktrees** — `WORKTREES`, `DETACHED_WORKTREES` and the `land-worktree` cache. First keep the review reports: `/verify-pr` writes them to `target/verify-pr/` inside a worktree, which this step and step 8 both delete. From the main checkout, copy each one into `.dot-agent-deck/verify-pr/`, named after its worktree's whole path so two worktrees with one basename cannot overwrite each other's copy:
+
+   ```bash
+   mkdir -p .dot-agent-deck/verify-pr && copy_failed=false
+   while IFS= read -r w; do
+     for f in "$w"/target/verify-pr/*.md; do
+       [ -e "$f" ] || continue
+       cp "$f" ".dot-agent-deck/verify-pr/$(printf '%s' "${w#/}" | tr '/' '_')-${f##*/}" \
+         || { echo "NOT KEPT: $f"; copy_failed=true; }
+     done
+   done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
+   echo "copy_failed=${copy_failed}"
+   ```
+
+   Skip every worktree a `NOT KEPT` line names, and when `copy_failed=true`, skip step 8 as well: `clean-targets --apply` would delete the build tree still holding that report. Report both. Worktrees must go before branches, because a branch checked out in a worktree cannot be deleted:
 
    ```bash
    bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' && git worktree remove '[worktree_path]'
@@ -286,10 +285,13 @@ Remove the finished entries and the asked entries the user confirmed, in this or
 5. **Remote branches**, gated the same way, on the open-PR check and their vetted SHA. Deleting a PR's head branch closes the PR, so this check matters most here:
 
    ```bash
-   open=$(gh pr list -R "$(git remote get-url origin)" --head '[branch]' --state open --json number --jq length) \
+   fetch=$(git remote get-url origin) && push=$(git remote get-url --push --all origin) && [ "$push" = "$fetch" ] \
+     && open=$(gh pr list -R "$fetch" --head '[branch]' --state open --json number --jq length) \
      && [ "$open" = 0 ] && [ "$(git rev-parse 'refs/remotes/origin/[branch]')" = '[sha]' ] \
      && git push origin --delete '[branch]'
    ```
+
+   The first line requires `origin` to push to exactly the one repository it fetches from, which is the one whose refs `cleanup.sh` vetted and whose PRs the lookup reads. With a separate or second push URL the delete could land, and close a PR, in a repository nothing checked, so the branch is reported as blocked instead.
 
    That compares the remote-tracking ref `cleanup.sh` refreshed with its own `git fetch --prune`, so it catches a list gone stale in your hands but not the remote advancing since that fetch. Re-run `cleanup.sh` rather than working from an old list.
 
@@ -317,7 +319,7 @@ Remove the finished entries and the asked entries the user confirmed, in this or
    cargo xtask clean-targets --apply
    ```
 
-   No confirmation: a `target/` is build output, once step 3's copy has kept the review reports out of it. Like the reaper, `--apply` decides each tree afresh, and it re-checks for processes holding a tree immediately before deleting it. So run the dry run again right before applying and compare its `reclaim` lines with the Detect run's; name any tree that was added in the report. A worktree step 3 removed took its tree with it, so it is no longer listed. Report the `deleted` lines and the `reclaimed` total.
+   No confirmation: a `target/` is build output, once step 3's copy has kept the review reports out of it. Skipped entirely when that copy printed `copy_failed=true`. Like the reaper, `--apply` decides each tree afresh, and it re-checks for processes holding a tree immediately before deleting it. So run the dry run again right before applying and compare its `reclaim` lines with the Detect run's; name any tree that was added in the report. A worktree step 3 removed took its tree with it, so it is no longer listed. Report the `deleted` lines and the `reclaimed` total.
 
 Finally, prune stale worktree metadata:
 
