@@ -393,7 +393,7 @@ webkit2gtk = { version = "3", features = ["v2_16"] }
 # of its own bindings are compiled, and the whole of `Win32_System_Power` is
 # three constants and one `link!`.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Power"] }
 # PRD #1401's sign-out: `ICoreWebView2Profile2::ClearBrowsingDataAll` with a
 # completion handler that reports its status (wry's discards it). NOT new
 # dependencies: wry and tauri build on these on Windows and the lockfile
