@@ -9,13 +9,11 @@
 //! Open in browser — is React, rendered by the main webview around that
 //! rectangle, so it belongs to the app and the page cannot draw over it.
 //!
-//! On Linux a child webview cannot be positioned by Tauri alone:
-//! `tauri-runtime-wry` packs every webview of a window into the window's
-//! vertical `GtkBox`, and wry's `set_bounds` moves only a webview whose parent
-//! is a `GtkFixed`, so a second webview would split the window in half rather
-//! than float over it. [`overlay`] moves it into a `GtkOverlay` laid over the
-//! main webview and places it there itself. macOS and Windows take Tauri's own
-//! `set_bounds`.
+//! Every platform places the page with Tauri's own `add_child` and
+//! `set_bounds`. On Linux that holds since Tauri 2.13, which puts a window's
+//! child webviews in a `GtkFixed` at their bounds; before it they were packed
+//! into the window's `GtkBox`, and the app floated the page in a `GtkOverlay`
+//! of its own (removed with the upgrade, which broke it).
 //!
 //! # The page cannot control the app (decision 4)
 //!
@@ -638,14 +636,12 @@ impl Bounds {
 
     /// The frame on `surface`, in the logical pixels `add_child` and
     /// `set_bounds` place a webview in, by the surface's [`Mapping`]. This is
-    /// the placement on macOS and Windows, and the PR webview's initial
-    /// rectangle on every platform; on Linux the overlay places the page from
-    /// then on (`overlay::place`).
+    /// the placement on every platform.
     ///
     /// Mapped onto the main webview's own rectangle (`Webview::bounds`),
-    /// origin and size, because that is the page the frame was measured in —
-    /// what the Linux overlay maps onto too (its allocation). In the current
-    /// arrangement both rectangles are in the same coordinates: the two
+    /// origin and size, because that is the page the frame was measured in.
+    /// In the current arrangement both rectangles are in the same
+    /// coordinates (on macOS, which the rest of this paragraph is about): the two
     /// webviews are `WindowChild` siblings in tao's stock content view, which
     /// is not flipped, and wry measures the main webview and places this one
     /// against that same parent view. That rests on the arrangement: pinned
@@ -817,30 +813,16 @@ fn reuse_page<T>(
     switched
 }
 
-/// An open that makes a new page, in order: `create` makes it and `attach`
-/// puts it in place, and only once both have succeeded is it the page on
-/// screen, so `log` forgets the page before it. A page `attach` could not put
-/// in place is closed again with `discard`, so it is not left registered for
-/// the next open to find and reuse; a `discard` that fails too is part of
-/// the answer. Any failure undoes the open in `generations`.
-async fn create_page<P: Clone, F: Future<Output = Result<(), String>>>(
+/// An open that makes a new page with `create`, which also puts it in place
+/// (`add_child`). Only once that has succeeded is it the page on screen, so
+/// `log` forgets the page before it; a failure undoes the open in
+/// `generations`.
+fn create_page<P>(
     generations: &Generations,
     log: &PlacementLog,
     create: impl FnOnce() -> Result<P, String>,
-    attach: impl FnOnce(P) -> F,
-    discard: impl FnOnce(P) -> Result<(), String>,
 ) -> Result<P, String> {
-    let made = async {
-        let page = create()?;
-        if let Err(error) = attach(page.clone()).await {
-            return Err(match discard(page) {
-                Ok(()) => error,
-                Err(close) => format!("{error} The page it made did not close either: {close}"),
-            });
-        }
-        Ok(page)
-    }
-    .await;
+    let made = create();
     match made {
         Ok(_) => log.forget(),
         Err(_) => generations.open_failed(),
@@ -849,17 +831,14 @@ async fn create_page<P: Clone, F: Future<Output = Result<(), String>>>(
 }
 
 /// Closes the page on screen with `close`, and only once that has succeeded
-/// treats it as gone: `log` forgets it and `release` gives the window back
-/// (Linux). A close that failed leaves the page, and what was printed about
-/// it, as they were, and answers why.
+/// treats it as gone: `log` forgets it. A close that failed leaves the page,
+/// and what was printed about it, as they were, and answers why.
 fn close_page(
     log: &PlacementLog,
     close: impl FnOnce() -> Result<(), String>,
-    release: impl FnOnce(),
 ) -> Result<(), String> {
     close()?;
     log.forget();
-    release();
     Ok(())
 }
 
@@ -1193,15 +1172,11 @@ fn close_browser<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let Some(webview) = app.get_webview(PR_WEBVIEW_LABEL) else {
         return Ok(());
     };
-    close_page(
-        &PLACEMENT_LOG,
-        || {
-            webview
-                .close()
-                .map_err(|error| format!("The pull request page did not close: {error}"))
-        },
-        || release_window(app),
-    )
+    close_page(&PLACEMENT_LOG, || {
+        webview
+            .close()
+            .map_err(|error| format!("The pull request page did not close: {error}"))
+    })
 }
 
 /// A close nobody awaits — the page's own Escape, or a failed sign-out:
@@ -1236,6 +1211,7 @@ fn app_profile<R: Runtime>(app: &AppHandle<R>) -> Result<Profile, String> {
 /// The builder every PR webview is made from: the profile, the navigation
 /// hooks and the Escape script. One function, so a webview built without the
 /// hooks cannot exist.
+#[allow(deprecated)] // `data_store_identifier`: see the comment in the body.
 fn builder<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
@@ -1244,6 +1220,15 @@ fn builder<R: Runtime>(
 ) -> WebviewBuilder<R> {
     let on_navigation = AppEffects(app.clone());
     let on_new_window = AppEffects(app.clone());
+    // Tauri 2.13 deprecates `data_store_identifier` for `profile_identifier`,
+    // and the two differ on Windows: `tauri-runtime-wry` 2.13 applies the new
+    // one there as a named WebView2 profile inside the data directory, and
+    // deliberately ignores the old one. On macOS both pick the same
+    // `WKWebsiteDataStore`. Switching would therefore move a Windows user's
+    // PR-browser cookies to a new, empty profile (signed out of GitHub once)
+    // and change what the Windows half of the sign-out clears, which is a
+    // behaviour change, not a dependency bump; the old call keeps the
+    // behaviour 2.12 had on every platform.
     WebviewBuilder::new(label, url)
         .initialization_script(ESCAPE_SCRIPT)
         .on_navigation(move |url| {
@@ -1319,30 +1304,23 @@ pub async fn open<R: Runtime>(
         return Ok(generation);
     }
     let mut placed = None;
-    let webview = create_page(
-        &GENERATIONS,
-        &PLACEMENT_LOG,
-        || {
-            let window = app
-                .get_window(MAIN_WEBVIEW_LABEL)
-                .ok_or_else(|| "The app's window is not open.".to_string())?;
-            let profile = app_profile(app)?;
-            let surface = Surface::of(&window)?;
-            let at = bounds.on(&surface);
-            let webview = window
-                .add_child(
-                    builder(app, PR_WEBVIEW_LABEL, WebviewUrl::External(url), &profile),
-                    LogicalPosition::new(at.x, at.y),
-                    LogicalSize::new(at.width, at.height),
-                )
-                .map_err(|error| format!("The pull request browser could not open: {error}"))?;
-            placed = Some((surface, at));
-            Ok(webview)
-        },
-        |webview| attach(webview, bounds),
-        |webview| discard(app, webview),
-    )
-    .await?;
+    let webview = create_page(&GENERATIONS, &PLACEMENT_LOG, || {
+        let window = app
+            .get_window(MAIN_WEBVIEW_LABEL)
+            .ok_or_else(|| "The app's window is not open.".to_string())?;
+        let profile = app_profile(app)?;
+        let surface = Surface::of(&window)?;
+        let at = bounds.on(&surface);
+        let webview = window
+            .add_child(
+                builder(app, PR_WEBVIEW_LABEL, WebviewUrl::External(url), &profile),
+                LogicalPosition::new(at.x, at.y),
+                LogicalSize::new(at.width, at.height),
+            )
+            .map_err(|error| format!("The pull request browser could not open: {error}"))?;
+        placed = Some((surface, at));
+        Ok(webview)
+    })?;
     // Printed once the page is in place, so an open whose page could not be
     // created or placed prints nothing.
     if let Some((surface, at)) = placed {
@@ -1350,40 +1328,6 @@ pub async fn open<R: Runtime>(
     }
     focus(&webview);
     Ok(generation)
-}
-
-/// Puts a newly made page in place. On Linux that is moving it into the
-/// overlay over the main webview ([`overlay::attach`]); elsewhere `add_child`
-/// already placed it.
-async fn attach<R: Runtime>(webview: tauri::Webview<R>, bounds: Bounds) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        awaited(
-            overlay::attach(&webview, bounds),
-            ATTACH_TIMEOUT,
-            "the page was not put in place in time.",
-        )
-        .await
-        .map_err(|error| format!("The pull request browser could not open: {error}"))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (webview, bounds);
-        Ok(())
-    }
-}
-
-/// How long an open waits for the page to be moved into the overlay
-/// ([`overlay::attach`]); the move is one step on the main thread.
-#[cfg(target_os = "linux")]
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Closes a page an open made and could not put in place, so the next open
-/// makes a fresh one rather than finding it.
-fn discard<R: Runtime>(app: &AppHandle<R>, webview: tauri::Webview<R>) -> Result<(), String> {
-    webview.close().map_err(|error| error.to_string())?;
-    release_window(app);
-    Ok(())
 }
 
 /// Gives the page the keyboard. Only focus: a page that did not get it is
@@ -1416,28 +1360,20 @@ fn place<R: Runtime>(webview: &tauri::Webview<R>, bounds: Bounds) -> Result<(), 
     Ok(())
 }
 
-/// Moves `webview` over `bounds`, and answers the placement to print. On
-/// Linux there is none: the overlay places the page at its next layout.
+/// Moves `webview` over `bounds`, and answers the placement to print.
 fn position<R: Runtime>(
     webview: &tauri::Webview<R>,
     bounds: Bounds,
 ) -> Result<Option<(Surface, Placed)>, String> {
-    #[cfg(target_os = "linux")]
-    {
-        overlay::place(webview, bounds).map(|()| None)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let surface = Surface::of(&webview.window())?;
-        let at = bounds.on(&surface);
-        webview
-            .set_bounds(tauri::Rect {
-                position: LogicalPosition::new(at.x, at.y).into(),
-                size: LogicalSize::new(at.width, at.height).into(),
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(Some((surface, at)))
-    }
+    let surface = Surface::of(&webview.window())?;
+    let at = bounds.on(&surface);
+    webview
+        .set_bounds(tauri::Rect {
+            position: LogicalPosition::new(at.x, at.y).into(),
+            size: LogicalSize::new(at.width, at.height).into(),
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(Some((surface, at)))
 }
 
 /// Prints the placement through [`PLACEMENT_LOG`], to stderr as the app's
@@ -2069,177 +2005,6 @@ fn macos_major_at_least(version: &str, major: u32) -> bool {
         .is_some_and(|found| found >= major)
 }
 
-/// Linux: once the PR webview is closed, put the main webview back where it
-/// was. A no-op elsewhere.
-fn release_window<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(target_os = "linux")]
-    if let Some(window) = app.get_window(MAIN_WEBVIEW_LABEL) {
-        let main_thread = window.clone();
-        // The page is already closed; an overlay left behind is reused by
-        // the next open and taken apart by the next close.
-        if let Err(error) = window.run_on_main_thread(move || overlay::release(&main_thread)) {
-            eprintln!(
-                "dot-agent-deck-desktop: the main webview was not moved back out of the pull request overlay: {error}"
-            );
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = app;
-}
-
-/// Linux: the PR webview, floated over the main webview in a `GtkOverlay`.
-///
-/// See the module doc for why: the window's `GtkBox` would otherwise give the
-/// two webviews half the window each. The overlay is built when a PR opens,
-/// by moving the main webview into it, and taken apart again when the PR
-/// closes (`overlay::release` says why it does not stay); each PR webview is then moved from the box into the overlay, and
-/// placed by the overlay's `get-child-position` from the last bounds the
-/// frontend reported.
-#[cfg(target_os = "linux")]
-mod overlay {
-    use std::sync::Mutex;
-
-    use gtk::prelude::*;
-    use tauri::{Runtime, Webview};
-
-    use super::Bounds;
-
-    const OVERLAY_NAME: &str = "dot-agent-deck-pr-overlay";
-
-    /// The frame the frontend last reported. One browser exists at a time,
-    /// so one slot; the overlay's `get-child-position` maps it onto the main
-    /// webview's own allocation each time GTK lays the overlay out.
-    static PLACED: Mutex<Option<Bounds>> = Mutex::new(None);
-
-    fn remember(bounds: Bounds) {
-        *PLACED
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bounds);
-    }
-
-    fn rectangle(overlay: &gtk::Overlay) -> Option<gtk::gdk::Rectangle> {
-        let bounds = (*PLACED
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()))?;
-        let at = bounds.onto(
-            f64::from(overlay.allocated_width()),
-            f64::from(overlay.allocated_height()),
-        );
-        Some(gtk::gdk::Rectangle::new(
-            at.x.round() as i32,
-            at.y.round() as i32,
-            at.width.round().max(1.0) as i32,
-            at.height.round().max(1.0) as i32,
-        ))
-    }
-
-    /// Moves a new PR webview out of the window's box into the overlay over
-    /// the main webview. The move runs on the main thread; the answer comes
-    /// once it has, with why the page could not be moved when it could not.
-    pub fn attach<R: Runtime>(webview: &Webview<R>, bounds: Bounds) -> super::Answer {
-        remember(bounds);
-        let (reply, answer) = super::Reply::new();
-        let moved = reply.clone();
-        let sent = webview
-            .with_webview(move |platform| moved.send(move_into_overlay(platform.inner().upcast())));
-        if let Err(error) = sent {
-            reply.send(Err(error.to_string()));
-        }
-        answer
-    }
-
-    fn move_into_overlay(child: gtk::Widget) -> Result<(), String> {
-        let parent = child
-            .parent()
-            .ok_or_else(|| "the page has no place in the window.".to_string())?;
-        let vbox = parent
-            .downcast::<gtk::Box>()
-            .map_err(|_| "the page is not in the window's box.".to_string())?;
-        let overlay = overlay_in(&vbox, &child)
-            .ok_or_else(|| "the window has no main webview to put the page over.".to_string())?;
-        vbox.remove(&child);
-        overlay.add_overlay(&child);
-        child.show();
-        Ok(())
-    }
-
-    /// Takes the overlay apart once the PR webview has gone: the main webview
-    /// goes back into the window's box where it was, and the overlay is
-    /// destroyed.
-    ///
-    /// The overlay lives only while a pull request is open because the main
-    /// webview's WebGL canvases — the terminals — did not draw while it sat in
-    /// one (measured under Xvfb with software GL; the DOM renderer drew fine).
-    /// The page covers the agent's terminal while it is open, so nothing the
-    /// user is looking at depends on them then. Runs on the main thread, after
-    /// the PR webview's own close, which the event loop delivers first.
-    pub fn release<R: Runtime>(window: &tauri::Window<R>) {
-        let Ok(vbox) = window.default_vbox() else {
-            return;
-        };
-        let Some(overlay) = existing_overlay(&vbox) else {
-            return;
-        };
-        let Some(main) = overlay.child() else {
-            return;
-        };
-        let position = vbox
-            .children()
-            .iter()
-            .position(|child| child == overlay.upcast_ref::<gtk::Widget>())
-            .unwrap_or(0);
-        overlay.remove(&main);
-        vbox.remove(&overlay);
-        vbox.pack_start(&main, true, true, 0);
-        vbox.reorder_child(&main, position as i32);
-        main.show();
-    }
-
-    pub fn place<R: Runtime>(webview: &Webview<R>, bounds: Bounds) -> Result<(), String> {
-        remember(bounds);
-        webview
-            .with_webview(|platform| platform.inner().queue_resize())
-            .map_err(|error| error.to_string())
-    }
-
-    /// The overlay in `vbox`, if it was built.
-    fn existing_overlay(vbox: &gtk::Box) -> Option<gtk::Overlay> {
-        vbox.children()
-            .into_iter()
-            .find(|child| child.widget_name() == OVERLAY_NAME)
-            .and_then(|child| child.downcast::<gtk::Overlay>().ok())
-    }
-
-    /// Moves `main` (the main webview) into a new overlay at its own place in
-    /// `vbox`.
-    fn wrap(vbox: &gtk::Box, main: &gtk::Widget) -> gtk::Overlay {
-        let position = vbox
-            .children()
-            .iter()
-            .position(|child| child == main)
-            .unwrap_or(0);
-        let overlay = gtk::Overlay::new();
-        overlay.set_widget_name(OVERLAY_NAME);
-        overlay.connect_get_child_position(|overlay, _| rectangle(overlay));
-        vbox.remove(main);
-        overlay.add(main);
-        vbox.pack_start(&overlay, true, true, 0);
-        vbox.reorder_child(&overlay, position as i32);
-        overlay.show();
-        main.show();
-        overlay
-    }
-
-    /// The overlay the PR webview `pr` goes into: the one built at start-up,
-    /// else one built now around the other child of `vbox`.
-    fn overlay_in(vbox: &gtk::Box, pr: &gtk::Widget) -> Option<gtk::Overlay> {
-        existing_overlay(vbox).or_else(|| {
-            let main = vbox.children().into_iter().find(|child| child != pr)?;
-            Some(wrap(vbox, &main))
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2631,9 +2396,9 @@ mod tests {
     /// points are above CSS y=0, and the toolbar's bottom edge is at 83. The
     /// cases with a main webview one title bar down model the theory
     /// 3868a2a7 was built on, which that line refuted for this Mac; they stay
-    /// as a guard for a displaced origin. The Linux cases are an arithmetic
-    /// control only: on Linux the page is placed by `overlay::place` after it
-    /// opens, not by `Bounds::on`.
+    /// as a guard for a displaced origin. The Linux cases are supplied
+    /// rectangles too; since Tauri 2.13 `Bounds::on` places the page there as
+    /// it does elsewhere.
     #[test]
     fn the_page_never_covers_the_toolbar() {
         use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
@@ -3048,10 +2813,9 @@ mod tests {
 
     /// Scenario: PR #1680 review — the page's Escape, or a failed sign-out,
     /// asks for a close and the platform refuses it. The page stays open and
-    /// registered: the window is not released, its placement log is not
-    /// reset, and the app is not told it closed, so the frame and its Close
-    /// stay for another try. A close that then succeeds releases the window
-    /// and tells the app, after the close.
+    /// registered: its placement log is not reset, and the app is not told
+    /// it closed, so the frame and its Close stay for another try. A close
+    /// that then succeeds tells the app, after the close.
     #[test]
     fn a_close_the_platform_refuses_leaves_the_page_open_and_untold() {
         let log = PlacementLog::new();
@@ -3061,14 +2825,10 @@ mod tests {
         let close = |result: Result<(), String>| {
             close_and_tell(
                 || {
-                    close_page(
-                        &log,
-                        || {
-                            steps.borrow_mut().push("close");
-                            result
-                        },
-                        || steps.borrow_mut().push("release"),
-                    )
+                    close_page(&log, || {
+                        steps.borrow_mut().push("close");
+                        result
+                    })
                 },
                 || steps.borrow_mut().push("told"),
             )
@@ -3086,7 +2846,7 @@ mod tests {
 
         steps.borrow_mut().clear();
         assert_eq!(close(Ok(())), Ok(()));
-        assert_eq!(*steps.borrow(), ["close", "release", "told"]);
+        assert_eq!(*steps.borrow(), ["close", "told"]);
         assert_eq!(log.placed(None, line("a")), ["a"], "the next page");
     }
 
@@ -3170,113 +2930,34 @@ mod tests {
         assert_eq!(log.placed(None, line("a")), ["a"], "B, in A's place");
     }
 
-    /// Scenario: PR #1680 review — on Linux a pull request opens with no page
-    /// open, the page is made, and moving it into the overlay fails. The open
-    /// fails; the page it made is closed again, so it is not left registered
-    /// for the next open to find; the open is undone; and the placement log
-    /// is not reset by a page that never opened. The next open makes a fresh
-    /// page. A page the platform could not make is never put in place, and
-    /// a close that also fails is part of the answer.
-    #[tokio::test]
-    async fn a_page_that_cannot_be_put_in_place_is_closed_and_not_kept() {
+    /// Scenario: a pull request opens with no page open. A page the platform
+    /// could not make undoes the open, and the placement log is not reset by
+    /// a page that never opened; the next open that makes its page is the
+    /// current one and starts the log afresh.
+    #[test]
+    fn a_page_the_platform_could_not_make_undoes_the_open() {
         let generations = Generations::new();
         let log = PlacementLog::new();
         log.forget();
         assert_eq!(log.placed(None, line("a")), ["a"]);
-        let registered = RefCell::new(Vec::<&str>::new());
-        let steps = RefCell::new(Vec::new());
         let before = generations.current();
-        let make = |page: &'static str| {
-            steps.borrow_mut().push("create");
-            registered.borrow_mut().push(page);
-            Ok(page)
-        };
-        let attach = |result: Result<(), String>| {
-            let steps = &steps;
-            move |_page: &'static str| {
-                steps.borrow_mut().push("attach");
-                async move { result }
-            }
-        };
-        let discard = |result: Result<(), String>| {
-            let steps = &steps;
-            let registered = &registered;
-            move |page: &'static str| {
-                steps.borrow_mut().push("discard");
-                if result.is_ok() {
-                    registered.borrow_mut().retain(|open| *open != page);
-                }
-                result
-            }
-        };
 
         generations.begin();
-        let result = create_page(
-            &generations,
-            &log,
-            || make("b"),
-            attach(Err("no overlay".into())),
-            discard(Ok(())),
-        )
-        .await;
-        assert_eq!(result, Err("no overlay".into()));
-        assert_eq!(*steps.borrow(), ["create", "attach", "discard"]);
-        assert!(
-            registered.borrow().is_empty(),
-            "the failed page is still registered"
-        );
+        let result = create_page(&generations, &log, || {
+            Err::<&'static str, String>("no window".into())
+        });
+        assert_eq!(result, Err("no window".into()));
         assert_eq!(generations.current(), before, "the failed open is current");
         assert!(
             log.placed(None, line("a")).is_empty(),
             "a page that never opened reset the log"
         );
 
-        steps.borrow_mut().clear();
         let next = generations.begin();
-        let result = create_page(
-            &generations,
-            &log,
-            || make("c"),
-            attach(Ok(())),
-            discard(Ok(())),
-        )
-        .await;
+        let result = create_page(&generations, &log, || Ok("c"));
         assert_eq!(result, Ok("c"));
-        assert_eq!(*steps.borrow(), ["create", "attach"]);
-        assert_eq!(*registered.borrow(), ["c"], "a fresh page");
         assert_eq!(generations.current(), next);
         assert_eq!(log.placed(None, line("a")), ["a"], "C's first placement");
-
-        steps.borrow_mut().clear();
-        registered.borrow_mut().clear();
-        generations.begin();
-        let result = create_page(
-            &generations,
-            &log,
-            || Err::<&'static str, String>("no window".into()),
-            attach(Ok(())),
-            discard(Ok(())),
-        )
-        .await;
-        assert_eq!(result, Err("no window".into()));
-        assert!(steps.borrow().is_empty(), "a page never made was handled");
-        assert_eq!(generations.current(), next, "the failed open is current");
-
-        generations.begin();
-        let error = create_page(
-            &generations,
-            &log,
-            || make("d"),
-            attach(Err("no overlay".into())),
-            discard(Err("no event loop".into())),
-        )
-        .await
-        .expect_err("a page that was not put in place opened");
-        assert!(
-            error.contains("no overlay") && error.contains("no event loop"),
-            "{error}"
-        );
-        assert_eq!(generations.current(), next, "the failed open is current");
     }
 
     /// Review finding 19: a change printed at once and a later change are
