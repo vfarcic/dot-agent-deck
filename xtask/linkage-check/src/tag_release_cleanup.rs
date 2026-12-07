@@ -897,9 +897,11 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
         "{out}"
     );
     // A rewrite after the mark that puts the old modification time back is
-    // still seen, by its inode change time.
-    // The mark is dated between the restored mtime (2020) and the rewrite's
-    // ctime (now), so the verdict does not depend on clock resolution.
+    // still seen, by its inode change time. Change times cannot be set, and
+    // ordering two of them needs a sleep, which this tier does not take; so
+    // the mark is dated between the file's restored mtime (2020) and its
+    // ctime (now), and the FILE is checked, asserting the property itself: an
+    // mtime before the mark with a ctime after it reads as changed.
     let mark2 = sb.at("asked-again.mark");
     fs::write(&mark2, "").unwrap();
     let dated = Command::new("touch")
@@ -912,10 +914,15 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     fs::write(old.join("file"), "rewritten").unwrap();
     backdate(&old.join("file"));
     backdate(&old);
-    let (code, out) = check_since(&old, &mark2);
+    let (code, out) = check_since(&old.join("file"), &mark2);
     assert_eq!(code, 1, "{out}");
+    assert!(out.contains("old-stray/file"), "{out}");
     let (code, out) = check_since(&old, &sb.at("no-such-mark"));
     assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("RECENT_ERROR: mark file") && out.contains("no-such-mark"),
+        "{out}"
+    );
     // A scan that fails says what it could not read.
     let (code, out) = check("--recent", &sb.at("no-such-path"));
     assert_eq!(code, 2, "{out}");

@@ -228,7 +228,7 @@ if [ "${1:-}" = "--recent" ]; then
   target="${2:?usage: cleanup.sh --recent <path> [<mark>]}"
   age=(-mmin -1440)
   if [ -n "${3:-}" ]; then
-    [ -f "$3" ] || { echo "RECENT_CHECK=failed"; exit 2; }
+    [ -f "$3" ] || { echo "RECENT_CHECK=failed"; echo "RECENT_ERROR: mark file ${3} is missing"; exit 2; }
     age=( \( -newer "$3" -o -cnewer "$3" \) )
   fi
   # A linked worktree keeps its index and HEAD in the main repository's
@@ -242,24 +242,29 @@ if [ "${1:-}" = "--recent" ]; then
       # Resolved, so `find` walks the directory even when the path is a symlink.
       # `cd -P`: physical, so a `..` after a symlink is not undone textually;
       # the trailing `x` keeps a name ending in a line break intact.
-      gd=$(cd -P -- "$gd" 2>/dev/null && pwd -P && echo x) || { echo "RECENT_CHECK=failed"; exit 2; }
+      gd=$(cd -P -- "$gd" 2>/dev/null && pwd -P && echo x) \
+        || { echo "RECENT_CHECK=failed"; echo "RECENT_ERROR: cannot resolve the worktree's git directory ${gd}"; exit 2; }
       gd="${gd%$'\n'x}"
       extra=("$gd")
     fi
   fi
   # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
-  # find's own error names the path it could not read; its first line is
-  # printed with the failure, so the skipped entry can be reported with why.
-  errf=$(mktemp 2>/dev/null) || errf=/dev/null
-  if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -print -quit 2>"$errf"); then
+  # find's own error names the path it could not read, so it is kept and its
+  # first line printed with the failure. A hit is tagged `HIT:` to tell it
+  # from an error line; no temp file is written, since one could land inside
+  # the tree being scanned and read as a change.
+  rc=0
+  res=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -exec printf 'HIT:%s\n' {} \; -quit 2>&1) || rc=$?
+  hit=$(printf '%s\n' "$res" | sed -n 's/^HIT://p' | head -n 1)
+  if [ "$rc" -ne 0 ]; then
     echo "RECENT_CHECK=failed"
-    [ "$errf" = /dev/null ] || { e=$(head -n 1 "$errf" | tr -d '\r'); [ -n "$e" ] && echo "RECENT_ERROR: ${e}"; rm -f "$errf"; }
+    e=$(printf '%s\n' "$res" | grep -v '^HIT:' | head -n 1 || true)
+    echo "RECENT_ERROR: ${e:-find exited ${rc}}"
     exit 2
   fi
-  [ "$errf" = /dev/null ] || rm -f "$errf"
   echo "RECENT_CHECK=ok"
-  [ -z "$recent" ] && exit 0
-  echo "RECENT: ${recent}"
+  [ -z "$hit" ] && exit 0
+  echo "RECENT: ${hit}"
   exit 1
 fi
 
