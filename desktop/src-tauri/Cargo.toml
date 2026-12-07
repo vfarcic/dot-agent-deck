@@ -266,7 +266,7 @@ tauri-plugin-notification = "2.8.0"
 # MIT OR Apache-2.0. One lockfile entry. Optimised in debug builds by the
 # workspace's `[profile.dev.package.earshot]`, or every dev-build utterance
 # and every test that scores one pays seconds for it.
-earshot = "1.2.2"
+earshot = "2.0.0"
 
 [dev-dependencies]
 spec = { path = "../../xtask/spec" }
