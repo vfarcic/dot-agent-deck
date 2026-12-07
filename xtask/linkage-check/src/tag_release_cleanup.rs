@@ -1,8 +1,8 @@
 //! `.claude/skills/tag-release/cleanup.sh`, the detector behind the
 //! tag-release skill's cleanup step and behind any "clean up the box" request.
 //!
-//! The script deletes nothing, but the skill deletes what it lists once the
-//! user confirms, so which list a directory lands in IS the safety property:
+//! The script deletes nothing, but the skill deletes what it lists, finished
+//! work without asking, so which list a directory lands in IS the safety property:
 //! a directory a live process is working in must never be offered, a stray's
 //! unpushed commits must be named, and a worktree whose branch is still open
 //! must not appear at all. Every one of those is a runtime decision in a shell
@@ -67,7 +67,9 @@ const AMBIENT_LOCATION_VARS: &[&str] = &[
 
 const GH_STUB: &str = r#"#!/usr/bin/env bash
 # Offline `gh`: answers the two `gh pr list` calls cleanup.sh makes with the
-# lines their `--jq` filters would have produced.
+# lines their `--jq` filters would have produced. A `gh-fail` fixture makes
+# every call fail, as an unauthenticated or offline `gh` does.
+[ -e "$CLEANUP_TEST_FIXTURES/gh-fail" ] && exit 1
 case " $* " in
   *" --state merged "*) cat "$CLEANUP_TEST_FIXTURES/merged.tsv" ;;
   *" --state open "*) cat "$CLEANUP_TEST_FIXTURES/open.txt" ;;
@@ -75,9 +77,13 @@ esac
 exit 0
 "#;
 
-/// Stands in for a deck daemon: `bash <root>/bin/dot-agent-deck daemon serve`,
-/// blocked on stdin.
-const FAKE_DAEMON: &str = "#!/usr/bin/env bash\nread -r _\n";
+/// Stands in for the deck CLI. `roles --json` answers from the `roles.json`
+/// fixture (failing when there is none, as a deck that cannot be reached does);
+/// anything else is a deck daemon, `bash <root>/bin/dot-agent-deck daemon
+/// serve`, blocked on stdin.
+const FAKE_DAEMON: &str = "#!/usr/bin/env bash\n\
+if [ \"$1\" = roles ]; then exec cat \"$CLEANUP_TEST_FIXTURES/roles.json\"; fi\n\
+read -r _\n";
 
 struct Sandbox {
     _dir: TempDir,
@@ -100,6 +106,7 @@ impl Sandbox {
         fs::set_permissions(&daemon, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(root.join("fixtures/merged.tsv"), "").unwrap();
         fs::write(root.join("fixtures/open.txt"), "").unwrap();
+        fs::write(root.join("fixtures/roles.json"), "[]\n").unwrap();
         Sandbox { _dir: dir, root }
     }
 
@@ -251,10 +258,10 @@ impl Sandbox {
         let squashed_tip = self.git(&work.join("repo-squashed"), &["rev-parse", "HEAD"]);
         fs::write(
             self.at("fixtures/merged.tsv"),
-            format!("squashed\t{squashed_tip}\n"),
+            format!("squashed\t{squashed_tip}\t5\n"),
         )
         .unwrap();
-        fs::write(self.at("fixtures/open.txt"), "open-pr\n").unwrap();
+        fs::write(self.at("fixtures/open.txt"), "open-pr\t12\n").unwrap();
 
         self.git(
             &work,
@@ -327,6 +334,9 @@ impl Sandbox {
             fs::create_dir_all(work.join(d)).unwrap();
             fs::write(work.join(d).join("file"), "x").unwrap();
         }
+        // A neighbouring project is a checkout of its own, which is what makes
+        // it recognisable as a project rather than an unrecognised entry.
+        self.git(&work.join("other-project"), &["init", "-q"]);
         repo
     }
 
@@ -730,4 +740,720 @@ fn without_proc_every_directory_says_the_process_check_could_not_run() {
     );
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("PROC_CHECK=unavailable"), "{out}");
+}
+
+/// Scenario: build a checkout whose ignored files are build output and the
+/// deck's own files, add a note, a lone file named `finished`, a kept report and
+/// fresh then week-old test recordings one at a time, and run `cleanup.sh
+/// --ignored` and `--recent` after each; the verdict is the exit code, 0 only
+/// for regenerable or old content, 1 naming what to keep, 2 when the scan fails.
+#[test]
+fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
+    if !tool_present("bash") || !tool_present("git") || !tool_present("touch") {
+        eprintln!("SKIP: cleanup.sh's check-mode test needs bash, git and touch on PATH");
+        return;
+    }
+    let sb = Sandbox::new();
+    let repo = sb.at("work/plain");
+    fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q"]);
+    fs::write(
+        repo.join(".gitignore"),
+        "target/\n.dot-agent-deck/\nnode_modules/\nfinished\nnotes.txt\n",
+    )
+    .unwrap();
+    for d in ["target/debug", "desktop/node_modules/x", ".dot-agent-deck"] {
+        fs::create_dir_all(repo.join(d)).unwrap();
+    }
+    for (f, body) in [
+        ("target/debug/out", "x"),
+        ("desktop/node_modules/x/i.js", "x"),
+        (".dot-agent-deck/.gitignore", "*\n"),
+        (".dot-agent-deck/dispatch-task-w-1.md", "task"),
+        (".dot-agent-deck/inbox-message-1.md", "message"),
+    ] {
+        fs::write(repo.join(f), body).unwrap();
+    }
+    // As in this repository, tracked files sit under `desktop/` and
+    // `.dot-agent-deck/`, so git lists their ignored content entry by entry
+    // rather than collapsing each into one untracked directory.
+    fs::write(repo.join("desktop/package.json"), "{}").unwrap();
+    fs::write(repo.join(".dot-agent-deck/tracked.md"), "tracked").unwrap();
+    sb.git(
+        &repo,
+        &[
+            "add",
+            "-f",
+            ".gitignore",
+            "desktop/package.json",
+            ".dot-agent-deck/tracked.md",
+        ],
+    );
+    sb.git(&repo, &["commit", "-q", "-m", "tracked"]);
+    let check = |mode: &str, p: &Path| -> (i32, String) {
+        let out = sb.run_raw(&repo, &[mode, p.to_str().unwrap()], None);
+        (
+            out.status.code().expect("cleanup.sh exited by signal"),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    // Backdate a path well past both windows (24 hours, 7 days).
+    let backdate = |p: &Path| {
+        let ok = Command::new("touch")
+            .args(["-t", "202001010000"])
+            .arg(p)
+            .status()
+            .expect("run touch")
+            .success();
+        assert!(ok, "touch -t failed on {}", p.display());
+    };
+
+    // Only regenerable content: finished.
+    let (code, out) = check("--ignored", &repo);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("IGNORED_CHECK=ok"), "{out}");
+
+    // Each kind of real content is named and keeps the worktree, a file whose
+    // name is the word a success might print included.
+    for f in ["notes.txt", "finished", ".dot-agent-deck/kept-report.md"] {
+        fs::write(repo.join(f), "keep me").unwrap();
+        let (code, out) = check("--ignored", &repo);
+        assert_eq!(code, 1, "{f}: {out}");
+        assert!(out.contains(&format!("KEEP: {f}\n")), "{f}: {out}");
+        fs::remove_file(repo.join(f)).unwrap();
+    }
+
+    // Recordings are kept while fresh and exempt once a week old.
+    let rec = repo.join(".dot-agent-deck/recordings");
+    let run = rec.join("some_test");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("full-stream.cast"), "cast").unwrap();
+    let (code, out) = check("--ignored", &repo);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("KEEP: .dot-agent-deck/recordings/"), "{out}");
+    for p in [run.join("full-stream.cast"), run.clone(), rec.clone()] {
+        backdate(&p);
+    }
+    let (code, out) = check("--ignored", &repo);
+    assert_eq!(code, 0, "{out}");
+
+    // A directory git cannot read as a checkout is "could not check", not clean.
+    let plain = sb.at("not-a-checkout");
+    fs::create_dir_all(&plain).unwrap();
+    let (code, out) = check("--ignored", &plain);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("IGNORED_CHECK=failed"), "{out}");
+
+    // `--recent`: a fresh tree names what is recent, an old one passes, and a
+    // path it cannot scan is "could not check".
+    let (code, out) = check("--recent", &repo);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("RECENT: "), "{out}");
+    let old = sb.at("old-stray");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("file"), "x").unwrap();
+    backdate(&old.join("file"));
+    backdate(&old);
+    let (code, out) = check("--recent", &old);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("RECENT_CHECK=ok"), "{out}");
+    let (code, out) = check("--recent", &sb.at("no-such-path"));
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("RECENT_CHECK=failed"), "{out}");
+
+    // With a mark, "recent" means changed after the mark: a file already
+    // there and edited while the question was open counts, an old one not.
+    // Edited today but before the question was asked: not recent by the mark.
+    fs::write(old.join("file"), "seen").unwrap();
+    let mark = sb.at("asked.mark");
+    fs::write(&mark, "").unwrap();
+    let check_since = |p: &Path, m: &Path| -> (i32, String) {
+        let out = sb.run_raw(
+            &repo,
+            &["--recent", p.to_str().unwrap(), m.to_str().unwrap()],
+            None,
+        );
+        (
+            out.status.code().expect("cleanup.sh exited by signal"),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let (code, out) = check_since(&old, &mark);
+    assert_eq!(code, 0, "{out}");
+    let back = Command::new("touch")
+        .args(["-t", "202001010000"])
+        .arg(&mark)
+        .status()
+        .expect("run touch")
+        .success();
+    assert!(back, "backdating the mark failed");
+    fs::write(old.join("file"), "edited").unwrap();
+    backdate(&old);
+    let (code, out) = check_since(&old, &mark);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        // The directory or the file: backdating either changes its ctime.
+        out.contains("RECENT: ") && out.contains("old-stray"),
+        "{out}"
+    );
+    // A rewrite after the mark that puts the old modification time back is
+    // still seen, by its inode change time. Change times cannot be set, and
+    // ordering two of them needs a sleep, which this tier does not take; so
+    // the mark is dated between the file's restored mtime (2020) and its
+    // ctime (now), and the FILE is checked, asserting the property itself: an
+    // mtime before the mark with a ctime after it reads as changed.
+    let mark2 = sb.at("asked-again.mark");
+    fs::write(&mark2, "").unwrap();
+    let dated = Command::new("touch")
+        .args(["-t", "202101010000"])
+        .arg(&mark2)
+        .status()
+        .expect("run touch")
+        .success();
+    assert!(dated, "dating the mark failed");
+    fs::write(old.join("file"), "rewritten").unwrap();
+    backdate(&old.join("file"));
+    backdate(&old);
+    let (code, out) = check_since(&old.join("file"), &mark2);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("old-stray/file"), "{out}");
+    let (code, out) = check_since(&old, &sb.at("no-such-mark"));
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("RECENT_ERROR: mark file") && out.contains("no-such-mark"),
+        "{out}"
+    );
+    // A scan that fails says what it could not read.
+    let (code, out) = check("--recent", &sb.at("no-such-path"));
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("RECENT_ERROR: ") && out.contains("no-such-path"),
+        "{out}"
+    );
+
+    // A linked worktree whose files are all old is still recent once a file is
+    // staged there: the index lives in the main repository, not below it.
+    sb.git(&repo, &["worktree", "add", "-q", "--detach", "../linked"]);
+    let linked = sb.at("work/linked");
+    let gitdir = repo.join(".git/worktrees/linked");
+    let backdate_tree = |p: &Path| {
+        let ok = Command::new("find")
+            .arg(p)
+            .args(["-exec", "touch", "-t", "202001010000", "{}", "+"])
+            .status()
+            .expect("run find")
+            .success();
+        assert!(ok, "backdating {} failed", p.display());
+    };
+    fs::write(linked.join("staged.md"), "work").unwrap();
+    backdate_tree(&linked);
+    backdate_tree(&gitdir);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 0, "{out}");
+    sb.git(&linked, &["add", "staged.md"]);
+    fs::write(linked.join("staged.md"), "work").unwrap();
+    backdate_tree(&linked);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains(".git/worktrees/linked"), "{out}");
+
+    // The same when that metadata directory is reached through a symlink.
+    let moved = sb.at("moved-gitdir");
+    fs::rename(&gitdir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &gitdir).unwrap();
+    // Its relative `commondir` would now resolve from the new place.
+    fs::write(
+        moved.join("commondir"),
+        format!("{}\n", repo.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(linked.join("second.md"), "work").unwrap();
+    backdate_tree(&linked);
+    backdate_tree(&moved);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 0, "{out}");
+    sb.git(&linked, &["add", "second.md"]);
+    backdate_tree(&linked);
+    let (code, out) = check("--recent", &linked);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("moved-gitdir"), "{out}");
+}
+
+/// Scenario: on top of the standard sandbox, start deck "units" in a merged
+/// worktree and in a brand-new one level with `main`, leave a worktree at an
+/// earlier commit of a merged PR whose branch was deleted, a `/verify-pr`
+/// checkout of a merged PR with `main` merged into it, an unmerged worktree, a
+/// cargo build dir and unrecognised entries in the sibling root and `$HOME`,
+/// run `cleanup.sh`, and check each lands where the skill expects; then make
+/// `gh` and the deck unreachable and check nothing is offered as merged.
+#[test]
+fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
+    if !tool_present("bash") || !tool_present("git") {
+        eprintln!("SKIP: cleanup.sh's sandbox test needs bash and git on PATH");
+        return;
+    }
+    let sb = Sandbox::new();
+    let repo = sb.build();
+    let work = sb.at("work");
+    let w = |d: &str| work.join(d);
+    let remote = sb.at("remote.git");
+    let remote_s = remote.to_str().unwrap();
+    let mut merged = fs::read_to_string(sb.at("fixtures/merged.tsv")).unwrap();
+
+    // A second clone outside the sibling root, for pushing what this checkout
+    // must not have fetched.
+    let aux = sb.at("aux");
+    sb.git(&sb.root, &["clone", "-q", remote_s, "aux"]);
+
+    // 1. A merged PR's earlier commit: the branch's remote was deleted after the
+    // merge, and the PR's head (one commit later) was never fetched here.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "early",
+            "../repo-early",
+            "origin/main",
+        ],
+    );
+    sb.git(
+        &w("repo-early"),
+        &["commit", "-q", "--allow-empty", "-m", "c1"],
+    );
+    let c1 = sb.git(&w("repo-early"), &["rev-parse", "HEAD"]);
+    sb.git(
+        &w("repo-early"),
+        &["push", "-q", "origin", "HEAD:refs/heads/early"],
+    );
+    sb.git(&aux, &["fetch", "-q", "origin", "early"]);
+    sb.git(&aux, &["checkout", "-q", "-b", "early", "FETCH_HEAD"]);
+    sb.git(&aux, &["commit", "-q", "--allow-empty", "-m", "c2"]);
+    let c2 = sb.git(&aux, &["rev-parse", "HEAD"]);
+    sb.git(&aux, &["push", "-q", "origin", "HEAD:refs/pull/9/head"]);
+    sb.git(&aux, &["push", "-q", "origin", "--delete", "early"]);
+    merged.push_str(&format!("early\t{c2}\t9\n"));
+
+    // 2. A merged PR's head plus a local commit the PR never carried: not
+    // merged, and with no open PR it is an abandoned worktree.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "advanced",
+            "../repo-advanced",
+            "origin/main",
+        ],
+    );
+    sb.git(
+        &w("repo-advanced"),
+        &["commit", "-q", "--allow-empty", "-m", "pr head"],
+    );
+    let adv_head = sb.git(&w("repo-advanced"), &["rev-parse", "HEAD"]);
+    sb.git(
+        &w("repo-advanced"),
+        &["commit", "-q", "--allow-empty", "-m", "local extra"],
+    );
+    fs::write(w("repo-advanced").join("notes.txt"), "draft").unwrap();
+    // A wholly untracked directory counts as its files, not as one entry, and
+    // a CACHEDIR.TAG without the spec's signature does not make a build dir.
+    fs::create_dir_all(w("repo-advanced").join("drafts")).unwrap();
+    for f in ["a.md", "b.md", "c.md"] {
+        fs::write(w("repo-advanced").join("drafts").join(f), "draft").unwrap();
+    }
+    // A name git quotes in plain porcelain output is still one directory.
+    fs::create_dir_all(w("repo-advanced").join("dr\u{e4}fts")).unwrap();
+    for f in ["x.md", "y.md"] {
+        fs::write(w("repo-advanced").join("dr\u{e4}fts").join(f), "draft").unwrap();
+    }
+    fs::create_dir_all(w("repo-advanced").join("fake-cache")).unwrap();
+    fs::write(
+        w("repo-advanced").join("fake-cache/CACHEDIR.TAG"),
+        "not a cache\n",
+    )
+    .unwrap();
+    merged.push_str(&format!("advanced\t{adv_head}\t10\n"));
+
+    // 3. A `/verify-pr` checkout: `pr-11-verify` at the PR's head with `main`
+    // (advanced since) merged in, plus a detached worktree at that merge, which
+    // also holds a second cargo build dir.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "pr-11-verify",
+            "../repo-verify",
+            "origin/main",
+        ],
+    );
+    sb.git(
+        &w("repo-verify"),
+        &["commit", "-q", "--allow-empty", "-m", "contributor"],
+    );
+    let p = sb.git(&w("repo-verify"), &["rev-parse", "HEAD"]);
+    sb.git(
+        &w("repo-verify"),
+        &["push", "-q", "origin", "HEAD:refs/pull/11/head"],
+    );
+    sb.git(&aux, &["checkout", "-q", "main"]);
+    sb.git(
+        &aux,
+        &["commit", "-q", "--allow-empty", "-m", "main moves on"],
+    );
+    sb.git(&aux, &["push", "-q", "origin", "main"]);
+    sb.git(&w("repo-verify"), &["fetch", "-q", "origin"]);
+    sb.git(
+        &w("repo-verify"),
+        &["merge", "-q", "--no-edit", "--no-ff", "origin/main"],
+    );
+    let m = sb.git(&w("repo-verify"), &["rev-parse", "HEAD"]);
+    merged.push_str(&format!("contrib-feature\t{p}\t11\n"));
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            "../repo-verify-base",
+            &m,
+        ],
+    );
+    let build = w("repo-verify-base").join("target-audit7");
+    fs::create_dir_all(&build).unwrap();
+    fs::write(
+        build.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+
+    // 3b. A merged PR's head with `main` merged in by hand, the merge carrying
+    // an edit of its own: that edit exists nowhere else, so it is not merged.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "evil",
+            "../repo-evil",
+            "origin/main~1",
+        ],
+    );
+    sb.git(
+        &w("repo-evil"),
+        &["commit", "-q", "--allow-empty", "-m", "evil work"],
+    );
+    let evil_head = sb.git(&w("repo-evil"), &["rev-parse", "HEAD"]);
+    sb.git(
+        &w("repo-evil"),
+        &["push", "-q", "origin", "HEAD:refs/pull/13/head"],
+    );
+    sb.git(
+        &w("repo-evil"),
+        &["merge", "-q", "--no-ff", "--no-commit", "origin/main"],
+    );
+    fs::write(w("repo-evil").join("resolution.txt"), "by hand").unwrap();
+    sb.git(&w("repo-evil"), &["add", "resolution.txt"]);
+    sb.git(&w("repo-evil"), &["commit", "-q", "--no-edit"]);
+    merged.push_str(&format!("evil\t{evil_head}\t13\n"));
+    fs::write(sb.at("fixtures/merged.tsv"), &merged).unwrap();
+
+    // 3c. A `/verify-pr` review of OPEN PR #12: its `pr-12-verify` checkout,
+    // level with `main`, and its detached merge-base checkout.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "pr-12-verify",
+            "../repo-open-verify",
+            "origin/main",
+        ],
+    );
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            "../repo-pr-12-base",
+            "origin/main",
+        ],
+    );
+    // `/verify-pr` run from a linked checkout names the baseline after it.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            "../repo-verify-pr-12-base",
+            "origin/main",
+        ],
+    );
+
+    // 4. Deck units: one in a merged worktree, one in a worktree created a
+    // moment ago on a branch level with `main`.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "fresh",
+            "../repo-fresh",
+            "origin/main",
+        ],
+    );
+    // A third unit works inside an otherwise unrecognised folder in `$HOME`.
+    let home = sb.at("home");
+    fs::create_dir_all(home.join("lab/unit")).unwrap();
+    let roles = format!(
+        "[{{\"name\":\"a\",\"folder\":\"{}\"}},\n {{\"name\":\"b\",\"folder\": \"{}\"}},\n {{\"name\":\"c\",\"folder\": \"{}\"}}]\n",
+        w("repo-done").display(),
+        w("repo-fresh").display(),
+        home.join("lab/unit").display()
+    );
+    fs::write(sb.at("fixtures/roles.json"), &roles).unwrap();
+
+    // 5. Unrecognised entries, beside recognised ones.
+    fs::write(w("code-to-usb.sh"), "#!/bin/sh\n").unwrap();
+    for d in ["dev", "Documents", ".hidden", "Downloads"] {
+        fs::create_dir_all(home.join(d)).unwrap();
+    }
+    fs::write(home.join("Downloads/ci.log"), "log").unwrap();
+    fs::create_dir_all(home.join("project")).unwrap();
+    sb.git(&home.join("project"), &["init", "-q"]);
+
+    let r = sb.run(&w("repo-active"), None);
+    assert_eq!(r.key("GH_CHECK"), "ok", "{}", r.stdout);
+    assert_eq!(r.key("DECK_CHECK"), "ok", "{}", r.stdout);
+
+    // Units are never offered, nor are their branches.
+    for d in ["repo-done", "repo-fresh"] {
+        let e = r
+            .entry("HELD_DIRS", &w(d))
+            .unwrap_or_else(|| panic!("{d} not held:\n{}", r.stdout));
+        assert!(e.contains("live deck unit"), "{e}");
+        assert_eq!(r.lists_naming(&w(d)), vec!["HELD_DIRS"], "{}", r.stdout);
+    }
+    for b in ["done", "fresh"] {
+        for list in ["LOCAL_BRANCHES", "REMOTE_BRANCHES"] {
+            assert!(
+                !r.list(list).iter().any(|l| l.split(' ').next() == Some(b)),
+                "unit branch {b} offered in {list}:\n{}",
+                r.stdout
+            );
+        }
+    }
+
+    // An earlier commit of a merged PR, and a verify-pr checkout of one, are
+    // merged; the branch is vetted at its own tip.
+    assert!(
+        r.list("WORKTREES")
+            .iter()
+            .any(|l| l == &format!("{}|early", w("repo-early").display())),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.list("LOCAL_BRANCHES").contains(&format!("early {c1}")),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.list("WORKTREES")
+            .iter()
+            .any(|l| l == &format!("{}|pr-11-verify", w("repo-verify").display())),
+        "{}",
+        r.stdout
+    );
+
+    // A commit the PR never carried keeps it unmerged: abandoned, with what
+    // removal would lose counted.
+    assert!(
+        r.entry("WORKTREES", &w("repo-advanced")).is_none(),
+        "{}",
+        r.stdout
+    );
+    let adv = r
+        .entry("ABANDONED_WORKTREES", &w("repo-advanced"))
+        .unwrap_or_else(|| panic!("repo-advanced not abandoned:\n{}", r.stdout));
+    assert!(
+        adv.contains("|advanced|size=") && adv.contains("|modified="),
+        "{adv}"
+    );
+    assert!(
+        adv.contains("UNCOMMITTED CHANGES: 0 modified or staged, 7 untracked"),
+        "{adv}"
+    );
+    let out = sb.run_raw(
+        &w("repo-active"),
+        &["--build-dirs", w("repo-advanced").to_str().unwrap()],
+        None,
+    );
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.contains("BUILD_DIR:"), "{out}");
+
+    // A merge with an edit of its own keeps its branch unmerged.
+    assert!(
+        r.entry("WORKTREES", &w("repo-evil")).is_none(),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.entry("ABANDONED_WORKTREES", &w("repo-evil")).is_some(),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        !r.list("LOCAL_BRANCHES")
+            .iter()
+            .any(|l| l.starts_with("evil ")),
+        "{}",
+        r.stdout
+    );
+
+    // An open PR's review checkouts are never offered.
+    assert!(
+        r.lists_naming(&w("repo-open-verify")).is_empty(),
+        "{}",
+        r.stdout
+    );
+    let b12 = r
+        .entry("HELD_DIRS", &w("repo-pr-12-base"))
+        .unwrap_or_else(|| panic!("repo-pr-12-base not held:\n{}", r.stdout));
+    assert!(b12.contains("open PR #12"), "{b12}");
+    for d in ["repo-pr-12-base", "repo-verify-pr-12-base"] {
+        assert_eq!(
+            r.lists_naming(&w(d)),
+            vec!["HELD_DIRS"],
+            "{d}\n{}",
+            r.stdout
+        );
+    }
+    assert!(
+        !r.list("LOCAL_BRANCHES")
+            .iter()
+            .any(|l| l.starts_with("pr-12-verify ")),
+        "{}",
+        r.stdout
+    );
+
+    // A `$HOME` folder a unit works inside is held, not offered in the batch.
+    assert!(
+        r.entry("HELD_DIRS", &home.join("lab"))
+            .is_some_and(|e| e.contains("live deck unit")),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.entry("UNRECOGNISED", &home.join("lab")).is_none(),
+        "{}",
+        r.stdout
+    );
+
+    // The detached checkout at the verify merge loses nothing: its commits are
+    // the PR's and a merge of `main`, and the build dir is not uncommitted work.
+    let base = r
+        .entry("DETACHED_WORKTREES", &w("repo-verify-base"))
+        .unwrap_or_else(|| panic!("repo-verify-base missing:\n{}", r.stdout));
+    assert!(
+        base.contains("every commit is on a remote or in a merged PR"),
+        "{base}"
+    );
+    assert!(
+        !base.contains("UNCOMMITTED") && !base.contains("UNPUSHED"),
+        "{base}"
+    );
+    let out = sb.run_raw(
+        &w("repo-active"),
+        &["--build-dirs", w("repo-verify-base").to_str().unwrap()],
+        None,
+    );
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.contains(&format!("BUILD_DIR: {}\n", build.display())),
+        "{out}"
+    );
+
+    // Unrecognised entries are listed; projects, hidden and standard ones not.
+    let unrec = r.list("UNRECOGNISED");
+    for p in [
+        w("code-to-usb.sh"),
+        home.join("dev"),
+        home.join("Downloads/ci.log"),
+    ] {
+        assert!(
+            r.entry("UNRECOGNISED", &p)
+                .is_some_and(|e| e.contains("|size=") && e.contains("|modified=")),
+            "{} not listed:\n{}",
+            p.display(),
+            r.stdout
+        );
+    }
+    for p in [
+        home.join("Documents"),
+        home.join(".hidden"),
+        home.join("project"),
+        w("other-project"),
+        w("repo-scratch"),
+    ] {
+        assert!(
+            r.entry("UNRECOGNISED", &p).is_none(),
+            "{} listed: {unrec:?}",
+            p.display()
+        );
+    }
+
+    // A deck answer that cannot be read with certainty — an agent with no
+    // folder, an escaped character, something other than an array — makes the
+    // check unavailable, and then nothing is offered as merged or abandoned.
+    for bad in [
+        roles.replacen("\"folder\":\"", "\"folder\":\"\",\"was\":\"", 1),
+        roles.replacen("\"folder\":\"", "\"folder\":\"\\u0041", 1),
+        "{\"folder\":\"/\"}".to_string(),
+    ] {
+        fs::write(sb.at("fixtures/roles.json"), &bad).unwrap();
+        let r = sb.run(&w("repo-active"), None);
+        assert_eq!(r.key("DECK_CHECK"), "unavailable", "{bad}\n{}", r.stdout);
+        for list in ["WORKTREES", "ABANDONED_WORKTREES", "LOCAL_BRANCHES"] {
+            assert!(r.list(list).is_empty(), "{list} with {bad}:\n{}", r.stdout);
+        }
+    }
+
+    // `gh` unreachable: nothing is offered as merged or abandoned. The deck
+    // unreachable: DECK_CHECK says so.
+    fs::write(sb.at("fixtures/gh-fail"), "").unwrap();
+    fs::remove_file(sb.at("fixtures/roles.json")).unwrap();
+    let r = sb.run(&w("repo-active"), None);
+    assert_eq!(r.key("GH_CHECK"), "unavailable", "{}", r.stdout);
+    assert_eq!(r.key("DECK_CHECK"), "unavailable", "{}", r.stdout);
+    for list in [
+        "WORKTREES",
+        "ABANDONED_WORKTREES",
+        "LOCAL_BRANCHES",
+        "REMOTE_BRANCHES",
+    ] {
+        assert!(
+            r.list(list).is_empty(),
+            "{list} not empty without gh:\n{}",
+            r.stdout
+        );
+    }
 }
