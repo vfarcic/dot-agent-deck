@@ -178,17 +178,17 @@ What each `cleanup.sh` list holds:
 
 | list | entry | what it is |
 | --- | --- | --- |
-| `WORKTREES` | `<path>\|<branch>` | a registered worktree whose branch is merged: its tip is on the default branch, or carries nothing beyond what a merged same-repo PR of that name carried (the PR's head, an earlier commit of it, or either with merges of the default branch); `/verify-pr`'s `pr-<n>-verify` branch counts as PR `<n>`'s |
+| `WORKTREES` | `<path>\|<branch>` | a registered worktree whose branch is merged: its tip is on the default branch, or carries nothing beyond what a merged same-repo PR of that name carried (the PR's head, an earlier commit of it, or either with clean merges of the default branch; a merge that resolved a conflict or carries an edit of its own is work); `/verify-pr`'s `pr-<n>-verify` branch counts as PR `<n>`'s |
 | `ABANDONED_WORKTREES` | `<path>\|<branch>\|size=…\|modified=…\|processes: …\|git: …` | a registered worktree on an unmerged branch that no open PR uses; removing it keeps the branch, so what it loses is the uncommitted work its label counts |
 | `LOCAL_BRANCHES`, `REMOTE_BRANCHES` | `<branch> <sha>` | a merged branch, with the tip the script vetted |
 | `DETACHED_WORKTREES` | `<path>\|HEAD <sha>\|size=…\|modified=…\|processes: …\|git: …` | a registered worktree at a detached HEAD, such as `/verify-pr`'s `-pr-<n>-base` |
 | `TOOL_CACHES` | `<path>\|<kind>\|size=…\|modified=…\|processes: …\|git: …` | `land-worktree` is `/land-prs`'s `../<repo>-land`, a git worktree; `xver` is one of `cargo xver`'s `../<repo>-xver-*` directories (build clone, target dirs, cargo home, release downloads, run sandboxes — [`docs/develop/cross-version-harness.md`](../../../docs/develop/cross-version-harness.md)), plain directories rather than worktrees |
 | `STRAY_DIRS` | `<path>\|size=…\|modified=…\|processes: …\|git: …` | a `../<repo>-*` or `../dad-*` sibling that is neither a registered worktree nor a known cache |
-| `HELD_DIRS` | `<path>\|<kind>\|held by …` | a candidate that a live process has its cwd inside, or that a live deck unit works in (`held by a live deck unit`); **never offered** |
+| `HELD_DIRS` | `<path>\|<kind>\|held by …` | a candidate that a live process has its cwd inside, that a live deck unit works in (`held by a live deck unit`), that is an open PR's `/verify-pr` baseline (`held: baseline of open PR #<n>`), or whose path holds a `\|` or a line break (shown as `?`); **never offered** |
 | `PROCESSES` | `<pid>\|start=<ticks>\|<cwd>\|<command>` | a process of yours whose cwd was deleted or lies inside a `HELD_DIRS` entry |
-| `UNRECOGNISED` | `<path>\|size=…\|modified=…` | a top-level entry of the sibling root, `$HOME` or `~/Downloads` that is not hidden, not a symlink, not a git checkout, not this repository's and not one of `$HOME`'s standard folders; `UNRECOGNISED_MORE=` counts what is past 40 per place |
+| `UNRECOGNISED` | `<path>\|size=…\|modified=…` | a top-level entry of the sibling root, `$HOME` or `~/Downloads` that is not hidden, not a symlink, not a git checkout, not this repository's, not one of `$HOME`'s standard folders and does not contain the sibling root; one a process or a live deck unit is in goes to `HELD_DIRS` instead; `UNRECOGNISED_MORE=` counts what is past 40 per place |
 
-`modified` is the newest file below the entry. Three keys say whether the script could check what the sort below relies on, and each says `unavailable` when it could not: `PROC_CHECK` (processes, from `/proc`), `GH_CHECK` (open and merged PRs, from `gh`), `DECK_CHECK` (the deck's live units, from `dot-agent-deck roles --json`). With `GH_CHECK=unavailable` the script offers no branch and no worktree as merged or abandoned at all, since it cannot tell a live PR's branch from a finished one.
+`modified` is the newest file below the entry. Three keys say whether the script could check what the sort below relies on, and each says `unavailable` when it could not: `PROC_CHECK` (processes, from `/proc`), `GH_CHECK` (open and merged PRs, from `gh`), `DECK_CHECK` (the deck's live units, from `dot-agent-deck roles --json`; also `unavailable` when its answer cannot be read with certainty, such as a live agent with no folder). With `GH_CHECK` or `DECK_CHECK` unavailable the script offers no branch and no worktree as merged or abandoned at all, since it cannot tell a live PR's or a new unit's branch from a finished one; with 1000 or more open PRs, a list that may be truncated, `GH_CHECK` is `unavailable` too. An orchestration member is reported with its orchestration's folder rather than its own, so a worker running in another worktree is guarded there by its process: the process check and `--holders` see its working directory.
 
 Read the labels before presenting, and repeat them beside their entry:
 
@@ -196,8 +196,8 @@ Read the labels before presenting, and repeat them beside their entry:
 - `COULD NOT VERIFY` means the script could not tell whether the commits are pushed or the tree is clean, or (for nested checkouts) stopped examining them after the first 20. Treat it as unpushed.
 - `LOCAL TAGS not in this repository: …` names tags in a standalone clone that this repository does not have with the same object. Removing the clone loses them even when their commits are pushed.
 - `nested <path>: …` carries any of these labels for a checkout inside a directory that is not itself one, since removing the directory removes it too.
-- `UNCOMMITTED CHANGES: <n> modified or staged, <m> untracked` counts the work git would lose. A cargo build directory (`CACHEDIR.TAG` or `.rustc_info.json` at its top, such as a second `target-audit7/`) is build output and never counted.
-- `OPEN PR on branch <b>` means an open PR uses the checkout's branch.
+- `UNCOMMITTED CHANGES: <n> modified or staged, <m> untracked` counts the work git would lose, an untracked directory as the files in it. A cargo build directory (a `.rustc_info.json`, or a `CACHEDIR.TAG` carrying the Cache Directory Tagging signature, at its top, such as a second `target-audit7/`) is build output and never counted.
+- `OPEN PR on branch <b>` means an open PR uses the checkout's branch (a nested checkout's label is carried up to the directory holding it).
 
 The script never lists the default branch, the main checkout, the branch and worktree you are standing in, a worktree or directory a live deck unit works in, or a branch with an open PR or a live unit on it. It never lists a process for a kill whose command line runs a `dot-agent-deck*` binary with a `daemon` argument: stopping one stops every agent it manages (CLAUDE.md rules 12 and 15). A held directory names a daemon among its holders when one is there, so the reason it is held is visible.
 
@@ -281,11 +281,17 @@ Remove the finished and abandoned entries, and the asked entries the user confir
    bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' && git worktree remove '[worktree_path]'
    ```
 
-   If git still refuses, the worktree changed since the scan: report it and skip, never reaching for `--force`. An **abandoned** worktree goes with `--force`, because its uncommitted work is exactly what the decision accepts losing and the report lists; nothing else gets `--force`:
+   If git still refuses, the worktree changed since the scan: report it and skip, never reaching for `--force`. An **abandoned** worktree goes with `--force`, because its uncommitted work is exactly what the decision accepts losing and the report lists; nothing else gets `--force`. Immediately before it goes, take what the report will list as lost from the worktree as it is now, not from the scan, since a `WORKTREES` row carries no labels and a scan can be minutes old: the uncommitted and untracked files, and the ignored content `--ignored` keeps. Then remove it only if nothing touched it in the meantime:
 
    ```bash
-   bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' && git worktree remove --force '[worktree_path]'
+   git -C '[worktree_path]' status --short --untracked-files=all          # what goes, for the report
+   bash .claude/skills/tag-release/cleanup.sh --ignored '[worktree_path]'  # KEEP: lines, for the report
+   bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
+     && bash .claude/skills/tag-release/cleanup.sh --recent '[worktree_path]' \
+     && git worktree remove --force '[worktree_path]'
    ```
+
+   A `--recent` that exits 1 or 2 here means the worktree was touched since the sort: skip it and ask about it, as rule 5 would have.
 
    An asked worktree the user confirmed goes the finished way, and with `--force` only when the user confirmed it knowing its `UNCOMMITTED CHANGES` label. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
@@ -323,7 +329,14 @@ Remove the finished and abandoned entries, and the asked entries the user confir
    bash .claude/skills/tag-release/cleanup.sh --holders '[path]' && rm -rf -- '[path]'
    ```
 
-   Only a path the fresh run still lists under `TOOL_CACHES`, `STRAY_DIRS` or `UNRECOGNISED`, never one under `HELD_DIRS`, and never a path built by hand or by a glob. Keep the path in single quotes exactly as printed (the quoting rule above), so a space, a glob character or shell syntax in a directory name cannot split it, expand it into other paths or run anything. A cache or stray goes without asking only when the fresh run's sort made it abandoned (`processes: none`, `--recent` exiting 0); one touched in the last 24 hours goes only when the user confirmed it with its labels in front of them. An `UNRECOGNISED` entry goes only when the user's answer for the batch included it.
+   Only a path the fresh run still lists under `TOOL_CACHES`, `STRAY_DIRS` or `UNRECOGNISED`, never one under `HELD_DIRS`, and never a path built by hand or by a glob. Keep the path in single quotes exactly as printed (the quoting rule above), so a space, a glob character or shell syntax in a directory name cannot split it, expand it into other paths or run anything. A cache or stray goes without asking only when the fresh run's sort made it abandoned (`processes: none`, `--recent` exiting 0), and then with the age gate repeated in the same command, so a directory touched since the sort is skipped and asked about rather than removed:
+
+   ```bash
+   bash .claude/skills/tag-release/cleanup.sh --holders '[path]' \
+     && bash .claude/skills/tag-release/cleanup.sh --recent '[path]' && rm -rf -- '[path]'
+   ```
+
+   One touched in the last 24 hours goes only when the user confirmed it with its labels in front of them. An `UNRECOGNISED` entry goes only when the user's answer for the batch included it.
 
 7. **E2E temp roots:**
 

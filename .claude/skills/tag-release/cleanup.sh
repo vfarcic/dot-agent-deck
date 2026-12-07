@@ -114,8 +114,14 @@ fi
 # is_build_dir <dir> — a cargo build directory (`target/`, `target-audit7/`, any
 # `--target-dir`): cargo writes CACHEDIR.TAG and .rustc_info.json at its top.
 # Its content is build output, never work, wherever it sits and whatever git
-# thinks of it (untracked or ignored).
-is_build_dir() { [ -f "$1/CACHEDIR.TAG" ] || [ -f "$1/.rustc_info.json" ]; }
+# thinks of it (untracked or ignored). A CACHEDIR.TAG counts only when it
+# opens with the signature the Cache Directory Tagging spec fixes, so a file
+# that merely carries the name does not turn a folder into build output.
+is_build_dir() {
+  [ -f "$1/.rustc_info.json" ] && return 0
+  [ -f "$1/CACHEDIR.TAG" ] || return 1
+  [ "$(head -c 43 "$1/CACHEDIR.TAG" 2>/dev/null || true)" = "Signature: 8a477f597d28d172789f06886806bc55" ]
+}
 
 # --- `--build-dirs <worktree>`: untracked cargo build dirs to clear first ---
 #
@@ -247,6 +253,7 @@ current_worktree=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
 # one, so no branch name can forge a record boundary.
 merged_pairs=$'\n'   # lines of "<branch name> <head sha> <PR number>" for merged PRs
 open_names=$'\n'     # lines of "<branch name>" with an open PR, never candidates
+open_nums=$'\n'      # lines of "<PR number>" of every open PR
 
 # Both queries name origin's repository explicitly: left to itself, gh picks
 # a repository from GH_REPO or a configured default, which can be another one.
@@ -261,7 +268,11 @@ if [ -n "$origin_url" ] && command -v gh >/dev/null 2>&1 \
    && merged_raw=$(gh pr list -R "$origin_url" --state merged --limit 200 \
         --json headRefName,headRefOid,isCrossRepository,number \
         --jq '.[] | select(.isCrossRepository | not) | [.headRefName, .headRefOid, (.number | tostring)] | @tsv' 2>/dev/null) \
-   && open_raw=$(gh pr list -R "$origin_url" --state open --limit 1000 --json headRefName --jq '.[].headRefName' 2>/dev/null); then
+   && open_raw=$(gh pr list -R "$origin_url" --state open --limit 1000 \
+        --json headRefName,number --jq '.[] | [.headRefName, (.number | tostring)] | @tsv' 2>/dev/null) \
+   && [ "$(printf '%s\n' "$open_raw" | grep -c .)" -lt 1000 ]; then
+  # A full page of 1000 open PRs may be a truncated one, and an open PR the
+  # list missed would lose its protection, so that counts as unavailable.
   gh_check="ok"
   # Head SHAs of merged same-repo PRs. Covers squash & rebase merges, where the
   # branch's commits never land verbatim on the default branch and so are
@@ -279,10 +290,16 @@ if [ -n "$origin_url" ] && command -v gh >/dev/null 2>&1 \
   # keep a branch we might have pruned), which is the safe direction to err.
   # The limit is higher than the merged query's on purpose: truncating merged
   # PRs just leaves a branch unoffered, but truncating OPEN ones would offer a
-  # live PR's branch for deletion.
-  while IFS= read -r b; do
+  # live PR's branch for deletion. `/verify-pr` checks an open PR out as
+  # `pr-<n>-verify` when it cannot use the head name, so that name is
+  # protected too, and the PR's number guards its detached `-pr-<n>-base`.
+  while IFS=$'\t' read -r b num; do
     if [ -z "$b" ]; then continue; fi
     open_names="${open_names}${b}"$'\n'
+    if [ -n "${num:-}" ]; then
+      open_names="${open_names}pr-${num}-verify"$'\n'
+      open_nums="${open_nums}${num}"$'\n'
+    fi
   done <<< "$open_raw"
 fi
 
@@ -303,11 +320,25 @@ pr_head_local() {
   git cat-file -e "${1}^{commit}" 2>/dev/null
 }
 
+# clean_merge <commit> <parent1> <parent2> — 0 when <commit> is exactly what
+# git's own merge of its two parents produces: no conflict was resolved by
+# hand and nothing was added while merging. Anything else (a conflict, an
+# octopus, an edit in the merge, a git without `merge-tree --write-tree`)
+# answers 1, so the merge counts as work.
+clean_merge() {
+  local c="$1" t
+  [ "$#" -eq 3 ] || return 1
+  t=$(git merge-tree --write-tree "$2" "$3" 2>/dev/null) || return 1
+  [ "${t%%$'\n'*}" = "$(git rev-parse --verify --quiet "${c}^{tree}" 2>/dev/null)" ]
+}
+
 # residue <tip> <exclude…> — the commits reachable from <tip> and from none of
 # <exclude…> (rev-list arguments, after an implied --not), minus MERGE commits
-# that have a parent on the default branch: merging `main` into a branch adds
-# nothing that is not already on `main`. One line per remaining commit; exit 1
-# when git could not answer.
+# that have a parent on the default branch and are clean merges: merging
+# `main` into a branch adds nothing that is not already on `main` or on the
+# branch. A merge that resolved a conflict or carries an edit of its own stays
+# in, since that resolution exists nowhere else. One line per remaining
+# commit; exit 1 when git could not answer.
 residue() {
   local tip="$1" list c parents p keep
   shift
@@ -319,7 +350,9 @@ residue() {
       *" "*)
         for p in $parents; do
           if git merge-base --is-ancestor "$p" "refs/remotes/origin/${default_branch}" 2>/dev/null; then
-            keep=false; break
+            # shellcheck disable=SC2086 # the parents are SHAs, split on purpose
+            if clean_merge "$c" $parents; then keep=false; fi
+            break
           fi
         done ;;
     esac
@@ -331,7 +364,12 @@ vetted_tip=""
 is_merged() {
   local name="$1" ref="$2" tip mname msha mnum left
   vetted_tip=""
+  # Fail closed on either check: without the open PRs nothing tells a live
+  # PR's branch from a finished one, and without the deck's units nothing
+  # tells a unit's brand-new branch, still level with the default, from a
+  # merged one.
   [ "$gh_check" = "ok" ] || return 1
+  [ "$deck_check" = "ok" ] || return 1
   case "$open_names" in
     *$'\n'"$name"$'\n'*) return 1 ;;
   esac
@@ -459,15 +497,24 @@ git_label_one() {
   # checkout's config, which would otherwise hide untracked work.
   if st=$(dgit "$d" status --porcelain --untracked-files=normal 2>/dev/null); then
     # A cargo build dir is build output, not uncommitted work. What is left is
-    # counted, so a removal's report can say what went with it.
-    local l e nmod=0 nunt=0
+    # counted, so a removal's report can say what went with it. `normal` mode
+    # shows a wholly untracked directory as one entry, so its files are
+    # counted with `ls-files`; a directory that answers 0 there (git quoted
+    # its name, say) still counts as one.
+    local l e k nmod=0 nunt=0
     while IFS= read -r l; do
       [ -z "$l" ] && continue
       case "$l" in
         '?? '*)
           e="${l#?? }"
-          case "$e" in */) if is_build_dir "${d}/${e%/}"; then continue; fi ;; esac
-          nunt=$((nunt + 1)) ;;
+          case "$e" in
+            */)
+              if is_build_dir "${d}/${e%/}"; then continue; fi
+              k=$(dgit "$d" ls-files --others --exclude-standard -- "$e" 2>/dev/null | wc -l | tr -d ' ' || true)
+              [ "${k:-0}" -gt 0 ] 2>/dev/null || k=1
+              nunt=$((nunt + k)) ;;
+            *) nunt=$((nunt + 1)) ;;
+          esac ;;
         *) nmod=$((nmod + 1)) ;;
       esac
     done <<< "$st"
@@ -546,7 +593,7 @@ git_label() {
     sub="${g%/.git}"
     l=$(git_label_one "$sub")
     case "$l" in
-      *UNPUSHED*|*"COULD NOT VERIFY"*|*UNCOMMITTED*|*"LOCAL TAGS"*)
+      *UNPUSHED*|*"COULD NOT VERIFY"*|*UNCOMMITTED*|*"LOCAL TAGS"*|*"OPEN PR"*)
         found="${found}; nested ${sub#"$d"/}: ${l#git: }" ;;
       *) clean=$((clean + 1)) ;;
     esac
@@ -599,23 +646,49 @@ vet() {
 
 canon() { (cd "$1" 2>/dev/null && pwd -P); }
 
+# odd_path <path> — 0 when the path holds a `|` or a line break, which this
+# script's `|`-separated, one-entry-per-line output cannot carry without
+# ambiguity. Such a path is never a candidate: hold_odd lists it as held, with
+# those characters shown as `?`, for a person to deal with by hand.
+odd_path() { case "$1" in *"|"*|*$'\n'*) return 0 ;; esac; return 1; }
+hold_odd() {
+  held_out+=("$(printf '%s' "$1" | tr '|\n' '??')|$2|held: its path holds a '|' or a line break (shown as ?), which this list cannot print unambiguously; deal with it by hand")
+}
+
 # --- Folders the deck is running a unit or agent in ---
 #
 # A directory a live deck agent works in is NEVER offered, whatever git says of
 # it: a unit dispatched a minute ago sits on a branch still level with `main`,
 # which ancestry alone reads as merged. Read from `dot-agent-deck roles --json`,
 # the live agents and their folders. DECK_CHECK=unavailable when the CLI is
-# missing or fails; the skill then removes nothing without asking.
+# missing or fails, or when its answer cannot be read with certainty; the
+# skill then removes nothing without asking.
+#
+# The folders are read without a JSON parser, so the read is checked rather
+# than trusted: the answer must be an array, every `"folder"` key must yield a
+# value, and a value that is empty (a live agent with no folder protects
+# nothing) or holds a backslash (a JSON escape, which a plain read would
+# misdecode) makes the whole check unavailable.
+#
+# An orchestration member is reported with its orchestration's folder, not its
+# own pane's, so a worker running in another worktree is guarded there by its
+# process: `vet` and the skill's `--holders` gate see its cwd in /proc.
 deck_check="unavailable"
 unit_folders=$'\n'
 if deck_bin=$(command -v dot-agent-deck 2>/dev/null) \
    && roles_json=$("$deck_bin" roles --json 2>/dev/null); then
   deck_check="ok"
+  case "$(printf '%s' "$roles_json" | tr -d ' \t\r\n' | head -c 1)" in "[") ;; *) deck_check="unavailable" ;; esac
+  folders=$(printf '%s' "$roles_json" | grep -o '"folder": *"[^"]*"' | sed 's/^"folder": *"//; s/"$//' || true)
+  nkeys=$( { printf '%s' "$roles_json" | grep -o '"folder":' || true; } | wc -l | tr -d ' ')
+  nvals=$(printf '%s' "$folders" | grep -c '' || true)
+  [ "$nkeys" = "${nvals:-0}" ] || deck_check="unavailable"
   while IFS= read -r f; do
-    [ -z "$f" ] && continue
+    [ "$nkeys" = "0" ] && break
+    case "$f" in ""|*\\*) deck_check="unavailable"; continue ;; esac
     c=$(canon "$f" || true)
     unit_folders="${unit_folders}${c:-$f}"$'\n'
-  done < <(printf '%s' "$roles_json" | grep -o '"folder": *"[^"]*"' | sed 's/^"folder": *"//; s/"$//')
+  done <<< "$folders"
 fi
 
 # deck_unit <dir> — 0 when a live deck agent's folder is <dir> or below it.
@@ -655,7 +728,8 @@ registered=$'\n'   # canonical paths of every registered worktree
 main_worktree=""
 wt_path=""
 wt_head=""
-while IFS= read -r line; do
+# `-z`: NUL-terminated, so a path holding a line break stays one record.
+while IFS= read -r -d '' line; do
   case "$line" in
     "worktree "*)
       wt_path="${line#worktree }"
@@ -669,13 +743,16 @@ while IFS= read -r line; do
       if [ "$wt_path" = "$current_worktree" ] || [ "$wt_path" = "$main_worktree" ] \
          || [ "$br" = "$default_branch" ]; then
         :
+      elif odd_path "$wt_path"; then
+        open_names="${open_names}${br}"$'\n'
+        hold_odd "$wt_path" worktree
       elif deck_unit "$wt_path"; then
         # Its branch is the unit's too: protected like an open PR's.
         open_names="${open_names}${br}"$'\n'
         held_out+=("${wt_path}|worktree|held by a live deck unit")
       elif is_merged "$br" "refs/heads/${br}"; then
         if vet "$wt_path" "worktree"; then worktrees_out+=("${wt_path}|${br}"); fi
-      elif [ "$gh_check" = "ok" ] && [ -d "$wt_path" ]; then
+      elif [ "$gh_check" = "ok" ] && [ "$deck_check" = "ok" ] && [ -d "$wt_path" ]; then
         # Not merged. Listed only when no open PR uses the branch; removing
         # the worktree keeps the branch, so what it loses is uncommitted work.
         case "$open_names" in
@@ -690,10 +767,22 @@ while IFS= read -r line; do
     "detached")
       if [ "$wt_path" != "$current_worktree" ] && [ "$wt_path" != "$main_worktree" ] \
          && [ -d "$wt_path" ]; then
+        if odd_path "$wt_path"; then hold_odd "$wt_path" detached-worktree; continue; fi
         if deck_unit "$wt_path"; then
           held_out+=("${wt_path}|detached-worktree|held by a live deck unit")
           continue
         fi
+        # `/verify-pr --baseline`'s merge-base checkout belongs to its PR's
+        # review, which is still going while the PR is open.
+        case "${wt_path##*/}" in
+          "${main_worktree##*/}"-pr-*-base)
+            n="${wt_path##*/}"; n="${n#"${main_worktree##*/}"-pr-}"; n="${n%-base}"
+            case "$open_nums" in
+              *$'\n'"$n"$'\n'*)
+                held_out+=("${wt_path}|detached-worktree|held: baseline of open PR #${n}")
+                continue ;;
+            esac ;;
+        esac
         case "${wt_path##*/}" in
           *-land)
             # `/land-prs` keeps this detached worktree for resolving conflicts.
@@ -711,7 +800,7 @@ while IFS= read -r line; do
       ;;
     "") wt_path=""; wt_head="" ;;
   esac
-done < <(git worktree list --porcelain 2>/dev/null || true)
+done < <(git worktree list --porcelain -z 2>/dev/null || true)
 
 # --- Local branches that are merged (never current / default) ---
 # A branch checked out in another worktree is still listed here; it is only
@@ -768,6 +857,7 @@ if [ -n "$main_worktree" ] && sibling_root=$(canon "${main_worktree}/.."); then
     [ "$d" = "$main_canon" ] && continue
     [ "$d" = "$current_canon" ] && continue
     case "$registered" in *$'\n'"$d"$'\n'*) continue ;; esac
+    if odd_path "$d"; then hold_odd "$d" directory; continue; fi
     if deck_unit "$d"; then
       held_out+=("${d}|directory|held by a live deck unit")
       continue
@@ -792,12 +882,14 @@ fi
 # Listed for ONE batch decision and never removed by the skill on its own:
 # nothing tells what they are. Recognised, and so left out: hidden entries,
 # symlinks, any git checkout (a project), this repository's own siblings
-# (handled above), the sibling root itself, and $HOME's standard folders.
+# (handled above), the sibling root itself or anything containing it, and
+# $HOME's standard folders. An entry a live deck unit works in or a process
+# holds is never offered: it goes to HELD_DIRS like any other directory.
 # At most 40 per place, with a count of the rest.
 unrecognised_out=()
 unrec_more=""
 scan_unrecognised() { # <dir> <kind>
-  local root="$1" kind="$2" e base n=0 over=0
+  local root="$1" kind="$2" e base c n=0 over=0
   [ -d "$root" ] || return 0
   for e in "$root"/*; do
     [ -e "$e" ] || continue
@@ -809,8 +901,16 @@ scan_unrecognised() { # <dir> <kind>
         case "$base" in "$repo_name"|"$repo_name"-*|dad-*) continue ;; esac ;;
       home)
         case "$base" in Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;; esac
-        [ -n "$sibling_root" ] && [ "$(canon "$e" || true)" = "$sibling_root" ] && continue ;;
+        if [ -n "$sibling_root" ] && [ -d "$e" ]; then
+          c=$(canon "$e" || true)
+          case "$sibling_root" in "$c"|"$c"/*) continue ;; esac
+        fi ;;
     esac
+    if odd_path "$e"; then hold_odd "$e" unrecognised; continue; fi
+    if [ -d "$e" ]; then
+      if deck_unit "$e"; then held_out+=("${e}|unrecognised|held by a live deck unit"); continue; fi
+      vet "$e" unrecognised || continue
+    fi
     n=$((n + 1))
     if [ "$n" -gt 40 ]; then over=$((over + 1)); continue; fi
     unrecognised_out+=("${e}|size=$(dir_size "$e")|modified=$(dir_modified "$e")")

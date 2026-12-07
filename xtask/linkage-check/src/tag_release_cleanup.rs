@@ -261,7 +261,7 @@ impl Sandbox {
             format!("squashed\t{squashed_tip}\t5\n"),
         )
         .unwrap();
-        fs::write(self.at("fixtures/open.txt"), "open-pr\n").unwrap();
+        fs::write(self.at("fixtures/open.txt"), "open-pr\t12\n").unwrap();
 
         self.git(
             &work,
@@ -943,6 +943,18 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
         &["commit", "-q", "--allow-empty", "-m", "local extra"],
     );
     fs::write(w("repo-advanced").join("notes.txt"), "draft").unwrap();
+    // A wholly untracked directory counts as its files, not as one entry, and
+    // a CACHEDIR.TAG without the spec's signature does not make a build dir.
+    fs::create_dir_all(w("repo-advanced").join("drafts")).unwrap();
+    for f in ["a.md", "b.md", "c.md"] {
+        fs::write(w("repo-advanced").join("drafts").join(f), "draft").unwrap();
+    }
+    fs::create_dir_all(w("repo-advanced").join("fake-cache")).unwrap();
+    fs::write(
+        w("repo-advanced").join("fake-cache/CACHEDIR.TAG"),
+        "not a cache\n",
+    )
+    .unwrap();
     merged.push_str(&format!("advanced\t{adv_head}\t10\n"));
 
     // 3. A `/verify-pr` checkout: `pr-11-verify` at the PR's head with `main`
@@ -1000,7 +1012,65 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
         "Signature: 8a477f597d28d172789f06886806bc55\n",
     )
     .unwrap();
+
+    // 3b. A merged PR's head with `main` merged in by hand, the merge carrying
+    // an edit of its own: that edit exists nowhere else, so it is not merged.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "evil",
+            "../repo-evil",
+            "origin/main~1",
+        ],
+    );
+    sb.git(
+        &w("repo-evil"),
+        &["commit", "-q", "--allow-empty", "-m", "evil work"],
+    );
+    let evil_head = sb.git(&w("repo-evil"), &["rev-parse", "HEAD"]);
+    sb.git(
+        &w("repo-evil"),
+        &["push", "-q", "origin", "HEAD:refs/pull/13/head"],
+    );
+    sb.git(
+        &w("repo-evil"),
+        &["merge", "-q", "--no-ff", "--no-commit", "origin/main"],
+    );
+    fs::write(w("repo-evil").join("resolution.txt"), "by hand").unwrap();
+    sb.git(&w("repo-evil"), &["add", "resolution.txt"]);
+    sb.git(&w("repo-evil"), &["commit", "-q", "--no-edit"]);
+    merged.push_str(&format!("evil\t{evil_head}\t13\n"));
     fs::write(sb.at("fixtures/merged.tsv"), &merged).unwrap();
+
+    // 3c. A `/verify-pr` review of OPEN PR #12: its `pr-12-verify` checkout,
+    // level with `main`, and its detached merge-base checkout.
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "pr-12-verify",
+            "../repo-open-verify",
+            "origin/main",
+        ],
+    );
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            "../repo-pr-12-base",
+            "origin/main",
+        ],
+    );
 
     // 4. Deck units: one in a merged worktree, one in a worktree created a
     // moment ago on a branch level with `main`.
@@ -1016,19 +1086,19 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
             "origin/main",
         ],
     );
-    fs::write(
-        sb.at("fixtures/roles.json"),
-        format!(
-            "[{{\"name\":\"a\",\"folder\":\"{}\"}},\n {{\"name\":\"b\",\"folder\": \"{}\"}}]\n",
-            w("repo-done").display(),
-            w("repo-fresh").display()
-        ),
-    )
-    .unwrap();
+    // A third unit works inside an otherwise unrecognised folder in `$HOME`.
+    let home = sb.at("home");
+    fs::create_dir_all(home.join("lab/unit")).unwrap();
+    let roles = format!(
+        "[{{\"name\":\"a\",\"folder\":\"{}\"}},\n {{\"name\":\"b\",\"folder\": \"{}\"}},\n {{\"name\":\"c\",\"folder\": \"{}\"}}]\n",
+        w("repo-done").display(),
+        w("repo-fresh").display(),
+        home.join("lab/unit").display()
+    );
+    fs::write(sb.at("fixtures/roles.json"), &roles).unwrap();
 
     // 5. Unrecognised entries, beside recognised ones.
     fs::write(w("code-to-usb.sh"), "#!/bin/sh\n").unwrap();
-    let home = sb.at("home");
     for d in ["dev", "Documents", ".hidden", "Downloads"] {
         fs::create_dir_all(home.join(d)).unwrap();
     }
@@ -1095,8 +1165,71 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
         "{adv}"
     );
     assert!(
-        adv.contains("UNCOMMITTED CHANGES: 0 modified or staged, 1 untracked"),
+        adv.contains("UNCOMMITTED CHANGES: 0 modified or staged, 5 untracked"),
         "{adv}"
+    );
+    let out = sb.run_raw(
+        &w("repo-active"),
+        &["--build-dirs", w("repo-advanced").to_str().unwrap()],
+        None,
+    );
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.contains("BUILD_DIR:"), "{out}");
+
+    // A merge with an edit of its own keeps its branch unmerged.
+    assert!(
+        r.entry("WORKTREES", &w("repo-evil")).is_none(),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.entry("ABANDONED_WORKTREES", &w("repo-evil")).is_some(),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        !r.list("LOCAL_BRANCHES")
+            .iter()
+            .any(|l| l.starts_with("evil ")),
+        "{}",
+        r.stdout
+    );
+
+    // An open PR's review checkouts are never offered.
+    assert!(
+        r.lists_naming(&w("repo-open-verify")).is_empty(),
+        "{}",
+        r.stdout
+    );
+    let b12 = r
+        .entry("HELD_DIRS", &w("repo-pr-12-base"))
+        .unwrap_or_else(|| panic!("repo-pr-12-base not held:\n{}", r.stdout));
+    assert!(b12.contains("open PR #12"), "{b12}");
+    assert_eq!(
+        r.lists_naming(&w("repo-pr-12-base")),
+        vec!["HELD_DIRS"],
+        "{}",
+        r.stdout
+    );
+    assert!(
+        !r.list("LOCAL_BRANCHES")
+            .iter()
+            .any(|l| l.starts_with("pr-12-verify ")),
+        "{}",
+        r.stdout
+    );
+
+    // A `$HOME` folder a unit works inside is held, not offered in the batch.
+    assert!(
+        r.entry("HELD_DIRS", &home.join("lab"))
+            .is_some_and(|e| e.contains("live deck unit")),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.entry("UNRECOGNISED", &home.join("lab")).is_none(),
+        "{}",
+        r.stdout
     );
 
     // The detached checkout at the verify merge loses nothing: its commits are
@@ -1150,6 +1283,22 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
             "{} listed: {unrec:?}",
             p.display()
         );
+    }
+
+    // A deck answer that cannot be read with certainty — an agent with no
+    // folder, an escaped character, something other than an array — makes the
+    // check unavailable, and then nothing is offered as merged or abandoned.
+    for bad in [
+        roles.replacen("\"folder\":\"", "\"folder\":\"\",\"was\":\"", 1),
+        roles.replacen("\"folder\":\"", "\"folder\":\"\\u0041", 1),
+        "{\"folder\":\"/\"}".to_string(),
+    ] {
+        fs::write(sb.at("fixtures/roles.json"), &bad).unwrap();
+        let r = sb.run(&w("repo-active"), None);
+        assert_eq!(r.key("DECK_CHECK"), "unavailable", "{bad}\n{}", r.stdout);
+        for list in ["WORKTREES", "ABANDONED_WORKTREES", "LOCAL_BRANCHES"] {
+            assert!(r.list(list).is_empty(), "{list} with {bad}:\n{}", r.stdout);
+        }
     }
 
     // `gh` unreachable: nothing is offered as merged or abandoned. The deck
