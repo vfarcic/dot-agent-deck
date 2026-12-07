@@ -220,14 +220,16 @@ fi
 # Exit 0 when nothing below <path> (itself included) was modified in the last
 # 24 hours, 1 naming the first recent path found, 2 when the scan failed.
 # With <mark>, a file the skill touched when it asked the user, "recent"
-# means modified after <mark> instead: what changed while the question was
-# open, which the user's answer did not cover.
+# means changed after <mark> instead: what changed while the question was
+# open, which the user's answer did not cover. Both the modification and the
+# inode change time count, so a copy that rewrites a file and restores its
+# old modification time is still seen.
 if [ "${1:-}" = "--recent" ]; then
   target="${2:?usage: cleanup.sh --recent <path> [<mark>]}"
   age=(-mmin -1440)
   if [ -n "${3:-}" ]; then
     [ -f "$3" ] || { echo "RECENT_CHECK=failed"; exit 2; }
-    age=(-newer "$3")
+    age=( \( -newer "$3" -o -cnewer "$3" \) )
   fi
   # A linked worktree keeps its index and HEAD in the main repository's
   # `.git/worktrees/<name>/`, outside <path>: staging a file or committing

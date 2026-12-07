@@ -892,9 +892,19 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     let (code, out) = check_since(&old, &mark);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("RECENT: ") && out.contains("old-stray/file"),
+        // The directory or the file: backdating either changes its ctime.
+        out.contains("RECENT: ") && out.contains("old-stray"),
         "{out}"
     );
+    // A rewrite after the mark that puts the old modification time back is
+    // still seen, by its inode change time.
+    let mark2 = sb.at("asked-again.mark");
+    fs::write(&mark2, "").unwrap();
+    fs::write(old.join("file"), "rewritten").unwrap();
+    backdate(&old.join("file"));
+    backdate(&old);
+    let (code, out) = check_since(&old, &mark2);
+    assert_eq!(code, 1, "{out}");
     let (code, out) = check_since(&old, &sb.at("no-such-mark"));
     assert_eq!(code, 2, "{out}");
 

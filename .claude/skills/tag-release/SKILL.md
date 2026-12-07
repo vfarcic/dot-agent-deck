@@ -315,15 +315,19 @@ Remove the finished and abandoned entries, and the asked entries the user confir
    # … and the origin, --head, state= and --holders lines from the chain above
    ```
 
-   Compare its `lost:` and `KEEP:` lines with the ones you showed. If they differ in any line, ask again with the new lines and a fresh mark. If they match, remove it, gated on nothing having changed since the mark, which also catches an edit to a file that was already listed:
+   Compare its `lost:` and `KEEP:` lines with the ones you showed. If they differ in any line, ask again with the new lines and a fresh mark. If they match, remove it, with the open-PR checks repeated and gated on nothing having changed since the mark, which also catches an edit to a file that was already listed:
 
    ```bash
-   bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
+   origin=$(git remote get-url origin) && [ -n "$origin" ] \
+     && open=$(gh pr list -R "$origin" --head '[branch]' --state open --json number --jq length) \
+     && [ "$open" = 0 ] \
+     && state=$(gh pr view -R "$origin" '[n]' --json state --jq .state) && [ "$state" != OPEN ] \
+     && bash .claude/skills/tag-release/cleanup.sh --holders '[worktree_path]' \
      && bash .claude/skills/tag-release/cleanup.sh --recent '[worktree_path]' '[mark]' \
      && git worktree remove --force '[worktree_path]'
    ```
 
-   Leave out `--force` when the user's confirmation did not cover lost work. A `--recent` exit of 1 or 2 here means the worktree changed while the question was open: ask again. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
+   The `--head` and `state=` lines apply as in the chain above. Leave out `--force` when the user's confirmation did not cover lost work. A `--recent` exit of 1 here means the worktree changed while the question was open: ask again. An exit of 2 means it could not be checked, which another question does not fix: skip it and report the path `--recent` could not read. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
 4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm that no PR is open on that name and that the branch still points at it, and then use `-D`:
 
