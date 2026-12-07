@@ -27,8 +27,8 @@ test("pull_request_001 real native GitHub page and controls from agent and overv
   mkdirSync(results, { recursive: true });
   console.log(`Native PR evidence: ${results}`);
   await run(ocr, ["--version"]);
-  const { stdout } = await run("gh", ["pr", "view", "1601", "--repo", "vfarcic/dot-agent-deck", "--json", "headRefName,title"]);
-  const pr = JSON.parse(stdout) as { headRefName: string };
+  const { stdout } = await run("gh", ["pr", "view", "1601", "--repo", "vfarcic/dot-agent-deck", "--json", "headRefName,headRefOid,title"]);
+  const pr = JSON.parse(stdout) as { headRefName: string; headRefOid: string };
   const failures: string[] = [];
   const opener = join(results, "record-browser.py");
   const opened = join(results, "external-url.txt");
@@ -44,7 +44,12 @@ test("pull_request_001 real native GitHub page and controls from agent and overv
     deck.env.DOT_AGENT_DECK_HOOK_PROVENANCE = "warn";
     await run("git", ["init", "-b", pr.headRefName, deck.project]);
     await run("git", ["-C", deck.project, "remote", "add", "origin", "https://github.com/vfarcic/dot-agent-deck.git"]);
-    await run("git", ["-C", deck.project, "-c", "user.name=Native PR test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Native PR scenario"]);
+    // The branch's tip must be the PR's own head commit: #1601 is merged, and
+    // since issue #2510 a merged PR is the branch's only when its head (or one
+    // of its commits) is the branch's tip, so an empty commit gets no badge.
+    // One commit, depth 1: about 3 seconds and 70 MB when this was written.
+    await run("git", ["-C", deck.project, "fetch", "--quiet", "--depth=1", "origin", pr.headRefOid]);
+    await run("git", ["-C", deck.project, "reset", "--quiet", "--hard", "FETCH_HEAD"]);
     await run("git", ["-C", deck.project, "update-ref", "refs/remotes/origin/main", "HEAD"]);
     await run("git", ["-C", deck.project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
     await deck.startDaemon();
