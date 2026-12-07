@@ -1,8 +1,8 @@
 //! `.claude/skills/tag-release/cleanup.sh`, the detector behind the
 //! tag-release skill's cleanup step and behind any "clean up the box" request.
 //!
-//! The script deletes nothing, but the skill deletes what it lists once the
-//! user confirms, so which list a directory lands in IS the safety property:
+//! The script deletes nothing, but the skill deletes what it lists, finished
+//! work without asking, so which list a directory lands in IS the safety property:
 //! a directory a live process is working in must never be offered, a stray's
 //! unpushed commits must be named, and a worktree whose branch is still open
 //! must not appear at all. Every one of those is a runtime decision in a shell

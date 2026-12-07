@@ -1,6 +1,6 @@
 ---
 name: tag-release
-description: Cut a release from the accumulated changelog fragments by dispatching the Tag Release workflow, then clean up what working sessions left behind. Run when ready to cut a release. Its cleanup step also runs on its own at any time — use it when asked to clean up the box — and finds merged worktrees and branches, tool caches, stray sibling directories, e2e temp roots and orphaned processes, deleting only what the user confirms.
+description: Cut a release from the accumulated changelog fragments by dispatching the Tag Release workflow, then clean up what working sessions left behind. Run when ready to cut a release. Its cleanup step also runs on its own at any time — use it when asked to clean up the box — and finds merged worktrees and branches, tool caches, stray sibling directories, e2e temp roots and orphaned processes, removing finished work without asking and asking about everything else.
 user-invocable: true
 ---
 
@@ -194,15 +194,42 @@ Read the labels before presenting, and repeat them beside their entry:
 
 The script excludes the default branch, the main checkout, and the branch and worktree you are standing in, and it never lists a process for a kill whose command line runs a `dot-agent-deck*` binary with a `daemon` argument: stopping one stops every agent it manages (CLAUDE.md rules 12 and 15). A held directory names a daemon among its holders when one is there, so the reason it is held is visible. The open-PR guard and the squash-merge half of the branch detection both come from `gh pr list`, so they hold only where `gh` is on PATH and authenticated: without it the script silently falls back to the ancestry test alone, which offers fewer branches but also stops protecting one that has an open PR. Check that `gh` works before trusting a list.
 
-### Present and confirm
+### Sort into finished work and what to ask about
 
-**This step is destructive — always show the full list and get explicit confirmation first.** Show one combined list, grouped by kind in the order they would be removed: processes, worktrees (merged, detached, and the `land-worktree` cache), branches, directories (`xver` caches, then strays), and last the reaper's summary. Give every directory its size, and say of each tool cache that it is recreated on demand at the cost of a cold build. Present strays one by one with their size, last modification, process status and git label: their purpose cannot be inferred, so the user decides each. Show `HELD_DIRS` as not removable now, with what holds them; a held directory becomes removable only if its holders are stopped and a fresh run offers it.
+**Finished work is removed without asking; everything else is asked about, entry by entry.** That is the maintainer's decision of 2026-12-07 ("Can we change the process so that you don't ask me for branches, worktrees, and dirs that contain work that is finished?"). Only the confirmation for finished work went: every gate in "Remove, in this order" below still runs for every entry.
+
+An entry is **finished** only when every condition in its row holds:
+
+| list | finished when |
+| --- | --- |
+| `WORKTREES` | `PROC_CHECK=ok`. Its entries carry no labels: the branch is merged, a worktree a process is in goes to `HELD_DIRS` instead, and `git worktree remove` without `--force` refuses one with uncommitted changes. |
+| `DETACHED_WORKTREES`, and `TOOL_CACHES` of both kinds (`land-worktree`, `xver`) | `processes: none`, and none of `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES` appears anywhere in the entry, its `nested …` labels included |
+| `LOCAL_BRANCHES`, `REMOTE_BRANCHES` | always: `cleanup.sh` offers only a merged branch (below), and each delete is gated on the SHA it vetted |
+| `STRAY_DIRS` | the same as a detached worktree, and `modified=` at least 24 hours ago. A `modified=?` counts as recent. |
+| e2e temp roots (`clean-e2e-tmp`), idle build trees (`clean-targets`) | always: they hold build output and harness temp roots, not work, and each tool already decides by owning process and idleness |
+
+To test a stray's age, strip a trailing ` (directory mtime)` from its `modified=` value and compare (GNU `date`; on a host without it, treat the stray as recent):
+
+```bash
+[ $(( $(date +%s) - $(date -d "[modified]" +%s) )) -ge 86400 ] && echo finished
+```
+
+**Everything else is asked about, one entry at a time, with its label in front of the user:**
+
+- an entry that fails its row: one carrying any of those four labels, or `processes:` other than `none`;
+- under `PROC_CHECK=unavailable`, every directory, the `WORKTREES` included, each presented as "could not check for running processes";
+- a stray modified less than 24 hours ago: its purpose cannot be inferred, and a session may still be working in it without a process inside it right now;
+- every `PROCESSES` entry: killing a process stays a confirmed action.
+
+Give each asked directory its size, last modification, process status and git label, and say of a tool cache that it is recreated on demand at the cost of a cold build. Show `HELD_DIRS` as not removable now, with what holds them; a held directory becomes removable only if its holders are stopped and a fresh run lists it.
+
+Ask all of it before removing anything, so one round of answers covers the run. When nothing needs asking, go straight to removal.
 
 ### Remove, in this order
 
-Remove only what the user confirmed, in this order:
+Remove the finished entries and the asked entries the user confirmed, in this order. Before each finished directory goes, take its size — the `size=` its entry printed, or `du -sh -- "[path]"` for a `WORKTREES` entry, which prints none — for the report at the end.
 
-1. **Processes.** Each by its own pid, after confirming the pid is still the process `cleanup.sh` listed: the same start time (`/proc/<pid>/stat` field 22, which a reused pid does not share) and the same cwd:
+1. **Processes**, only those the user confirmed. Each by its own pid, after checking the pid is still the process `cleanup.sh` listed: the same start time (`/proc/<pid>/stat` field 22, which a reused pid does not share) and the same cwd:
 
    ```bash
    [ "$(awk '{ sub(/.*\) /, ""); print $20 }' /proc/[pid]/stat)" = "[start]" ] \
@@ -211,7 +238,7 @@ Remove only what the user confirmed, in this order:
 
    **Never by a `pkill -f` pattern.** A pattern matches every process on the box whose command line contains it, and CLAUDE.md rule 12's teardown step records one that stopped nine production panes. Never kill a `dot-agent-deck daemon` here, even when asked to in passing: that is a decision about every agent it manages and belongs to CLAUDE.md rule 15's `daemon stop`. `kill` sends SIGTERM; if a process survives it, report it rather than escalating to SIGKILL unless the user asks.
 
-2. **Re-run `cleanup.sh`** and work from the fresh output for everything below. It drops what has gone or moved since the first run, and a held directory whose holders are now stopped appears in its own list; remove one of those only if the user confirmed it. Even the fresh run is a snapshot, so each directory removal below is gated on `cleanup.sh --holders <path>`, which re-reads `/proc` at that moment and exits 0 only when it could check and found no process of yours inside the path (1 when one is there, listing it; 2 when it could not check). On a non-zero exit, skip that directory and report why; on 2, removing it anyway is the user's call, made knowing nothing was checked.
+2. **Re-run `cleanup.sh`** and work from the fresh output for everything below. It drops what has gone or moved since the first run, and a held directory whose holders are now stopped appears in its own list. Sort the fresh run again by the table above: an entry is removed without asking only if it is finished on the fresh run, and an asked entry only if the user confirmed it with the label the fresh run still prints. An entry that was finished on the first run and is not on this one, such as a stray that gained a label, is asked about now or skipped and reported, never removed on the first run's word. Even the fresh run is a snapshot, so each directory removal below is gated on `cleanup.sh --holders <path>`, which re-reads `/proc` at that moment and exits 0 only when it could check and found no process of yours inside the path (1 when one is there, listing it; 2 when it could not check). On a non-zero exit, skip that directory and report why; on 2, removing it anyway is the user's call, made knowing nothing was checked, so a finished entry that hits it becomes an asked one.
 
 3. **Worktrees** — `WORKTREES`, `DETACHED_WORKTREES` and the `land-worktree` cache. This must come before deleting a branch, because a branch checked out in a worktree cannot be deleted:
 
@@ -245,7 +272,7 @@ Remove only what the user confirmed, in this order:
    bash .claude/skills/tag-release/cleanup.sh --holders "[path]" && rm -rf -- "[path]"
    ```
 
-   Only a path the fresh run still lists under `TOOL_CACHES` or `STRAY_DIRS`, never one under `HELD_DIRS`, and never a path built by hand or by a glob. Keep the path in double quotes exactly as printed, so a space or a glob character in a directory name cannot split it or expand it into other paths. A stray labelled `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES` is removed only when the user confirmed that entry with its label in front of them.
+   Only a path the fresh run still lists under `TOOL_CACHES` or `STRAY_DIRS`, never one under `HELD_DIRS`, and never a path built by hand or by a glob. Keep the path in double quotes exactly as printed, so a space or a glob character in a directory name cannot split it or expand it into other paths. A stray labelled `UNPUSHED`, `COULD NOT VERIFY`, `LOCAL TAGS` or `UNCOMMITTED CHANGES`, or modified less than 24 hours ago, is removed only when the user confirmed that entry with its label in front of them.
 
 7. **E2E temp roots:**
 
@@ -254,9 +281,7 @@ Remove only what the user confirmed, in this order:
    cargo xtask clean-e2e-tmp --apply
    ```
 
-   `--apply` decides each root afresh rather than from the earlier dry run's list. That keeps a root whose owning process came alive since, but it also means a root can cross the reaper's age threshold after the user confirmed, and then `--apply` would remove a root the user saw listed as kept.
-
-   What the user confirms is therefore the reaper's verdict as its dry run summarised it — the `reap:` count and size and the per-reason breakdown below it — not a list of individual roots. The reaper prints at most 20 paths per group and says `… and N more` past that; when it does, tell the user that the remainder is counted in the summary but not listed. So run the dry run again right before applying and compare it with what the user confirmed: if the `reap:` count or size, any per-reason count or size, or any listed path differs, show the new summary and confirm again before `--apply`. Report what it removed and the per-reason summary of what it kept.
+   No confirmation: temp roots hold no work, and the reaper never reaps a root whose owning process is alive. `--apply` decides each root afresh rather than from the earlier dry run's list, which keeps a root whose owning process came alive since but also lets a root cross the age threshold between the two runs. So run the dry run again right before applying and compare it with the Detect run's: if the `reap:` count or size, any per-reason count or size, or any listed path differs, say what changed in the report. The reaper prints at most 20 paths per group and says `… and N more` past that; when it does, say that the remainder is counted in the summary but not listed. Report what it removed and the per-reason summary of what it kept.
 
 8. **Idle build trees:**
 
@@ -265,13 +290,17 @@ Remove only what the user confirmed, in this order:
    cargo xtask clean-targets --apply
    ```
 
-   Like the reaper, `--apply` decides each tree afresh, and it re-checks for processes holding a tree immediately before deleting it. So run the dry run again right before applying and compare its `reclaim` lines with what the user confirmed; if a tree was added, show the new list and confirm again. A worktree step 3 removed took its tree with it, so it is no longer listed. Report the `deleted` lines and the `reclaimed` total.
+   No confirmation: a `target/` is build output. Like the reaper, `--apply` decides each tree afresh, and it re-checks for processes holding a tree immediately before deleting it. So run the dry run again right before applying and compare its `reclaim` lines with the Detect run's; name any tree that was added in the report. A worktree step 3 removed took its tree with it, so it is no longer listed. Report the `deleted` lines and the `reclaimed` total.
 
 Finally, prune stale worktree metadata:
 
 ```bash
 git worktree prune
 ```
+
+### Report
+
+Say what was removed without asking, grouped by kind, each directory with the size taken before it went, and the reaper's and `clean-targets`' totals; what the user confirmed and was removed; and what was skipped and why — a gate that refused, a `--holders` exit, an entry that changed between the runs, a held directory.
 
 ## Guidelines
 

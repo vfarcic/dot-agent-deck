@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Detect what a working session leaves behind on this box, so the tag-release
-# skill (or anyone asking to "clean up the box") can show it and prune what the
-# user confirms:
+# skill (or anyone asking to "clean up the box") can prune it: what is finished
+# without asking, the rest only once the user confirms it:
 #
 # - worktrees and local/remote branches whose work has already been merged;
 # - other registered worktrees at a detached HEAD (`/verify-pr`'s `-pr-<n>-base`);
@@ -397,9 +397,9 @@ canon() { (cd "$1" 2>/dev/null && pwd -P); }
 # a run from a dispatch worktree printed
 # `WORKTREES: /home/vfarcic/code/dot-agent-deck|main`. `git worktree remove`
 # refuses a main working tree, so the blast radius was a confusing failure rather
-# than a deletion; but the skill presents this list for confirmation, and a list
-# that routinely contains the main checkout teaches the operator to confirm
-# without reading. It also made the skill's own "cleanup.sh already excludes the
+# than a deletion; but the skill removes this list's entries without asking, and
+# a list that routinely contains the main checkout fails that removal on every
+# run and buries real refusals under it. It also made the skill's own "cleanup.sh already excludes the
 # default branch" a false claim.
 #
 # The default-branch test alone still let the main checkout through when it sat
