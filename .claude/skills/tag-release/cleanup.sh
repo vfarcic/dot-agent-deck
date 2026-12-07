@@ -248,9 +248,15 @@ if [ "${1:-}" = "--recent" ]; then
     fi
   fi
   # `${extra[@]+…}`: an empty array is "unbound" to `set -u` in bash 3.2.
-  if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -print -quit 2>/dev/null); then
-    echo "RECENT_CHECK=failed"; exit 2
+  # find's own error names the path it could not read; its first line is
+  # printed with the failure, so the skipped entry can be reported with why.
+  errf=$(mktemp 2>/dev/null) || errf=/dev/null
+  if ! recent=$(find "$target" ${extra[@]+"${extra[@]}"} "${age[@]}" -print -quit 2>"$errf"); then
+    echo "RECENT_CHECK=failed"
+    [ "$errf" = /dev/null ] || { e=$(head -n 1 "$errf" | tr -d '\r'); [ -n "$e" ] && echo "RECENT_ERROR: ${e}"; rm -f "$errf"; }
+    exit 2
   fi
+  [ "$errf" = /dev/null ] || rm -f "$errf"
   echo "RECENT_CHECK=ok"
   [ -z "$recent" ] && exit 0
   echo "RECENT: ${recent}"

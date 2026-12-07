@@ -327,7 +327,7 @@ Remove the finished and abandoned entries, and the asked entries the user confir
      && git worktree remove --force '[worktree_path]'
    ```
 
-   The `--head` and `state=` lines apply as in the chain above. Leave out `--force` when the user's confirmation did not cover lost work. A `--recent` exit of 1 here means the worktree changed while the question was open: ask again. An exit of 2 means it could not be checked, which another question does not fix: skip it and report the path `--recent` could not read. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
+   The `--head` and `state=` lines apply as in the chain above. Leave out `--force` when the user's confirmation did not cover lost work. A `--recent` exit of 1 here means the worktree changed while the question was open: ask again. An exit of 2 means it could not be checked, which another question does not fix: skip it and report the `RECENT_ERROR:` line `--recent` printed, which names what it could not read. A branch whose worktree is still held stays checked out there, so `git branch -D` refuses it in the next step; report it and skip.
 
 4. **Local branches.** Each entry is `<branch> <sha>`, where the SHA is the tip `cleanup.sh` vetted; confirm that no PR is open on that name and that the branch still points at it, and then use `-D`:
 

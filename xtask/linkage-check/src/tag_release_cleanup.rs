@@ -898,8 +898,17 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     );
     // A rewrite after the mark that puts the old modification time back is
     // still seen, by its inode change time.
+    // The mark is dated between the restored mtime (2020) and the rewrite's
+    // ctime (now), so the verdict does not depend on clock resolution.
     let mark2 = sb.at("asked-again.mark");
     fs::write(&mark2, "").unwrap();
+    let dated = Command::new("touch")
+        .args(["-t", "202101010000"])
+        .arg(&mark2)
+        .status()
+        .expect("run touch")
+        .success();
+    assert!(dated, "dating the mark failed");
     fs::write(old.join("file"), "rewritten").unwrap();
     backdate(&old.join("file"));
     backdate(&old);
@@ -907,6 +916,13 @@ fn ignored_and_recent_checks_give_their_verdict_by_exit_code() {
     assert_eq!(code, 1, "{out}");
     let (code, out) = check_since(&old, &sb.at("no-such-mark"));
     assert_eq!(code, 2, "{out}");
+    // A scan that fails says what it could not read.
+    let (code, out) = check("--recent", &sb.at("no-such-path"));
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("RECENT_ERROR: ") && out.contains("no-such-path"),
+        "{out}"
+    );
 
     // A linked worktree whose files are all old is still recent once a file is
     // staged there: the index lives in the main repository, not below it.
