@@ -1333,7 +1333,7 @@ struct StoredReport {
     report: AgentReport,
     published_at: DateTime<Utc>,
     publishes: u64,
-    /// Issue #2454: the user has dealt with this report's `waiting`, `done` or
+    /// Issue #2454: the user has dealt with this report's `waiting` or
     /// `failed` status since it was published — the agent started working
     /// again, or the user opened the agent — so it no longer makes the card
     /// need the user. A new publish starts unset.
@@ -1341,13 +1341,14 @@ struct StoredReport {
 }
 
 /// Issue #2454: the report statuses that make a card need the user until the
-/// user deals with them.
+/// user deals with them. Issue #2717: `done` is not one of them — an agent that
+/// says it is done has finished and waits on nobody, so a dashboard of finished
+/// units does not count them as needing the user.
 fn report_needs_you(status: ReportStatus) -> Option<&'static str> {
     match status {
         ReportStatus::Waiting => Some("waiting"),
-        ReportStatus::Done => Some("done"),
         ReportStatus::Failed => Some("failed"),
-        ReportStatus::Working => None,
+        ReportStatus::Done | ReportStatus::Working => None,
     }
 }
 
@@ -1601,25 +1602,27 @@ fn project_entry(
     let unanswered = questions.iter().filter(|q| q.answered.is_none()).count();
     let native_question = live.is_some_and(|l| l.pending_question.is_some());
 
-    // Needs you, in the documented order.
+    // Needs you, in the documented order: only what waits on the user to
+    // act. Issue #2717: a stopped agent has finished and waits on nobody —
+    // its prompt actions, a question's answers among them, are disabled — so
+    // its card raises no reason; its `stopped` status still says so.
     let mut reasons: Vec<String> = Vec::new();
-    if facts.stopped {
-        reasons.push("stopped".into());
-    }
-    if native_question {
-        reasons.push("native_question".into());
-    }
-    if unanswered > 0 {
-        reasons.push("question".into());
-    }
-    // A report's reason lasts until the user deals with it (issue #2454).
-    if let Some(r) = report.filter(|r| !r.dealt_with)
-        && let Some(reason) = report_needs_you(r.report.status_or_default())
-    {
-        reasons.push(reason.into());
-    }
-    if status == "blocked" {
-        reasons.push("blocked".into());
+    if !facts.stopped {
+        if native_question {
+            reasons.push("native_question".into());
+        }
+        if unanswered > 0 {
+            reasons.push("question".into());
+        }
+        // A report's reason lasts until the user deals with it (issue #2454).
+        if let Some(r) = report.filter(|r| !r.dealt_with)
+            && let Some(reason) = report_needs_you(r.report.status_or_default())
+        {
+            reasons.push(reason.into());
+        }
+        if status == "blocked" {
+            reasons.push("blocked".into());
+        }
     }
 
     // Fields: catalog fields in catalog order, then custom ones in report
@@ -2850,10 +2853,10 @@ impl CardStore {
 
     /// Issue #2454: mark the report of the generation `agent_id` in `pane_id`
     /// dealt with, when its status is one that makes the card need the user
-    /// (`waiting`, `done`, `failed`) and it is not marked already. Answers
+    /// (`waiting`, `failed`) and it is not marked already. Answers
     /// whether anything changed. With `published_before`, only a report
-    /// published before that moment is marked. The live reasons (stopped, a
-    /// question, blocked) are not the report's and are untouched.
+    /// published before that moment is marked. The live reasons (a question,
+    /// blocked) are not the report's and are untouched.
     fn mark_dealt_with(
         &self,
         pane_id: &str,
@@ -5270,7 +5273,8 @@ mod tests {
         let entries = project_all(&[f], &HashMap::new(), &catalog, &[], "i");
         let e = &entries[0];
         assert_eq!(e.status, "stopped");
-        assert_eq!(e.needs_you_reasons, ["stopped"]);
+        // Issue #2717: a stopped agent has finished and needs nobody.
+        assert!(!e.needs_you, "{:?}", e.needs_you_reasons);
         for a in &e.actions {
             if a.kind == "prompt" {
                 assert!(!a.enabled);
@@ -5280,6 +5284,68 @@ mod tests {
             }
         }
         assert!(e.action("close-keep-worktree").is_some());
+    }
+
+    /// Issue #2717: a card needs the user only while its agent waits on them
+    /// to act — a question, a `waiting` or `failed` report, a block. An agent
+    /// that stopped, or that reported `done`, has finished and is not
+    /// counted, so a dashboard of finished units does not say they need the
+    /// user, and neither does the roll-up on the dispatcher above them.
+    #[test]
+    fn only_an_agent_waiting_on_the_user_needs_them() {
+        let catalog = resolve(None);
+        let mut stopped = facts("2", "p-stopped");
+        stopped.stopped = true;
+        let agents = [
+            facts("1", "d"),
+            stopped,
+            facts("3", "p-done"),
+            facts("4", "p-waiting"),
+            facts("5", "p-failed"),
+            facts("6", "p-question"),
+            with_status(facts("7", "p-blocked"), "Blocked"),
+            facts("8", "p-working"),
+        ];
+        let units: Vec<UnitFacts> = agents[1..]
+            .iter()
+            .map(|f| single_unit(("d", "1"), (&f.pane_id, &f.record.id)))
+            .collect();
+        let mut slots = HashMap::new();
+        for (key, json) in [
+            // Stopped with a failure and an open question it can no longer
+            // be answered on: its prompt actions are disabled.
+            (
+                "p-stopped/2",
+                r#"{"status": "failed", "questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
+            ),
+            ("p-done/3", r#"{"status": "done"}"#),
+            ("p-waiting/4", r#"{"status": "waiting"}"#),
+            ("p-failed/5", r#"{"status": "failed"}"#),
+            (
+                "p-question/6",
+                r#"{"questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
+            ),
+            ("p-working/8", r#"{"status": "working"}"#),
+        ] {
+            slots.insert(key.to_string(), slot_with(json));
+        }
+        let entries = project_all(&agents, &slots, &catalog, &units, "i");
+        let reasons = |key: &str| one(&entries, key).needs_you_reasons;
+        assert_eq!(reasons("p-stopped/2"), Vec::<String>::new());
+        assert_eq!(reasons("p-done/3"), Vec::<String>::new());
+        assert_eq!(reasons("p-waiting/4"), ["waiting"]);
+        assert_eq!(reasons("p-failed/5"), ["failed"]);
+        assert_eq!(reasons("p-question/6"), ["question"]);
+        assert_eq!(reasons("p-blocked/7"), ["blocked"]);
+        assert_eq!(reasons("p-working/8"), Vec::<String>::new());
+        for e in &entries {
+            assert_eq!(e.needs_you, !e.needs_you_reasons.is_empty(), "{}", e.key);
+        }
+        // The stopped card still says so in its status.
+        assert_eq!(one(&entries, "p-stopped/2").status, "stopped");
+        let rollup = one(&entries, "d/1").rollup.expect("units under it");
+        assert_eq!(rollup.total, 7);
+        assert_eq!(rollup.needs_you, 4);
     }
 
     /// Issue #2418 (D3): the list is the tree in order, a parent before its
@@ -5296,7 +5362,7 @@ mod tests {
             orchestration_id: None,
         }];
         let mut slots = HashMap::new();
-        slots.insert("p3/3".to_string(), slot_with(r#"{"status": "done"}"#));
+        slots.insert("p3/3".to_string(), slot_with(r#"{"status": "waiting"}"#));
         let entries = project_all(
             &[facts("1", "p1"), facts("2", "p2"), facts("3", "p3")],
             &slots,
@@ -5554,8 +5620,9 @@ mod tests {
         );
         // Not the root's own `error`: the roll-up is over descendants only.
         assert_eq!(rollup.worst, "working");
-        // The stopped unit and the questioning grandchild.
-        assert_eq!(rollup.needs_you, 2);
+        // The questioning grandchild; the stopped unit has finished and
+        // needs nobody (issue #2717).
+        assert_eq!(rollup.needs_you, 1);
         let orchestrator = one(&entries, "o1/6").rollup.expect("roles under it");
         assert_eq!(orchestrator.total, 2);
         assert_eq!(orchestrator.needs_you, 1);
@@ -6344,10 +6411,10 @@ mod tests {
         assert_eq!(project(&store).report.unwrap().revision, 3);
     }
 
-    /// Issue #2454: a report's `waiting`, `done` or `failed` reason clears
+    /// Issue #2454: a report's `waiting` or `failed` reason clears
     /// once the agent starts working again, and only the report's reason: a
-    /// newer report raises its reason again, and a `working` report or no
-    /// report has nothing to clear.
+    /// newer report raises its reason again, and a `working` or `done` report
+    /// (issue #2717) or no report has nothing to clear.
     #[test]
     fn a_report_reason_clears_when_the_agent_starts_working_again() {
         let catalog = resolve(None);
@@ -6363,11 +6430,7 @@ mod tests {
         store.note_turn_started("p1", "1", Utc::now());
         assert!(!project(&store).needs_you);
 
-        for (status, reason) in [
-            ("waiting", "waiting"),
-            ("done", "done"),
-            ("failed", "failed"),
-        ] {
+        for (status, reason) in [("waiting", "waiting"), ("failed", "failed")] {
             store.publish(
                 "p1",
                 "1",
@@ -6391,26 +6454,28 @@ mod tests {
         store.publish(
             "p1",
             "1",
-            report(r#"{"status": "done", "summary": "again"}"#),
+            report(r#"{"status": "failed", "summary": "again"}"#),
         );
-        assert_eq!(project(&store).needs_you_reasons, ["done"]);
-        // A `working` report raised nothing, so nothing is marked on it, and
-        // the `done` that follows it still needs the user.
-        store.publish("p1", "1", report(r#"{"status": "working"}"#));
-        assert!(!store.mark_dealt_with("p1", "1", None));
-        store.publish("p1", "1", report(r#"{"status": "done"}"#));
-        assert_eq!(project(&store).needs_you_reasons, ["done"]);
+        assert_eq!(project(&store).needs_you_reasons, ["failed"]);
+        // A `working` or `done` report raised nothing, so nothing is marked
+        // on it, and the `failed` that follows it still needs the user.
+        for status in ["working", "done"] {
+            store.publish("p1", "1", report(&format!(r#"{{"status": "{status}"}}"#)));
+            assert!(!project(&store).needs_you, "{status}");
+            assert!(!store.mark_dealt_with("p1", "1", None), "{status}");
+        }
+        store.publish("p1", "1", report(r#"{"status": "failed"}"#));
+        assert_eq!(project(&store).needs_you_reasons, ["failed"]);
     }
 
     /// Issue #2454: dealing with a report leaves the live reasons alone — an
-    /// agent that stopped, or a question still unanswered on its card, needs
+    /// agent that is blocked, or a question still unanswered on its card, needs
     /// the user whatever was done about its report.
     #[test]
     fn dealing_with_a_report_leaves_the_live_reasons() {
         let catalog = resolve(None);
         let store = CardStore::default();
-        let mut stopped = facts("1", "p1");
-        stopped.stopped = true;
+        let blocked = with_status(facts("1", "p1"), "Blocked");
         store.publish("p1", "1", report(r#"{"status": "failed"}"#));
         store.publish(
             "p2",
@@ -6422,7 +6487,7 @@ mod tests {
         let project = |store: &CardStore| {
             let inner = store.lock();
             project_all(
-                &[stopped.clone(), facts("2", "p2")],
+                &[blocked.clone(), facts("2", "p2")],
                 &inner.slots,
                 &catalog,
                 &[],
@@ -6432,7 +6497,7 @@ mod tests {
         let before = project(&store);
         assert_eq!(
             one(&before, "p1/1").needs_you_reasons,
-            ["stopped", "failed"]
+            ["failed", "blocked"]
         );
         assert_eq!(
             one(&before, "p2/2").needs_you_reasons,
@@ -6445,11 +6510,11 @@ mod tests {
             "already dealt with"
         );
         let after = project(&store);
-        assert_eq!(one(&after, "p1/1").needs_you_reasons, ["stopped"]);
+        assert_eq!(one(&after, "p1/1").needs_you_reasons, ["blocked"]);
         assert_eq!(one(&after, "p2/2").needs_you_reasons, ["question"]);
     }
 
-    /// Issue #2418 on top of #2454: a role whose `done` report was dealt with
+    /// Issue #2418 on top of #2454: a role whose `failed` report was dealt with
     /// stops counting in its orchestrator's roll-up, so the closed card above
     /// it no longer says something under it needs the user, and a new report
     /// counts again.
@@ -6457,7 +6522,7 @@ mod tests {
     fn a_dealt_with_report_leaves_its_starters_rollup() {
         let catalog = resolve(None);
         let store = CardStore::default();
-        store.publish("r1", "7", report(r#"{"status": "done"}"#));
+        store.publish("r1", "7", report(r#"{"status": "failed"}"#));
         let agents = [
             with_status(role("6", "o1", "orch-a", "orchestrator", true), "Idle"),
             with_status(role("7", "r1", "orch-a", "coder", false), "Idle"),
@@ -6476,7 +6541,7 @@ mod tests {
         assert_eq!(rollup(&store), (true, 1));
         assert!(store.mark_dealt_with("r1", "7", None));
         assert_eq!(rollup(&store), (false, 0));
-        store.publish("r1", "7", report(r#"{"status": "done"}"#));
+        store.publish("r1", "7", report(r#"{"status": "failed"}"#));
         assert_eq!(rollup(&store), (true, 1));
     }
 
@@ -6504,17 +6569,17 @@ mod tests {
             &state,
             "p1",
             &agent,
-            report(r#"{"status": "done"}"#),
+            report(r#"{"status": "failed"}"#),
         )
         .await;
         assert!(reply.accepted, "{reply:?}");
-        assert_eq!(needs_you(&refresh(&registry, &state).await), ["done"]);
+        assert_eq!(needs_you(&refresh(&registry, &state).await), ["failed"]);
 
         agent_opened(&registry, &state, "p1", Some("not-the-agent")).await;
         agent_opened(&registry, &state, "no-such-pane", None).await;
         assert_eq!(
             needs_you(&refresh(&registry, &state).await),
-            ["done"],
+            ["failed"],
             "another generation's open, or an unknown pane's, dealt with this report"
         );
 

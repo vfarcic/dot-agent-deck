@@ -13,7 +13,7 @@ A card holds two kinds of information, labelled apart:
 
 An agent that has reported nothing still has a card, with its checked status, the deck's own actions and "No report from this agent yet." (`dot-agent-deck card publish --clear` returns a card to that).
 
-A card is marked **Needs you** when its agent stopped, asks a question, says it is waiting, done or failed, or is blocked; hover the mark to see which. A waiting, done or failed mark goes once you open the agent (in either client) or it starts working again; the report stays. A stopped agent, an unanswered question and a block keep the mark while they last.
+A card is marked **Needs you** while its agent waits on you to act: it asks a question, says it is waiting or failed, or is blocked; hover the mark to see which. A waiting or failed mark goes once you open the agent (in either client) or it starts working again; the report stays. An unanswered question and a block keep the mark while they last. An agent that says it is done, or that has stopped, has finished rather than waiting on you, so its card is not marked and not counted; a stopped agent's card still reads **stopped**.
 
 ## Switch between the table and the cards
 
