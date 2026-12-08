@@ -36,7 +36,10 @@
 #             (DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET); the key is piped, never
 #             put on a command line, in a file or in a log
 #   secret-delete
-#             delete that Secret and the atespace's grant again
+#             delete that Secret, the atespace's grant and the namespace
+#             again — only what secret created, and the grant only while
+#             the policy still reads exactly what secret wrote; a secret
+#             that fails part way undoes what it changed itself
 #
 # Platform: Linux with Docker Engine only. The deck reaches the control API
 # and the router at the KinD node's address on the kind network, which Docker
@@ -675,47 +678,181 @@ EOF
     "workerpool/${WORKER_POOL}" --timeout=10m
 }
 
+# The label this script puts on what it creates, and reads back before it
+# changes or deletes anything: a namespace or a Secret without it is someone
+# else's, and is never overwritten or deleted.
+OWNER_LABEL="created-by"
+OWNER_VALUE="dot-agent-deck-substrate-kind"
+
+kc() { kubectl --context "${CONTEXT}" "$@"; }
+
+# Whether $1 (kind/name; in namespace $2, or cluster-wide when $2 is empty)
+# is absent, ours (labelled by this script) or foreign. Fails when the
+# cluster cannot be read, rather than guessing.
+ownership() {
+  local found
+  if [[ -n "$2" ]]; then
+    found="$(kc -n "$2" get "$1" --ignore-not-found -o "jsonpath={.metadata.name}|{.metadata.labels.${OWNER_LABEL}}")" || return 1
+  else
+    found="$(kc get "$1" --ignore-not-found -o "jsonpath={.metadata.name}|{.metadata.labels.${OWNER_LABEL}}")" || return 1
+  fi
+  case "${found}" in
+    "") echo absent ;;
+    *"|${OWNER_VALUE}") echo ours ;;
+    *) echo foreign ;;
+  esac
+}
+
+# The credential provider's namespace policy, as this script writes it.
+secret_policy() {
+  printf 'policies:
+- atespace: %s
+  allowedNamespaces:
+  - %s' "${ATESPACE}" "${SECRET_NAMESPACE}"
+}
+
+read_policy() {
+  kc -n ate-system get configmap "${POLICY_CONFIGMAP}" -o 'jsonpath={.data.namespace-policy\.yaml}'
+}
+
+write_policy() {
+  kc -n ate-system create configmap "${POLICY_CONFIGMAP}" \
+    --from-literal=namespace-policy.yaml="$1" --dry-run=client -o yaml |
+    kc apply -f - >/dev/null
+}
+
+# What the secret namespace holds besides this script's Secret and what
+# Kubernetes puts in every namespace; empty when nothing else is there.
+# A listing that fails answers "unknown", so the namespace is kept.
+secret_namespace_others() {
+  local listed
+  listed="$(kc -n "${SECRET_NAMESPACE}" get \
+    secrets,configmaps,serviceaccounts,pods,services,deployments,statefulsets,daemonsets,jobs,cronjobs,roles,rolebindings,persistentvolumeclaims \
+    -o name)" || { echo "unknown (the namespace could not be listed)"; return 0; }
+  grep -v -x -e "secret/${SECRET_NAME}" -e 'configmap/kube-root-ca.crt' -e 'serviceaccount/default' <<<"${listed}" || true
+}
+
+# Delete this script's Secret, pinned to the UID read with its label, so a
+# Secret someone put in its place meanwhile is not deleted.
+delete_owned_secret() {
+  local uid body
+  [[ "$(ownership "secret/${SECRET_NAME}" "${SECRET_NAMESPACE}")" == ours ]] || return 0
+  uid="$(kc -n "${SECRET_NAMESPACE}" get secret "${SECRET_NAME}" -o 'jsonpath={.metadata.uid}')"
+  [[ -n "${uid}" ]] || return 0
+  body="${DIR}/secret-delete-$$.json"
+  printf '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"%s"}}' "${uid}" >"${body}"
+  kc delete --raw "/api/v1/namespaces/${SECRET_NAMESPACE}/secrets/${SECRET_NAME}" -f "${body}" >/dev/null
+  rm -f "${body}"
+}
+
+# Delete the secret namespace when this script created it and nothing else
+# is in it; otherwise say what keeps it.
+delete_owned_namespace() {
+  local others
+  [[ "$(ownership "namespace/${SECRET_NAMESPACE}" "")" == ours ]] || return 0
+  others="$(secret_namespace_others)"
+  if [[ -n "${others}" ]]; then
+    log "kept namespace ${SECRET_NAMESPACE}: it holds what this script did not put there ($(tr '\n' ' ' <<<"${others}"))"
+    return 0
+  fi
+  kc delete namespace "${SECRET_NAMESPACE}" --ignore-not-found --wait=true >/dev/null
+}
+
+# What `secret` changed so far, undone when it fails part way (its EXIT trap).
+SECRET_DONE=0
+SECRET_MADE_NS=0
+SECRET_MADE_SECRET=0
+SECRET_OLD_POLICY=""
+SECRET_CHANGED_POLICY=0
+secret_undo() {
+  [[ "${SECRET_DONE}" == 1 ]] && return 0
+  [[ "${SECRET_MADE_NS}${SECRET_MADE_SECRET}${SECRET_CHANGED_POLICY}" == 000 ]] && return 0
+  set +o errexit
+  log "setting up the Secret failed; undoing what this run changed"
+  if [[ "${SECRET_CHANGED_POLICY}" == 1 && "$(read_policy)" == "$(secret_policy)" ]]; then
+    write_policy "${SECRET_OLD_POLICY}"
+    kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
+  fi
+  [[ "${SECRET_MADE_SECRET}" == 1 ]] && delete_owned_secret
+  [[ "${SECRET_MADE_NS}" == 1 ]] && delete_owned_namespace
+  set -o errexit
+}
+
 cmd_secret() {
   require_owned_cluster "put a Secret in"
   [[ -n "${ANTHROPIC_API_KEY:-}" ]] || die "ANTHROPIC_API_KEY is not set in this shell; nothing was created"
-  local current wanted
-  current="$(kubectl --context "${CONTEXT}" -n ate-system get configmap "${POLICY_CONFIGMAP}" \
-    -o jsonpath='{.data.namespace-policy\.yaml}')"
-  wanted="policies:
-- atespace: ${ATESPACE}
-  allowedNamespaces:
-  - ${SECRET_NAMESPACE}"
+  local current wanted ns_state secret_state=absent
+  current="$(read_policy)"
+  wanted="$(secret_policy)"
   if [[ "${current}" != "${wanted}" ]] && ! grep -qx 'policies: \[\]' <<<"${current}"; then
     die "the credential provider's namespace policy (ate-system/${POLICY_CONFIGMAP}) already grants something this script did not write; add atespace ${ATESPACE} -> ${SECRET_NAMESPACE} to it yourself"
   fi
-  kubectl --context "${CONTEXT}" create namespace "${SECRET_NAMESPACE}" --dry-run=client -o yaml |
-    kubectl --context "${CONTEXT}" apply -f - >/dev/null
+  ns_state="$(ownership "namespace/${SECRET_NAMESPACE}" "")" || die "cannot read namespace ${SECRET_NAMESPACE}; nothing was created"
+  [[ "${ns_state}" != foreign ]] ||
+    die "namespace ${SECRET_NAMESPACE} exists and this script did not create it (no ${OWNER_LABEL}=${OWNER_VALUE} label); nothing was created"
+  if [[ "${ns_state}" == ours ]]; then
+    secret_state="$(ownership "secret/${SECRET_NAME}" "${SECRET_NAMESPACE}")" || die "cannot read Secret ${SECRET_NAMESPACE}/${SECRET_NAME}; nothing was created"
+    [[ "${secret_state}" != foreign ]] ||
+      die "Secret ${SECRET_NAMESPACE}/${SECRET_NAME} exists and this script did not create it; nothing was changed"
+  fi
+  # From here on, a failure undoes what this run changed.
+  trap secret_undo EXIT
+  if [[ "${ns_state}" == absent ]]; then
+    SECRET_MADE_NS=1
+    kc create namespace "${SECRET_NAMESPACE}" --dry-run=client -o yaml |
+      kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
+      kc apply -f - >/dev/null
+  fi
+  [[ "${secret_state}" == absent ]] && SECRET_MADE_SECRET=1
   # The key goes through pipes only: never an argument, a file or a log line.
   printf '%s' "${ANTHROPIC_API_KEY}" |
-    kubectl --context "${CONTEXT}" -n "${SECRET_NAMESPACE}" create secret generic "${SECRET_NAME}" \
+    kc -n "${SECRET_NAMESPACE}" create secret generic "${SECRET_NAME}" \
       --from-file="${SECRET_KEY}"=/dev/stdin --dry-run=client -o yaml |
-    kubectl --context "${CONTEXT}" apply -f - >/dev/null
+    kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
+    kc apply -f - >/dev/null
   if [[ "${current}" != "${wanted}" ]]; then
     log "letting atespace ${ATESPACE} resolve Secrets in ${SECRET_NAMESPACE}"
-    kubectl --context "${CONTEXT}" -n ate-system create configmap "${POLICY_CONFIGMAP}" \
-      --from-literal=namespace-policy.yaml="${wanted}" --dry-run=client -o yaml |
-      kubectl --context "${CONTEXT}" apply -f - >/dev/null
-    kubectl --context "${CONTEXT}" -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
-    kubectl --context "${CONTEXT}" -n ate-system rollout status deployment/k8s-credential-provider --timeout=5m
+    SECRET_OLD_POLICY="${current}"
+    SECRET_CHANGED_POLICY=1
+    write_policy "${wanted}"
+    kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
+    kc -n ate-system rollout status deployment/k8s-credential-provider --timeout=5m
   fi
   set_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET "${SECRET_NAMESPACE}/${SECRET_NAME}/${SECRET_KEY}"
+  SECRET_DONE=1
   log "the Secret is ${SECRET_NAMESPACE}/${SECRET_NAME} (key ${SECRET_KEY}); delete it with $0 secret-delete"
 }
 
+# Undo `secret`, touching only what it made: its labelled Secret (by UID),
+# the policy entry it wrote when the policy still reads exactly that, and
+# its labelled namespace once nothing else is in it. Safe to run when
+# `secret` refused or never ran.
 cmd_secret_delete() {
   require_owned_cluster "delete a Secret from"
-  kubectl --context "${CONTEXT}" delete namespace "${SECRET_NAMESPACE}" --ignore-not-found --wait=true
-  kubectl --context "${CONTEXT}" -n ate-system create configmap "${POLICY_CONFIGMAP}" \
-    --from-literal=namespace-policy.yaml="policies: []" --dry-run=client -o yaml |
-    kubectl --context "${CONTEXT}" apply -f - >/dev/null
-  kubectl --context "${CONTEXT}" -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
+  local current ns_state
+  ns_state="$(ownership "namespace/${SECRET_NAMESPACE}" "")" || die "cannot read namespace ${SECRET_NAMESPACE}"
+  if [[ "${ns_state}" != absent ]]; then
+    case "$(ownership "secret/${SECRET_NAME}" "${SECRET_NAMESPACE}")" in
+      ours) delete_owned_secret; log "deleted Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
+      foreign) log "left Secret ${SECRET_NAMESPACE}/${SECRET_NAME} alone: this script did not create it" ;;
+      absent) ;;
+      *) die "cannot read Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
+    esac
+  fi
+  current="$(read_policy)"
+  if [[ "${current}" == "$(secret_policy)" ]]; then
+    write_policy "policies: []"
+    kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
+    log "removed atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE}"
+  elif grep -q -- "- atespace: ${ATESPACE}\$" <<<"${current}"; then
+    log "left the credential provider's namespace policy (ate-system/${POLICY_CONFIGMAP}) as it is: it changed since this script wrote it; remove atespace ${ATESPACE}'s entry yourself"
+  fi
+  if [[ "${ns_state}" == ours ]]; then
+    delete_owned_namespace
+  elif [[ "${ns_state}" == foreign ]]; then
+    log "left namespace ${SECRET_NAMESPACE} alone: this script did not create it"
+  fi
   unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET
-  log "deleted ${SECRET_NAMESPACE} with its Secret, and the atespace's grant"
 }
 
 case "${1:-}" in

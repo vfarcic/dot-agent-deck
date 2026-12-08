@@ -47,19 +47,36 @@ pub const MISSED_PONGS: u32 = 3;
 /// What the daemon pings the host at.
 pub const PING_EVERY: Duration = Duration::from_secs(10);
 
+/// How many applied frames wait for an end's consumer at most. Past it the
+/// pump stops reading the connection until the consumer catches up, so a
+/// peer that sends faster than the consumer applies is held back by the
+/// transport instead of growing this end's memory: one link frame is at most
+/// [`super::frame::MAX_FRAME_BYTES`], so the queue holds at most this many.
+pub const DELIVER_QUEUE: usize = 16;
+
+/// How many unsequenced frames (resizes, hook replies, process lists) wait
+/// for a connection at most. [`LinkEnd::control`] drops one past it, and
+/// says so; [`LinkEnd::control_wait`] waits for room.
+pub const CONTROL_QUEUE: usize = 256;
+
+/// The queue an end's consumer reads what the pump applied from.
+pub fn deliver_queue() -> (mpsc::Sender<Inbound>, mpsc::Receiver<Inbound>) {
+    mpsc::channel(DELIVER_QUEUE)
+}
+
 /// One end of a link, kept across connections.
 #[derive(Debug)]
 pub struct LinkEnd {
     out: std::sync::Mutex<OutLog>,
     pushed: Notify,
     applied: AtomicU64,
-    control_tx: mpsc::UnboundedSender<Frame>,
-    control_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Frame>>,
+    control_tx: mpsc::Sender<Frame>,
+    control_rx: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
 }
 
 impl LinkEnd {
     pub fn new(bound: Bound) -> Self {
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE);
         Self {
             out: std::sync::Mutex::new(OutLog::new(bound)),
             pushed: Notify::new(),
@@ -78,8 +95,24 @@ impl LinkEnd {
     }
 
     /// Queue an unsequenced frame for the live connection, or the next one.
+    /// Past [`CONTROL_QUEUE`] waiting frames it is dropped, with a warning:
+    /// what goes this way is either repeated (a resize) or answered again
+    /// (a process list).
     pub fn control(&self, frame: Frame) {
-        let _ = self.control_tx.send(frame);
+        if let Err(mpsc::error::TrySendError::Full(frame)) = self.control_tx.try_send(frame) {
+            tracing::warn!(
+                frame = frame_name(&frame),
+                queued = CONTROL_QUEUE,
+                "agent link: the control queue is full; dropped a frame"
+            );
+        }
+    }
+
+    /// [`Self::control`], waiting for room instead of dropping: for a frame
+    /// that is part of a longer answer (a hook reply's chunks), so a flood
+    /// slows its producer down rather than losing the middle of an answer.
+    pub async fn control_wait(&self, frame: Frame) {
+        let _ = self.control_tx.send(frame).await;
     }
 
     /// The newest inbound `seq` applied.
@@ -100,6 +133,17 @@ impl LinkEnd {
 
     fn lock_out(&self) -> std::sync::MutexGuard<'_, OutLog> {
         self.out.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A frame's kind, for a log line that must not carry its contents.
+fn frame_name(frame: &Frame) -> &'static str {
+    match frame {
+        Frame::Resize { .. } => "resize",
+        Frame::HookReply { .. } => "hook_reply",
+        Frame::Procs { .. } => "procs",
+        Frame::ProcsReply(_) => "procs_reply",
+        _ => "other",
     }
 }
 
@@ -176,7 +220,7 @@ pub async fn pump<S>(
     ws: WebSocketStream<S>,
     end: &Arc<LinkEnd>,
     peer_applied: u64,
-    deliver: &mpsc::UnboundedSender<Inbound>,
+    deliver: &mpsc::Sender<Inbound>,
     options: PumpOptions,
 ) -> PumpEnd
 where
@@ -215,13 +259,15 @@ where
             match frame {
                 Frame::Seq(seq, body) => {
                     let weight = body.weight();
-                    // No `.await` between the check, the hand-over and the
-                    // record: see the module docs.
+                    // Room for the frame first, waiting while the consumer
+                    // is behind; then no `.await` between the check, the
+                    // hand-over and the record: see the module docs.
+                    let Ok(room) = deliver.reserve().await else {
+                        return PumpEnd::ConsumerGone;
+                    };
                     let mut applied = Applied(end.applied());
                     if applied.admit(seq) {
-                        if deliver.send(Inbound::Seq(body)).is_err() {
-                            return PumpEnd::ConsumerGone;
-                        }
+                        room.send(Inbound::Seq(body));
                         end.applied.store(applied.0, Ordering::SeqCst);
                         unacked_bytes += weight;
                         if unacked_bytes >= ACK_BYTES {
@@ -233,14 +279,14 @@ where
                 Frame::Ack(seq) => end.lock_out().ack(seq),
                 Frame::Error(error) => {
                     let why = format!("{}: {}", error.code, error.message);
-                    let _ = deliver.send(Inbound::Control(Frame::Error(error)));
+                    let _ = deliver.send(Inbound::Control(Frame::Error(error))).await;
                     return PumpEnd::Protocol(why);
                 }
                 Frame::Hello(_) | Frame::Attach(_) => {
                     return PumpEnd::Protocol("a second greeting on one connection".into());
                 }
                 other => {
-                    if deliver.send(Inbound::Control(other)).is_err() {
+                    if deliver.send(Inbound::Control(other)).await.is_err() {
                         return PumpEnd::ConsumerGone;
                     }
                 }
@@ -403,8 +449,8 @@ mod tests {
         const N: usize = 3000;
         let daemon = Arc::new(LinkEnd::new(Bound::DAEMON));
         let host = Arc::new(LinkEnd::new(Bound::HOST));
-        let (to_daemon, mut daemon_rx) = mpsc::unbounded_channel();
-        let (to_host, mut host_rx) = mpsc::unbounded_channel();
+        let (to_daemon, mut daemon_rx) = deliver_queue();
+        let (to_host, mut host_rx) = deliver_queue();
 
         // The host produces output lines and hook events; the daemon
         // keystrokes. Half are pushed before the first connection.
@@ -526,12 +572,74 @@ mod tests {
         );
     }
 
+    /// A consumer that stops taking frames holds the pump back: no more
+    /// than [`DELIVER_QUEUE`] applied frames wait for it, the rest stay
+    /// unapplied in the peer's log, and every frame still arrives, once and
+    /// in order, when the consumer reads again.
+    #[tokio::test]
+    async fn a_slow_consumer_holds_the_pump_back() {
+        const N: usize = 200;
+        let daemon = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let host = Arc::new(LinkEnd::new(Bound::HOST));
+        for i in 0..N {
+            host.push(Sequenced::Out {
+                generation: 1,
+                bytes: format!("o{i};").into_bytes(),
+            })
+            .unwrap();
+        }
+        let (mut d_ws, mut h_ws) = ws_pair().await;
+        let (host_peer_applied, daemon_peer_applied) =
+            greet(&mut d_ws, &mut h_ws, &daemon, &host).await;
+        let (to_daemon, mut daemon_rx) = deliver_queue();
+        let (to_host, _host_rx) = deliver_queue();
+        let (d_end, h_end) = (Arc::clone(&daemon), Arc::clone(&host));
+        let d_task = tokio::spawn(async move {
+            pump(
+                d_ws,
+                &d_end,
+                daemon_peer_applied,
+                &to_daemon,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        let h_task = tokio::spawn(async move {
+            pump(
+                h_ws,
+                &h_end,
+                host_peer_applied,
+                &to_host,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            daemon.applied() <= DELIVER_QUEUE as u64 + 1,
+            "the pump applied {} frames for a consumer holding none",
+            daemon.applied()
+        );
+        let mut got = String::new();
+        for _ in 0..N {
+            let next = tokio::time::timeout(Duration::from_secs(10), daemon_rx.recv())
+                .await
+                .expect("frames keep arriving")
+                .expect("pump alive");
+            got.push_str(&String::from_utf8(out_bytes(next)).unwrap());
+        }
+        let want: String = (0..N).map(|i| format!("o{i};")).collect();
+        assert_eq!(got, want);
+        d_task.abort();
+        h_task.abort();
+    }
+
     /// A peer that stops answering pings is given up on.
     #[tokio::test]
     async fn an_unresponsive_peer_ends_the_pump() {
         let (a, b) = ws_pair().await;
         let end = Arc::new(LinkEnd::new(Bound::DAEMON));
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = deliver_queue();
         // `b` is never read, so no pong is ever written.
         let outcome = tokio::time::timeout(
             Duration::from_secs(10),
@@ -560,8 +668,8 @@ mod tests {
             Arc::new(LinkEnd::new(Bound::DAEMON)),
             Arc::new(LinkEnd::new(Bound::HOST)),
         );
-        let (d_tx, _d_rx) = mpsc::unbounded_channel();
-        let (h_tx, _h_rx) = mpsc::unbounded_channel();
+        let (d_tx, _d_rx) = deliver_queue();
+        let (h_tx, _h_rx) = deliver_queue();
         let host = tokio::spawn(async move {
             pump(b, &h_end, 0, &h_tx, PumpOptions { ping_every: None }).await
         });
@@ -587,7 +695,7 @@ mod tests {
     async fn a_bad_frame_ends_the_pump() {
         let (a, mut b) = ws_pair().await;
         let end = Arc::new(LinkEnd::new(Bound::DAEMON));
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = deliver_queue();
         let task =
             tokio::spawn(
                 async move { pump(a, &end, 0, &tx, PumpOptions { ping_every: None }).await },

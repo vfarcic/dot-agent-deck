@@ -1498,6 +1498,33 @@ pub(crate) const FORCE_REAP_DEADLINE: Duration = Duration::from_millis(
         / FORCE_REAP_DEADLINE_DIVISOR,
 );
 
+/// PRD #2662 M2: the least time `shutdown_all_graceful`'s phase 4 waits for
+/// the actor deletes of agents in Substrate, even when phases 2–3 used their
+/// whole bound: an actor's delete is one request to the cluster, and without
+/// a floor a stop with a wedged child gave it none and left the actor behind.
+/// Taken from the headroom [`FORCE_REAP_DEADLINE`] leaves, and pinned below
+/// to stay inside it.
+pub(crate) const ACTOR_CLEANUP_FLOOR: Duration = Duration::from_millis(500);
+
+/// When phase 4 stops waiting: the teardown's own deadline, or
+/// [`ACTOR_CLEANUP_FLOOR`] after `now`, whichever is later.
+#[cfg(unix)]
+fn cleanup_deadline(
+    teardown_deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> std::time::Instant {
+    teardown_deadline.max(now + ACTOR_CLEANUP_FLOOR)
+}
+
+const _: () = assert!(
+    AGENT_TERMINATE_GRACE.as_millis()
+        + FORCE_REAP_DEADLINE.as_millis()
+        + ACTOR_CLEANUP_FLOOR.as_millis()
+        < DAEMON_STOP_POLL_BUDGET.as_millis(),
+    "the actor deletes' floor must fit inside the window a stop client polls for, after the \
+     SIGTERM grace and the reap"
+);
+
 // Both pinned at compile time rather than left to the prose above, the same way
 // the wrapper's grace ordering is: the arithmetic is only sound while a stop
 // client waits longer than the SIGTERM grace it is waiting through, and the
@@ -5105,6 +5132,12 @@ impl crate::hook_provenance::HookTokenDirectory for AgentPtyRegistry {
 /// clients show it ([`AgentRecord::placement`], [`PlacementNotice`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlacementView {
+    /// Where the agent runs. [`crate::daemon_protocol::RunsIn`] has no
+    /// catch-all variant on purpose (a start naming an unknown place is
+    /// refused), so a client of this build fails to read a record naming a
+    /// place it does not know: before a daemon reports a second remote place,
+    /// give this field a display type of its own with a `#[serde(other)]`
+    /// variant, as [`LinkView`] has.
     pub runs_in: crate::daemon_protocol::RunsIn,
     /// The atespace of the agent's actor; `None` off a cluster (the e2e
     /// direct host).
@@ -17146,8 +17179,12 @@ impl AgentPtyRegistry {
         // PRD #2662 M2: the record reads its placement from the launch.
         #[cfg(unix)]
         let placement_source = remote_launch(&opts.placement);
+        #[cfg(unix)]
+        let placement = placement_source
+            .clone()
+            .map(|launch| launch as Arc<dyn PlacementSource>);
         #[cfg(not(unix))]
-        let placement_source: Option<Arc<dyn PlacementSource>> = None;
+        let placement: Option<Arc<dyn PlacementSource>> = None;
         // PRD #1790 (round-4 re-audit A): the fork records the pane's
         // session itself ([`PaneForks`]), whatever happens after it.
         let guard = match remote_launch(&opts.placement) {
@@ -17621,9 +17658,7 @@ impl AgentPtyRegistry {
             composer_install,
             #[cfg(target_os = "linux")]
             composer: None,
-            placement: placement_source
-                .clone()
-                .map(|launch| launch as Arc<dyn PlacementSource>),
+            placement,
         };
 
         // Use the id we pre-allocated above (before spawn) and injected
@@ -24180,13 +24215,17 @@ impl AgentPtyRegistry {
         Self::force_kill_and_reap_all(agents);
 
         // Phase 4, PRD #2662 M2: an agent in Substrate is deleted by its link
-        // session's thread once its PTY is gone. Wait for those deletes, but
-        // only until the deadline phases 1–3 already allow, so a stop client's
-        // window is unchanged; an actor whose delete does not land by then is
-        // named by its own warning.
+        // session's thread once its PTY is gone. Wait for those deletes until
+        // the deadline phases 1–3 allow, and at least [`ACTOR_CLEANUP_FLOOR`]
+        // past phase 3 (which can spend that whole bound on one wedged
+        // child), still inside the stop clients' window; an actor whose
+        // delete does not land by then is named by its own warning.
         #[cfg(unix)]
         {
-            let pending = crate::agent_link::remote_pty::wait_for_cleanups(teardown_deadline);
+            let pending = crate::agent_link::remote_pty::wait_for_cleanups(cleanup_deadline(
+                teardown_deadline,
+                std::time::Instant::now(),
+            ));
             if pending > 0 {
                 tracing::warn!(
                     pending,
@@ -38774,6 +38813,19 @@ mod spawn_tests {
     // Issue #581 — one wedged agent's reap must not starve its siblings of
     // their phase-3 SIGKILL.
     // ---------------------------------------------------------------------
+
+    /// PRD #2662 M2: phase 4 waits at least [`ACTOR_CLEANUP_FLOOR`] for actor
+    /// deletes, even when phases 2–3 spent the teardown's whole bound, and
+    /// no more than the bound when time is left in it.
+    #[cfg(unix)]
+    #[test]
+    fn the_actor_deletes_get_a_floor_past_a_spent_teardown() {
+        let now = std::time::Instant::now();
+        let spent = now - Duration::from_secs(1);
+        assert_eq!(cleanup_deadline(spent, now), now + ACTOR_CLEANUP_FLOOR);
+        let later = now + Duration::from_secs(2);
+        assert_eq!(cleanup_deadline(later, now), later);
+    }
 
     /// Issue #581 (regression): phase 3 must force-kill *every* surviving
     /// agent, even when the first one it touches never finishes being reaped.

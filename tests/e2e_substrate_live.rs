@@ -45,7 +45,8 @@ fn kind_script(arg: &str) -> std::process::Output {
         .expect("run scripts/substrate-kind.sh")
 }
 
-/// Deletes the run's Secret, however the test ends.
+/// Deletes the run's Secret, however the test ends, from before `secret`
+/// runs.
 struct SecretGuard;
 
 impl Drop for SecretGuard {
@@ -85,13 +86,15 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     }));
     let (cluster, image) = cluster_image.expect("preflight passed");
 
+    // The guard first: `secret-delete` touches only what `secret` created,
+    // so it is safe after a `secret` that refused or failed part way.
+    let _secret = SecretGuard;
     let secret = kind_script("secret");
     assert!(
         secret.status.success(),
         "scripts/substrate-kind.sh secret: {}",
         String::from_utf8_lossy(&secret.stderr)
     );
-    let _secret = SecretGuard;
     let secret_ref = read_env(&cluster.env_file)
         .into_iter()
         .find(|(k, _)| k == "DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET")

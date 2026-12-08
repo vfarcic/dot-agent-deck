@@ -101,7 +101,7 @@ fn start(generation: u32, command: &str) -> Sequenced {
 
 /// Read until `pred` holds over the output seen so far.
 async fn output_until(
-    rx: &mut mpsc::UnboundedReceiver<Inbound>,
+    rx: &mut mpsc::Receiver<Inbound>,
     seen: &mut String,
     events: &mut Vec<Event>,
     pred: impl Fn(&str, &[Event]) -> bool,
@@ -157,7 +157,7 @@ async fn the_first_attach_starts_and_a_second_resumes() {
     assert_eq!(hello.generation, 0);
 
     let end = Arc::new(LinkEnd::new(Bound::DAEMON));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = session::deliver_queue();
     end.push(start(
         1,
         "printf 'pane=%s home=%s\\n' \"$DOT_AGENT_DECK_PANE_ID\" \"$HOME\"; while read l; do echo \"got:$l\"; done",
@@ -266,4 +266,71 @@ async fn the_first_attach_starts_and_a_second_resumes() {
     })
     .await;
     second.abort();
+}
+
+/// A hook connection longer than one link frame carries is refused whole,
+/// so it never sits unsendable in the host's log, and the next, ordinary
+/// hook still arrives.
+#[tokio::test]
+async fn an_oversized_hook_is_refused_and_the_next_one_arrives() {
+    let served = serve_host().await;
+    let (ws, hello) = attach(&served.socket, &"e".repeat(64), 0).await;
+    let Frame::Hello(hello) = hello else {
+        panic!("hello: {hello:?}")
+    };
+    let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+    let (tx, mut rx) = session::deliver_queue();
+    let pump_end = Arc::clone(&end);
+    let pump = tokio::spawn(async move {
+        session::pump(
+            ws,
+            &pump_end,
+            hello.in_applied,
+            &tx,
+            PumpOptions { ping_every: None },
+        )
+        .await
+    });
+
+    let hook_socket = served.hook_socket.clone();
+    let mut big = tokio::net::UnixStream::connect(&hook_socket).await.unwrap();
+    let payload = vec![b'x'; crate::agent_link::frame::MAX_HOOK_BYTES + 1];
+    // The host may close before every byte is written.
+    let _ = big.write_all(&payload).await;
+    let _ = big.shutdown().await;
+    let mut rest = Vec::new();
+    let _ = big.read_to_end(&mut rest).await;
+
+    let small = tokio::spawn(async move {
+        let mut stream = tokio::net::UnixStream::connect(hook_socket).await.unwrap();
+        stream.write_all(b"{\"small\":1}\n").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply).await;
+    });
+    let (mut seen, mut events) = (String::new(), Vec::new());
+    output_until(&mut rx, &mut seen, &mut events, |_, e| {
+        e.iter().any(|e| matches!(e, Event::Hook { .. }))
+    })
+    .await;
+    let hooks: Vec<Vec<u8>> = events.iter().filter_map(Event::hook_bytes).collect();
+    assert_eq!(
+        hooks,
+        vec![b"{\"small\":1}\n".to_vec()],
+        "only the small hook"
+    );
+    let conn = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Hook { conn, .. } => Some(*conn),
+            _ => None,
+        })
+        .unwrap();
+    end.control(Frame::HookReply {
+        conn,
+        fin: true,
+        bytes: Vec::new(),
+    });
+    small.await.unwrap();
+    pump.abort();
 }

@@ -1,0 +1,405 @@
+#![cfg(feature = "e2e")]
+#![cfg(target_os = "linux")]
+
+//! PRD #2662 M2: `scripts/substrate-kind.sh secret` and `secret-delete`
+//! against a stand-in cluster — fake `docker`, `kind` and `kubectl` that keep
+//! the cluster's namespaces, Secrets and credential policy in files — so the
+//! ownership rules of the real-agent test's Secret are checked without KinD
+//! and without a real key: what `secret` creates is labelled and undone when
+//! it fails part way, and `secret-delete` removes only that.
+
+dot_agent_deck_test_harness::link!();
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use spec::spec;
+
+const CLUSTER: &str = "dad-secret-test";
+const ATESPACE: &str = "dad-kind";
+/// Not a key: the stand-in cluster only stores it, and the test checks it
+/// never appears on a command line.
+const DUMMY_KEY: &str = "dummy-value-for-the-stand-in-cluster";
+const OWNER: &str = "dot-agent-deck-substrate-kind";
+
+/// `kubectl` with the cluster kept under `$FAKE_STATE`: `ns/<name>` holds a
+/// namespace's `created-by` label, `secret/<ns>/<name>` a Secret's label, uid
+/// and data, `others/<ns>` other objects' names, `policy` the credential
+/// provider's policy. `$FAKE_FAIL` names a step that fails. Every call is
+/// logged (its arguments only) to `calls.log`.
+const FAKE_KUBECTL: &str = r#"#!/usr/bin/env bash
+set -u
+S="${FAKE_STATE}"
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --context) shift 2 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+ns=""
+if [[ "${1:-}" == "-n" ]]; then ns="$2"; shift 2; fi
+printf '%s %s\n' "${ns}" "$*" >>"${S}/calls.log"
+fail() { [[ "${FAKE_FAIL:-}" == "$1" ]] && { echo "fake kubectl: failing $1" >&2; exit 1; }; return 0; }
+field() { sed -n "s/^$1: //p" <<<"$2"; }
+case "$1" in
+  get)
+    case "$2" in
+      configmap) cat "${S}/policy" ;;
+      namespace/*)
+        n="${2#namespace/}"
+        if [[ -f "${S}/ns/${n}" ]]; then printf '%s|%s' "${n}" "$(cat "${S}/ns/${n}")"; fi
+        ;;
+      secret/*)
+        n="${2#secret/}"; f="${S}/secret/${ns}/${n}"
+        if [[ -f "${f}" ]]; then printf '%s|%s' "${n}" "$(sed -n 1p "${f}")"; fi
+        ;;
+      secret)
+        f="${S}/secret/${ns}/$3"
+        [[ -f "${f}" ]] || { echo "NotFound" >&2; exit 1; }
+        sed -n 2p "${f}" | tr -d '\n'
+        ;;
+      secrets,*)
+        fail list
+        for f in "${S}/secret/${ns}"/*; do [[ -f "${f}" ]] && echo "secret/$(basename "${f}")"; done
+        if [[ -f "${S}/others/${ns}" ]]; then cat "${S}/others/${ns}"; fi
+        echo configmap/kube-root-ca.crt
+        echo serviceaccount/default
+        ;;
+      *) echo "fake kubectl: unexpected get $*" >&2; exit 1 ;;
+    esac
+    ;;
+  create)
+    case "$2" in
+      namespace) printf 'kind: Namespace\nname: %s\n' "$3" ;;
+      secret)
+        data="$(base64 -w0)"
+        printf 'kind: Secret\nnamespace: %s\nname: %s\ndata: %s\n' "${ns}" "$4" "${data}"
+        ;;
+      configmap)
+        for a in "$@"; do
+          case "${a}" in
+            --from-literal=namespace-policy.yaml=*) value="${a#--from-literal=namespace-policy.yaml=}" ;;
+          esac
+        done
+        printf 'kind: ConfigMap\npolicy: %s\n' "$(printf '%s' "${value}" | base64 -w0)"
+        ;;
+      *) echo "fake kubectl: unexpected create $*" >&2; exit 1 ;;
+    esac
+    ;;
+  label)
+    label=""
+    for a in "$@"; do
+      case "${a}" in created-by=*) label="${a#created-by=}" ;; esac
+    done
+    cat
+    printf 'label: %s\n' "${label}"
+    ;;
+  apply)
+    doc="$(cat)"
+    case "$(field kind "${doc}")" in
+      Namespace)
+        n="$(field name "${doc}")"; mkdir -p "${S}/ns"
+        if [[ -n "$(field label "${doc}")" || ! -f "${S}/ns/${n}" ]]; then
+          printf '%s' "$(field label "${doc}")" >"${S}/ns/${n}"
+        fi
+        ;;
+      Secret)
+        fail secret-apply
+        n="$(field name "${doc}")"; sns="$(field namespace "${doc}")"
+        mkdir -p "${S}/secret/${sns}"; f="${S}/secret/${sns}/${n}"
+        uid="$( [[ -f "${f}" ]] && sed -n 2p "${f}" || echo "uid-${RANDOM}${RANDOM}" )"
+        printf '%s\n%s\n%s\n' "$(field label "${doc}")" "${uid}" "$(field data "${doc}")" >"${f}"
+        ;;
+      ConfigMap)
+        fail policy-apply
+        field policy "${doc}" | base64 -d >"${S}/policy"
+        ;;
+      *) echo "fake kubectl: unexpected apply" >&2; exit 1 ;;
+    esac
+    ;;
+  delete)
+    if [[ "$2" == "--raw" ]]; then
+      path="$3"; body="$5"
+      sns="$(cut -d/ -f5 <<<"${path}")"; n="$(cut -d/ -f7 <<<"${path}")"
+      f="${S}/secret/${sns}/${n}"
+      want="$(sed -n 's/.*"uid":"\([^"]*\)".*/\1/p' "${body}")"
+      [[ -f "${f}" && "$(sed -n 2p "${f}")" == "${want}" ]] || { echo "Conflict: uid precondition" >&2; exit 1; }
+      rm -f "${f}"
+    elif [[ "$2" == "namespace" ]]; then
+      rm -rf "${S}/ns/$3" "${S}/secret/$3" "${S}/others/$3"
+    else
+      echo "fake kubectl: unexpected delete $*" >&2; exit 1
+    fi
+    ;;
+  rollout)
+    case "$2" in
+      restart) echo restart >>"${S}/restarts" ;;
+      status) fail rollout-status ;;
+    esac
+    ;;
+  *) echo "fake kubectl: unexpected $*" >&2; exit 1 ;;
+esac
+"#;
+
+const FAKE_KIND: &str = r#"#!/usr/bin/env bash
+case "$1 $2" in
+  "get clusters") echo "${FAKE_CLUSTER}" ;;
+  *) echo "fake kind: unexpected $*" >&2; exit 1 ;;
+esac
+"#;
+
+/// A local Linux Docker Engine whose node container is `node-1`.
+const FAKE_DOCKER: &str = r#"#!/usr/bin/env bash
+case "$1" in
+  info)
+    case "$*" in
+      *OperatingSystem*) echo "Ubuntu" ;;
+      *OSType*) echo linux ;;
+    esac ;;
+  context) echo "unix:///var/run/docker.sock" ;;
+  inspect) echo node-1 ;;
+  *) echo "fake docker: unexpected $*" >&2; exit 1 ;;
+esac
+"#;
+
+/// The stand-in cluster: the script's directory with the fakes in its
+/// `bin`, the ownership record and env file `up` would have written, and an
+/// empty credential policy.
+struct Cluster {
+    _dir: tempfile::TempDir,
+    dir: PathBuf,
+    state: PathBuf,
+}
+
+impl Cluster {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("dad-kind-secret-")
+            .tempdir_in(common::harness_temp_root())
+            .expect("a scratch dir");
+        let root = dir.path().to_path_buf();
+        let bin = root.join("bin");
+        let state = root.join("state");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(state.join("ns")).unwrap();
+        for (name, body) in [
+            ("kubectl", FAKE_KUBECTL),
+            ("kind", FAKE_KIND),
+            ("docker", FAKE_DOCKER),
+        ] {
+            let path = bin.join(name);
+            std::fs::write(&path, body).unwrap();
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            root.join(format!("owner-{CLUSTER}")),
+            format!("cluster={CLUSTER}\nnode=node-1\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("substrate-kind-{CLUSTER}.env")),
+            format!("DAD_SUBSTRATE_KIND_CLUSTER={CLUSTER}\n"),
+        )
+        .unwrap();
+        std::fs::write(state.join("policy"), "policies: []").unwrap();
+        Self {
+            _dir: dir,
+            dir: root,
+            state,
+        }
+    }
+
+    fn run(&self, command: &str, fail: Option<&str>) -> Output {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh");
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        Command::new("bash")
+            .arg(script)
+            .arg(command)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", &self.dir)
+            .env("DAD_SUBSTRATE_KIND_DIR", &self.dir)
+            .env("DAD_SUBSTRATE_KIND_CLUSTER", CLUSTER)
+            .env("DAD_SUBSTRATE_ATESPACE", ATESPACE)
+            .env("ANTHROPIC_API_KEY", DUMMY_KEY)
+            .env("FAKE_STATE", &self.state)
+            .env("FAKE_CLUSTER", CLUSTER)
+            .env("FAKE_FAIL", fail.unwrap_or(""))
+            .output()
+            .expect("run the script")
+    }
+
+    fn namespace(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.state.join("ns").join(name)).ok()
+    }
+
+    fn secret(&self, ns: &str, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.state.join("secret").join(ns).join(name)).ok()
+    }
+
+    fn put_secret(&self, ns: &str, name: &str, label: &str) {
+        let dir = self.state.join("secret").join(ns);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), format!("{label}\nuid-{name}\ndata\n")).unwrap();
+    }
+
+    fn policy(&self) -> String {
+        std::fs::read_to_string(self.state.join("policy")).unwrap()
+    }
+
+    fn env_file(&self) -> String {
+        std::fs::read_to_string(self.dir.join(format!("substrate-kind-{CLUSTER}.env"))).unwrap()
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.state.join("calls.log")).unwrap_or_default()
+    }
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "exit {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn granted() -> String {
+    format!("policies:\n- atespace: {ATESPACE}\n  allowedNamespaces:\n  - dad-secrets")
+}
+
+/// Scenario: on a stand-in cluster with nothing in it, run `scripts/substrate-kind.sh secret` with a dummy key, then `secret-delete`. The first creates the labelled namespace and Secret, grants the atespace and records the Secret's name; the second removes all three, and the key never appears on a command line.
+#[spec("substrate/secret/001")]
+#[test]
+fn secret_001_setup_and_cleanup_round_trip() {
+    let cluster = Cluster::new();
+    let out = cluster.run("secret", None);
+    assert!(out.status.success(), "secret: {}", text(&out));
+    assert_eq!(cluster.namespace("dad-secrets").as_deref(), Some(OWNER));
+    let secret = cluster
+        .secret("dad-secrets", "anthropic")
+        .expect("the Secret");
+    assert!(secret.starts_with(&format!("{OWNER}\n")), "{secret}");
+    assert_eq!(cluster.policy(), granted());
+    assert!(
+        cluster
+            .env_file()
+            .contains("DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET=dad-secrets/anthropic/api-key")
+    );
+
+    let out = cluster.run("secret-delete", None);
+    assert!(out.status.success(), "secret-delete: {}", text(&out));
+    assert_eq!(cluster.secret("dad-secrets", "anthropic"), None);
+    assert_eq!(cluster.namespace("dad-secrets"), None);
+    assert_eq!(cluster.policy(), "policies: []");
+    assert!(!cluster.env_file().contains("ANTHROPIC_SECRET"));
+    assert!(
+        !cluster.calls().contains(DUMMY_KEY),
+        "the key went through a command line: {}",
+        cluster.calls()
+    );
+}
+
+/// Scenario: after `secret`, someone adds an unrelated Secret to the namespace and another atespace's grant to the credential policy; `secret-delete` then deletes only the script's own Secret and leaves the namespace, the other Secret and the changed policy as they are.
+#[spec("substrate/secret/002")]
+#[test]
+fn secret_002_cleanup_keeps_what_the_script_did_not_create() {
+    let cluster = Cluster::new();
+    let out = cluster.run("secret", None);
+    assert!(out.status.success(), "secret: {}", text(&out));
+    cluster.put_secret("dad-secrets", "other", "");
+    let widened = format!(
+        "{}\n- atespace: someone-else\n  allowedNamespaces:\n  - dad-secrets",
+        granted()
+    );
+    std::fs::write(cluster.state.join("policy"), &widened).unwrap();
+
+    let out = cluster.run("secret-delete", None);
+    assert!(out.status.success(), "secret-delete: {}", text(&out));
+    assert_eq!(
+        cluster.secret("dad-secrets", "anthropic"),
+        None,
+        "its own Secret goes"
+    );
+    assert!(
+        cluster.secret("dad-secrets", "other").is_some(),
+        "the unrelated Secret stays"
+    );
+    assert_eq!(
+        cluster.namespace("dad-secrets").as_deref(),
+        Some(OWNER),
+        "a namespace holding something else stays"
+    );
+    assert_eq!(cluster.policy(), widened, "a changed policy is left alone");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("kept namespace dad-secrets"), "{said}");
+    assert!(
+        said.contains("remove atespace dad-kind's entry yourself"),
+        "{said}"
+    );
+}
+
+/// Scenario: `secret` fails part way — once while applying the Secret, once while the credential provider restarts with the new grant. Each failed run exits non-zero and leaves no Secret, no namespace and the policy it found, and records nothing in the env file.
+#[spec("substrate/secret/003")]
+#[test]
+fn secret_003_a_failed_setup_undoes_what_it_changed() {
+    for step in ["secret-apply", "rollout-status"] {
+        let cluster = Cluster::new();
+        let out = cluster.run("secret", Some(step));
+        assert!(
+            !out.status.success(),
+            "{step}: the setup fails: {}",
+            text(&out)
+        );
+        assert_eq!(cluster.secret("dad-secrets", "anthropic"), None, "{step}");
+        assert_eq!(cluster.namespace("dad-secrets"), None, "{step}");
+        assert_eq!(cluster.policy(), "policies: []", "{step}");
+        assert!(!cluster.env_file().contains("ANTHROPIC_SECRET"), "{step}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("undoing what this run changed"),
+            "{step}: {}",
+            text(&out)
+        );
+    }
+}
+
+/// Scenario: the namespace already exists without the script's label and holds a Secret of the same name. `secret` refuses before changing anything, and `secret-delete` afterwards leaves the namespace and that Secret in place.
+#[spec("substrate/secret/004")]
+#[test]
+fn secret_004_refuses_and_keeps_a_namespace_it_did_not_create() {
+    let cluster = Cluster::new();
+    std::fs::write(cluster.state.join("ns").join("dad-secrets"), "").unwrap();
+    cluster.put_secret("dad-secrets", "anthropic", "");
+    let before = cluster.secret("dad-secrets", "anthropic");
+
+    let out = cluster.run("secret", None);
+    assert!(!out.status.success(), "secret refuses: {}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("this script did not create it"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(cluster.secret("dad-secrets", "anthropic"), before);
+    assert_eq!(cluster.policy(), "policies: []");
+
+    let out = cluster.run("secret-delete", None);
+    assert!(out.status.success(), "secret-delete: {}", text(&out));
+    assert_eq!(
+        cluster.secret("dad-secrets", "anthropic"),
+        before,
+        "not its Secret"
+    );
+    assert_eq!(
+        cluster.namespace("dad-secrets").as_deref(),
+        Some(""),
+        "not its namespace"
+    );
+}

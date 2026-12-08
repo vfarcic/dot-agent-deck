@@ -20585,9 +20585,39 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.
 - **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the KinD cluster (`DAD_SUBSTRATE_KIND_KUBECONFIG`) or its agent image, as in CI.
 - **Agent:** shell, in an actor from the deck's agent image on the KinD cluster `scripts/substrate-kind.sh up` creates.
-- **Asserts:** a daemon with complete settings offers Substrate; a start with Run in: Substrate creates the template and actor, the agent's first line and a typed line come back through the router, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
+- **Asserts:** a daemon with complete settings offers Substrate; a start with Run in: Substrate creates the template and actor, the agent's first line and a typed line come back through the router, a status hook the agent sends with the image's `dot-agent-deck hook` passes the hook client's peer check against the host's socket inside the gVisor sandbox and is relayed into the daemon, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
 - **Does not assert:** a real agent or the Anthropic key's route (`substrate/live/001`), either client's form (`substrate/pane/001`), reconnecting across a cut (`substrate/host/003`), or a cluster other than KinD.
 - **Platform coverage:** linux (Docker Engine; the script refuses Docker Desktop).
+
+#### substrate/secret
+
+##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`): `scripts/substrate-kind.sh` against fake `docker`, `kind` and `kubectl` that keep the cluster's state in files; no cluster, no key.
+- **Agent:** none.
+- **Asserts:** `secret` with a dummy key creates the namespace and Secret labelled `created-by=dot-agent-deck-substrate-kind`, grants the atespace in the credential provider's policy and records the Secret in the env file; `secret-delete` removes all three; the key never appears on a command line.
+- **Does not assert:** a real cluster or credential provider (`substrate/live/001`).
+- **Platform coverage:** linux.
+
+##### substrate/secret/002 — `secret-delete` keeps an unrelated Secret, the namespace holding it, and a policy someone else changed.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** after `secret`, an unrelated Secret in the namespace and another atespace's grant in the policy survive `secret-delete`, which deletes only its own Secret (by UID) and says what it kept.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/003 — A `secret` that fails part way undoes what it changed.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** a failure applying the Secret, and one while the credential provider restarts, each exit non-zero and leave no Secret, no namespace, the policy as found and no env line.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/004 — `secret` refuses a namespace it did not create, and `secret-delete` leaves it alone.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** with an unlabelled namespace holding a Secret of the same name, `secret` refuses before changing anything, and `secret-delete` leaves both and the policy untouched.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
 
 #### substrate/live
 

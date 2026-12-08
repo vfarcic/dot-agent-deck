@@ -126,13 +126,14 @@ pub struct HostOptions {
 pub struct Host {
     pub options: HostOptions,
     link: Arc<LinkEnd>,
-    inbound: mpsc::UnboundedSender<Inbound>,
+    inbound: mpsc::Sender<Inbound>,
     /// The session key the first attach claimed the host with.
     session_key: Mutex<Option<String>>,
     /// Random per host process, read at the first attach (not at boot: an
     /// actor resumed from a snapshot must not share it).
     boot_id: Mutex<Option<String>>,
-    /// The live connection's cancel switch.
+    /// The live connection's cancel switch. `attached` changes only under
+    /// this lock, so the two never disagree.
     current: Mutex<Option<Arc<Notify>>>,
     attached: AtomicBool,
     /// Attaches accepted since the host started.
@@ -145,8 +146,8 @@ pub struct Host {
 impl Host {
     /// A host with no agent and no session, and the receiver of what its
     /// links deliver, which [`Host::run_inbound`] consumes.
-    pub fn new(options: HostOptions) -> (Arc<Self>, mpsc::UnboundedReceiver<Inbound>) {
-        let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    pub fn new(options: HostOptions) -> (Arc<Self>, mpsc::Receiver<Inbound>) {
+        let (inbound, inbound_rx) = session::deliver_queue();
         let host = Arc::new(Self {
             options,
             link: Arc::new(LinkEnd::new(Bound::HOST)),
@@ -210,16 +211,20 @@ impl Host {
             return;
         }
         // A valid attach replaces the live connection: how a half-open one
-        // is recovered.
+        // is recovered. The displaced connection leaves `current` alone, so
+        // this one clears it however it ends, its `HELLO` failing included.
         let cancel = Arc::new(Notify::new());
-        if let Some(previous) = self
-            .current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(Arc::clone(&cancel))
         {
-            previous.notify_one();
+            let mut current = self.lock_current();
+            if let Some(previous) = current.replace(Arc::clone(&cancel)) {
+                previous.notify_one();
+            }
+            self.attached.store(false, Ordering::SeqCst);
         }
+        let _current = CurrentConnection {
+            host: self.as_ref(),
+            cancel: Arc::clone(&cancel),
+        };
         let (state, generation) = self.agent.state();
         let (out_head, out_tail) = self.link.out_range();
         let hello = Hello {
@@ -236,7 +241,14 @@ impl Host {
         if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
             return;
         }
-        self.attached.store(true, Ordering::SeqCst);
+        {
+            let current = self.lock_current();
+            if !current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                // A newer attach replaced this one while it greeted.
+                return;
+            }
+            self.attached.store(true, Ordering::SeqCst);
+        }
         self.attaches.fetch_add(1, Ordering::SeqCst);
         tracing::info!("agent host: a daemon attached");
         let ended = tokio::select! {
@@ -244,21 +256,16 @@ impl Host {
             () = cancel.notified() => None,
         };
         tracing::info!(?ended, "agent host: the link connection ended");
-        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
-            *current = None;
-            self.attached.store(false, Ordering::SeqCst);
-        }
+    }
+
+    fn lock_current(&self) -> std::sync::MutexGuard<'_, Option<Arc<Notify>>> {
+        self.current.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Drop the live connection, if any (the e2e link cut).
     pub fn drop_link(&self) {
-        if let Some(cancel) = self
-            .current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        let mut current = self.lock_current();
+        if let Some(cancel) = current.take() {
             cancel.notify_one();
         }
         self.attached.store(false, Ordering::SeqCst);
@@ -309,7 +316,7 @@ impl Host {
     }
 
     /// Apply what the links deliver, in order, until the host stops.
-    pub async fn run_inbound(self: Arc<Self>, mut inbound: mpsc::UnboundedReceiver<Inbound>) {
+    pub async fn run_inbound(self: Arc<Self>, mut inbound: mpsc::Receiver<Inbound>) {
         while let Some(item) = inbound.recv().await {
             match item {
                 Inbound::Seq(Sequenced::Start(spec)) => {
@@ -355,6 +362,27 @@ impl Host {
     }
 }
 
+/// The live connection's claim on [`Host::current`]: dropped however the
+/// connection ends, it clears `current` and `attached` when they are still
+/// this connection's.
+struct CurrentConnection<'a> {
+    host: &'a Host,
+    cancel: Arc<Notify>,
+}
+
+impl Drop for CurrentConnection<'_> {
+    fn drop(&mut self) {
+        let mut current = self.host.lock_current();
+        if current
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &self.cancel))
+        {
+            *current = None;
+            self.host.attached.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 async fn refuse<S>(ws: &mut WebSocketStream<S>, code: &str, message: impl Into<String>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -365,6 +393,15 @@ where
 
 /// `dot-agent-deck agent-host`: run until killed.
 pub fn run(options: HostOptions) -> std::process::ExitCode {
+    // Before the runtime's threads exist: [`hooks::bind`] runs as the agent
+    // for a moment.
+    let hook_listener = match hooks::bind(&options) {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("dot-agent-deck agent-host: cannot bind the hook socket: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -375,7 +412,7 @@ pub fn run(options: HostOptions) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve(options)) {
+    match runtime.block_on(serve_bound(options, hook_listener)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("dot-agent-deck agent-host: {e}");
@@ -385,12 +422,22 @@ pub fn run(options: HostOptions) -> std::process::ExitCode {
 }
 
 /// Serve the host: the hook socket, the HTTP listener, and the inbound
-/// consumer. Returns only on a setup error.
+/// consumer. Returns only on a setup error. Binds the hook socket itself,
+/// for a host that does not run its agent as another uid (the tests').
 pub async fn serve(options: HostOptions) -> std::io::Result<()> {
+    let hook_listener = hooks::bind(&options)?;
+    serve_bound(options, hook_listener).await
+}
+
+/// [`serve`] with the hook socket already bound ([`hooks::bind`]).
+pub async fn serve_bound(
+    options: HostOptions,
+    hook_listener: std::os::unix::net::UnixListener,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(&options.state)?;
     let exit_with_parent = options.exit_with_parent;
     let (host, inbound) = Host::new(options);
-    hooks::listen(&host)?;
+    hooks::listen(&host, hook_listener)?;
     tokio::spawn(Arc::clone(&host).run_inbound(inbound));
     tokio::spawn(exit_on_terminate(Arc::clone(&host), exit_with_parent));
     #[cfg(feature = "e2e")]
@@ -549,6 +596,61 @@ mod tests {
             host.admit(&attach("short", 1, 1)).unwrap_err().0,
             LinkError::UNAUTHORIZED
         );
+    }
+
+    /// A WebSocket pair over an in-memory duplex: the daemon's end, the
+    /// host's end.
+    async fn ws_pair() -> (
+        WebSocketStream<tokio::io::DuplexStream>,
+        WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (a, b) = tokio::io::duplex(1 << 16);
+        (
+            WebSocketStream::from_raw_socket(a, Role::Client, None).await,
+            WebSocketStream::from_raw_socket(b, Role::Server, None).await,
+        )
+    }
+
+    /// A replacing attach whose `HELLO` cannot be sent (its daemon is
+    /// already gone) leaves the host detached, not marked attached with no
+    /// connection: the connection it displaced has ended, and so has it.
+    #[tokio::test]
+    async fn a_replacing_attach_that_fails_its_hello_leaves_the_host_detached() {
+        let (host, _rx) = Host::new(options());
+        let key = "a".repeat(64);
+
+        let (mut daemon, host_end) = ws_pair().await;
+        let first_host = Arc::clone(&host);
+        let first = tokio::spawn(async move { first_host.serve_link(host_end).await });
+        session::send(&mut daemon, &Frame::Attach(attach(&key, 1, 1)))
+            .await
+            .unwrap();
+        assert!(matches!(
+            session::recv(&mut daemon).await.unwrap(),
+            Frame::Hello(_)
+        ));
+        for _ in 0..200 {
+            if host.attached() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(host.attached(), "the first connection attached");
+
+        let (mut gone, host_end) = ws_pair().await;
+        session::send(&mut gone, &Frame::Attach(attach(&key, 1, 1)))
+            .await
+            .unwrap();
+        drop(gone);
+        host.serve_link(host_end).await;
+        tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the displaced connection ends")
+            .unwrap();
+        assert!(!host.attached(), "no connection, so not attached");
+        assert!(host.lock_current().is_none(), "no live connection recorded");
+        drop(daemon);
     }
 
     #[test]

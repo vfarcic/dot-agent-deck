@@ -109,7 +109,7 @@ fn copymode_live_001_copy_mode_yanks_what_a_live_agent_printed() {
     let events = deck.subscribe_events();
     let response = common::attach_request_on(
         deck.attach_socket_path(),
-        &AttachRequest::StartAgent { runs_in: None,
+        &AttachRequest::StartAgent {
             command: Some(
                 "claude --ax-screen-reader --model claude-haiku-4-5-20251001 --allowedTools Bash Read"
                     .into(),
@@ -126,6 +126,7 @@ fn copymode_live_001_copy_mode_yanks_what_a_live_agent_printed() {
             client_seeded_kind: None,
             remember_command: false,
             from_snapshot: false,
+            runs_in: None,
         },
     )
     .expect("start interactive Haiku");

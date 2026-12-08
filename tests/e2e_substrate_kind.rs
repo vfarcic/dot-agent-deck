@@ -27,6 +27,10 @@ use substrate_kind::*;
 /// snapshot and pulls the agent image onto a worker.
 const FIRST_START: Duration = Duration::from_secs(300);
 
+/// A Claude Code `UserPromptSubmit` hook's stdin, as the agent's hook sends
+/// it.
+const HOOK_PAYLOAD: &str = r#"{"session_id":"kind-001-hook","hook_event_name":"UserPromptSubmit","prompt":"probe","cwd":"/deck/work"}"#;
+
 /// How long deleting the actor may take once the pane stopped.
 const DELETED: Duration = Duration::from_secs(90);
 
@@ -39,7 +43,7 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
-/// Scenario: point an isolated daemon at the KinD cluster and the deck's agent image with `substrate set`, then start a shell agent with Run in: Substrate. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
+/// Scenario: point an isolated daemon at the KinD cluster and the deck's agent image with `substrate set`, then start a shell agent with Run in: Substrate. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
 #[spec("substrate/kind/001")]
 #[test]
 fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
@@ -80,7 +84,13 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     let started = rt
         .block_on(client.start_placed_form_agent(
             StartAgentOptions {
-                command: Some("printf 'kind-ready-%s\\n' \"$((6*7))\"; exec cat".into()),
+                // The hook runs as the agent's uid against the host's socket:
+                // its peer check must see the agent's uid on the listener.
+                command: Some(format!(
+                    "printf '%s' '{HOOK_PAYLOAD}' | /usr/local/bin/dot-agent-deck hook --agent claude-code; \
+                     printf 'kind-hook-exit-%s\\n' \"$?\"; \
+                     printf 'kind-ready-%s\\n' \"$((6*7))\"; exec cat"
+                )),
                 cwd: Some(cwd.to_string_lossy().into()),
                 env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "kind-001".into())],
                 rows: 24,
@@ -112,6 +122,20 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
             }
         }
     });
+
+    // The hook client accepted the host's listener and the daemon received
+    // the relayed status event.
+    assert!(seen.contains("kind-hook-exit-0"), "{seen:?}");
+    assert!(
+        !seen.contains("refusing the daemon connection"),
+        "the hook client refused the host's socket: {seen:?}"
+    );
+    assert!(
+        common::wait_until(Duration::from_secs(30), || {
+            std::fs::read_to_string(&log.0).is_ok_and(|text| text.contains("relayed a status hook"))
+        }),
+        "no relayed status hook in the daemon's log"
+    );
 
     let records = rt.block_on(client.list_agents()).expect("list");
     let record = records

@@ -26,8 +26,10 @@ pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 /// What a log does when it is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
-    /// The host's: drop the oldest output (and, past `max_hooks`, the oldest
-    /// hook events), never a `started` or `exited`, and say so with a gap.
+    /// The host's: drop the oldest output, then the oldest hook events
+    /// (also past `max_hooks` of them), never a `started` or `exited`, and
+    /// say so with a gap. A hook event that alone weighs more than
+    /// `max_bytes` is refused.
     DropOldestOutput { max_bytes: usize, max_hooks: usize },
     /// The daemon's: refuse the new entry.
     Refuse { max_bytes: usize },
@@ -78,23 +80,29 @@ impl OutLog {
     }
 
     /// Number `body` and keep it until acknowledged; its `seq`.
+    ///
+    /// Under [`Bound::DropOldestOutput`] the room is made *before* `body`
+    /// goes in, so the gap that reports what went comes ahead of it: a gap
+    /// never follows the `exited` that ends a generation.
     pub fn push(&mut self, body: Sequenced) -> Result<u64, LogFull> {
         let weight = body.weight();
-        if let Bound::Refuse { max_bytes } = self.bound
-            && !self.entries.is_empty()
-            && self.bytes + weight > max_bytes
-        {
-            return Err(LogFull { bytes: self.bytes });
+        match self.bound {
+            Bound::Refuse { max_bytes } => {
+                if !self.entries.is_empty() && self.bytes + weight > max_bytes {
+                    return Err(LogFull { bytes: self.bytes });
+                }
+            }
+            Bound::DropOldestOutput {
+                max_bytes,
+                max_hooks,
+            } => {
+                if is_hook(&body) && weight + GAP_WEIGHT > max_bytes {
+                    return Err(LogFull { bytes: self.bytes });
+                }
+                self.shed(weight, usize::from(is_hook(&body)), max_bytes, max_hooks);
+            }
         }
-        let seq = self.append(body);
-        if let Bound::DropOldestOutput {
-            max_bytes,
-            max_hooks,
-        } = self.bound
-        {
-            self.shed(max_bytes, max_hooks);
-        }
-        Ok(seq)
+        Ok(self.append(body))
     }
 
     fn append(&mut self, body: Sequenced) -> u64 {
@@ -107,10 +115,13 @@ impl OutLog {
         self.tail
     }
 
-    /// Drop the oldest output, then the oldest hook events, until the log
-    /// is within its bound, and report what went as one gap at the tail,
-    /// widening (and replacing) an unacked gap already there.
-    fn shed(&mut self, max_bytes: usize, max_hooks: usize) {
+    /// Make room for an entry of `weight` bytes that is `hooks` hook events:
+    /// drop the oldest hook events while their count would pass
+    /// `max_hooks`, then the oldest output, then the oldest hook events,
+    /// while the bytes would pass `max_bytes` (a gap's weight included).
+    /// What went is reported as one gap at the tail, widening (and
+    /// replacing) an unacked gap already there.
+    fn shed(&mut self, weight: usize, hooks: usize, max_bytes: usize, max_hooks: usize) {
         let mut lost: Option<(u64, u64)> = None;
         let mut widen = |seq: u64| {
             lost = Some(match lost {
@@ -118,7 +129,7 @@ impl OutLog {
                 None => (seq, seq),
             });
         };
-        while self.hooks > max_hooks {
+        while self.hooks + hooks > max_hooks {
             let Some(at) = self.entries.iter().position(|(_, b)| is_hook(b)) else {
                 break;
             };
@@ -126,12 +137,13 @@ impl OutLog {
             self.forget(&body);
             widen(seq);
         }
-        while self.bytes > max_bytes {
-            let Some(at) = self
+        while self.bytes + weight + GAP_WEIGHT > max_bytes {
+            let at = self
                 .entries
                 .iter()
                 .position(|(_, b)| matches!(b, Sequenced::Out { .. }))
-            else {
+                .or_else(|| self.entries.iter().position(|(_, b)| is_hook(b)));
+            let Some(at) = at else {
                 break;
             };
             let (seq, body) = self.entries.remove(at).expect("position is in range");
@@ -216,6 +228,10 @@ impl OutLog {
         self.entries.is_empty()
     }
 }
+
+/// What a gap entry weighs ([`Sequenced::weight`]), kept free by the
+/// host's bound so the gap that reports a drop fits too.
+const GAP_WEIGHT: usize = 64;
 
 fn is_hook(body: &Sequenced) -> bool {
     matches!(body, Sequenced::Event(Event::Hook { .. }))
@@ -307,11 +323,7 @@ mod tests {
         for _ in 0..30 {
             log.push(out(100)).unwrap();
         }
-        assert!(
-            log.bytes() <= 1000 + 64,
-            "within the bound: {}",
-            log.bytes()
-        );
+        assert!(log.bytes() <= 1000, "within the bound: {}", log.bytes());
         let entries: Vec<_> = log.after(0).cloned().collect();
         assert!(
             matches!(entries[0].1, Sequenced::Event(Event::Started { .. })),
@@ -354,6 +366,105 @@ mod tests {
             })
             .collect();
         assert_eq!(hooks, vec![3, 4, 5]);
+    }
+
+    fn kinds(log: &OutLog) -> Vec<&'static str> {
+        log.after(0)
+            .map(|(_, b)| match b {
+                Sequenced::Out { .. } => "out",
+                Sequenced::Event(Event::Hook { .. }) => "hook",
+                Sequenced::Event(Event::Started { .. }) => "started",
+                Sequenced::Event(Event::Exited { .. }) => "exited",
+                Sequenced::Event(Event::Gap { .. }) => "gap",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    /// The `exited` that tips the log over its bound still comes last: the
+    /// gap that reports the output dropped for it goes ahead of it.
+    #[test]
+    fn a_gap_never_follows_the_exit() {
+        let mut log = OutLog::new(Bound::DropOldestOutput {
+            max_bytes: 1000,
+            max_hooks: 10,
+        });
+        for _ in 0..8 {
+            log.push(out(100)).unwrap();
+        }
+        // 8 x 116 bytes: the exit's 64 tips it over.
+        log.push(Sequenced::Event(Event::Exited {
+            generation: 1,
+            code: Some(0),
+            signal: None,
+            error: None,
+        }))
+        .unwrap();
+        let kinds = kinds(&log);
+        assert_eq!(kinds.last(), Some(&"exited"), "{kinds:?}");
+        assert!(kinds.contains(&"gap"), "output was dropped: {kinds:?}");
+        assert!(log.bytes() <= 1000, "{}", log.bytes());
+    }
+
+    /// Hook events alone, each well under the bound, are held to the byte
+    /// bound by dropping the oldest, with a gap; a hook event bigger than
+    /// the whole bound is refused rather than kept.
+    #[test]
+    fn hook_events_are_held_to_the_byte_bound() {
+        let mut log = OutLog::new(Bound::DropOldestOutput {
+            max_bytes: 10_000,
+            max_hooks: 4096,
+        });
+        for conn in 0..20 {
+            log.push(Sequenced::Event(Event::hook(conn, &[b'x'; 1500])))
+                .unwrap();
+            assert!(log.bytes() <= 10_000, "after hook {conn}: {}", log.bytes());
+        }
+        let kinds = kinds(&log);
+        assert!(kinds.contains(&"gap"), "{kinds:?}");
+        let hooks: Vec<u32> = log
+            .after(0)
+            .filter_map(|(_, b)| match b {
+                Sequenced::Event(Event::Hook { conn, .. }) => Some(*conn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hooks.last(), Some(&19), "the newest is kept: {hooks:?}");
+        assert!(hooks.len() < 20, "the oldest went: {hooks:?}");
+
+        let before = log.bytes();
+        assert!(
+            log.push(Sequenced::Event(Event::hook(99, &[b'x'; 20_000])))
+                .is_err(),
+            "a hook bigger than the bound is refused"
+        );
+        assert_eq!(log.bytes(), before, "and nothing was dropped for it");
+    }
+
+    /// Output and hooks together: output goes first, then hooks, and the
+    /// bound holds.
+    #[test]
+    fn output_goes_before_hooks_when_both_are_kept() {
+        let mut log = OutLog::new(Bound::DropOldestOutput {
+            max_bytes: 3000,
+            max_hooks: 4096,
+        });
+        log.push(Sequenced::Event(Event::hook(1, &[b'x'; 600])))
+            .unwrap();
+        for _ in 0..10 {
+            log.push(out(200)).unwrap();
+        }
+        assert!(
+            kinds(&log).contains(&"hook"),
+            "output went before the hook: {:?}",
+            kinds(&log)
+        );
+        for conn in 2..8 {
+            log.push(Sequenced::Event(Event::hook(conn, &[b'x'; 600])))
+                .unwrap();
+        }
+        assert!(log.bytes() <= 3000, "{}", log.bytes());
+        assert!(!kinds(&log).contains(&"out"), "{:?}", kinds(&log));
     }
 
     /// A replay's overlap is not applied twice.

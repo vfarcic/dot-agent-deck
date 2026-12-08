@@ -10458,6 +10458,34 @@ impl AppState {
         }
     }
 
+    /// PRD #2662 M2: the placements a `ListAgents` reply reports, which win
+    /// over what the stream said before its gap: a managed pane listed with
+    /// a placement takes it, one listed without loses its badge, and a pane
+    /// no record lists keeps none (its agent is gone).
+    fn resync_placements(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        let mut listed = HashSet::new();
+        for record in records {
+            let Some(pane_id) = record.pane_id_env.as_deref() else {
+                continue;
+            };
+            if !self.managed_pane_ids.contains(pane_id) {
+                continue;
+            }
+            listed.insert(pane_id.to_string());
+            match &record.placement {
+                Some(placement) => {
+                    self.pane_placements
+                        .insert(pane_id.to_string(), (record.id.clone(), placement.clone()));
+                }
+                None => {
+                    self.pane_placements.remove(pane_id);
+                }
+            }
+        }
+        self.pane_placements
+            .retain(|pane_id, _| listed.contains(pane_id));
+    }
+
     /// PRD #2662 M2: every pane whose agent runs in Substrate, with its
     /// badge.
     pub fn placement_badges(&self) -> impl Iterator<Item = (&str, String)> {
@@ -11385,6 +11413,7 @@ impl AppState {
         // missing value is proof of "no generation" only from a daemon that is
         // seen sending it. One daemon answers the whole reply, so a single record
         // carrying one settles it for every record.
+        self.resync_placements(records);
         let reports_generations = records.iter().any(|record| {
             record
                 .live
@@ -12754,6 +12783,8 @@ impl AppState {
         self.pane_role_map.remove(pane_id);
         self.pane_cwd_map.remove(pane_id);
         self.orchestrator_pane_ids.remove(pane_id);
+        // PRD #2662 M2: a pane reusing the id must not inherit the badge.
+        self.pane_placements.remove(pane_id);
         // PRD #211 (audit B1): a call record is its pane's generation's.
         self.antigravity_calls.remove(pane_id);
         // Issue #447 (Qodo, #1347): the waiting watch's history is about THIS
@@ -17627,6 +17658,58 @@ mod tests {
             state.pane_placement_badge("8").as_deref(),
             Some("Substrate")
         );
+    }
+
+    /// PRD #2662 M2: closing a pane drops its badge, so a later pane with the
+    /// same id (a restarted daemon numbers again from 1) does not inherit it,
+    /// and that pane's notices are not refused as older than the closed one's.
+    #[test]
+    fn a_closed_panes_placement_goes_with_it() {
+        use crate::agent_pty::PlacementView;
+        let mut state = AppState::default();
+        state.register_pane("3".into());
+        state.set_pane_placement("3", "40", PlacementView::starting_in_substrate());
+        state.unregister_pane("3");
+        assert_eq!(state.pane_placement_badge("3"), None);
+        state.register_pane("3".into());
+        state.set_pane_placement("3", "2", PlacementView::starting_in_substrate());
+        assert_eq!(
+            state.pane_placement_badge("3").as_deref(),
+            Some("Substrate · starting"),
+            "a lower agent id on a reused pane id is not refused"
+        );
+    }
+
+    /// PRD #2662 M2: a resync after an event-stream gap takes each listed
+    /// agent's placement as the reply reports it: a link that moved during
+    /// the gap shows its new state, a pane listed with no placement loses
+    /// its badge, and a pane no longer listed keeps none.
+    #[test]
+    fn a_resync_takes_the_listed_placements() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let connected = PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::starting_in_substrate()
+        };
+        let record = |pane: &str, agent: &str, placement: Option<PlacementView>| {
+            let mut record: crate::agent_pty::AgentRecord =
+                serde_json::from_value(serde_json::json!({ "id": agent, "pane_id_env": pane }))
+                    .unwrap();
+            record.placement = placement;
+            record
+        };
+        let mut state = AppState::default();
+        for pane in ["1", "2", "3"] {
+            state.register_pane(pane.into());
+            state.set_pane_placement(pane, pane, PlacementView::starting_in_substrate());
+        }
+        state.resync_after_event_gap(&[record("1", "1", Some(connected)), record("2", "2", None)]);
+        assert_eq!(
+            state.pane_placement_badge("1").as_deref(),
+            Some("Substrate")
+        );
+        assert_eq!(state.pane_placement_badge("2"), None, "listed as local");
+        assert_eq!(state.pane_placement_badge("3"), None, "no longer listed");
     }
 
     /// Issue #1395 item 2: an ended orchestration's context file is answered

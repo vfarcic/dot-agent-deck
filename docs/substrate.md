@@ -108,12 +108,12 @@ A failing piece names its own fix in the check's output, and that line is the on
 
 ## Run an agent in Substrate
 
-Once a deck's connection check passes, its **New agent** form offers **Run in**, with **Local** (the deck's own machine, the default) and **Substrate**. Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.*` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
+Once a deck's Substrate settings are complete (run the connection check to make sure they work), its **New agent** form offers **Run in**, with **Local** (the deck's own machine, the default) and **Substrate**. Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.*` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
 
 - **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
 - **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
 
-The **Run in** row shows only when the deck's settings are complete and its daemon is current, and only with **Mode** at **No mode**: an orchestration or an authoring mode always runs on the deck's machine. A scheduled agent's form has no **Run in** row.
+The **Run in** row shows only when the deck's settings are complete and its daemon is current and runs on Linux or macOS, and only with **Mode** at **No mode**: an orchestration or an authoring mode always runs on the deck's machine. A scheduled agent's form has no **Run in** row.
 
 The agent's card and its pane's border carry a badge that says where it runs:
 
@@ -136,6 +136,7 @@ The agent's card and its pane's border carry a badge that says where it runs:
 
 - Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
 - Delegation, mail and the doorbell between agents, so an orchestration's roles run on the deck's machine.
+- Commands an agent in Substrate sends to the deck: `dot-agent-deck dispatch`, `delegate`, `work-done`, the inbox, cards and schedules are refused when they come from it, and only its status reaches the deck. They arrive in a later release.
 - Suspending an idle agent to free the cluster.
 - Choosing where each role of an orchestration runs.
 - Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.

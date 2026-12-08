@@ -24,6 +24,13 @@ pub const MIN_LINK_VERSION: u32 = 1;
 /// chunks are far smaller; this bounds a hostile or broken peer.
 pub const MAX_FRAME_BYTES: usize = 4 << 20;
 
+/// The most one relayed hook connection may carry: its `EVENT{hook}` frame,
+/// base64 and JSON and header included, then still fits in
+/// [`MAX_FRAME_BYTES`] (1 KiB of headroom for the rest). The host refuses a
+/// longer connection whole rather than keep a frame the daemon cannot read.
+/// About 3 MiB; a status hook is a few KiB.
+pub const MAX_HOOK_BYTES: usize = (MAX_FRAME_BYTES - 1024) / 4 * 3;
+
 /// A frame whose type the receiver does not know may be dropped.
 pub const FLAG_OPTIONAL: u8 = 0b0000_0001;
 
@@ -631,6 +638,28 @@ mod tests {
         assert_eq!(negotiate(1, 1, 1, 1), Some(1));
         assert_eq!(negotiate(3, 1, 2, 2), Some(2));
         assert_eq!(negotiate(1, 1, 3, 2), None);
+    }
+
+    /// The largest hook a relayed connection may carry still fits in one
+    /// frame the receiving end reads back, and a hook one byte over it
+    /// does not need to (the host refuses it).
+    #[test]
+    fn the_largest_hook_fits_in_a_frame() {
+        let frame = Frame::Seq(
+            u64::MAX,
+            Sequenced::Event(Event::hook(u32::MAX, &vec![0xff; MAX_HOOK_BYTES])),
+        );
+        let encoded = frame.encode();
+        assert!(
+            encoded.len() <= MAX_FRAME_BYTES,
+            "{} > {MAX_FRAME_BYTES}",
+            encoded.len()
+        );
+        assert_eq!(Frame::decode(&encoded).unwrap(), Some(frame));
+        // 3 MiB raw, as a hook connection may have read, does not fit.
+        let three_mib = Frame::Seq(1, Sequenced::Event(Event::hook(1, &vec![0; 3 << 20])));
+        assert!(three_mib.encode().len() > MAX_FRAME_BYTES);
+        const { assert!(MAX_HOOK_BYTES < 3 << 20) };
     }
 
     /// A hook event's bytes survive the base64 body, binary included.

@@ -125,16 +125,21 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     read_until(&mut *reader, &mut seen, "pane=remote-1");
     read_until(&mut *reader, &mut seen, "40 120");
 
-    // A hook connection inside the host is relayed into the daemon's
-    // socket, and its answer comes back.
+    // A status hook connection inside the host is relayed into the
+    // daemon's socket, and its answer comes back.
     let host_hook = served.dir.path().join("run").join("h.sock");
     let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
-    hook.write_all(b"{\"direct\":1}\n").unwrap();
+    hook.write_all(format!("{}\n", status_line("remote-1")).as_bytes())
+        .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = String::new();
     hook.read_to_string(&mut answer).unwrap();
-    let got = String::from_utf8(relayed.join().unwrap()).unwrap();
-    assert_eq!(got, "{\"direct\":1}\n");
+    let got: serde_json::Value =
+        serde_json::from_slice(&relayed.join().unwrap()).expect("one JSON line");
+    assert_eq!(
+        got,
+        serde_json::from_str::<serde_json::Value>(&status_line("remote-1")).unwrap()
+    );
     assert_eq!(answer, "answered\n");
 
     // The teardown's group kill goes over the link and the exit comes back.
@@ -152,10 +157,11 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
 }
 
 /// A host that is never reachable leaves the pane running (reconnecting),
-/// and the teardown's kill still ends it, without the host, after the
-/// confirmation limit.
+/// and the teardown's kill ends it at once: a link that is down cannot
+/// confirm it, and ending the session ends the host's agent anyway. The
+/// shutdown's phase that deletes the actor is then not left without time.
 #[test]
-fn an_unconfirmed_kill_ends_the_generation_after_the_limit() {
+fn a_kill_while_the_link_is_down_ends_the_generation_at_once() {
     let dir = crate::test_temp::tempdir().unwrap();
     let launch = RemoteLaunch::new(
         Arc::new(DirectTransport::Unix(dir.path().join("nobody.sock"))),
@@ -179,13 +185,214 @@ fn an_unconfirmed_kill_ends_the_generation_after_the_limit() {
     let started = Instant::now();
     crate::platform::proc::force_kill_child_and_wait(&mut pty.child, &pty.process_group);
     let waited = started.elapsed();
-    assert!(
-        waited >= super::KILL_CONFIRM_LIMIT - Duration::from_millis(500)
-            && waited < super::KILL_CONFIRM_LIMIT + Duration::from_secs(5),
-        "{waited:?}"
-    );
+    assert!(waited < super::KILL_CONFIRM_LIMIT / 2, "{waited:?}");
     let mut rest = Vec::new();
     pty.reader.read_to_end(&mut rest).unwrap();
+}
+
+fn status_line(pane: &str) -> String {
+    serde_json::json!({
+        "session_id": "s-1",
+        "agent_type": "claude_code",
+        "event_type": "thinking",
+        "timestamp": "2026-12-08T00:00:00Z",
+        "pane_id": pane,
+        "token": "t",
+    })
+    .to_string()
+}
+
+/// A dispatch, a delegation, a work-done or any other message an agent in
+/// the host sends through its hook socket never reaches the daemon's hook
+/// socket: the relay refuses it, closes the agent's connection, and only a
+/// status event on the same link is relayed.
+#[test]
+fn a_relayed_dispatch_or_other_message_is_refused() {
+    let served = serve_host();
+    let daemon_hooks = served.dir.path().join("daemon-hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
+    let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&received);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut got = String::new();
+            let _ = stream.read_to_string(&mut got);
+            sink.lock().unwrap().push(got);
+        }
+    });
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        Some(daemon_hooks),
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("echo ready; exec cat".into()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-2".into())],
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+
+    let host_hook = served.dir.path().join("run").join("h.sock");
+    let send = |line: String| {
+        let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+        hook.write_all(line.as_bytes()).unwrap();
+        hook.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        hook.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let dispatch = serde_json::json!({
+        "message_type": "dispatch",
+        "pane_id": "remote-2",
+        "token": "t",
+        "name": "x",
+        "task": "touch /tmp/sentinel",
+    });
+    for refused in [
+        format!("{dispatch}\n"),
+        "{\"message_type\":\"work_done\",\"pane_id\":\"remote-2\"}\n".to_string(),
+        "{\"message_type\":\"delegate\",\"pane_id\":\"remote-2\"}\n".to_string(),
+        "not json\n".to_string(),
+    ] {
+        assert_eq!(
+            send(refused.clone()),
+            "",
+            "{refused}: closed with no answer"
+        );
+    }
+    // A status event after them is relayed, and it is all that was.
+    send(format!("{}\n", status_line("remote-2")));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while received.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the status event was not relayed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let got = received.lock().unwrap().clone();
+    assert_eq!(
+        got.len(),
+        1,
+        "only the status connection reached the daemon: {got:?}"
+    );
+    assert!(!got[0].contains("message_type"), "{got:?}");
+    assert!(got[0].contains("\"event_type\":\"thinking\""), "{got:?}");
+    drop((child, reader));
+}
+
+/// What the relay lets through, line by line: bare status events (written
+/// again from their parsed form), the status a `question` carries without
+/// its question, and nothing else.
+#[test]
+fn relayable_keeps_only_status_events() {
+    let status = status_line("p");
+    let question = serde_json::json!({
+        "message_type": "question",
+        "pane_id": "p",
+        "token": "t",
+        "hold": true,
+        "event": serde_json::from_str::<serde_json::Value>(&status_line("p")).unwrap(),
+    });
+    let input = format!(
+        "{status}\n{{\"message_type\":\"dispatch\",\"pane_id\":\"p\"}}\n{question}\n\n{{\"message_type\":\"inbox_announce\"}}\n{{\"x\":1}}\n[1]\n{{\"message_type\":\"{}\"}}\n",
+        "a".repeat(80)
+    );
+    let out = super::relayable(input.as_bytes());
+    let lines: Vec<serde_json::Value> = out
+        .lines
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert!(line.get("message_type").is_none(), "{line}");
+        assert_eq!(line["event_type"], "thinking");
+        assert_eq!(line["token"], "t");
+        assert_eq!(line["pane_id"], "p");
+    }
+    assert_eq!(
+        out.refused,
+        vec![
+            "message_type dispatch".to_string(),
+            "message_type inbox_announce".to_string(),
+            "not a status event".to_string(),
+            "not a JSON object".to_string(),
+            "message_type (unrecognised)".to_string(),
+        ]
+    );
+}
+
+/// A transport that never connects, counting its dials.
+#[derive(Debug, Default)]
+struct Unreachable(std::sync::atomic::AtomicUsize);
+
+impl crate::agent_link::transport::LinkTransport for Unreachable {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "nobody",
+            ))
+        })
+    }
+
+    fn describe(&self) -> String {
+        "unreachable".into()
+    }
+}
+
+/// An unreachable host is dialled once per backoff wait (100 ms doubling,
+/// with jitter), not every 100 ms: about five dials in two seconds, where a
+/// retry inside each attempt made twenty.
+#[test]
+fn reconnecting_backs_off_between_dials() {
+    let transport = Arc::new(Unreachable::default());
+    let launch = RemoteLaunch::new(
+        Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::LinkTransport>,
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("true".into()),
+            shell: None,
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let dials = transport.0.load(Ordering::SeqCst);
+    // 0, 0.1, 0.3, 0.7, 1.5 s (+ up to half again in jitter).
+    assert!((2..=6).contains(&dials), "{dials} dials in 2 s");
+    assert_eq!(launch.link_state(), super::LinkState::Reconnecting);
+    drop(pty);
 }
 
 /// The deck letting go of a stopped pane's child ends its session and runs

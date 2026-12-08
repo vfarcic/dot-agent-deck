@@ -11,7 +11,9 @@
 //! fire-and-forget senders already take a bare EOF as done.
 //!
 //! The socket's directory is `0700` and the socket `0600`, both owned by the
-//! agent's uid, and every peer must run as that uid.
+//! agent's uid, and every peer must run as that uid. A connection longer
+//! than [`MAX_HOOK_BYTES`] is refused whole, and at most
+//! [`HOOK_CONNECTIONS`] are read at once.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,7 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::Host;
-use crate::agent_link::frame::{Event, Sequenced};
+use crate::agent_link::frame::{Event, MAX_HOOK_BYTES, Sequenced};
 
 /// A relayed connection's reply chunks: `(fin, bytes)`.
 type ReplyTx = mpsc::UnboundedSender<(bool, Vec<u8>)>;
@@ -59,35 +61,101 @@ impl Pending {
     }
 }
 
-/// Bind the hook socket and serve it.
-pub fn listen(host: &Arc<Host>) -> std::io::Result<()> {
+/// How many hook connections the host reads at once; the next waits in the
+/// socket's backlog.
+pub const HOOK_CONNECTIONS: usize = 32;
+
+/// Bind the hook socket at `options.hook_socket`, before the host's runtime
+/// starts.
+///
+/// The directory is `0700` and the socket `0600`, both the agent's. When the
+/// host runs as root with an agent uid, the socket is bound and listened on
+/// while the process's effective uid and gid are the agent's (and set back
+/// to root right after): the kernel records the listener's credentials when
+/// it listens, so the agent's hook client, which accepts only a listener of
+/// its own uid ([`crate::platform::ipc`]), sees its own uid and needs no
+/// exception for root. Called while the process has one thread, so nothing
+/// else runs as the agent meanwhile.
+pub fn bind(options: &super::HostOptions) -> std::io::Result<std::os::unix::net::UnixListener> {
     use std::os::unix::fs::PermissionsExt as _;
-    let path = host.options.hook_socket.clone();
+    let path = &options.hook_socket;
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("the hook socket has no directory"))?;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    if let Some(uid) = host.options.agent_uid {
+    if let Some(uid) = options.agent_uid {
         super::agent::chown(dir, uid).map_err(std::io::Error::other)?;
     }
-    match std::fs::remove_file(&path) {
+    match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let listener = tokio::net::UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    if let Some(uid) = host.options.agent_uid {
-        super::agent::chown(&path, uid).map_err(std::io::Error::other)?;
+    let bind_here = || {
+        let listener = std::os::unix::net::UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    };
+    match options.agent_uid {
+        // SAFETY: `geteuid(2)` has no preconditions.
+        Some(uid) if unsafe { libc::geteuid() } == 0 => as_uid(uid, bind_here),
+        Some(uid) => {
+            let listener = bind_here()?;
+            super::agent::chown(path, uid).map_err(std::io::Error::other)?;
+            Ok(listener)
+        }
+        None => bind_here(),
     }
+}
+
+/// Run `f` with the effective uid and gid `uid`, then set them back. An
+/// error setting them back is returned whatever `f` did: the host must not
+/// go on as the agent.
+fn as_uid<T>(uid: u32, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    // SAFETY: `getegid(2)`/`geteuid(2)` have no preconditions.
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: `setegid(2)`/`seteuid(2)` change only this process's
+    // credentials; the gid first, while the uid still allows it.
+    if unsafe { libc::setegid(uid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above.
+    if unsafe { libc::seteuid(uid) } != 0 {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: as above.
+        unsafe { libc::setegid(egid) };
+        return Err(e);
+    }
+    let out = f();
+    // SAFETY: as above; the uid back first, so the gid can be set back.
+    let restored = unsafe { libc::seteuid(euid) } == 0 && unsafe { libc::setegid(egid) } == 0;
+    if !restored {
+        return Err(std::io::Error::other(format!(
+            "cannot set the effective uid back after binding the hook socket: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    out
+}
+
+/// Serve the hook socket `listener` ([`bind`]).
+pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> std::io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::UnixListener::from_std(listener)?;
     let allowed = host
         .options
         .agent_uid
         .unwrap_or_else(crate::platform::paths::current_uid);
     let host = Arc::clone(host);
+    let slots = Arc::new(tokio::sync::Semaphore::new(HOOK_CONNECTIONS));
     tokio::spawn(async move {
         loop {
+            // A slot before the next accept: past the cap, connections wait
+            // in the socket's backlog instead of in the host's memory.
+            let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
+                return;
+            };
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
                 Err(e) => {
@@ -102,7 +170,11 @@ pub fn listen(host: &Arc<Host>) -> std::io::Result<()> {
                 tracing::warn!(?uid, allowed, "agent host: refused a hook peer");
                 continue;
             }
-            tokio::spawn(serve_conn(Arc::clone(&host), stream));
+            let host = Arc::clone(&host);
+            tokio::spawn(async move {
+                serve_conn(host, stream).await;
+                drop(slot);
+            });
         }
     });
     Ok(())
@@ -118,9 +190,15 @@ async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream) {
             Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
             Ok(Ok(n)) => {
                 bytes.extend_from_slice(&buf[..n]);
-                if bytes.len() >= crate::bounded_read::MAX_HOOK_LINE_BYTES {
-                    bytes.truncate(crate::bounded_read::MAX_HOOK_LINE_BYTES);
-                    break;
+                if bytes.len() > MAX_HOOK_BYTES {
+                    // Refused whole: a cut-off message is not a message, and
+                    // one too big for a frame would never reach the daemon.
+                    tracing::warn!(
+                        limit = MAX_HOOK_BYTES,
+                        "agent host: refused a hook connection longer than the link carries"
+                    );
+                    let _ = stream.shutdown().await;
+                    return;
                 }
             }
         }

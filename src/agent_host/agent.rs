@@ -92,16 +92,11 @@ impl AgentSlot {
             inner.generation = generation;
             inner.started_any = true;
         }
+        // `spawn` pushes the generation's `started` itself, before the
+        // threads that push its output and its exit begin.
         match spawn(host, &spec) {
             Ok(running) => {
-                let pid = running.pgid.map(|p| p as u32);
-                let cwd = running_cwd(host, &spec);
                 self.lock().running = Some(running);
-                host.push(Sequenced::Event(Event::Started {
-                    generation,
-                    pid,
-                    cwd: Some(cwd),
-                }));
             }
             Err(error) => {
                 tracing::warn!(generation, error, "agent host: the agent did not start");
@@ -328,6 +323,13 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         .map_err(|e| format!("cannot start {:?}: {e}", argv.first()))?;
     drop(pair.slave);
     let pgid = child.process_id().map(|pid| pid as i32);
+    // First in the log for this generation: no output or exit can be pushed
+    // ahead of it, since the threads that push those start below.
+    host.push(Sequenced::Event(Event::Started {
+        generation: spec.generation,
+        pid: pgid.map(|p| p as u32),
+        cwd: Some(running_cwd(host, spec)),
+    }));
     let mut reader = pair
         .master
         .try_clone_reader()
@@ -472,5 +474,62 @@ mod tests {
         assert_eq!(get("TERM"), Some("xterm-256color"));
         assert_eq!(get("DOT_AGENT_DECK_PANE_ID"), Some("p1"));
         assert_eq!(env.iter().filter(|(k, _)| k == "HOME").count(), 1);
+    }
+
+    /// A generation that writes and exits at once still reaches the log as
+    /// `started`, then its output, then `exited`: nothing of it is pushed
+    /// ahead of its start, so the exit stays the last of it.
+    #[test]
+    fn the_start_is_logged_before_any_output_or_exit() {
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let (host, _rx) = Host::new(super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: dir.path().join("state"),
+            hook_socket: dir.path().join("run").join("h.sock"),
+            home: dir.path().join("home"),
+            work: dir.path().join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+        });
+        for generation in 1..=10u32 {
+            let mut start = spec(Some("printf burst; exit 3"));
+            start.generation = generation;
+            host.agent.start(&host, start);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let kinds = loop {
+                let kinds: Vec<&'static str> = host.link.with_out(|log| {
+                    log.after(0)
+                        .filter(|(_, b)| match b {
+                            Sequenced::Out { generation: g, .. } => *g == generation,
+                            Sequenced::Event(Event::Started { generation: g, .. })
+                            | Sequenced::Event(Event::Exited { generation: g, .. }) => {
+                                *g == generation
+                            }
+                            _ => false,
+                        })
+                        .map(|(_, b)| match b {
+                            Sequenced::Out { .. } => "out",
+                            Sequenced::Event(Event::Started { .. }) => "started",
+                            _ => "exited",
+                        })
+                        .collect()
+                });
+                if kinds.contains(&"exited") {
+                    break kinds;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "generation {generation} never exited: {kinds:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(
+                kinds.first(),
+                Some(&"started"),
+                "gen {generation}: {kinds:?}"
+            );
+            assert_eq!(kinds.last(), Some(&"exited"), "gen {generation}: {kinds:?}");
+        }
     }
 }

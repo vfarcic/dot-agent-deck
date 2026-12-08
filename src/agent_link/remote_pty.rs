@@ -21,21 +21,34 @@
 //! [`LinkSession`] runs one thread with its own runtime per remote pane: it
 //! dials, attaches with the session key it minted, replays, pumps, and on
 //! any end of the connection reconnects with backoff (100 ms doubling to
-//! 5 s, with jitter). Hook connections the agent made inside the host are
-//! relayed into this daemon's own hook socket, so the daemon's hook handling
-//! runs unchanged; the reply goes back as `HOOK_REPLY`.
+//! 5 s, with jitter), one connection attempt per wait.
+//!
+//! Hook connections the agent made inside the host carry its **status**
+//! only: the relay hands this daemon's own hook socket the bare status
+//! events a connection holds ([`relayable`]) and refuses every other
+//! message — a dispatch, a delegation, a work-done, the inbox, cards,
+//! schedules — with a warning, so an agent in a sandbox cannot ask the
+//! daemon to act on the daemon's machine. Agent commands from an agent in
+//! Substrate are for a later milestone (PRD #1886's caller scoping). The
+//! socket's reply goes back as `HOOK_REPLY`.
+//!
+//! What a remote pane may hold of the daemon's memory is bounded: the pump
+//! hands its consumer at most [`session::DELIVER_QUEUE`] frames, the reader
+//! queue holds at most [`OUT_QUEUE`] output chunks, a pane relays at most
+//! [`RELAYS_PER_PANE`] hook connections at once and every pane together at
+//! most [`crate::daemon::MAX_CONCURRENT_HOOK_CONNECTIONS`]. A full queue
+//! stops the pump reading the connection, which holds the host back instead.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 use portable_pty::{ExitStatus, PtySize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::frame::{
     Attach, Event, Frame, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced, StartSpec,
@@ -60,6 +73,23 @@ const BACKOFF_FIRST: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// How long a dial, the upgrade and the greeting may take together.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+
+/// How many output chunks wait for the pane's reader at most. One chunk is
+/// one `OUT` frame, at most the host's 32 KiB read.
+pub const OUT_QUEUE: usize = 64;
+
+/// How many of one pane's hook connections are relayed into the daemon at
+/// once; the next waits its turn, and the pane's link waits with it.
+pub const RELAYS_PER_PANE: usize = 4;
+
+/// Hook connections relayed at once across every remote pane: the daemon's
+/// own budget for hook connections. A relay that finds none free is refused
+/// rather than queued, so one pane's flood cannot hold another pane's link.
+static RELAYS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
+    Arc::new(Semaphore::new(
+        crate::daemon::MAX_CONCURRENT_HOOK_CONNECTIONS,
+    ))
+});
 
 /// What the visible line says when the host's log overflowed while the
 /// link was down.
@@ -313,6 +343,8 @@ impl std::fmt::Debug for LinkSession {
 struct Core {
     transport: Arc<dyn LinkTransport>,
     hook_socket: Option<PathBuf>,
+    /// This pane's share of the relays ([`RELAYS_PER_PANE`]).
+    relays: Arc<Semaphore>,
     session_key: String,
     /// The host process the session attached to first: a different one
     /// means the host restarted, and its agent and its log with it.
@@ -333,7 +365,7 @@ struct Core {
 
 #[derive(Default)]
 struct Gen {
-    out: Option<std_mpsc::Sender<Vec<u8>>>,
+    out: Option<mpsc::Sender<Vec<u8>>>,
     exit: Option<ExitStatus>,
 }
 
@@ -348,6 +380,7 @@ impl LinkSession {
         let core = Arc::new(Core {
             transport,
             hook_socket,
+            relays: Arc::new(Semaphore::new(RELAYS_PER_PANE)),
             session_key: super::random_hex(32)?,
             boot_id: Mutex::new(None),
             end: Arc::new(LinkEnd::new(Bound::DAEMON)),
@@ -395,7 +428,7 @@ impl LinkSession {
     }
 
     fn start_generation(&self, spec: StartSpec) -> Result<RemoteReader, AgentPtyError> {
-        let (tx, rx) = std_mpsc::channel();
+        let (tx, rx) = mpsc::channel(OUT_QUEUE);
         self.core.lock_gens().insert(
             spec.generation,
             Gen {
@@ -432,6 +465,18 @@ impl LinkSession {
 
     fn signal(self: &Arc<Self>, generation: u32, signo: i32) -> bool {
         if self.core.exit_status(generation).is_some() {
+            return true;
+        }
+        // A kill while the link is down cannot be confirmed before the link
+        // is back, which may be never: the generation ends now, and ending
+        // the session (which follows a kill) stops the host or deletes its
+        // actor, which ends the agent there.
+        if signo == libc::SIGKILL && self.core.link_state() != LinkState::Connected {
+            self.core.finish(
+                generation,
+                ExitStatus::with_signal("Killed (the agent host was not reachable)"),
+                None,
+            );
             return true;
         }
         if self
@@ -542,7 +587,9 @@ impl Core {
             return;
         }
         if let (Some(out), Some(line)) = (generation.out.as_ref(), last_line) {
-            let _ = out.send(line.into_bytes());
+            // Never waits: a reader too far behind misses the last line, not
+            // its end.
+            let _ = out.try_send(line.into_bytes());
         }
         generation.out = None;
         generation.exit = Some(status);
@@ -575,8 +622,27 @@ impl Core {
     }
 
     async fn run(self: Arc<Self>) {
-        let (deliver_tx, deliver_rx) = mpsc::unbounded_channel();
-        tokio::spawn(Arc::clone(&self).consume(deliver_rx));
+        self.run_link().await;
+        // However the session ended, a generation still open ends with it,
+        // so its reader reads EOF and its waiters return.
+        let open: Vec<u32> = self
+            .lock_gens()
+            .iter()
+            .filter(|(_, g)| g.exit.is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        for generation in open {
+            self.finish(
+                generation,
+                ExitStatus::with_signal("the agent link was closed"),
+                None,
+            );
+        }
+    }
+
+    async fn run_link(self: &Arc<Self>) {
+        let (deliver_tx, deliver_rx) = session::deliver_queue();
+        tokio::spawn(Arc::clone(self).consume(deliver_rx));
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
@@ -612,10 +678,13 @@ impl Core {
                     let Some(ended) = ended else { break };
                     tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
                 }
-                Ok(Err(Fatal(why))) => {
+                Ok(Err(ConnectError::Fatal(why))) => {
                     tracing::warn!(why, host = %self.transport.describe(), "agent link: refused for good");
                     self.fail_for_good(&why);
                     break;
+                }
+                Ok(Err(ConnectError::Retry(why))) => {
+                    tracing::debug!(why, host = %self.transport.describe(), "agent link: cannot connect")
                 }
                 Err(_) => {
                     tracing::debug!(host = %self.transport.describe(), "agent link: connecting timed out")
@@ -633,9 +702,10 @@ impl Core {
         }
     }
 
-    /// Dial, upgrade, attach and read the greeting. A refusal that no retry
-    /// can cure is [`Fatal`]; anything else (`Ok(Err(Fatal))` aside) is
-    /// retried by the caller.
+    /// One attempt to dial, upgrade, attach and read the greeting. A
+    /// refusal no retry can cure is [`ConnectError::Fatal`]; anything else
+    /// is [`ConnectError::Retry`], which [`Self::run_link`] retries after its
+    /// backoff.
     async fn connect(
         &self,
     ) -> Result<
@@ -643,80 +713,83 @@ impl Core {
             tokio_tungstenite::WebSocketStream<Box<dyn super::transport::LinkIo>>,
             u64,
         ),
-        Fatal,
+        ConnectError,
     > {
-        loop {
-            let attempt = async {
-                let io = self.transport.dial().await.map_err(|e| e.to_string())?;
-                let mut ws = open_link(io).await.map_err(|e| e.to_string())?;
-                session::send(
-                    &mut ws,
-                    &Frame::Attach(Attach {
-                        link: LINK_VERSION,
-                        min_link: MIN_LINK_VERSION,
-                        daemon_version: env!("DAD_VERSION").to_string(),
-                        session_key: self.session_key.clone(),
-                        out_acked: self.end.applied(),
-                    }),
-                )
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-                let greeting = session::recv(&mut ws).await;
-                Ok::<_, String>((ws, greeting))
-            };
-            match attempt.await {
-                Ok((ws, Ok(Frame::Hello(hello)))) => {
-                    if negotiate(LINK_VERSION, MIN_LINK_VERSION, hello.link, hello.min_link)
-                        .is_none()
-                    {
-                        return Err(Fatal(incompatible(hello.min_link, hello.link)));
-                    }
-                    let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
-                    match boot.as_deref() {
-                        Some(first) if first != hello.boot_id => {
-                            return Err(Fatal(
-                                "the agent host restarted, and the agent with it".to_string(),
-                            ));
-                        }
-                        Some(_) => {}
-                        None => *boot = Some(hello.boot_id.clone()),
-                    }
-                    return Ok((ws, hello.in_applied));
+        let io = self
+            .transport
+            .dial()
+            .await
+            .map_err(|e| ConnectError::Retry(e.to_string()))?;
+        let mut ws = open_link(io)
+            .await
+            .map_err(|e| ConnectError::Retry(e.to_string()))?;
+        session::send(
+            &mut ws,
+            &Frame::Attach(Attach {
+                link: LINK_VERSION,
+                min_link: MIN_LINK_VERSION,
+                daemon_version: env!("DAD_VERSION").to_string(),
+                session_key: self.session_key.clone(),
+                out_acked: self.end.applied(),
+            }),
+        )
+        .await
+        .map_err(|e| ConnectError::Retry(format!("{e:?}")))?;
+        match session::recv(&mut ws).await {
+            Ok(Frame::Hello(hello)) => {
+                if negotiate(LINK_VERSION, MIN_LINK_VERSION, hello.link, hello.min_link).is_none() {
+                    return Err(ConnectError::Fatal(incompatible(
+                        hello.min_link,
+                        hello.link,
+                    )));
                 }
-                Ok((_, Ok(Frame::Error(error)))) => {
-                    if error.code == LinkError::UNAUTHORIZED {
-                        return Err(Fatal(format!(
-                            "the agent host refused this deck's session: {}",
-                            error.message
-                        )));
+                let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
+                match boot.as_deref() {
+                    Some(first) if first != hello.boot_id => {
+                        return Err(ConnectError::Fatal(
+                            "the agent host restarted, and the agent with it".to_string(),
+                        ));
                     }
-                    if error.code == LinkError::INCOMPATIBLE {
-                        return Err(Fatal(format!(
-                            "the agent image's dot-agent-deck cannot talk to this daemon ({}): rebuild the image",
-                            error.message
-                        )));
-                    }
-                    tracing::debug!(?error, "agent link: the host refused the attach");
+                    Some(_) => {}
+                    None => *boot = Some(hello.boot_id.clone()),
                 }
-                Ok((_, Ok(other))) => tracing::debug!(?other, "agent link: no HELLO"),
-                Ok((_, Err(e))) => tracing::debug!(?e, "agent link: no greeting"),
-                Err(e) => tracing::debug!(error = %e, "agent link: cannot connect"),
+                Ok((ws, hello.in_applied))
             }
-            // The caller's timeout bounds the attempts; space them out.
-            tokio::time::sleep(BACKOFF_FIRST).await;
+            Ok(Frame::Error(error)) if error.code == LinkError::UNAUTHORIZED => {
+                Err(ConnectError::Fatal(format!(
+                    "the agent host refused this deck's session: {}",
+                    error.message
+                )))
+            }
+            Ok(Frame::Error(error)) if error.code == LinkError::INCOMPATIBLE => {
+                Err(ConnectError::Fatal(format!(
+                    "the agent image's dot-agent-deck cannot talk to this daemon ({}): rebuild the image",
+                    error.message
+                )))
+            }
+            Ok(Frame::Error(error)) => Err(ConnectError::Retry(format!(
+                "the host refused the attach: {}: {}",
+                error.code, error.message
+            ))),
+            Ok(other) => Err(ConnectError::Retry(format!("no HELLO: {other:?}"))),
+            Err(e) => Err(ConnectError::Retry(format!("no greeting: {e:?}"))),
         }
     }
 
-    async fn consume(self: Arc<Self>, mut deliver: mpsc::UnboundedReceiver<Inbound>) {
+    /// The generation's output queue, while it is open.
+    fn out_of(&self, generation: u32) -> Option<mpsc::Sender<Vec<u8>>> {
+        self.lock_gens()
+            .get(&generation)
+            .and_then(|g| g.out.clone())
+    }
+
+    async fn consume(self: Arc<Self>, mut deliver: mpsc::Receiver<Inbound>) {
         while let Some(item) = deliver.recv().await {
             match item {
                 Inbound::Seq(Sequenced::Out { generation, bytes }) => {
-                    if let Some(out) = self
-                        .lock_gens()
-                        .get(&generation)
-                        .and_then(|g| g.out.as_ref())
-                    {
-                        let _ = out.send(bytes);
+                    // Waits while the reader is behind, which holds the pump.
+                    if let Some(out) = self.out_of(generation) {
+                        let _ = out.send(bytes).await;
                     }
                 }
                 Inbound::Seq(Sequenced::Event(Event::Started {
@@ -737,32 +810,57 @@ impl Core {
                         (Some(code), None) => ExitStatus::with_exit_code(code),
                         (None, None) => ExitStatus::with_exit_code(1),
                     };
-                    let line = error.map(|e| {
-                        format!("\r\n[dot-agent-deck] the agent did not start on its host: {e}\r\n")
-                    });
-                    self.finish(generation, status, line);
+                    if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
+                        let line = format!(
+                            "\r\n[dot-agent-deck] the agent did not start on its host: {e}\r\n"
+                        );
+                        let _ = out.send(line.into_bytes()).await;
+                    }
+                    self.finish(generation, status, None);
                 }
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
                     let Event::Hook { conn, .. } = event else {
                         unreachable!()
                     };
-                    match (event.hook_bytes(), self.hook_socket.clone()) {
-                        (Some(bytes), Some(socket)) => {
-                            tokio::spawn(relay_hook(Arc::clone(&self.end), socket, conn, bytes));
-                        }
-                        _ => self.end.control(Frame::HookReply {
+                    let relay = match (event.hook_bytes(), self.hook_socket.clone()) {
+                        (Some(bytes), Some(socket)) => Some((bytes, socket)),
+                        _ => None,
+                    };
+                    let Some((bytes, socket)) = relay else {
+                        self.end.control(hook_end(conn));
+                        continue;
+                    };
+                    // This pane's turn first, in order; then a daemon-wide
+                    // slot, refused when there is none.
+                    let Ok(own) = Arc::clone(&self.relays).acquire_owned().await else {
+                        continue;
+                    };
+                    let Ok(shared) = Arc::clone(&RELAYS).try_acquire_owned() else {
+                        tracing::warn!(
                             conn,
-                            fin: true,
-                            bytes: Vec::new(),
-                        }),
-                    }
+                            "agent link: every hook relay is busy; refused a hook from an agent in Substrate"
+                        );
+                        self.end.control(hook_end(conn));
+                        continue;
+                    };
+                    tokio::spawn(relay_hook(
+                        Arc::clone(&self.end),
+                        socket,
+                        conn,
+                        bytes,
+                        (own, shared),
+                    ));
                 }
                 Inbound::Seq(Sequenced::Event(Event::Gap { lost_from, lost_to })) => {
                     tracing::warn!(lost_from, lost_to, "agent link: the host's log overflowed");
-                    for g in self.lock_gens().values().filter(|g| g.exit.is_none()) {
-                        if let Some(out) = g.out.as_ref() {
-                            let _ = out.send(GAP_NOTICE.as_bytes().to_vec());
-                        }
+                    let open: Vec<mpsc::Sender<Vec<u8>>> = self
+                        .lock_gens()
+                        .values()
+                        .filter(|g| g.exit.is_none())
+                        .filter_map(|g| g.out.clone())
+                        .collect();
+                    for out in open {
+                        let _ = out.send(GAP_NOTICE.as_bytes().to_vec()).await;
                     }
                     // A resize nudge, so a full-screen agent redraws.
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -785,9 +883,23 @@ impl Core {
     }
 }
 
-/// A refusal no reconnect can cure.
+/// Why one connection attempt failed.
 #[derive(Debug)]
-struct Fatal(String);
+enum ConnectError {
+    /// A refusal no reconnect can cure.
+    Fatal(String),
+    /// Anything a later attempt may get past.
+    Retry(String),
+}
+
+/// The empty, final `HOOK_REPLY` that closes relayed connection `conn`.
+fn hook_end(conn: u32) -> Frame {
+    Frame::HookReply {
+        conn,
+        fin: true,
+        bytes: Vec::new(),
+    }
+}
 
 fn incompatible(min: u32, max: u32) -> String {
     format!(
@@ -801,13 +913,128 @@ fn jitter_ms() -> u32 {
     u32::from_le_bytes(b)
 }
 
-/// Hand one relayed hook connection's bytes to this daemon's own hook
-/// socket, and the socket's answer back to the host.
-async fn relay_hook(end: Arc<LinkEnd>, socket: PathBuf, conn: u32, bytes: Vec<u8>) {
+/// What a relayed hook connection may hand the daemon: its status events.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Relayable {
+    /// The status events, one JSON line each, as the daemon's hook socket
+    /// reads them.
+    pub lines: Vec<u8>,
+    /// What was refused, one short reason per line: never the line itself.
+    pub refused: Vec<String>,
+}
+
+/// Sort a relayed hook connection's lines into what goes to the daemon and
+/// what does not. A line goes only when it is one bare status event: a JSON
+/// object with no `message_type`, which the daemon's hook socket reads as an
+/// [`crate::event::AgentEvent`] and nothing else. A `question` message goes
+/// as the bare event it carries, so the card reads the status it reports;
+/// its question, which the deck would answer, does not. Every other message
+/// — a dispatch, a delegation, a work-done, the inbox, a card, a schedule,
+/// anything else a `message_type` names — is refused. Each line that goes is
+/// written again from its parsed form, so what the daemon reads is exactly
+/// what was checked.
+pub(crate) fn relayable(bytes: &[u8]) -> Relayable {
+    let mut out = Relayable::default();
+    for raw in bytes.split(|b| *b == b'\n') {
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let value = match serde_json::from_slice::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => {
+                out.refused.push("not a JSON object".into());
+                continue;
+            }
+        };
+        let event = match value.get("message_type") {
+            None => value,
+            Some(serde_json::Value::String(kind)) if kind == "question" => {
+                match question_status(value) {
+                    Some(event) => event,
+                    None => {
+                        out.refused.push("a question with no event".into());
+                        continue;
+                    }
+                }
+            }
+            Some(serde_json::Value::String(kind)) => {
+                out.refused
+                    .push(format!("message_type {}", short_name(kind)));
+                continue;
+            }
+            Some(_) => {
+                out.refused.push("a malformed message_type".into());
+                continue;
+            }
+        };
+        let event = serde_json::Value::Object(event);
+        if serde_json::from_value::<crate::event::AgentEvent>(event.clone()).is_err() {
+            out.refused.push("not a status event".into());
+            continue;
+        }
+        match serde_json::to_vec(&event) {
+            Ok(line) => {
+                out.lines.extend_from_slice(&line);
+                out.lines.push(b'\n');
+            }
+            Err(_) => out.refused.push("not a status event".into()),
+        }
+    }
+    out
+}
+
+/// The bare status event a `question` message carries, with the message's
+/// token and pane id, which the daemon attests it by.
+fn question_status(
+    mut message: serde_json::Map<String, serde_json::Value>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let serde_json::Value::Object(mut event) = message.remove("event")? else {
+        return None;
+    };
+    for key in ["token", "pane_id"] {
+        if let Some(value) = message.remove(key) {
+            event.entry(key).or_insert(value);
+        }
+    }
+    event.remove("message_type");
+    Some(event)
+}
+
+/// A `message_type` for a log line: a short name, never arbitrary text.
+fn short_name(kind: &str) -> String {
+    if kind.len() <= 32 && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        kind.to_string()
+    } else {
+        "(unrecognised)".to_string()
+    }
+}
+
+/// Hand the status events of one relayed hook connection to this daemon's
+/// own hook socket ([`relayable`]), and the socket's answer back to the
+/// host. `_permits` are the relay's slots, given back when it ends.
+async fn relay_hook(
+    end: Arc<LinkEnd>,
+    socket: PathBuf,
+    conn: u32,
+    bytes: Vec<u8>,
+    _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+) {
+    let Relayable { lines, refused } = relayable(&bytes);
+    for why in &refused {
+        tracing::warn!(
+            conn,
+            refused = %why,
+            "agent link: refused a hook message from an agent in Substrate; only status events are relayed"
+        );
+    }
+    if lines.is_empty() {
+        end.control_wait(hook_end(conn)).await;
+        return;
+    }
     let limit = crate::hook::SIGNAL_ACK_TIMEOUT;
     let relayed = tokio::time::timeout(limit, async {
         let mut stream = tokio::net::UnixStream::connect(&socket).await?;
-        stream.write_all(&bytes).await?;
+        stream.write_all(&lines).await?;
         stream.shutdown().await?;
         let mut buf = vec![0u8; 8192];
         loop {
@@ -815,27 +1042,31 @@ async fn relay_hook(end: Arc<LinkEnd>, socket: PathBuf, conn: u32, bytes: Vec<u8
             if n == 0 {
                 return Ok::<_, std::io::Error>(());
             }
-            end.control(Frame::HookReply {
+            end.control_wait(Frame::HookReply {
                 conn,
                 fin: false,
                 bytes: buf[..n].to_vec(),
-            });
+            })
+            .await;
         }
     })
     .await;
-    if let Ok(Err(e)) | Err(e) = relayed.map_err(std::io::Error::other) {
-        tracing::warn!(conn, error = %e, "agent link: relaying a hook into the daemon failed");
+    match relayed {
+        Ok(Ok(())) => tracing::debug!(conn, "agent link: relayed a status hook"),
+        Ok(Err(e)) => {
+            tracing::warn!(conn, error = %e, "agent link: relaying a hook into the daemon failed")
+        }
+        Err(_) => tracing::warn!(
+            conn,
+            "agent link: relaying a hook into the daemon timed out"
+        ),
     }
-    end.control(Frame::HookReply {
-        conn,
-        fin: true,
-        bytes: Vec::new(),
-    });
+    end.control_wait(hook_end(conn)).await;
 }
 
 /// A generation's output, as the daemon's `pump_reader` reads it.
 pub struct RemoteReader {
-    rx: std_mpsc::Receiver<Vec<u8>>,
+    rx: mpsc::Receiver<Vec<u8>>,
     pending: Vec<u8>,
     at: usize,
 }
@@ -846,13 +1077,13 @@ impl Read for RemoteReader {
             return Ok(0);
         }
         while self.at >= self.pending.len() {
-            match self.rx.recv() {
-                Ok(bytes) => {
+            match self.rx.blocking_recv() {
+                Some(bytes) => {
                     self.pending = bytes;
                     self.at = 0;
                 }
                 // The generation exited: its sender is gone.
-                Err(_) => return Ok(0),
+                None => return Ok(0),
             }
         }
         let n = buf.len().min(self.pending.len() - self.at);

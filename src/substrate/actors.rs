@@ -21,6 +21,7 @@
 //!   tunnel, with the deck's router identity, refreshed before it expires.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -401,7 +402,15 @@ impl Connection {
 /// Create the actor `actor` for `plan`, from its template (created first if
 /// it is missing), give it its egress policy, resume it and wait until it
 /// runs.
-pub async fn provision(conn: &Connection, plan: &Plan, actor: &str) -> Result<(), String> {
+///
+/// `attempted` is set just before the actor is asked for: from then on an
+/// actor may exist, and the pane's cleanup deletes it.
+pub async fn provision(
+    conn: &Connection,
+    plan: &Plan,
+    actor: &str,
+    attempted: &AtomicBool,
+) -> Result<(), String> {
     let r = &conn.resolved;
     let image = r.image.as_deref().ok_or("image is not set")?;
     if image_digest(image).is_none() {
@@ -424,6 +433,7 @@ pub async fn provision(conn: &Connection, plan: &Plan, actor: &str) -> Result<()
             .await
             .map_err(|e| format!("the agent template {name} could not be created: {e}"))?;
     }
+    attempted.store(true, Ordering::SeqCst);
     control
         .create_actor(&r.atespace, actor, &name)
         .await
@@ -472,6 +482,9 @@ pub struct SubstrateTransport {
     ready: tokio::sync::OnceCell<Result<Arc<Ready>, String>>,
     /// The connection, kept for the delete when the pane ends, once made.
     conn: Arc<Mutex<Option<Arc<Connection>>>>,
+    /// Whether the actor was asked for: until then there is nothing to
+    /// delete, and the cleanup does not reach the cluster.
+    attempted: Arc<AtomicBool>,
 }
 
 struct Ready {
@@ -499,6 +512,7 @@ impl SubstrateTransport {
             actor,
             ready: tokio::sync::OnceCell::new(),
             conn: Arc::new(Mutex::new(None)),
+            attempted: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -514,12 +528,18 @@ impl SubstrateTransport {
 
     /// What deletes the actor once the pane's session ends: it runs on the
     /// session's thread, after the link stopped, bounded by
-    /// [`DELETE_LIMIT`].
+    /// [`DELETE_LIMIT`]. When the start failed before the actor was asked
+    /// for, there is nothing to delete and it does nothing.
     pub fn cleanup(&self) -> Box<dyn FnOnce() + Send> {
         let conn = Arc::clone(&self.conn);
         let plan = self.plan.clone();
         let actor = self.actor.clone();
+        let attempted = Arc::clone(&self.attempted);
         Box::new(move || {
+            if !attempted.load(Ordering::SeqCst) {
+                tracing::debug!(%actor, "substrate: no actor was created, nothing to delete");
+                return;
+            }
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -565,7 +585,7 @@ impl SubstrateTransport {
             .get_or_init(|| async {
                 let conn = Arc::new(Connection::open(&self.plan).await?);
                 *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
-                provision(&conn, &self.plan, &self.actor).await?;
+                provision(&conn, &self.plan, &self.actor, &self.attempted).await?;
                 Ok(Arc::new(Ready {
                     conn,
                     identity: tokio::sync::Mutex::new(None),
@@ -640,6 +660,47 @@ mod tests {
     use super::*;
 
     const IMAGE: &str = "localhost:5001/dot-agent-deck-agent@sha256:3f9a1c2b7e10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// A start that failed before its actor was asked for leaves nothing to
+    /// delete: the cleanup returns at once, without opening a connection to
+    /// a cluster (here one that accepts and never answers, which a delete
+    /// would wait on for its whole limit).
+    #[test]
+    fn the_cleanup_does_nothing_when_no_actor_was_asked_for() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let kubeconfig = dir.path().join("kubeconfig");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters:\n- name: c\n  cluster:\n    server: https://{}\n    insecure-skip-tls-verify: true\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    token: t\n",
+                silent.local_addr().unwrap()
+            ),
+        )
+        .unwrap();
+        let transport = SubstrateTransport::new(Plan {
+            settings: SubstrateSettings {
+                kubeconfig: Some(kubeconfig.display().to_string()),
+                image: Some(IMAGE.into()),
+                ..SubstrateSettings::default()
+            },
+            deck_id: "deck".into(),
+            env: CheckEnv {
+                home: Some(dir.path().to_path_buf()),
+                kubeconfig_env: None,
+            },
+            pane: "1".into(),
+            anthropic_key: false,
+        });
+        let started = Instant::now();
+        (transport.cleanup())();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(silent);
+    }
 
     #[test]
     fn a_template_is_named_by_its_image_size_and_spec() {

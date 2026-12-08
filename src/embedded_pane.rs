@@ -2255,10 +2255,12 @@ impl EmbeddedPaneController {
                 // On the TUI's gated client this costs one `Hello`, under the
                 // start's bound.
                 let start = async {
+                    // PRD #2662 M2: refused before anything is sent, rather
+                    // than started on this machine.
+                    let substrate = substrate_start(remember_command, runs_in)
+                        .map_err(|e| ClientError::Server(e.to_string()))?;
                     let client_for_calls = client.bound_to_current().await?;
-                    let id = if remember_command
-                        && runs_in == Some(crate::daemon_protocol::RunsIn::Substrate)
-                    {
+                    let id = if substrate {
                         // PRD #2662 M2: a form start in Substrate, sent only
                         // to a daemon that advertises it.
                         match client_for_calls
@@ -3329,6 +3331,22 @@ enum CreateFailure {
 /// (audit 8), a lost or garbled answer, a transport error that may have come
 /// after the request was written — may have followed a start whose command
 /// ran.
+/// PRD #2662 M2: whether a start goes to Substrate. Only a New agent form
+/// start (`remember_command`) can; any other start that names Substrate is
+/// refused, so it is never started on the daemon's machine instead.
+fn substrate_start(
+    remember_command: bool,
+    runs_in: Option<crate::daemon_protocol::RunsIn>,
+) -> Result<bool, &'static str> {
+    match (runs_in, remember_command) {
+        (Some(crate::daemon_protocol::RunsIn::Substrate), true) => Ok(true),
+        (Some(crate::daemon_protocol::RunsIn::Substrate), false) => {
+            Err("an agent in Substrate starts only from the New agent form")
+        }
+        _ => Ok(false),
+    }
+}
+
 fn start_may_have_run(error: &ClientError) -> bool {
     match error {
         // The daemon refused the start, or `spawn_command` returned an error,
@@ -6190,6 +6208,21 @@ impl PaneController for EmbeddedPaneController {
 
 #[cfg(test)]
 mod tests {
+    /// PRD #2662 M2: a start naming Substrate that is not a form start is
+    /// refused, never started locally; a form start goes to Substrate, and a
+    /// start naming nothing or `Local` does not.
+    #[test]
+    fn a_substrate_start_outside_the_form_is_refused_not_run_locally() {
+        use crate::daemon_protocol::RunsIn;
+        assert_eq!(
+            super::substrate_start(true, Some(RunsIn::Substrate)),
+            Ok(true)
+        );
+        assert!(super::substrate_start(false, Some(RunsIn::Substrate)).is_err());
+        assert_eq!(super::substrate_start(true, Some(RunsIn::Local)), Ok(false));
+        assert_eq!(super::substrate_start(false, None), Ok(false));
+    }
+
     use spec::spec;
 
     /// PR #2660 fix30 (fix28 audit S2, the controller's half): the rename a

@@ -6819,6 +6819,9 @@ pub enum Action {
     /// the option list (0 = "No mode", 1.. = modes/orchestrations), == the
     /// Left/Right/h/l cycler landing on it.
     FormSelectMode(usize),
+    /// PRD #2662 M2: click a "Run in" choice — select it (== ◀/▶ on the
+    /// focused row landing on it).
+    FormSelectRunIn(crate::daemon_protocol::RunsIn),
     /// PRD #80 M8: form `[Submit]` — spawn the pane from the form values
     /// (== Enter on the final field).
     FormSubmit,
@@ -14599,6 +14602,14 @@ fn dispatch_action(
                 form.resuggest_name_for_selection();
             }
         }
+        Action::FormSelectRunIn(choice) => {
+            if let Some(form) = ui.new_pane_form.as_mut()
+                && form.run_in_visible()
+            {
+                form.runs_in = choice;
+                form.focused = FormField::RunIn;
+            }
+        }
         // [Submit] → spawn the pane from the form values (== Enter on the final
         // field). Reuses the SpawnPane arm so click and key spawn identically.
         Action::FormSubmit => {
@@ -21782,12 +21793,21 @@ pub fn run_tui(
                             form_action = Some(Action::FormSelectMode(idx));
                         }
                         if form_action.is_none()
-                            && let Some(&(field, _)) = ui
+                            && let Some(&(field, rect)) = ui
                                 .form_field_rects
                                 .iter()
                                 .find(|(_, r)| point_in_rect(r, col, row))
                         {
-                            form_action = Some(Action::FormFocusField(field));
+                            // PRD #2662 M2: a click on a "Run in" choice
+                            // selects it, as a Mode chip's does.
+                            form_action = Some(
+                                match (field, run_in_choice_at(col.saturating_sub(rect.x))) {
+                                    (FormField::RunIn, Some(choice)) => {
+                                        Action::FormSelectRunIn(choice)
+                                    }
+                                    _ => Action::FormFocusField(field),
+                                },
+                            );
                         }
                         if let Some(action) = form_action
                             && is_down
@@ -30024,6 +30044,29 @@ type FormClickTargets = (
     Vec<(Action, Rect)>,
 );
 
+/// PRD #2662 M2: the "Run in" row's label and choices, in the order the
+/// form draws them.
+const RUN_IN_LABEL: &str = "  Run in:  ";
+const RUN_IN_CHOICES: [crate::daemon_protocol::RunsIn; 2] = [
+    crate::daemon_protocol::RunsIn::Local,
+    crate::daemon_protocol::RunsIn::Substrate,
+];
+
+/// PRD #2662 M2: the "Run in" choice drawn `offset` columns into its row,
+/// if any: the `[Local]` and `[Substrate]` chips, as
+/// [`render_new_pane_form`] lays them out.
+fn run_in_choice_at(offset: u16) -> Option<crate::daemon_protocol::RunsIn> {
+    let mut x = RUN_IN_LABEL.len();
+    for choice in RUN_IN_CHOICES {
+        let width = choice.label().len() + 2;
+        if (x..x + width).contains(&usize::from(offset)) {
+            return Some(choice);
+        }
+        x += width + 1;
+    }
+    None
+}
+
 fn render_new_pane_form(
     frame: &mut Frame,
     area: Rect,
@@ -30269,14 +30312,8 @@ fn render_new_pane_form(
         } else {
             unfocused_label
         };
-        let mut spans = vec![Span::styled("  Run in:  ", label_style)];
-        for (i, choice) in [
-            crate::daemon_protocol::RunsIn::Local,
-            crate::daemon_protocol::RunsIn::Substrate,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let mut spans = vec![Span::styled(RUN_IN_LABEL, label_style)];
+        for (i, choice) in RUN_IN_CHOICES.into_iter().enumerate() {
             if i > 0 {
                 spans.push(Span::raw(" "));
             }
@@ -49715,6 +49752,77 @@ mod tests {
             .1
             .y;
         assert!(run_in_y > command_y, "Run in sits under Command");
+
+        // Each chip's columns, as drawn, select it; the label only focuses.
+        let rect = fields
+            .iter()
+            .find(|(f, _)| *f == FormField::RunIn)
+            .unwrap()
+            .1;
+        let row: Vec<char> = text
+            .lines()
+            .nth(usize::from(rect.y))
+            .unwrap()
+            .chars()
+            .collect();
+        let at = |needle: &str| {
+            let needle: Vec<char> = needle.chars().collect();
+            row.windows(needle.len())
+                .position(|w| w == needle.as_slice())
+                .unwrap() as u16
+        };
+        for (chip, choice) in [
+            ("[Local]", crate::daemon_protocol::RunsIn::Local),
+            ("[Substrate]", crate::daemon_protocol::RunsIn::Substrate),
+        ] {
+            let start = at(chip) - rect.x;
+            let end = start + chip.len() as u16 - 1;
+            assert_eq!(run_in_choice_at(start), Some(choice), "{chip}");
+            assert_eq!(run_in_choice_at(end), Some(choice), "{chip}");
+        }
+        assert_eq!(run_in_choice_at(at("Run in") - rect.x), None);
+    }
+
+    /// PRD #2662 M2: clicking `[Substrate]` selects it, as clicking a Mode
+    /// chip selects that mode; clicking `[Local]` selects it back.
+    #[test]
+    fn clicking_a_run_in_chip_selects_it() {
+        let form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        form.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut ui = UiState {
+            mode: UiMode::NewPaneForm,
+            new_pane_form: Some(form),
+            ..Default::default()
+        };
+        let pc = Arc::new(CapturingPaneController::new());
+        let mut tm = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let snapshot = AppState::default();
+        for choice in [
+            crate::daemon_protocol::RunsIn::Substrate,
+            crate::daemon_protocol::RunsIn::Local,
+        ] {
+            let _ = dispatch_action(
+                Action::FormSelectRunIn(choice),
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &snapshot,
+                &[],
+                None,
+                Rect::new(0, 0, 200, 50),
+            );
+            let form = ui.new_pane_form.as_ref().unwrap();
+            assert_eq!(form.effective_runs_in(), choice);
+            assert_eq!(form.focused, FormField::RunIn);
+        }
     }
 
     // --- PRD #220: dispatcher mode constants and builder ---
