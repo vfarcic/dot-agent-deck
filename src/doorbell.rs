@@ -409,8 +409,9 @@ pub fn ring_still_admitted(inbox: &DoorbellFacts, config: &DoorbellConfig, now: 
 /// so a component that arms while it waits for the writer still stops it.
 /// A ring decided on the busy admission (`past_busy`, issue #2385) re-asks
 /// that admission ([`crate::state::AppState::doorbell_admission_past_busy`]):
-/// the agent going idle, or anything else its cards present changing, stops it
-/// until the next tick decides again.
+/// the agent going idle, or anything else its cards present changing (the
+/// busy card's activity included, so a report from a turn that started since
+/// stops it), stops it until the next tick decides again.
 ///
 /// Part 3, round 5-wake (plan §2.3): the check never waits on the hub's lock.
 /// The ring holds the writer, and the hub's holders can themselves wait on
@@ -461,15 +462,6 @@ pub(crate) fn ring_admission_check(
                         decided = ?admission,
                         ?now,
                         "doorbell still admitted? no: the pane's admission moved"
-                    );
-                    return false;
-                }
-                if past_busy && registry.doorbell_turn_running_on_screen(&pane, &agent) {
-                    debug!(
-                        target: "doorbell",
-                        pane_id = %pane,
-                        agent_id = %agent,
-                        "doorbell still admitted? no: the screen shows the turn running"
                     );
                     return false;
                 }
@@ -1233,11 +1225,6 @@ async fn run_tick(
         // estimate is real time, so it is read against the real clock even
         // where an e2e build's policy clock runs ahead.
         let due = dirty && registry.doorbell_nudge_due(&agent, Instant::now());
-        // Issue #2385: a busy card's screen that still shows its turn running
-        // is no stale status, however long nothing refreshed it.
-        let turn_running = admission.is_none()
-            && busy_admission.is_some()
-            && registry.doorbell_turn_running_on_screen(&pane, &agent);
         let (action, nudge, rering, admission, past_busy) = {
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry((pane.clone(), agent.clone())).or_default();
@@ -1254,6 +1241,15 @@ async fn run_tick(
             // Issue #2385: a busy status nothing refreshed past the busy
             // bound no longer keeps the doorbell from ringing either; the
             // ring still needs the empty ready composer on screen.
+            // A busy card's screen that still shows its turn running is no
+            // stale status, however long nothing refreshed it. Read only once
+            // the bound has tripped, and only at the tick: a turn that starts
+            // after this reports through its hooks, which moves the card's
+            // activity and voids the admission before a byte is written.
+            let turn_running = silent
+                && admission.is_none()
+                && busy_admission.is_some()
+                && registry.doorbell_turn_running_on_screen(&pane, &agent);
             let (admission, past_busy) =
                 ring_admission(admission, busy_admission.filter(|_| !turn_running), silent);
             match slot.stall.observe(

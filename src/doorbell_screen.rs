@@ -608,14 +608,15 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// Issue #2385: how many rows above the composer's prompt row
-/// [`turn_running`] reads for the hint.
-const TURN_HINT_ROWS: u16 = 6;
+/// Issue #2385: how far above the composer's prompt row [`turn_running`]
+/// looks for the block its hint sits in.
+const TURN_HINT_ROWS: u16 = 16;
 
-/// Issue #2385: whether `grid` shows a turn still running: the
-/// `esc to interrupt` hint Claude Code and Codex draw beside their spinner, in
-/// the few rows just above the composer `profile` finds (not in the
-/// transcript further up, where an agent's own text could say it). `false`
+/// Issue #2385: whether `grid` shows a turn still running: the parenthesised
+/// `(… esc to interrupt)` Claude Code and Codex draw on their spinner line, in
+/// the block of rows drawn right above the composer `profile` finds (its
+/// spinner, and a task list under it), not in the transcript above that
+/// block's first blank row, where an agent's own text could say it. `false`
 /// with no composer. A ring past the busy bound waits while it shows: the
 /// card's busy status went unrefreshed, but the screen says the agent is
 /// still working.
@@ -623,11 +624,26 @@ pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
     let Some(composer) = (profile.composer)(grid) else {
         return false;
     };
-    (composer.prompt_row.saturating_sub(TURN_HINT_ROWS)..composer.prompt_row).any(|row| {
-        grid.row_text(row)
-            .to_lowercase()
-            .contains("esc to interrupt")
-    })
+    let rule = |text: &str| !text.trim().is_empty() && text.trim().chars().all(|c| c == '─');
+    let mut in_block = false;
+    for row in (composer.prompt_row.saturating_sub(TURN_HINT_ROWS)..composer.prompt_row).rev() {
+        let text = grid.row_text(row);
+        if text.trim().is_empty() || (!in_block && rule(&text)) {
+            if in_block {
+                return false;
+            }
+            continue;
+        }
+        in_block = true;
+        let text = text.to_lowercase();
+        if let Some(at) = text.find("esc to interrupt")
+            && text[..at].contains('(')
+            && text[at..].contains(')')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Codex's dialogs (update, folder trust, hooks review, measured): a bold

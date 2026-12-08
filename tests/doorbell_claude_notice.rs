@@ -374,7 +374,7 @@ fn doorbell_067_the_interrupt_notice_leaves_the_composer_ready() {
     );
 }
 
-/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw Claude Code's running-turn line (`✻ Cogitating… (esc to interrupt)`) on the row right above the composer's frame: the screen reads as a turn still running, so a ring past the busy bound waits. The recorded screen without it, and the same words drawn near the top of the transcript, far from the composer, do not (issue #2385).
+/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw Claude Code's running-turn line (`✻ Cogitating… (esc to interrupt)`) on the row right above the composer's frame: the screen reads as a turn still running, so a ring past the busy bound waits, and so it does with a task list between that line and the composer. The recorded screen without it, the words in an agent's reply without the parentheses, and the line drawn in the transcript above a blank row or near the top do not (issue #2385).
 #[spec("inbox/doorbell/067")]
 #[test]
 fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
@@ -395,6 +395,33 @@ fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
             assert!(
                 turn_running(&CLAUDE_PROFILE, &g),
                 "{stem}: the hint above the composer"
+            );
+            let mut g = real.clone();
+            draw(&mut g, hint_row - 3, 0, RUNNING, &style);
+            draw(&mut g, hint_row - 2, 2, "⎿ ☐ Run the tests", &style);
+            draw(&mut g, hint_row - 1, 4, "☐ Open the PR", &style);
+            assert!(
+                turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the hint above a task list over the composer"
+            );
+            let mut g = real.clone();
+            draw(
+                &mut g,
+                hint_row,
+                0,
+                "● Press esc to interrupt a turn.",
+                &style,
+            );
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the words in the agent's own reply, not in parentheses"
+            );
+            assert_eq!(real.row_extent(hint_row - 1), 0, "{stem}: a blank row");
+            let mut g = real.clone();
+            draw(&mut g, hint_row - 2, 0, RUNNING, &style);
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the hint in the transcript, above a blank row"
             );
             let mut g = real.clone();
             draw(&mut g, 1, 0, RUNNING, &style);
