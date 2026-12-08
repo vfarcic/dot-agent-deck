@@ -33,8 +33,8 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane; no real agent.
-- **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return failed responses; a fresh client Hello succeeds and the original pane remains running.
-- **Does not assert:** the later confirmation dialog, persistence of its answer or the allowed-stop branch (part B).
+- **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return the exact pending refusal and expose one stop-deck question in client Hello; a fresh client Hello succeeds and the original pane remains running.
+- **Does not assert:** the confirmation dialog, persistence of its answer or the allowed-stop branch (control-plane/consent covers those).
 - **Platform coverage:** mac+linux.
 
 #### control-plane/endpoint
@@ -67,7 +67,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/origin/001 — Exited connectors retain restricted authority after descriptor transfer.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with real fork, SCM_RIGHTS and waitpid; no real agent.
-- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent, refusals use the standard sentence, target and daemon survive and no answer entry is stored. An outside person's accepted descriptor handoff can stop its victim.
+- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent; a verified pane's shutdown gets the pending sentence, other requests and an Unverified shutdown get the standard refusal, target and daemon survive and no answer entry is stored. An outside person's accepted descriptor handoff can stop its victim.
 - **Does not assert:** the classification lookup table or mountinfo parser, a real pending confirmation (part B), pid reuse, or the Windows parent-lookup residual. The daemon pause is a test-owned process barrier, not a production hook.
 - **Platform coverage:** mac+linux.
 
@@ -115,6 +115,94 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** a synthetic person shell reporting a Claude hook, and an orchestration shell; no real agent.
 - **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge. An otherwise equivalent orchestration shell is restricted as Agent.
 - **Does not assert:** respawn, Start over, restore or kindless persisted-record migration.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/consent
+
+##### control-plane/consent/001 — Keep answers one shared question and tells waiting agents once.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes with genuine ancestry, no model.
+- **Asserts:** StopDaemon and KIND_SHUTDOWN share one pending request; Keep stores the answer, tells both waiting panes exactly once, and later attempts get the permanent refusal without another question.
+- **Does not assert:** the rendered dialog or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/002 — Allow enables guarded stop, binary shutdown and force on either endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane running the real CLI and wire probes.
+- **Asserts:** Allow is durable, tells the waiting pane once and permits the next guarded stop, binary shutdown or CLI --force through either endpoint to stop its fixture daemon.
+- **Does not assert:** older CLIs or direct signals.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/003 — Both answers survive a daemon restart.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic panes before and after restart.
+- **Asserts:** restarting on the same state root and socket retains each answer without a prompt or file rewrite; Keep still refuses a new pane's stop.
+- **Does not assert:** restored live processes or moving the endpoint.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/004 — Concurrent opposite answers select exactly one durable winner.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic waiting pane, two client threads.
+- **Asserts:** concurrent replies agree on the stored value, exactly one is marked already answered, the pane gets one notice, and stale replay or an unknown key cannot rewrite the store.
+- **Does not assert:** cross-process file-lock fault injection.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/005 — Corrupt or unwritable storage never grants permission.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane.
+- **Asserts:** invalid JSON or a directory occupying answers.json survives a failed Allow; authorization stays unset, the question stays pending and another stop is refused.
+- **Does not assert:** power-loss durability or a fault during directory fsync.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/006 — Shared state does not share permission across client sockets.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic panes in separate daemon processes.
+- **Asserts:** A and B share a state root; Allow on B writes only B's entry and A remains pending and refused.
+- **Does not assert:** moving the same daemon's endpoint.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/007 — Agents cannot answer their pending stop question.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with SCM_RIGHTS helper.
+- **Asserts:** a real pending request cannot be approved by an agent on either listener, or through an accepted or Unverified transferred descriptor; no answer entry appears.
+- **Does not assert:** direct same-user file edits, an accepted residual.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/008 — A hundred callers share one question and at most sixty-four notices.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** one hundred synthetic Python panes.
+- **Asserts:** repeated attempts do not consume waiter slots, all callers share a question and exactly sixty-four distinct callers receive the Keep notice once; all panes survive.
+- **Does not assert:** a hundred real agents or memory use.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/009 — Untrusted permission labels are sanitized before reaching clients.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), shared fixture `tests/fixtures/agent-permission-labels.json`.
+- **Agent:** synthetic Python pane with a learned hostile folder.
+- **Asserts:** a 4096-byte folder reaches the daemon verbatim, but pending Hello strips bidi, invisibles and C1 controls, cuts to ninety-six characters and preserves literal markup and escape-like text; pane name is bounded to sixty-four characters.
+- **Does not assert:** client-side rendering or a filesystem path with 4096 actual bytes.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/consent-tui
+
+##### control-plane/consent-tui/001 — Keep in the visible TUI permanently refuses the agent's stop.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane driving the real daemon-stop CLI.
+- **Asserts:** the attached TUI displays the question, warning and both choices; armed k stores Keep, a later stop prints the permanent refusal in the pane and the connected deck has no new prompt.
+- **Does not assert:** pre-arm typing suppression or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent-tui/002 — Esc leaves the question unanswered and a later Allow stores consent.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane.
+- **Asserts:** armed Esc dismisses without storing, the next attempt shows the same pending question, and armed a stores Allow and closes it without stopping the daemon itself.
+- **Does not assert:** pre-arm typing suppression or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent-tui/003 — A hostile folder cannot push the warning or choices off screen.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`), shared hostile-label fixture.
+- **Agent:** synthetic Python pane with a learned 4096-byte folder.
+- **Asserts:** the folder is sanitized, at most ninety-six characters, quoted and confined to one row; title, pane line, the exact warning and both choices stay visible.
+- **Does not assert:** the standalone L1 renderer or the desktop dialog.
 - **Platform coverage:** mac+linux.
 
 ### Telemetry export (PRD #1741)
@@ -19726,6 +19814,24 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** an accepted start whose agent is listed and then dropped before it settled leaves the dialog open over the picker with an alert saying the agent stopped as soon as it started, naming the command and HOME, and neither opens a pane nor closes; an accepted agent that is never listed within the appearance bound does the same; a named voice request while the dialog waits is refused with `ADD_DECK_STARTING` and starts nothing; while it waits its button reads Close, and a local deck that turns disconnected (listing nothing) and comes back with the agent listed is not taken for the agent stopping: no alert and no pane while it is disconnected, past the settle bound, and the pane opens once it is back; a disconnect that outlasts the appearance bound ends the wait with the blocked message saying the daemon stopped answering and naming the command, with no picker, no pane and no close; an outage timed from the render that showed it ends the wait on the first watch turn after a clock jump past the bound, rather than starting the wait over; a daemon that turns incompatible (`error` with `daemonDetected`) ends it saying the app cannot use it, with the app's own sentence and the Dashboard named, not "stopped answering".
 - **Does not assert:** the agent's own output, which the dialog does not show; a real daemon (`desktop/add-deck/012`); a webview that throttles its timers.
 - **Platform coverage:** jsdom on Node.
+
+## Desktop agent permissions (webview)
+
+These Vitest contracts live outside the Rust `#[spec]` scanner and are named by their test titles in `desktop/src/lib/agent-permission-voice.test.ts`.
+
+##### desktop/control-plane/001 — Both stop-permission choices have callable voice actions.
+- **Layer:** Vitest contract (`desktop/src/lib/agent-permission-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** both design-named command rows exist, require a dialog and resolve to voice-enabled registry functions.
+- **Does not assert:** button dispatch, native model resolution or dialog rendering.
+- **Platform coverage:** desktop JavaScript runner.
+
+##### desktop/control-plane/002 — Bare stop and close cannot answer the permission question.
+- **Layer:** Vitest contract (`desktop/src/lib/agent-permission-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** each consent row carries a conjunctive object guard that bare stop and close do not satisfy, and its words name the deck and agents.
+- **Does not assert:** live model interpretation or native table parsing.
+- **Platform coverage:** desktop JavaScript runner.
 
 ## Desktop native driver scenarios
 

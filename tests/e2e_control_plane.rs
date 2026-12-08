@@ -6,6 +6,8 @@
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/inbox_view.rs"]
+mod inbox_view;
 #[path = "support/work_journal.rs"]
 mod journal;
 
@@ -20,6 +22,13 @@ use std::path::{Path, PathBuf};
 // Expected public words from the design, independent of production constants.
 const REFUSED: &str = "Refused: this request came from an agent in a deck pane, and only the TUI, the desktop app or a terminal outside the deck can make it. Ask the person to do it there.";
 const CLAIMLESS: &str = "refused: this close came from an agent's deck pane without that pane's identity, so it closes nothing. Run it with the pane's own environment, or ask the person to close it from the TUI, the desktop app or a terminal outside the deck.";
+const STOP_PENDING: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it, and DOT Deck has asked them in the TUI and the desktop app. You will get a deck message with their answer; nothing was stopped.";
+const STOP_PENDING_UNATTACHED: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it. DOT Deck will ask them the next time the TUI or the desktop app is open; you will get a deck message with their answer. Nothing was stopped.";
+const STOP_KEPT: &str = "Refused: the person keeps stopping the deck to themselves. Ask them to stop it from the TUI, the desktop app or a terminal outside the deck.";
+const STOP_KEEP_NOTICE: &str = "The person keeps stopping the deck to themselves, so the deck was not stopped. Ask them to stop it if it still needs stopping.";
+const STOP_ALLOW_NOTICE: &str =
+    "The person let agents stop the deck. Run the stop again if you still need it.";
+const STOP_BODY: &str = "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.";
 
 struct Plane {
     daemon: common::DaemonProc,
@@ -230,6 +239,122 @@ impl Plane {
             "synthetic permission question must be visible to the client"
         );
         pending.into_inner()
+    }
+}
+
+fn stop_hello(plane: &Plane) -> Value {
+    plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))
+}
+
+fn stop_requests(plane: &Plane) -> Vec<Value> {
+    let hello = stop_hello(plane);
+    if hello["agent_permission_requests"].is_null() {
+        return Vec::new();
+    }
+    hello["agent_permission_requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("client Hello must expose agent_permission_requests: {hello}"))
+        .clone()
+}
+
+fn stop_pending(plane: &Plane) -> Value {
+    let hello = stop_hello(plane);
+    assert!(
+        hello["agent_permission_requests"].is_array(),
+        "client Hello must expose agent_permission_requests while an agent waits: {hello}"
+    );
+    let requests = stop_requests(plane);
+    assert_eq!(
+        requests.len(),
+        1,
+        "one shared stop-deck question: {requests:?}"
+    );
+    let request = requests.into_iter().next().unwrap();
+    assert_eq!(request["key"], "stop-deck");
+    assert!(!request["request_id"].as_str().unwrap().is_empty());
+    request
+}
+
+fn stop_ask(plane: &Plane, pane: &str) -> Value {
+    plane.raw(
+        pane,
+        &agent_socket(&plane.daemon.attach_socket),
+        json!({"op":"stop-daemon","force":true}),
+        None,
+        false,
+    )
+}
+
+fn stop_answer(plane: &Plane, request: &Value, allow: bool) -> Value {
+    plane.person(
+        json!({"op":"answer-agent-permission", "request_id":request["request_id"],
+        "key":"stop-deck", "allow":allow}),
+    )
+}
+
+fn stop_store_path(plane: &Plane) -> PathBuf {
+    plane
+        .root
+        .path()
+        .join("state/agent-permissions/answers.json")
+}
+
+fn stop_stored(plane: &Plane) -> Value {
+    serde_json::from_slice(&std::fs::read(stop_store_path(plane)).unwrap()).unwrap()
+}
+
+fn stop_deck_key(plane: &Plane) -> String {
+    std::fs::canonicalize(&plane.daemon.attach_socket)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn assert_stop_permission(plane: &Plane, allow: bool) {
+    let hello = stop_hello(plane);
+    assert_eq!(
+        hello["agent_permissions"],
+        json!([{"key":"stop-deck","allowed":allow}])
+    );
+    assert!(
+        stop_requests(plane).is_empty(),
+        "an answered permission never asks again"
+    );
+    let stored = stop_stored(plane);
+    assert_eq!(stored["version"], 1);
+    assert_eq!(
+        stored["decks"][stop_deck_key(plane)]["stop-deck"]["allowed"],
+        allow
+    );
+}
+
+fn stop_notice(plane: &Plane, pane: &str, notice: &str) {
+    let socket = &plane.daemon.attach_socket;
+    assert!(
+        inbox_view::wait_for(socket, pane, notice, common::child_boot_budget()),
+        "waiting agent must receive the answer: {}",
+        inbox_view::text(socket, pane)
+    );
+    assert!(
+        !common::wait_until(
+            std::time::Duration::from_millis(500),
+            || inbox_view::count_containing(socket, pane, notice) > 1
+        ),
+        "answer notice must not repeat"
+    );
+}
+
+fn assert_stop_warning(grid: &str) {
+    // A centered popup leaves dashboard text beside each wrapped warning row.
+    // Check the warning's words in screen order without joining that background
+    // into the warning or assuming a particular popup width or border style.
+    let text = grid.replace('│', " ");
+    let mut rendered = text.split_whitespace();
+    for word in STOP_BODY.split_whitespace() {
+        assert!(
+            rendered.by_ref().any(|shown| shown == word),
+            "the complete stop warning must remain visible; missing {word:?}:\n{grid}"
+        );
     }
 }
 
@@ -557,6 +682,10 @@ fn assert_unanswered_stop(binary_frame: bool) {
             reply["body"]["ok"], false,
             "unanswered agent stop must not succeed: {reply}"
         );
+        assert_eq!(reply["body"]["error"], STOP_PENDING_UNATTACHED);
+        let pending = stop_pending(&plane);
+        assert_eq!(pending["key"], "stop-deck");
+        assert_eq!(pending["pane_id"], agent["pane"]);
         let hello = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
         assert_eq!(
             hello["ok"], true,
@@ -712,7 +841,15 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
             if reply["handoff_hello"]["caller_class"] != "agent" {
                 failures.push(format!("Hello on transferred fd must classify the pane or exited peer as agent; accepted_before_reap={accepted}: {}", reply["handoff_hello"]));
             }
-            if !refused(&reply) {
+            let expected = if accepted && operation == "shutdown" {
+                STOP_PENDING_UNATTACHED
+            } else {
+                REFUSED
+            };
+            if reply["kind"] != KIND_RESP
+                || reply["body"]["ok"] != false
+                || reply["body"]["error"] != expected
+            {
                 failures.push(format!("exited connector must receive CLIENT_ONLY_REFUSED_FROM_AGENT; accepted_before_reap={accepted} operation={operation}: {reply}"));
                 continue;
             }
@@ -732,7 +869,7 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
                 let answers: Value =
                     serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();
                 assert!(
-                    answers["decks"][plane.daemon.attach_socket.to_str().unwrap()].is_null(),
+                    answers["decks"][stop_deck_key(&plane)].is_null(),
                     "a refused raw permission answer must store no deck entry"
                 );
             }
@@ -1310,7 +1447,7 @@ fn control_plane_origin_002_force_stop_never_signals_from_either_agent_address()
             .map(|bytes| serde_json::from_slice(&bytes).unwrap())
             .unwrap_or_default();
         if reply["code"].as_i64().is_none_or(|code| code == 0)
-            || !reply.to_string().contains("Refused:")
+            || !reply.to_string().contains(STOP_PENDING_UNATTACHED)
             || !alive
         {
             failures.push(format!("agent --force must fail with refusal and keep its daemon alive; agent_endpoint={via_agent} alive={alive}: {reply}"));
@@ -1632,4 +1769,586 @@ fn control_plane_pty_001_agent_pane_visibly_reports_client_only_refusal() {
         plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
         true
     );
+}
+
+/// Scenario: Two synthetic agents try to stop the deck repeatedly, including the binary shutdown frame. The client sees one question, keeps stopping to themselves, and both waiting agents receive one notice; subsequent stops remain refused without asking again.
+#[spec("control-plane/consent/001")]
+#[test]
+fn control_plane_consent_001_keep_is_shared_and_never_asks_again() {
+    let plane = Plane::new();
+    plane.start("asker-a", false);
+    plane.start("asker-b", false);
+    let first = stop_ask(&plane, "asker-a");
+    assert_eq!(first["body"]["error"], STOP_PENDING_UNATTACHED, "{first}");
+    let pending = stop_pending(&plane);
+    for pane in ["asker-a", "asker-b"] {
+        let reply = plane.probe(
+            pane,
+            json!({"kind":KIND_SHUTDOWN,"response_kind":KIND_RESP}),
+        );
+        assert_eq!(reply["body"]["error"], STOP_PENDING_UNATTACHED);
+        assert_eq!(stop_pending(&plane)["request_id"], pending["request_id"]);
+    }
+    let answer = stop_answer(&plane, &pending, false);
+    assert_eq!(
+        answer["ok"], true,
+        "Keep must answer an open question: {answer}"
+    );
+    assert_eq!(
+        answer["agent_permission_answer"],
+        json!({"allowed":false,"already_answered":false})
+    );
+    assert_stop_permission(&plane, false);
+    for pane in ["asker-a", "asker-b"] {
+        stop_notice(&plane, pane, STOP_KEEP_NOTICE);
+        assert_eq!(stop_ask(&plane, pane)["body"]["error"], STOP_KEPT);
+    }
+    assert!(stop_requests(&plane).is_empty());
+}
+
+/// Scenario: A person allows an agent's pending stop request, then the agent retries a guarded stop, binary shutdown or CLI force stop on either endpoint. The answer sends one notice and the retry actually stops that fixture daemon.
+#[spec("control-plane/consent/002")]
+#[test]
+fn control_plane_consent_002_allow_serves_stop_shutdown_and_force() {
+    for mode in ["request", "shutdown", "force-agent", "force-client"] {
+        let mut plane = Plane::new();
+        plane.start("allowed-asker", false);
+        stop_ask(&plane, "allowed-asker");
+        let pending = stop_pending(&plane);
+        let answer = stop_answer(&plane, &pending, true);
+        assert_eq!(
+            answer["ok"], true,
+            "Allow must answer an open question: {answer}"
+        );
+        assert_stop_permission(&plane, true);
+        stop_notice(&plane, "allowed-asker", STOP_ALLOW_NOTICE);
+        let endpoint = if mode == "force-client" {
+            plane.daemon.attach_socket.clone()
+        } else {
+            agent_socket(&plane.daemon.attach_socket)
+        };
+        let request = match mode {
+            "request" => {
+                json!({"endpoint":endpoint,"kind":KIND_REQ,"response_kind":KIND_RESP,"body":{"op":"stop-daemon","force":true}})
+            }
+            "shutdown" => {
+                json!({"endpoint":endpoint,"kind":KIND_SHUTDOWN,"response_kind":KIND_RESP})
+            }
+            _ => json!({"endpoint":endpoint,"args":["daemon","stop","--force"]}),
+        };
+        plane.enqueue("allowed-asker", request);
+        assert!(
+            plane.daemon.wait_for_exit(common::child_boot_budget()),
+            "allowed {mode} must stop the daemon"
+        );
+    }
+}
+
+/// Scenario: Answer the stop question with each choice, restart on the same state directory and sockets, then start a fresh agent. Hello retains the answer without a question and Keep still refuses an agent stop.
+#[spec("control-plane/consent/003")]
+#[test]
+fn control_plane_consent_003_answers_survive_daemon_restart() {
+    for allow in [false, true] {
+        let mut plane = Plane::new();
+        plane.start("before-restart", false);
+        stop_ask(&plane, "before-restart");
+        let pending = stop_pending(&plane);
+        assert_eq!(stop_answer(&plane, &pending, allow)["ok"], true);
+        let bytes = std::fs::read(stop_store_path(&plane)).unwrap();
+        plane.restart();
+        plane.start("after-restart", false);
+        assert_stop_permission(&plane, allow);
+        assert_eq!(std::fs::read(stop_store_path(&plane)).unwrap(), bytes);
+        if !allow {
+            assert_eq!(
+                stop_ask(&plane, "after-restart")["body"]["error"],
+                STOP_KEPT
+            );
+            assert!(stop_requests(&plane).is_empty());
+        }
+    }
+}
+
+/// Scenario: Two clients answer the same pending question with opposite choices at once. One durable choice wins, both replies name that choice, the loser is marked already answered, and replaying the old request or sending an unknown key cannot change it.
+#[spec("control-plane/consent/004")]
+#[test]
+fn control_plane_consent_004_first_answer_wins_and_replay_changes_nothing() {
+    let plane = Plane::new();
+    plane.start("racing-asker", false);
+    stop_ask(&plane, "racing-asker");
+    let pending = stop_pending(&plane);
+    let barrier = std::sync::Barrier::new(2);
+    let replies = std::thread::scope(|scope| {
+        let run = |allow| {
+            barrier.wait();
+            stop_answer(&plane, &pending, allow)
+        };
+        let a = scope.spawn(move || run(false));
+        let b = scope.spawn(move || run(true));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let stored = stop_stored(&plane);
+    let allowed = stored["decks"][stop_deck_key(&plane)]["stop-deck"]["allowed"]
+        .as_bool()
+        .unwrap();
+    let mut first = 0;
+    for reply in &replies {
+        assert_eq!(
+            reply["agent_permission_answer"]["allowed"], allowed,
+            "concurrent replies: {replies:?}"
+        );
+        if reply["agent_permission_answer"]["already_answered"] == false {
+            first += 1;
+        } else {
+            assert_eq!(reply["agent_permission_answer"]["already_answered"], true);
+        }
+    }
+    assert_eq!(first, 1, "exactly one answer wins: {replies:?}");
+    stop_notice(
+        &plane,
+        "racing-asker",
+        if allowed {
+            STOP_ALLOW_NOTICE
+        } else {
+            STOP_KEEP_NOTICE
+        },
+    );
+    let bytes = std::fs::read(stop_store_path(&plane)).unwrap();
+    let replay = stop_answer(&plane, &pending, !allowed);
+    assert_eq!(
+        replay["ok"], false,
+        "stale request is no longer open: {replay}"
+    );
+    assert_eq!(replay["agent_permission_answer"]["allowed"], allowed);
+    let unknown = plane.person(json!({"op":"answer-agent-permission","request_id":pending["request_id"],"key":"stop-everything","allow":true}));
+    assert_eq!(unknown["ok"], false);
+    assert!(
+        unknown["error"]
+            .as_str()
+            .unwrap()
+            .contains("stop-everything")
+    );
+    assert_eq!(std::fs::read(stop_store_path(&plane)).unwrap(), bytes);
+    assert_stop_permission(&plane, allowed);
+}
+
+/// Scenario: With a corrupt answers file, or a directory occupying its file path, an agent asks and a person tries Allow. The answer fails, the stored bytes or directory survive, and the same unanswered question remains while agent stops stay refused.
+#[spec("control-plane/consent/005")]
+#[test]
+fn control_plane_consent_005_failed_store_never_grants_or_overwrites() {
+    for corrupt in [true, false] {
+        let mut plane = Plane::new();
+        let path = stop_store_path(&plane);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if corrupt {
+            std::fs::write(&path, b"CORRUPT-ANSWERS-1886\n").unwrap();
+        } else {
+            std::fs::create_dir(&path).unwrap();
+        }
+        plane.restart();
+        plane.start("store-asker", false);
+        stop_ask(&plane, "store-asker");
+        let pending = stop_pending(&plane);
+        let answer = stop_answer(&plane, &pending, true);
+        assert_eq!(
+            answer["ok"], false,
+            "a failed durable write grants nothing: {answer}"
+        );
+        if corrupt {
+            assert_eq!(std::fs::read(&path).unwrap(), b"CORRUPT-ANSWERS-1886\n");
+        } else {
+            assert!(path.is_dir());
+        }
+        assert_eq!(
+            stop_ask(&plane, "store-asker")["body"]["error"],
+            STOP_PENDING_UNATTACHED
+        );
+        assert_eq!(stop_pending(&plane)["request_id"], pending["request_id"]);
+        assert!(stop_hello(&plane)["agent_permissions"].is_null());
+    }
+}
+
+/// Scenario: Daemons A and B share one state root but bind different sockets, and each has a pending stop. Allowing B writes only B's entry; A remains unanswered and its agent is still refused.
+#[spec("control-plane/consent/006")]
+#[test]
+fn control_plane_consent_006_shared_state_does_not_share_authority() {
+    let a = Plane::new();
+    a.start("namespace-a", false);
+    stop_ask(&a, "namespace-a");
+    let a_pending = stop_pending(&a);
+    let mut b = Plane::new();
+    // SAFETY: this fixture owns and holds the exact daemon child.
+    assert_eq!(
+        unsafe { libc::kill(b.daemon.pid() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    assert!(b.daemon.wait_for_exit(common::child_boot_budget()));
+    let daemon = inbox::daemon(&[
+        (
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            b.daemon.attach_socket.to_str().unwrap(),
+        ),
+        (
+            "DOT_AGENT_DECK_SOCKET",
+            b.daemon.hook_socket.to_str().unwrap(),
+        ),
+        (
+            "DOT_AGENT_DECK_CONFIG",
+            b.root.path().join("config.toml").to_str().unwrap(),
+        ),
+        (
+            "DOT_AGENT_DECK_STATE_DIR",
+            a.root.path().join("state").to_str().unwrap(),
+        ),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+    ]);
+    b.gone.push(std::mem::replace(&mut b.daemon, daemon));
+    b.start("namespace-b", false);
+    stop_ask(&b, "namespace-b");
+    let b_pending = stop_pending(&b);
+    assert_eq!(stop_answer(&b, &b_pending, true)["ok"], true);
+    let stored = stop_stored(&a);
+    let decks = stored["decks"].as_object().unwrap();
+    assert_eq!(decks.len(), 1, "only the answered daemon's entry: {stored}");
+    assert_eq!(decks[&stop_deck_key(&b)]["stop-deck"]["allowed"], true);
+    assert_eq!(
+        stop_ask(&a, "namespace-a")["body"]["error"],
+        STOP_PENDING_UNATTACHED
+    );
+    assert_eq!(stop_pending(&a)["request_id"], a_pending["request_id"]);
+    assert!(stop_hello(&a)["agent_permissions"].is_null());
+}
+
+/// Scenario: An agent raises a real pending question and tries to approve it over both listeners, directly and through a descriptor inherited from an exited helper. Every answer is refused, no store appears, and the original question stays unanswered.
+#[spec("control-plane/consent/007")]
+#[test]
+fn control_plane_consent_007_agents_cannot_answer_a_real_pending_request() {
+    let plane = Plane::new();
+    let agent = plane.start("self-approve", false);
+    stop_ask(&plane, "self-approve");
+    let pending = stop_pending(&plane);
+    let body = json!({"op":"answer-agent-permission","request_id":pending["request_id"],"key":"stop-deck","allow":true});
+    for endpoint in [
+        plane.daemon.attach_socket.clone(),
+        agent_socket(&plane.daemon.attach_socket),
+    ] {
+        assert!(refused(&plane.raw(
+            "self-approve",
+            &endpoint,
+            body.clone(),
+            None,
+            false
+        )));
+    }
+    for accepted in [true, false] {
+        let mut request = handoff_request(&plane, "answer-agent-permission", &agent, accepted);
+        request["body"] = body.clone();
+        let reaped = plane.root.path().join("reaped-self-approve.json");
+        let _ = std::fs::remove_file(&reaped);
+        let paused = (!accepted).then(|| PausedDaemon::new(plane.daemon.pid()));
+        plane.enqueue("self-approve", request);
+        assert!(common::wait_until(common::child_boot_budget(), || reaped.is_file()));
+        drop(paused);
+        assert!(refused(&plane.reply("self-approve")));
+    }
+    if stop_store_path(&plane).exists() {
+        assert!(stop_stored(&plane)["decks"][stop_deck_key(&plane)]["stop-deck"].is_null());
+    }
+    assert_eq!(stop_pending(&plane)["request_id"], pending["request_id"]);
+    assert!(stop_hello(&plane)["agent_permissions"].is_null());
+}
+
+/// Scenario: One hundred distinct agent panes ask to stop their deck, with repeated attempts from the first caller. They share one question; Keep sends one answer notice to exactly the first sixty-four distinct callers and does not stop any pane.
+#[spec("control-plane/consent/008")]
+#[test]
+fn control_plane_consent_008_one_question_and_sixty_four_waiters() {
+    let plane = Plane::new();
+    plane.start("bounded-000", false);
+    stop_ask(&plane, "bounded-000");
+    let pending = stop_pending(&plane);
+    // Repeats from one generation must not consume the bounded waiter slots.
+    for mode in ["request", "shutdown", "force"] {
+        let reply = match mode {
+            "request" => stop_ask(&plane, "bounded-000"),
+            "shutdown" => plane.probe(
+                "bounded-000",
+                json!({"kind":KIND_SHUTDOWN,"response_kind":KIND_RESP}),
+            ),
+            _ => plane.cli("bounded-000", &["daemon", "stop", "--force"], true, false),
+        };
+        assert!(
+            reply.to_string().contains(STOP_PENDING_UNATTACHED),
+            "repeat caller joins the same request: {reply}"
+        );
+    }
+    for index in 1..100 {
+        let pane = format!("bounded-{index:03}");
+        plane.start(&pane, false);
+    }
+    for index in 1..100 {
+        let pane = format!("bounded-{index:03}");
+        plane.enqueue(&pane, json!({"kind":KIND_REQ,"response_kind":KIND_RESP,"body":{"op":"stop-daemon","force":true}}));
+    }
+    for index in 1..100 {
+        let reply = plane.reply(&format!("bounded-{index:03}"));
+        assert_eq!(reply["body"]["ok"], false, "{reply}");
+    }
+    assert_eq!(stop_pending(&plane)["request_id"], pending["request_id"]);
+    assert_eq!(stop_answer(&plane, &pending, false)["ok"], true);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || (0..100)
+            .filter(|index| inbox_view::count_containing(
+                &plane.daemon.attach_socket,
+                &format!("bounded-{index:03}"),
+                STOP_KEEP_NOTICE
+            ) == 1)
+            .count()
+            == 64),
+        "exactly sixty-four distinct waiting panes must receive the answer"
+    );
+    let all = inbox_view::all_messages(&plane.daemon.attach_socket);
+    assert_eq!(
+        all.iter()
+            .filter(|message| message
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains(STOP_KEEP_NOTICE)))
+            .count(),
+        64
+    );
+    assert_eq!(plane.records().len(), 100, "no asking pane was stopped");
+}
+
+/// Scenario: An agent's learned folder contains bidi, invisible and C1 characters, literal HTML and Markdown, escape-like text and padding to 4096 bytes. Its pending request gives the client a single sanitized folder line of at most ninety-six characters while keeping the literal markup.
+#[spec("control-plane/consent/009")]
+#[test]
+fn control_plane_consent_009_pending_labels_are_bounded_plain_text() {
+    let plane = Plane::new();
+    let agent = plane.start("hostile-label", false);
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/agent-permission-labels.json")).unwrap();
+    let prefix = fixture["folder_prefix"].as_str().unwrap();
+    let folder = format!("{prefix}{}", "x".repeat(4096 - prefix.len()));
+    let label = plane.person(json!({"op":"set-agent-label","id":agent["agent"],"display_name":"hostile-label","cwd":folder}));
+    assert_eq!(
+        label["ok"], true,
+        "hostile folder is accepted as an untrusted label"
+    );
+    let record = plane
+        .records()
+        .into_iter()
+        .find(|r| r["id"] == agent["agent"])
+        .unwrap();
+    assert_eq!(
+        record["cwd"], folder,
+        "the fixture must reach the label boundary verbatim"
+    );
+    stop_ask(&plane, "hostile-label");
+    let pending = stop_pending(&plane);
+    let shown = pending["folder"].as_str().unwrap();
+    let clean_prefix = fixture["clean_folder_prefix"].as_str().unwrap();
+    assert_eq!(
+        shown,
+        format!(
+            "{clean_prefix}{}",
+            "x".repeat(96 - clean_prefix.chars().count())
+        )
+    );
+    assert!(
+        !shown
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}' | '\u{feff}'))
+    );
+    assert!(shown.contains("<b>bold</b> **md** \\x1b[31m"));
+    assert!(pending["pane_name"].as_str().unwrap().chars().count() <= 64);
+}
+
+/// Scenario: An agent's CLI stop opens the question in an attached TUI. After the key guard arms, Keep closes it, a retry visibly prints the permanent refusal in the pane, and the deck stays connected without another question.
+#[spec("control-plane/consent-tui/001")]
+#[test]
+fn control_plane_consent_tui_001_keep_from_the_visible_prompt() {
+    let plane = Plane::new();
+    plane.start("visible-stop-asker", false);
+    let tui = common::TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            plane.daemon.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            plane.daemon.hook_socket.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    tui.wait_for_string("visible-stop-asker");
+    let (col, row) = tui.wait_for_in_grid("visible-stop-asker");
+    tui.click(col, row);
+    tui.send_keys(b"\r");
+    tui.wait_for_string("CONTROL-PLANE-READY");
+    let reply = plane.cli("visible-stop-asker", &["daemon", "stop"], true, false);
+    assert!(
+        tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| grid
+            .contains("Let agents stop the deck?")),
+        "the stop question must appear in the TUI:\n{}",
+        tui.snapshot_grid()
+    );
+    assert!(
+        reply.to_string().contains(STOP_PENDING),
+        "an attached current client can ask: {reply}"
+    );
+    let grid = tui.snapshot_grid();
+    for text in [
+        "Keep it to me",
+        "Let agents stop the deck",
+        "Stopping the deck stops every agent it runs.",
+        "visible-stop-asker",
+    ] {
+        assert!(grid.contains(text), "missing {text:?}:\n{grid}");
+    }
+    assert_stop_warning(&grid);
+    tui.wait_until_grid_then_hold(
+        "stop prompt while keys arm",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
+        |grid| grid.contains("Let agents stop the deck?"),
+    );
+    tui.send_keys(b"k");
+    assert!(common::wait_until(
+        common::child_boot_budget(),
+        || stop_hello(&plane)["agent_permissions"] == json!([{"key":"stop-deck","allowed":false}])
+    ));
+    let reply = plane.cli("visible-stop-asker", &["daemon", "stop"], true, false);
+    assert!(reply.to_string().contains(STOP_KEPT), "{reply}");
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && *c != '│')
+            .collect::<String>()
+    };
+    assert!(
+        tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| compact(grid)
+            .contains(&compact(STOP_KEPT))
+            && !grid.contains("Let agents stop the deck?")),
+        "kept refusal must be visible without another prompt:\n{}",
+        tui.snapshot_grid()
+    );
+    assert_eq!(stop_hello(&plane)["ok"], true);
+}
+
+/// Scenario: An attached TUI receives an agent stop request, then Esc dismisses it without answering. A later stop shows the same question again, and after the key guard arms the Allow key stores consent without stopping the deck until the agent retries.
+#[spec("control-plane/consent-tui/002")]
+#[test]
+fn control_plane_consent_tui_002_escape_keeps_pending_and_allow_key_answers() {
+    let plane = Plane::new();
+    plane.start("decide-later", false);
+    let tui = common::TuiDeck::builder()
+        .with_pty_size(160, 50)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            plane.daemon.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            plane.daemon.hook_socket.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    tui.wait_for_string("decide-later");
+    stop_ask(&plane, "decide-later");
+    tui.wait_for_in_grid("Let agents stop the deck?");
+    let pending = stop_pending(&plane);
+    tui.wait_until_grid_then_hold(
+        "permission prompt while keys arm",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
+        |grid| grid.contains("Let agents stop the deck?"),
+    );
+    tui.send_keys(b"\x1b");
+    tui.wait_for_absence("Let agents stop the deck?");
+    if stop_store_path(&plane).exists() {
+        assert!(
+            stop_stored(&plane)["decks"][stop_deck_key(&plane)]["stop-deck"].is_null(),
+            "Esc stores no answer"
+        );
+    }
+    assert!(stop_hello(&plane)["agent_permissions"].is_null());
+    assert_eq!(stop_pending(&plane)["request_id"], pending["request_id"]);
+    stop_ask(&plane, "decide-later");
+    tui.wait_for_in_grid("Let agents stop the deck?");
+    tui.wait_until_grid_then_hold(
+        "retried permission prompt while keys arm",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
+        |grid| grid.contains("Let agents stop the deck?"),
+    );
+    tui.send_keys(b"a");
+    assert!(common::wait_until(
+        common::child_boot_budget(),
+        || stop_hello(&plane)["agent_permissions"] == json!([{"key":"stop-deck","allowed":true}])
+    ));
+    tui.wait_for_absence("Let agents stop the deck?");
+    assert_stop_permission(&plane, true);
+    assert_eq!(
+        stop_hello(&plane)["ok"],
+        true,
+        "Allow itself does not perform the stop"
+    );
+}
+
+/// Scenario: A pane learns a 4096-byte hostile folder and asks to stop the deck with the TUI attached. Its dialog shows the sanitized, quoted folder on one line while the complete warning and both choices stay visible.
+#[spec("control-plane/consent-tui/003")]
+#[test]
+fn control_plane_consent_tui_003_hostile_folder_cannot_displace_the_choices() {
+    let plane = Plane::new();
+    let agent = plane.start("hostile-visible", false);
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/agent-permission-labels.json")).unwrap();
+    assert_eq!(fixture["title"], "Let agents stop the deck?");
+    assert_eq!(fixture["body"], STOP_BODY);
+    assert_eq!(fixture["keep"], "Keep it to me");
+    assert_eq!(fixture["allow"], "Let agents stop the deck");
+    let prefix = fixture["folder_prefix"].as_str().unwrap();
+    let folder = format!("{prefix}{}", "x".repeat(4096 - prefix.len()));
+    assert_eq!(plane.person(json!({"op":"set-agent-label","id":agent["agent"],"display_name":"hostile-visible","cwd":folder}))["ok"], true);
+    let tui = common::TuiDeck::builder()
+        .with_pty_size(160, 50)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            plane.daemon.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            plane.daemon.hook_socket.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    tui.wait_for_string("hostile-visible");
+    stop_ask(&plane, "hostile-visible");
+    assert!(
+        tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| grid
+            .contains("Let agents stop the deck?")),
+        "permission question must be visible:\n{}",
+        tui.snapshot_grid()
+    );
+    let grid = tui.snapshot_grid();
+    let row = grid
+        .lines()
+        .find(|line| line.contains("Folder: “"))
+        .expect("one quoted folder row");
+    let label = row
+        .split_once("Folder: “")
+        .unwrap()
+        .1
+        .split_once('”')
+        .expect("folder closes on the same row")
+        .0;
+    assert!(label.chars().count() <= 96);
+    assert!(label.starts_with(fixture["clean_folder_prefix"].as_str().unwrap()));
+    assert!(
+        !label
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}' | '\u{feff}'))
+    );
+    for text in [
+        "Keep it to me",
+        "Let agents stop the deck",
+        "An agent in pane “hostile-visible” asked to stop the deck.",
+    ] {
+        assert!(grid.contains(text), "missing fixed text {text:?}:\n{grid}");
+    }
+    assert_stop_warning(&grid);
 }

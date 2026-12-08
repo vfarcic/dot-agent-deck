@@ -1,0 +1,12 @@
+{
+  "title": "Let agents stop the deck?",
+  "body": "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.",
+  "keep": "Keep it to me",
+  "allow": "Let agents stop the deck",
+  "folder_prefix": "/srv/\u202e\u200b\ufeff\u0085<b>bold</b> **md** \\x1b[31m/",
+  "clean_folder_prefix": "/srv/<b>bold</b> **md** \\x1b[31m/",
+  "pane_raw": "agent\u202e\u200b\ufeff\u0085<b>bold</b> **md** \\x1b[31m",
+  "clean_pane": "agent<b>bold</b> **md** \\x1b[31m",
+  "pane_budget": 64,
+  "folder_budget": 96
+}
