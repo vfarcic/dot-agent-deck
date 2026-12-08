@@ -682,8 +682,19 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // daemon's own client endpoint or hook socket is refused before anything
     // is unlinked, and the host's ancestry facts are read once, before the
     // first connection is classified.
-    if let Some(attach) = daemon.attach_socket_path.as_deref()
-        && let Some(clash) = crate::control_plane::self_collision(socket_path, attach)
+    //
+    // PR #2733 review (Qodo): the agent endpoint is resolved here, once, and
+    // the path carried to the bind, the recovery that rebinds it and the
+    // panes' environment, because its short fallback depends on who owns the
+    // per-user endpoint directory (design 4.3).
+    let agent_socket_path = match daemon.attach_socket_path.as_deref() {
+        Some(client) => Some(crate::control_plane::resolve_agent_endpoint(client).await?),
+        None => None,
+    };
+    if let (Some(attach), Some(agent)) = (
+        daemon.attach_socket_path.as_deref(),
+        agent_socket_path.as_deref(),
+    ) && let Some(clash) = crate::control_plane::self_collision(socket_path, attach, agent)
     {
         tracing::error!(error = %clash, "the attach endpoints collide; not starting");
         return Err(DaemonError::Io(clash));
@@ -858,9 +869,16 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     let inbox_ticker = pty_registry.inbox().spawn_ticker();
     // PRD #1589 D8: and which attach endpoint, so an agent's `close` (and every
     // other attach-socket call it makes) reaches THIS daemon. The configured
-    // primary path as given, or `None` for a hook-only daemon — whose children
-    // are then pointed nowhere rather than at the default endpoint.
-    pty_registry.set_attach_socket(daemon.attach_socket_path.clone());
+    // primary path as given, with the agent path resolved above (PRD #1886),
+    // or `None` for a hook-only daemon — whose children are then pointed
+    // nowhere rather than at the default endpoint.
+    pty_registry.set_attach_endpoints(
+        daemon
+            .attach_socket_path
+            .clone()
+            .zip(agent_socket_path.clone())
+            .map(|(client, agent)| crate::agent_pty::ListeningEndpoints { client, agent }),
+    );
     let state = daemon.state;
     // PRD #1666 part 3, round 5-wake (plan §3.4′): the doorbell's
     // re-projection publisher, before anything can ask it to run.
@@ -1081,7 +1099,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // removes the path only while it is still this daemon's.
     let mut supervised_endpoints: Vec<(PathBuf, crate::attach_recovery::SupervisedEndpoint)> =
         Vec::new();
-    let attach_handle = if let Some(path) = daemon.attach_socket_path {
+    let attach_handle = if let (Some(path), Some(agent_path)) =
+        (daemon.attach_socket_path, agent_socket_path)
+    {
         // Issue #1121: the attach endpoint's own bind site. Idempotent with the
         // hook endpoint's call above — in the fallback case both sockets live
         // in the same per-uid directory.
@@ -1090,7 +1110,6 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         // and only over a stale inode, never over a live listener. The agent
         // endpoint is the one agent panes are handed; a failure to bind it
         // fails startup like the client endpoint's.
-        let agent_path = crate::control_plane::agent_endpoint_for(&path);
         let lock_override = daemon.lock_dir_override.as_deref();
         let listener = crate::daemon_protocol::bind_endpoint_locked(
             &path,
@@ -1102,8 +1121,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         // PRD #1886 review (Qodo 7): a failed agent bind fails startup, so the
         // client socket just bound is closed and its path removed, only while
         // it still names that socket, rather than left with nothing behind it.
-        // Review (Qodo 3): a too-long agent path falls back into the per-user
-        // endpoint directory, which is created here when it is the one used.
+        // Review (Qodo 3): a too-long agent path falls back into a per-user
+        // endpoint directory of ours, made ready when it was resolved; this
+        // is idempotent with that.
         let agent_bound = match crate::endpoint_resolve::ensure_endpoint_dir(&agent_path) {
             Ok(()) => {
                 crate::daemon_protocol::bind_endpoint_locked(

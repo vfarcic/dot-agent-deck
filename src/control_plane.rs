@@ -14,8 +14,8 @@
 //!   over [`AttachRequest`] (section 3.1).
 //! - [`agent_directory`]: the `ListAgents` reply an agent caller gets, built
 //!   from an allowlist (section 5.4).
-//! - [`agent_endpoint_for`]: the agent endpoint's path, derived from the
-//!   client endpoint's (section 4.3).
+//! - [`resolve_agent_endpoint`]: the agent endpoint's path, derived from the
+//!   client endpoint's once at the daemon's startup (section 4.3).
 //!
 //! This is cooperative containment, not agent-proof authorization (section
 //! 2.5): it holds for an agent exactly as far as its processes stay in the
@@ -357,35 +357,68 @@ fn directory_record(record: &AgentRecord) -> AgentRecord {
 ///
 /// PRD #1886 review (Qodo 3): on Unix, where that sibling would be longer than
 /// a socket address can be while the client path itself fits, the agent
-/// endpoint is a short name derived from the client path inside the per-user
-/// endpoint directory ([`crate::platform::paths::fallback_endpoint_dir`]), so
-/// a client path that worked before the agent endpoint existed still starts a
-/// deck. Every place that needs the agent endpoint (the daemon's bind and its
-/// recovery, a pane's environment, a restarted daemon) derives it here, so
-/// they agree.
-pub fn agent_endpoint_for(client: &Path) -> PathBuf {
+/// endpoint is a short name derived from the client path inside a per-user
+/// endpoint directory of this user's own, so a client path that worked before
+/// the agent endpoint existed still starts a deck. That directory is the one
+/// [`crate::endpoint_resolve::prepare_owned_endpoint_dir`] makes ready: the
+/// usual `<temp dir>/dot-agent-deck-<uid>`, or, when another user owns that
+/// name, the relocated sibling the client endpoints use (issue #1173; PR #2733
+/// review, Qodo). Which one depends on the filesystem, so the daemon resolves
+/// this **once**, at startup, and carries the path to its bind, its recovery
+/// (which rebinds the path startup bound) and its panes' environment
+/// ([`crate::agent_pty::AgentPtyRegistry::set_attach_endpoints`]); nothing
+/// derives it a second time while the daemon runs. A restarted daemon resolves
+/// it again from the same client path, and the relocation's own stickiness
+/// makes that the same directory; the panes it restores are handed its answer.
+pub async fn resolve_agent_endpoint(client: &Path) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     {
-        agent_endpoint_in(client, &crate::platform::paths::fallback_endpoint_dir())
+        let primary_dir = crate::platform::paths::fallback_endpoint_dir();
+        if let Some(path) = agent_endpoint_beside(client, &primary_dir) {
+            return Ok(path);
+        }
+        let short_dir = crate::endpoint_resolve::prepare_owned_endpoint_dir().await?;
+        short_agent_endpoint(client, &short_dir).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "the agent endpoint for {} cannot be placed: its sibling, and a short name \
+                     in {}, are both longer than a socket address can be ({} bytes); start \
+                     the daemon with a shorter attach socket path",
+                    client.display(),
+                    short_dir.display(),
+                    crate::platform::ipc::max_endpoint_path_len()
+                ),
+            )
+        })
     }
     #[cfg(not(unix))]
     {
-        sibling_agent_endpoint(client)
+        Ok(sibling_agent_endpoint(client))
     }
 }
 
-/// [`agent_endpoint_for`] with the short per-user directory given, so a test
-/// does not depend on the process's temp directory.
+/// [`resolve_agent_endpoint`] with the directories given, so a test does not
+/// depend on the process's temp directory or its owner: `primary_dir` is the
+/// usual per-user directory, `short_dir` the one
+/// [`crate::endpoint_resolve::prepare_owned_endpoint_dir`] chose.
+#[cfg(all(unix, test))]
+fn agent_endpoint_in(client: &Path, primary_dir: &Path, short_dir: &Path) -> Option<PathBuf> {
+    agent_endpoint_beside(client, primary_dir).or_else(|| short_agent_endpoint(client, short_dir))
+}
+
+/// The agent endpoint when it can be named from `client` alone, without
+/// choosing a per-user directory: the `-agent` sibling when it fits (or when
+/// the client path does not fit either, so its own bind reports the length
+/// first), and [`SHORT_AGENT_ENDPOINT_FILE`] beside a client that is itself in
+/// the per-user directory or a relocated sibling of it. `None` when the short
+/// fallback in a per-user directory is needed.
 #[cfg(unix)]
-pub(crate) fn agent_endpoint_in(client: &Path, short_dir: &Path) -> PathBuf {
-    use sha2::{Digest as _, Sha256};
-    use std::os::unix::ffi::OsStrExt;
+fn agent_endpoint_beside(client: &Path, primary_dir: &Path) -> Option<PathBuf> {
     let sibling = sibling_agent_endpoint(client);
     let limit = crate::platform::ipc::max_endpoint_path_len();
     if sibling.as_os_str().len() <= limit || client.as_os_str().len() > limit {
-        // Fits, or the client path does not fit either, so its own bind
-        // reports the length first.
-        return sibling;
+        return Some(sibling);
     }
     // A client in the per-user directory itself, or in a relocated sibling of
     // it (`<per-user dir>.<hex>`, issue #1173), keeps its agent endpoint
@@ -394,17 +427,45 @@ pub(crate) fn agent_endpoint_in(client: &Path, short_dir: &Path) -> PathBuf {
     // relocated, so the agent endpoint must not go back into it; and the
     // relocated name is longer, which is why its sibling does not fit.
     if let Some(parent) = client.parent()
-        && is_deck_endpoint_dir(parent, short_dir)
+        && is_deck_endpoint_dir(parent, primary_dir)
     {
         let beside = parent.join(SHORT_AGENT_ENDPOINT_FILE);
         if beside.as_os_str().len() <= limit && beside != client {
-            return beside;
+            return Some(beside);
         }
     }
+    None
+}
+
+/// The short fallback in `dir`: the first 16 hex digits of the client path's
+/// SHA-256, then `-agent.sock`, so two decks get two endpoints. Where that is
+/// longer than a socket address can be (a relocated directory under a long
+/// temp dir), as many of those digits as fit, then `.sock`, down to six
+/// digits: no longer than `attach.sock`, so it fits wherever the deck's own
+/// default client endpoint does. `None` when not even that fits. Two decks
+/// whose short names still coincide do not share one: the second's bind
+/// refuses the live listener (design 4.6).
+#[cfg(unix)]
+fn short_agent_endpoint(client: &Path, dir: &Path) -> Option<PathBuf> {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::ffi::OsStrExt;
     let digest = Sha256::digest(client.as_os_str().as_bytes());
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    short_dir.join(format!("{hash}-agent.sock"))
+    let limit = crate::platform::ipc::max_endpoint_path_len();
+    let full = dir.join(format!("{hash}-agent.sock"));
+    if full.as_os_str().len() <= limit {
+        return Some(full);
+    }
+    // The directory, its separator and `.sock`.
+    let room = limit.checked_sub(dir.as_os_str().len() + 1 + ".sock".len())?;
+    let digits = room.min(hash.len());
+    (digits >= MIN_SHORT_AGENT_DIGITS).then(|| dir.join(format!("{}.sock", &hash[..digits])))
 }
+
+/// The fewest hash digits [`short_agent_endpoint`] names an endpoint with:
+/// `<6 hex>.sock` is as long as `attach.sock`.
+#[cfg(unix)]
+const MIN_SHORT_AGENT_DIGITS: usize = 6;
 
 /// The agent endpoint's file name inside the per-user endpoint directory, or a
 /// relocated sibling of it, when the `-agent` sibling would not fit. Shorter
@@ -415,7 +476,7 @@ const SHORT_AGENT_ENDPOINT_FILE: &str = "agent.sock";
 
 /// Is `dir` the per-user endpoint directory `short_dir`, or one of its
 /// relocated siblings (`<its name>.<suffix>` in the same parent)? Decided from
-/// the names alone, so every caller of [`agent_endpoint_for`] agrees.
+/// the names alone.
 #[cfg(unix)]
 fn is_deck_endpoint_dir(dir: &Path, short_dir: &Path) -> bool {
     if dir == short_dir {
@@ -451,8 +512,9 @@ fn sibling_agent_endpoint(client: &Path) -> PathBuf {
 /// unlinked (design 4.6): its derived agent path equals its own client path
 /// or its hook path. The message names the path and says "address already in
 /// use", the kind a live collision fails with too.
-pub fn self_collision(hook: &Path, client: &Path) -> Option<std::io::Error> {
-    let agent = agent_endpoint_for(client);
+///
+/// `agent` is the path [`resolve_agent_endpoint`] resolved for `client`.
+pub fn self_collision(hook: &Path, client: &Path, agent: &Path) -> Option<std::io::Error> {
     let clash = if agent == client {
         Some("its own client endpoint")
     } else if agent == hook {
@@ -636,14 +698,18 @@ mod tests {
         assert!(error.to_string().contains("stop-everything"), "{error}");
     }
 
-    #[test]
-    fn the_agent_endpoint_is_the_client_name_with_agent_before_the_extension() {
+    #[tokio::test]
+    async fn the_agent_endpoint_is_the_client_name_with_agent_before_the_extension() {
         assert_eq!(
-            agent_endpoint_for(Path::new("/run/user/1000/dot-agent-deck-attach.sock")),
+            resolve_agent_endpoint(Path::new("/run/user/1000/dot-agent-deck-attach.sock"))
+                .await
+                .unwrap(),
             Path::new("/run/user/1000/dot-agent-deck-attach-agent.sock")
         );
         assert_eq!(
-            agent_endpoint_for(Path::new("/tmp/client")),
+            resolve_agent_endpoint(Path::new("/tmp/client"))
+                .await
+                .unwrap(),
             Path::new("/tmp/client-agent")
         );
     }
@@ -656,7 +722,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_endpoint_that_would_not_fit_falls_back_to_a_short_per_user_path() {
-        let short_dir = Path::new("/run/user/1000/dot-agent-deck");
+        let primary_dir = Path::new("/run/user/1000/dot-agent-deck");
+        let short_dir = primary_dir;
         let limit = crate::platform::ipc::max_endpoint_path_len();
         let fits = |path: &Path| path.as_os_str().len() <= limit;
         // A client path exactly at the limit: valid itself, its sibling 6 bytes over.
@@ -664,7 +731,7 @@ mod tests {
         let name_len = limit - dir.len() - 1 - ".sock".len();
         let client = PathBuf::from(format!("{dir}/{}.sock", "c".repeat(name_len)));
         assert_eq!(client.as_os_str().len(), limit);
-        let agent = agent_endpoint_in(&client, short_dir);
+        let agent = agent_endpoint_in(&client, primary_dir, short_dir).unwrap();
         assert_eq!(agent.parent(), Some(short_dir), "{}", agent.display());
         assert!(fits(&agent), "{}", agent.display());
         assert!(
@@ -677,25 +744,82 @@ mod tests {
         );
         assert_eq!(
             agent,
-            agent_endpoint_in(&client, short_dir),
+            agent_endpoint_in(&client, primary_dir, short_dir).unwrap(),
             "deterministic"
         );
         let other = PathBuf::from(format!("{dir}/{}.sock", "e".repeat(name_len)));
         assert_ne!(
-            agent_endpoint_in(&other, short_dir),
+            agent_endpoint_in(&other, primary_dir, short_dir).unwrap(),
             agent,
             "two clients get two endpoints"
         );
         // A sibling that fits is the sibling, wherever the per-user directory is.
         let near = PathBuf::from(format!("{dir}/{}.sock", "c".repeat(name_len - 6)));
-        let sibling = agent_endpoint_in(&near, short_dir);
+        let sibling = agent_endpoint_in(&near, primary_dir, short_dir).unwrap();
         assert!(fits(&sibling));
         assert_eq!(sibling.parent(), near.parent());
         assert_eq!(
             sibling,
             near.with_file_name(format!("{}-agent.sock", "c".repeat(name_len - 6)))
         );
-        assert_eq!(agent_endpoint_for(&near), sibling);
+        assert_eq!(
+            agent_endpoint_beside(&near, primary_dir),
+            Some(sibling),
+            "a sibling that fits needs no per-user directory chosen"
+        );
+        assert_eq!(agent_endpoint_beside(&client, primary_dir), None);
+    }
+
+    /// PR #2733 review (Qodo): when another user owns the usual per-user
+    /// directory, the short fallback goes into the directory the deck chose
+    /// instead (its relocated sibling), never into the taken one.
+    #[cfg(unix)]
+    #[test]
+    fn the_short_agent_endpoint_goes_into_the_directory_chosen_for_it() {
+        let primary_dir = Path::new("/tmp/dot-agent-deck-1000");
+        let relocated = Path::new("/tmp/dot-agent-deck-1000.0123456789abcdef");
+        let limit = crate::platform::ipc::max_endpoint_path_len();
+        let dir = format!("/{}", "d".repeat(40));
+        let name_len = limit - dir.len() - 1 - ".sock".len();
+        let client = PathBuf::from(format!("{dir}/{}.sock", "c".repeat(name_len)));
+        let agent = agent_endpoint_in(&client, primary_dir, relocated).unwrap();
+        assert_eq!(agent.parent(), Some(relocated), "{}", agent.display());
+        assert_eq!(
+            agent.file_name(),
+            agent_endpoint_in(&client, primary_dir, primary_dir)
+                .unwrap()
+                .file_name(),
+            "the same name, whichever directory holds it"
+        );
+
+        // A relocated directory under a long temp dir: the name shrinks to
+        // the digits that fit, never below the length of `attach.sock`.
+        let long = PathBuf::from(format!("/{}", "t".repeat(limit - 1 - 1 - 13)));
+        assert_eq!(long.as_os_str().len() + 1 + 13, limit);
+        let shrunk = short_agent_endpoint(&client, &long).expect("eight digits fit");
+        let name = shrunk.file_name().unwrap().to_str().unwrap();
+        assert_eq!(name.len(), 13, "{name}");
+        assert!(
+            agent
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(&name[..8])
+        );
+        assert!(name.ends_with(".sock"));
+        assert_eq!(shrunk.as_os_str().len(), limit);
+        let at_minimum = PathBuf::from(format!(
+            "/{}",
+            "t".repeat(limit - 1 - 1 - "attach.sock".len())
+        ));
+        assert_eq!(
+            short_agent_endpoint(&client, &at_minimum).map(|path| path.file_name().unwrap().len()),
+            Some("attach.sock".len()),
+            "fits wherever attach.sock does"
+        );
+        let too_long = PathBuf::from(format!("/{}", "t".repeat(limit - 1 - "attach.sock".len())));
+        assert_eq!(short_agent_endpoint(&client, &too_long), None);
     }
 
     /// A client in a relocated per-user directory (issue #1173: another user
@@ -716,7 +840,7 @@ mod tests {
         let client = relocated.join("attach.sock");
         assert_eq!(client.as_os_str().len(), limit);
         assert!(sibling_agent_endpoint(&client).as_os_str().len() > limit);
-        let agent = agent_endpoint_in(&client, &short_dir);
+        let agent = agent_endpoint_in(&client, &short_dir, &short_dir).unwrap();
         assert_eq!(agent, relocated.join("agent.sock"), "{}", agent.display());
         assert!(agent.as_os_str().len() <= limit);
         assert_ne!(agent.parent(), Some(short_dir.as_path()));
@@ -725,8 +849,8 @@ mod tests {
         let long_primary = PathBuf::from(format!("{base}/dot-agent-deck-1000.0123456789abcde"));
         let in_primary = long_primary.join("attach.sock");
         assert_eq!(
-            agent_endpoint_in(&in_primary, &long_primary),
-            long_primary.join("agent.sock")
+            agent_endpoint_in(&in_primary, &long_primary, &long_primary),
+            Some(long_primary.join("agent.sock"))
         );
 
         // Names that only resemble a relocated sibling do not count: another
@@ -745,12 +869,39 @@ mod tests {
 
     #[test]
     fn a_daemon_whose_agent_path_is_its_hook_or_client_path_refuses() {
-        let error = self_collision(Path::new("/s/self-agent.sock"), Path::new("/s/self.sock"))
-            .expect("the hook socket is the derived agent path");
+        let error = self_collision(
+            Path::new("/s/self-agent.sock"),
+            Path::new("/s/self.sock"),
+            Path::new("/s/self-agent.sock"),
+        )
+        .expect("the hook socket is the derived agent path");
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
         assert!(error.to_string().contains("/s/self-agent.sock"), "{error}");
-        assert!(self_collision(Path::new("/s/hook.sock"), Path::new("/s/attach.sock")).is_none());
-        assert!(self_collision(Path::new("/s/a.sock"), Path::new("/s/a.sock")).is_some());
+        assert!(
+            self_collision(
+                Path::new("/s/hook.sock"),
+                Path::new("/s/attach.sock"),
+                Path::new("/s/attach-agent.sock"),
+            )
+            .is_none()
+        );
+        assert!(
+            self_collision(
+                Path::new("/s/a.sock"),
+                Path::new("/s/a.sock"),
+                Path::new("/s/a-agent.sock"),
+            )
+            .is_some()
+        );
+        assert!(
+            self_collision(
+                Path::new("/s/hook.sock"),
+                Path::new("/s/attach.sock"),
+                Path::new("/s/attach.sock"),
+            )
+            .is_some(),
+            "an agent path equal to the client path"
+        );
     }
 
     #[test]

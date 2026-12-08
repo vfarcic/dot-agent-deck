@@ -109,13 +109,26 @@ pub enum AttachEndpoint {
     /// daemon registry's children are left to resolve the default.
     NotConfigured,
     /// The daemon serves its attach protocol here. Children are handed exactly
-    /// this path, never a default recomputed in the child or a path derived
-    /// from the hook socket's name.
-    Listening(PathBuf),
+    /// these paths, never a default recomputed in the child or a path derived
+    /// from the hook socket's name: a person's shell pane the client endpoint,
+    /// an agent's pane the agent endpoint (PRD #1886, design 4.4), as the
+    /// daemon resolved it at startup.
+    Listening(ListeningEndpoints),
     /// The daemon serves no attach protocol (a hook-only daemon). Children are
     /// handed an unreachable endpoint rather than the operator's default, which
     /// would be some other daemon.
     NoListener,
+}
+
+/// The two attach endpoints a daemon listens on (PRD #1886, design 4.3): the
+/// client endpoint, and the agent endpoint
+/// [`crate::control_plane::resolve_agent_endpoint`] resolved for it once, at
+/// the daemon's startup. Carried as resolved, so a pane is handed the exact
+/// path the daemon bound and its recovery rebinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListeningEndpoints {
+    pub client: PathBuf,
+    pub agent: PathBuf,
 }
 
 /// PRD #1589 D4: how many finished-close instance tokens a registry remembers
@@ -12851,15 +12864,16 @@ impl AgentPtyRegistry {
         self.pane_input.lock().unwrap().telemetry.clone()
     }
 
-    /// PRD #1589 D8: record the attach endpoint this registry's daemon serves —
-    /// `Some(path)` when it bound one, `None` when it serves no attach protocol
-    /// — so [`Self::spawn_agent`] pins it into every child as
+    /// PRD #1589 D8: record the attach endpoints this registry's daemon
+    /// serves — `Some` when it listens, `None` when it serves no attach
+    /// protocol — so [`Self::spawn_agent`] pins one into every child as
     /// `DOT_AGENT_DECK_ATTACH_SOCKET`. Called from
     /// [`crate::daemon::run_daemon_with`] with the daemon's own configured
-    /// primary path, never one derived from the hook socket.
-    pub fn set_attach_socket(&self, path: Option<PathBuf>) {
-        *self.attach_endpoint.lock().unwrap() = match path {
-            Some(path) => AttachEndpoint::Listening(path),
+    /// client path and the agent path it resolved for it at startup, never
+    /// one derived from the hook socket.
+    pub fn set_attach_endpoints(&self, endpoints: Option<ListeningEndpoints>) {
+        *self.attach_endpoint.lock().unwrap() = match endpoints {
+            Some(endpoints) => AttachEndpoint::Listening(endpoints),
             None => AttachEndpoint::NoListener,
         };
     }
@@ -16362,11 +16376,13 @@ impl AgentPtyRegistry {
             .get_or_insert(crate::control_plane::PaneKind::Agent);
         let agent_pane = pane_kind == crate::control_plane::PaneKind::Agent;
         let attach_pin = match &*self.attach_endpoint.lock().unwrap() {
-            AttachEndpoint::Listening(path) => {
+            AttachEndpoint::Listening(endpoints) => {
+                // The agent path the daemon resolved at startup, never one
+                // derived again here (PR #2733 review, Qodo).
                 let path = if agent_pane {
-                    crate::control_plane::agent_endpoint_for(path)
+                    &endpoints.agent
                 } else {
-                    path.clone()
+                    &endpoints.client
                 };
                 Some(
                     path.to_str()
@@ -29773,16 +29789,22 @@ mod spawn_tests {
     fn spawn_agent_pins_the_owning_daemons_attach_endpoint() {
         let first = Arc::new(AgentPtyRegistry::new());
         first.set_hook_socket(PathBuf::from("/tmp/dad-test-a.sock"));
-        first.set_attach_socket(Some(PathBuf::from("/tmp/dad-test-a-attach.sock")));
+        first.set_attach_endpoints(Some(ListeningEndpoints {
+            client: PathBuf::from("/tmp/dad-test-a-attach.sock"),
+            agent: PathBuf::from("/tmp/dad-test-a-attach-agent.sock"),
+        }));
         let second = Arc::new(AgentPtyRegistry::new());
         second.set_hook_socket(PathBuf::from("/tmp/dad-test-b.sock"));
-        second.set_attach_socket(Some(PathBuf::from("/tmp/dad-test-b-attach.sock")));
+        second.set_attach_endpoints(Some(ListeningEndpoints {
+            client: PathBuf::from("/tmp/dad-test-b-attach.sock"),
+            agent: PathBuf::from("/tmp/dad-test-b-attach-agent.sock"),
+        }));
         let seen_first = child_observed_endpoints(&first, "pane-a");
         let seen_second = child_observed_endpoints(&second, "pane-b");
         first.shutdown_all();
         second.shutdown_all();
         // PRD #1886 (design 4.4): an agent's pane is handed its daemon's
-        // AGENT endpoint, derived from the client one.
+        // AGENT endpoint, as the daemon resolved it.
         assert_eq!(
             seen_first,
             "/tmp/dad-test-a.sock|/tmp/dad-test-a-attach-agent.sock"
@@ -29800,7 +29822,7 @@ mod spawn_tests {
     fn spawn_agent_from_a_daemon_with_no_attach_listener_points_attach_nowhere() {
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.set_hook_socket(PathBuf::from("/tmp/dad-test-daemon.sock"));
-        registry.set_attach_socket(None);
+        registry.set_attach_endpoints(None);
         let observed = child_observed_endpoints(&registry, "pane-hook-only");
         registry.shutdown_all();
         assert_eq!(
@@ -29818,7 +29840,10 @@ mod spawn_tests {
     async fn the_attach_pin_fills_a_shells_gap_and_overwrites_an_agents() {
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.set_hook_socket(PathBuf::from("/tmp/dad-test-daemon.sock"));
-        registry.set_attach_socket(Some(PathBuf::from("/tmp/dad-test-own-attach.sock")));
+        registry.set_attach_endpoints(Some(ListeningEndpoints {
+            client: PathBuf::from("/tmp/dad-test-own-attach.sock"),
+            agent: PathBuf::from("/tmp/dad-test-own-attach-agent.sock"),
+        }));
         let dir = tempfile::tempdir().expect("create tempdir");
         let out = dir.path().join("attach.txt");
         let command = format!(

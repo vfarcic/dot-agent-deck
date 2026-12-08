@@ -7471,6 +7471,13 @@ without depending on the config struct API.
 - **Does not assert:** a real second uid (the bind supplies the ownership); an older build's client against the relocated daemon (PR #1349 recorded a manual run with v0.42.0, through #1211's alias, which #1213 has since removed); the desktop app's lazy-spawn, which does not relocate; macOS, where the per-user `$TMPDIR` is not world-writable and the squat is not reachable. **Skips** (prints `SKIP:` and returns) where `bwrap` is missing or cannot create its namespace, which includes CI runners that restrict unprivileged user namespaces.
 - **Platform coverage:** linux (bubblewrap).
 
+##### error/socket/015 — A client socket path at the address limit still starts a deck when the per-uid directory is taken: its short agent endpoint goes into the deck's relocated directory.
+- **Layer:** L2 (headless: the real `dot-agent-deck daemon serve` inside a bubblewrap mount namespace, driven from the test process over its explicit client endpoint — no PTY).
+- **Agent:** none (an `sh` stand-in pane that writes the `DOT_AGENT_DECK_ATTACH_SOCKET` it was handed to a file).
+- **Asserts:** with a root-owned directory read-only-bound over `<isolated TMPDIR>/dot-agent-deck-<uid>` (so it reads as another user's), explicit hook and client overrides, and a client path in a directory of the test's own exactly 107 bytes long (so its `-agent` sibling would not fit), the daemon starts and answers a `Hello` on the client endpoint; an agent pane it spawns is handed an agent endpoint inside `<TMPDIR>/dot-agent-deck-<uid>.<16 hex>`, at most 107 bytes long; that endpoint answers `ListOutcomes` with the agent set's refusal (`CLIENT_ONLY_REFUSED_FROM_AGENT`), so it is the agent listener; nothing is created inside the taken name. PR #2733 review (Qodo, inline 4840424281): before the fix the agent endpoint's short fallback went into the taken directory, the agent bind failed and the deck exited.
+- **Does not assert:** a real second uid (the bind supplies the ownership); recovery or a restarted daemon on the relocated agent path (the daemon carries the path it resolved at startup to both, which `control-plane/lifecycle/002` and `003` cover on an unrelocated deck); macOS, where the per-user `$TMPDIR` is not world-writable and the squat is not reachable. **Skips** (prints `SKIP:` and returns) where `bwrap` is missing or cannot create its namespace.
+- **Platform coverage:** linux (bubblewrap).
+
 #### error/config
 
 ##### error/config/001 — `.dot-agent-deck.toml` with an invalid regex makes the new-pane form refuse the mode and surface a status-line message.
