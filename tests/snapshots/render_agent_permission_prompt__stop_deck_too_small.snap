@@ -1,0 +1,9 @@
+---
+source: tests/render_agent_permission_prompt.rs
+expression: shown(&notice)
+---
+┌ Let agents stop the deck? ───────────┐
+│ Enlarge the terminal to answer.      │
+│ Esc decide later                     │
+└──────────────────────────────────────┘
+Highlighted (black on yellow, bold):

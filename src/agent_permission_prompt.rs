@@ -5,7 +5,10 @@
 //! deck and the person has not answered yet. `k` keeps stopping the deck to
 //! the person, `a` lets agents do it, `Esc` decides later (nothing stored);
 //! keys are ignored until [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed,
-//! as for the trust request review, so typing under way cannot answer it.
+//! as for the trust request review, so typing under way cannot answer it. A
+//! terminal too small to show the whole question shows a [`TOO_SMALL`] notice
+//! instead, and [`render`] reports it, so `ui.rs` lets only `Esc` act on it
+//! (PR #2733 audit P2).
 //!
 //! This module holds the widget, independent of `ui.rs`'s state: [`render`],
 //! with [`render_to_buffer`] as the L1 test entry point. The two labels (pane
@@ -50,6 +53,13 @@ impl Choice {
 
 /// The footer naming the keys.
 pub const FOOTER: &str = "k keep it to me · a let agents · Esc decide later";
+
+/// PR #2733 audit P2: what the prompt says instead of the question when the
+/// terminal cannot show everything the person needs to answer it.
+pub const TOO_SMALL: &str = "Enlarge the terminal to answer.";
+
+/// Under [`TOO_SMALL`]: the one key that still works.
+pub const TOO_SMALL_KEYS: &str = "Esc decide later";
 
 /// The status line after the person answered.
 pub fn answered_message(allowed: bool) -> &'static str {
@@ -117,7 +127,17 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// The prompt's lines for an inner width of `width` characters.
 pub fn lines(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Vec<Line<'static>> {
-    fitted_lines(request, focus, width, usize::MAX)
+    fitted_lines(request, focus, width, usize::MAX).lines
+}
+
+/// What [`fitted_lines`] draws, and whether it is the question.
+pub struct Fitted {
+    pub lines: Vec<Line<'static>>,
+    /// Whether `lines` hold everything the person needs to answer: the pane
+    /// row, the folder row, both choices whole and the key hints. When not,
+    /// `lines` are the [`TOO_SMALL`] notice, and the keys that answer must
+    /// not answer.
+    pub answerable: bool,
 }
 
 /// The prompt's parts, before they are fitted to a height.
@@ -185,23 +205,32 @@ fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts
 
 /// The prompt's lines for an inner width of `width` and at most `rows` rows.
 ///
-/// PRD #1886 review (Qodo 4): the choices and the key hints always get their
-/// rows, since the keys answer for good. Where everything does not fit, the
-/// spacing goes first, then the warning, cut with an ellipsis, then the
-/// folder row and the pane row. Only a screen too short for the choices
-/// themselves loses the hints, then a choice row.
+/// PRD #1886 review (Qodo 4): the pane row, the folder row, both choices and
+/// the key hints always get their rows, since the keys answer for good.
+/// Where everything does not fit, the spacing goes first, then the warning,
+/// cut with an ellipsis. PR #2733 audit P2: where not even those rows fit, or
+/// a choice is wider than the prompt, the question is not drawn at all: the
+/// [`TOO_SMALL`] notice is, and [`Fitted::answerable`] says so.
 pub fn fitted_lines(
     request: &AgentPermissionRequest,
     focus: Choice,
     width: usize,
     rows: usize,
-) -> Vec<Line<'static>> {
+) -> Fitted {
     let Parts {
         labels,
         body,
         choices,
         footer,
     } = parts(request, focus, width);
+    let needed = labels.len() + choices.len() + footer.len();
+    let choices_whole = choices.iter().all(|row| row.width() <= width);
+    if needed > rows || !choices_whole {
+        return Fitted {
+            lines: too_small(width, rows),
+            answerable: false,
+        };
+    }
     let full = labels.len() + 1 + body.len() + 1 + choices.len() + 1 + footer.len();
     if full <= rows {
         let mut lines = labels;
@@ -211,15 +240,15 @@ pub fn fitted_lines(
         lines.extend(choices);
         lines.push(Line::from(""));
         lines.extend(footer);
-        return lines;
+        return Fitted {
+            lines,
+            answerable: true,
+        };
     }
     let mut tail = choices;
     tail.extend(footer);
-    tail.truncate(rows);
-    let room = rows - tail.len();
-    let shown_labels = labels.len().min(room);
-    let body_room = room - shown_labels;
-    let mut lines: Vec<Line<'static>> = labels.into_iter().take(shown_labels).collect();
+    let body_room = rows - needed;
+    let mut lines: Vec<Line<'static>> = labels;
     if body.len() <= body_room {
         let spare = body_room - body.len();
         lines.extend(body.into_iter().map(Line::from));
@@ -234,6 +263,30 @@ pub fn fitted_lines(
         lines.extend(kept.into_iter().map(Line::from));
     }
     lines.extend(tail);
+    Fitted {
+        lines,
+        answerable: true,
+    }
+}
+
+/// The [`TOO_SMALL`] notice for an inner width of `width` and at most `rows`
+/// rows: what fits of it, the notice first.
+fn too_small(width: usize, rows: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = wrap(TOO_SMALL, width)
+        .into_iter()
+        .map(|row| {
+            Line::from(Span::styled(
+                row,
+                Style::default().add_modifier(Modifier::BOLD),
+            ))
+        })
+        .collect();
+    lines.extend(
+        wrap(TOO_SMALL_KEYS, width)
+            .into_iter()
+            .map(|row| Line::from(Span::styled(row, Style::default().fg(Color::DarkGray)))),
+    );
+    lines.truncate(rows);
     lines
 }
 
@@ -253,21 +306,38 @@ fn with_ellipsis(line: &str, width: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// Draw the prompt centred in `area`.
-pub fn render(frame: &mut Frame, area: Rect, request: &AgentPermissionRequest, focus: Choice) {
-    render_into(frame.buffer_mut(), area, request, focus);
+/// Draw the prompt centred in `area`, and say whether it drew the whole
+/// question ([`Fitted::answerable`], with the title whole as well). The caller
+/// lets the answering keys answer only while the last frame drew it.
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    request: &AgentPermissionRequest,
+    focus: Choice,
+) -> bool {
+    render_into(frame.buffer_mut(), area, request, focus)
 }
 
-fn render_into(buf: &mut Buffer, area: Rect, request: &AgentPermissionRequest, focus: Choice) {
+/// [`render`] into a buffer.
+pub fn render_into(
+    buf: &mut Buffer,
+    area: Rect,
+    request: &AgentPermissionRequest,
+    focus: Choice,
+) -> bool {
     use ratatui::widgets::Widget;
     let width = area.width.min(MAX_WIDTH);
     let inner_width = width.saturating_sub(4) as usize;
-    let body = fitted_lines(
-        request,
-        focus,
-        inner_width,
-        area.height.saturating_sub(2) as usize,
-    );
+    let rows = area.height.saturating_sub(2) as usize;
+    let fitted = fitted_lines(request, focus, inner_width, rows);
+    // The title is the question itself: a border too narrow for it cuts it.
+    let title_whole = width as usize >= cols(TITLE) + 4;
+    let answerable = fitted.answerable && title_whole;
+    let body = if answerable {
+        fitted.lines
+    } else {
+        too_small(inner_width, rows)
+    };
     let height = (body.len() as u16 + 2).min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
@@ -291,6 +361,7 @@ fn render_into(buf: &mut Buffer, area: Rect, request: &AgentPermissionRequest, f
         ..inner
     };
     Paragraph::new(body).render(padded, buf);
+    answerable
 }
 
 /// L1 test entry point: the prompt for `request` with `focus`, drawn over an
@@ -301,10 +372,20 @@ pub fn render_to_buffer(
     width: u16,
     height: u16,
 ) -> Buffer {
+    render_to_buffer_answerable(request, focus, width, height).0
+}
+
+/// [`render_to_buffer`], with whether the frame drew the whole question.
+pub fn render_to_buffer_answerable(
+    request: &AgentPermissionRequest,
+    focus: Choice,
+    width: u16,
+    height: u16,
+) -> (Buffer, bool) {
     let area = Rect::new(0, 0, width, height);
     let mut buf = Buffer::empty(area);
-    render_into(&mut buf, area, request, focus);
-    buf
+    let answerable = render_into(&mut buf, area, request, focus);
+    (buf, answerable)
 }
 
 #[cfg(test)]

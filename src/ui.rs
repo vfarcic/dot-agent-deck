@@ -18691,12 +18691,33 @@ struct AgentPermissionPromptState {
     focus: crate::agent_permission_prompt::Choice,
     /// The revision of the state it was opened from.
     revision: u64,
-    /// When it opened, or last took a key while unarmed: it answers nothing
-    /// until [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with no key,
-    /// so typing under way in a pane cannot answer it.
+    /// When it opened, or last took a key while unarmed, or was last drawn
+    /// whole after a frame that was not: it answers nothing until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with no key, so
+    /// typing under way in a pane cannot answer it.
     opened_at: std::time::Instant,
+    /// PR #2733 audit P2: whether the last frame drew the whole question (its
+    /// labels, both choices and the key hints) rather than the "enlarge the
+    /// terminal" notice. Until one has, `k`, `a`, `Enter` and the focus keys
+    /// do nothing; `Esc` still decides later.
+    drawn_whole: bool,
     /// The mode to go back to when it closes.
     return_to: UiMode,
+}
+
+/// PRD #1886 part B: draw the open stop question into `area`, and keep what
+/// the frame showed for its keys (PR #2733 audit P2): a question drawn whole
+/// again after a frame too small for it arms afresh, so it is on screen for
+/// [`crate::trust_prompt::REQUEST_KEYS_ARM`] before a key answers it.
+fn draw_agent_permission_prompt(buf: &mut ratatui::buffer::Buffer, area: Rect, ui: &mut UiState) {
+    if let Some(prompt) = ui.agent_permission_prompt.as_mut() {
+        let whole =
+            crate::agent_permission_prompt::render_into(buf, area, &prompt.request, prompt.focus);
+        if whole && !prompt.drawn_whole {
+            prompt.opened_at = std::time::Instant::now();
+        }
+        prompt.drawn_whole = whole;
+    }
 }
 
 /// PRD #1886 part B: close the prompt without answering (`Esc`): nothing is
@@ -18721,6 +18742,14 @@ fn handle_agent_permission_key(key: KeyEvent, ui: &mut UiState) -> Action {
     if prompt.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM {
         // Each ignored key restarts the wait.
         prompt.opened_at = std::time::Instant::now();
+        return Action::Continue;
+    }
+    // PR #2733 audit P2: a terminal too small to show the question shows a
+    // notice instead, and only `Esc` works under it.
+    if !prompt.drawn_whole {
+        if key.code == KeyCode::Esc {
+            dismiss_agent_permission_prompt(ui);
+        }
         return Action::Continue;
     }
     let plain = !key
@@ -18842,6 +18871,7 @@ fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn Pane
         focus: crate::agent_permission_prompt::Choice::default(),
         revision: state.revision,
         opened_at: std::time::Instant::now(),
+        drawn_whole: false,
         return_to,
     });
     ui.mode = UiMode::AgentPermissionPrompt;
@@ -24590,10 +24620,8 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
             .map(|(choice, rect)| (Action::UpgradeAllChoose(choice), rect))
             .collect();
     }
-    if ui.mode == UiMode::AgentPermissionPrompt
-        && let Some(prompt) = ui.agent_permission_prompt.as_ref()
-    {
-        crate::agent_permission_prompt::render(frame, area, &prompt.request, prompt.focus);
+    if ui.mode == UiMode::AgentPermissionPrompt {
+        draw_agent_permission_prompt(frame.buffer_mut(), area, ui);
     }
     if ui.mode == UiMode::TrustPrompt
         && let Some(prompt) = ui.trust_prompt.as_mut()
@@ -52304,12 +52332,112 @@ mod tests {
         state
     }
 
+    /// Draw the open stop question into a `width` × `height` screen, as a
+    /// frame does.
+    fn draw_agent_permission(ui: &mut UiState, width: u16, height: u16) -> String {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        draw_agent_permission_prompt(&mut buf, area, ui);
+        (0..height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Draw the open stop question at a usual size, then let its arm wait pass.
     fn arm_agent_permission(ui: &mut UiState) {
+        draw_agent_permission(ui, 100, 30);
         let prompt = ui
             .agent_permission_prompt
             .as_mut()
             .expect("the stop-deck question is open");
         prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+    }
+
+    /// Let the open stop question's arm wait pass, without drawing it.
+    fn let_agent_permission_arm(ui: &mut UiState) {
+        ui.agent_permission_prompt
+            .as_mut()
+            .expect("the stop-deck question is open")
+            .opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+    }
+
+    fn press(ui: &mut UiState, code: KeyCode) {
+        handle_agent_permission_key(KeyEvent::new(code, KeyModifiers::NONE), ui);
+    }
+
+    /// PR #2733 audit P2: in a terminal too small to show the whole question
+    /// (40 × 3, and a narrow 30 × 40), the prompt shows the "enlarge the
+    /// terminal" notice, and `a`, `k` and `Enter` answer nothing even once
+    /// armed; `Esc` still decides later.
+    #[test]
+    fn agent_permission_a_terminal_too_small_for_the_question_answers_nothing_but_esc() {
+        for (width, height) in [(40u16, 3u16), (30, 40), (80, 5)] {
+            let pc = AnsweringPaneController::new();
+            let mut ui = default_ui();
+            poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+            let shown = draw_agent_permission(&mut ui, width, height);
+            assert!(
+                shown.contains("Enlarge the terminal"),
+                "{width}x{height}:\n{shown}"
+            );
+            assert!(!shown.contains("Let agents stop the deck ]"), "{shown}");
+            let_agent_permission_arm(&mut ui);
+            for code in [
+                KeyCode::Char('a'),
+                KeyCode::Char('k'),
+                KeyCode::Enter,
+                KeyCode::Tab,
+            ] {
+                press(&mut ui, code);
+            }
+            assert!(ui.agent_permission_answer.is_none(), "{width}x{height}");
+            assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+            press(&mut ui, KeyCode::Esc);
+            assert!(ui.agent_permission_prompt.is_none(), "Esc decides later");
+            assert_eq!(
+                ui.agent_permission_dismissed,
+                Some(("req-1".to_string(), 3))
+            );
+            poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+            assert!(pc.sent.lock().unwrap().is_empty(), "nothing was answered");
+        }
+    }
+
+    /// PR #2733 audit P2: an armed question resized into a terminal too small
+    /// for it stops answering; resized back, it shows the question again and
+    /// arms afresh before `a` answers.
+    #[test]
+    fn agent_permission_resizing_an_armed_question_in_and_out_of_too_small() {
+        let pc = AnsweringPaneController::new();
+        let mut ui = default_ui();
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+        arm_agent_permission(&mut ui);
+
+        let small = draw_agent_permission(&mut ui, 40, 3);
+        assert!(
+            small.contains(crate::agent_permission_prompt::TOO_SMALL),
+            "{small}"
+        );
+        press(&mut ui, KeyCode::Char('a'));
+        press(&mut ui, KeyCode::Enter);
+        assert!(ui.agent_permission_answer.is_none());
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+
+        let big = draw_agent_permission(&mut ui, 100, 30);
+        assert!(big.contains("[ Let agents stop the deck ]"), "{big}");
+        assert!(!big.contains(crate::agent_permission_prompt::TOO_SMALL));
+        press(&mut ui, KeyCode::Char('a'));
+        assert!(
+            ui.agent_permission_answer.is_none(),
+            "drawn whole again, it arms afresh"
+        );
+        let_agent_permission_arm(&mut ui);
+        press(&mut ui, KeyCode::Char('a'));
+        assert_eq!(
+            ui.agent_permission_answer,
+            Some(("req-1".to_string(), true))
+        );
     }
 
     /// R1(a): the tick that sends an answer opens nothing, and the answered

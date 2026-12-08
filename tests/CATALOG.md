@@ -111,7 +111,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/lifecycle/004 — A client path at the socket-address limit still starts, with a short agent endpoint.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane; no real agent.
-- **Asserts:** a daemon whose client socket path is exactly as long as `sun_path` allows starts and answers Hello; an agent pane is handed a short `-agent.sock` endpoint inside the per-user endpoint directory under the daemon's `TMPDIR`, within the limit, and that endpoint refuses a client-only read.
+- **Asserts:** a daemon whose client socket path is exactly as long as `sun_path` allows starts and answers Hello; an agent pane is handed a short endpoint inside the per-user endpoint directory under the daemon's `TMPDIR`, within the limit, named `<16 hex>-agent.sock` or, where a long `TMPDIR` leaves no room for that, `<6 to 16 hex>.sock`, and that endpoint refuses a client-only read.
 - **Does not assert:** a per-user directory another user holds, or a `TMPDIR` so long that the fallback does not fit either.
 - **Platform coverage:** mac+linux.
 
@@ -216,7 +216,14 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
 - **Agent:** none.
 - **Asserts:** at 80 columns and 6 to 14 rows, both choices, the key hints and the pane row are drawn; at 8 rows the warning is cut and ends in an ellipsis.
-- **Does not assert:** a screen too short for the choices themselves (under six rows), or input handling.
+- **Does not assert:** a terminal too small for the whole question (consent-render/004 covers it), or input handling.
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/004 — A terminal too small for the whole question shows a notice instead.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
+- **Agent:** none.
+- **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable.
+- **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
 - **Platform coverage:** all.
 
 #### control-plane/live

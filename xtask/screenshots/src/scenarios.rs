@@ -618,6 +618,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "agent-permission-too-small",
+        description: "The TUI's Let agents stop the deck? question in a terminal shrunk to 40 columns by 6 rows, too small for its labels, both choices and the key hints: the Enlarge the terminal to answer. notice and Esc decide later instead of a partial question (PR #2733 audit P2).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "agent-permission-long-labels",
         description: "The desktop's Let agents stop the deck? question from a pane whose name and folder are as long as it shows, in wide characters: the deck line, each label cut on its own line, and the warning and both choices in place (PRD #1886).",
         clients: &[Client::Desktop],

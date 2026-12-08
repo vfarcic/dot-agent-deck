@@ -153,11 +153,27 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
   const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
   const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, onDismiss);
   const keepButton = useRef<HTMLButtonElement>(null);
+  const allowButton = useRef<HTMLButtonElement>(null);
+
+  /* PR #2733 audit P2 — whether both choices are wholly inside the dialog's
+     visible box. The stylesheet pins them to its bottom edge, so a dialog that
+     has to scroll (a short window, a large zoom) still shows them; where even
+     that leaves one out of view, the keys answer nothing, as the TUI's prompt
+     does under its "enlarge the terminal" notice, and `Esc` still decides
+     later. */
+  const choicesShown = useCallback(() => {
+    const visible = ref.current?.getBoundingClientRect();
+    if (!visible) return false;
+    return [keepButton.current, allowButton.current].every((button) => {
+      const box = button?.getBoundingClientRect();
+      return box !== undefined && box.top >= visible.top && box.bottom <= visible.bottom && box.left >= visible.left && box.right <= visible.right;
+    });
+  }, [ref]);
 
   const onChoose = useCallback((choice: Choice) => {
     if (choice === "later") onDismiss();
-    else onAnswer(choice === "allow");
-  }, [onAnswer, onDismiss]);
+    else if (choicesShown()) onAnswer(choice === "allow");
+  }, [choicesShown, onAnswer, onDismiss]);
 
   /* Voice's two answers, published while the dialog is on screen. A LAYOUT
      effect, so they are published in the commit that draws the dialog and
@@ -187,9 +203,9 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
   const paneText = paneLine(labelLine(request.paneName, PANE_NAME_BUDGET));
   const folderText = folderLine(labelLine(request.folder, FOLDER_BUDGET));
 
-  /** A button's answer; a click a key made before the keys arm answers nothing. */
+  /** A button's answer; a click a key made before the keys arm, or while the choices are out of view, answers nothing. */
   const here = (allow: boolean, event: { detail: number }) => () => {
-    if (keys.pressed(event)) onAnswer(allow);
+    if (keys.pressed(event) && (event.detail > 0 || choicesShown())) onAnswer(allow);
     return undefined;
   };
 
@@ -219,7 +235,7 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
       <p id="agent-permission-body">{AGENT_PERMISSION_BODY}</p>
       <div className="agent-permission-choices">
         <button ref={keepButton} className="button primary" onClick={(event) => VOICE_ACTIONS.keepDeckStopToMe.run({ keepDeckStopToMe: here(false, event) })}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
-        <button className="button secondary" onClick={(event) => VOICE_ACTIONS.letAgentsStopDeck.run({ letAgentsStopDeck: here(true, event) })}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
+        <button ref={allowButton} className="button secondary" onClick={(event) => VOICE_ACTIONS.letAgentsStopDeck.run({ letAgentsStopDeck: here(true, event) })}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
       </div>
     </section>
   </div>;

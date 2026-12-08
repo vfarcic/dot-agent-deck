@@ -1,6 +1,8 @@
 //! L1 snapshots of the stop-deck question, including visible focus styling.
 
-use dot_agent_deck::agent_permission_prompt::{Choice, render_to_buffer};
+use dot_agent_deck::agent_permission_prompt::{
+    Choice, TOO_SMALL, render_to_buffer, render_to_buffer_answerable,
+};
 use dot_agent_deck::agent_permissions::AgentPermissionRequest;
 use dot_agent_deck::control_plane::PermissionKey;
 use ratatui::buffer::Buffer;
@@ -138,4 +140,36 @@ fn control_plane_consent_render_003_short_terminal_keeps_choices_and_hints() {
         "the cut warning ends in an ellipsis:\n{short}"
     );
     insta::assert_snapshot!("stop_deck_short_terminal", short);
+}
+
+/// Scenario: Draw the stop-deck question in terminals too small to show it whole: 40 columns by 3 rows, 80 by 5, and 30 columns wide (where a stacked choice no longer fits). Each shows an "enlarge the terminal to answer" notice instead of a partial question, with no choice drawn, and reports that it is not answerable; at the smallest sizes that fit everything (80 by 6, and 40 by 8 with the choices stacked), the whole question is drawn and reported answerable.
+#[spec("control-plane/consent-render/004")]
+#[test]
+fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerable() {
+    let request = request("coder", "/work/demo-project");
+    for (width, height) in [(40u16, 3u16), (80, 5), (30, 40), (40, 7)] {
+        let (buffer, answerable) =
+            render_to_buffer_answerable(&request, Choice::default(), width, height);
+        let screen = shown(&buffer);
+        assert!(!answerable, "{width}x{height}:\n{screen}");
+        // Wrapped at narrow widths: its first words are on the first row.
+        assert!(
+            screen.contains(TOO_SMALL) || screen.contains("Enlarge the terminal"),
+            "{width}x{height}:\n{screen}"
+        );
+        assert!(!screen.contains("[ Keep it to me ]"), "{screen}");
+        assert!(!screen.contains("[ Let agents stop the deck ]"), "{screen}");
+    }
+    for (width, height) in [(80u16, 6u16), (40, 8)] {
+        let (buffer, answerable) =
+            render_to_buffer_answerable(&request, Choice::default(), width, height);
+        let screen = shown(&buffer);
+        assert!(answerable, "{width}x{height}:\n{screen}");
+        assert!(!screen.contains(TOO_SMALL), "{screen}");
+        assert!(screen.contains("[ Keep it to me ]"), "{screen}");
+        assert!(screen.contains("[ Let agents stop the deck ]"), "{screen}");
+        assert!(screen.contains("Folder: “"), "{screen}");
+    }
+    let (notice, _) = render_to_buffer_answerable(&request, Choice::default(), 40, 4);
+    insta::assert_snapshot!("stop_deck_too_small", shown(&notice));
 }

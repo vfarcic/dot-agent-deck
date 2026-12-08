@@ -3838,6 +3838,24 @@ fn docs_screenshot_agent_permission_prompt() {
     });
 }
 
+/// Scenario: An agent in pane `coder` runs `daemon stop` and the one-time
+/// Let agents stop the deck? question opens; the terminal is then shrunk to
+/// 40 columns by 6 rows, too small for the pane and folder rows, both
+/// choices and the key hints. The prompt shows "Enlarge the terminal to
+/// answer." and Esc decide later instead of a partial question (PR #2733
+/// audit P2).
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_too_small() {
+    let mut deck = agent_permission_question();
+    deck.resize(40, 6);
+    capture(&deck, "agent-permission-too-small", |grid| {
+        grid.contains("Enlarge the terminal")
+            && grid.contains("Esc decide later")
+            && !grid.contains("Keep it to me")
+    });
+}
+
 /// Hold the open question until its keys arm, so the next key answers it.
 fn arm_agent_permission_question(deck: &TuiDeck) {
     deck.wait_until_grid_then_hold(

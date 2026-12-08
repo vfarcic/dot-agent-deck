@@ -244,6 +244,41 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(choices).toHaveClass("agent-permission-choices");
   });
 
+  /** Scenario: in a window so short (or zoomed so far) that the dialog scrolls, the choices are scrolled out of view; once the keys arm, `a`, `k` and a keyboard press of a button answer nothing, `Esc` still decides later, and with the choices back in view `a` answers. The stylesheet pins the choices to the dialog's bottom edge, so scrolling cannot hide them (PR #2733 audit P2, the TUI's "enlarge the terminal" notice's counterpart; jsdom lays nothing out, so the boxes are given). */
+  it("answers nothing by key while its choices are out of view", () => {
+    vi.useFakeTimers();
+    const onAnswer = vi.fn();
+    const onDismiss = vi.fn();
+    render(<AgentPermissionDialog request={request()} onAnswer={onAnswer} onDismiss={onDismiss} />);
+    const dialog = screen.getByRole("alertdialog");
+    const keep = screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) });
+    const allow = screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) });
+    const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue(box(0, 200));
+    let choicesAt = 260;
+    vi.spyOn(keep, "getBoundingClientRect").mockImplementation(() => box(choicesAt, choicesAt + 30));
+    vi.spyOn(allow, "getBoundingClientRect").mockImplementation(() => box(choicesAt, choicesAt + 30));
+    act(() => { vi.advanceTimersByTime(AGENT_PERMISSION_KEYS_ARM_MS); });
+    expect(dialog).toHaveAttribute("data-keys-ready", "true");
+
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.keyDown(window, { key: "k" });
+    fireEvent.click(allow, { detail: 0 });
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    choicesAt = 160;
+    fireEvent.keyDown(window, { key: "a" });
+    expect(onAnswer).toHaveBeenCalledWith(true);
+    choicesAt = 260;
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalled();
+
+    const css = readFileSync(resolve("src/styles.css"), "utf8").split("\n");
+    const rule = css.find((line) => line.startsWith(".agent-permission-dialog .agent-permission-choices {")) ?? "";
+    expect(rule).toContain("position: sticky");
+    expect(rule).toContain("bottom: 0");
+  });
+
   /** Scenario: open the dialog for a deck, pane and folder at the length it shows. Each label is a single-line row of its own, outside the warning and the choices, and the stylesheet keeps those rows to one line with an ellipsis (audit A5; jsdom lays nothing out, so the screenshot scenario `agent-permission-long-labels` shows the drawn result). */
   it("gives each label a single line of its own", () => {
     const long = "長".repeat(PANE_NAME_BUDGET);
