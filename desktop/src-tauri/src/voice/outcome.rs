@@ -20382,6 +20382,45 @@ mod tests {
         assert!(!judged.asks_for(orchestration));
     }
 
+    /// Scenario: the stop-deck question is on screen and the user says one
+    /// of the phrases either answer's description recommends. Each one
+    /// passes its own row's refuse-only guard and not the other answer's, and
+    /// a bare "stop", "close" or "no" passes neither (PRD #1886 review R7).
+    #[test]
+    fn voice_outcome_every_recommended_stop_deck_answer_names_its_answer() {
+        let keep = table().row("keep_deck_stop_to_me").expect("present");
+        let allow = table().row("let_agents_stop_deck").expect("present");
+        let recommended = |row: &CommandRow| -> Vec<String> {
+            let description = row
+                .description
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let list = description
+                .split("Use for ")
+                .nth(1)
+                .and_then(|rest| rest.split(". ").next())
+                .expect("a Use for list")
+                .to_string();
+            list.split(", ").map(str::to_string).collect()
+        };
+        let keep_says = recommended(keep);
+        let allow_says = recommended(allow);
+        assert!(keep_says.len() >= 3 && allow_says.len() >= 3);
+        for said in &keep_says {
+            assert!(names_what_it_needs(keep, said), "{said:?} fails keep");
+            assert!(!names_what_it_needs(allow, said), "{said:?} also lets");
+        }
+        for said in &allow_says {
+            assert!(names_what_it_needs(allow, said), "{said:?} fails let");
+            assert!(!names_what_it_needs(keep, said), "{said:?} also keeps");
+        }
+        for said in ["stop", "close", "no", "never mind", "stop the deck"] {
+            assert!(!names_what_it_needs(keep, said), "{said:?}");
+            assert!(!names_what_it_needs(allow, said), "{said:?}");
+        }
+    }
+
     /// Scenario: with a daemon's Host popover open, the user says "close
     /// host" (its X's accessible name), "close resource usage" or the other
     /// words for closing it. None names an orchestration, so none can stop a

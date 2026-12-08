@@ -11,6 +11,8 @@ import {
   AGENT_PERMISSION_KEYS_ARM_MS,
   AGENT_PERMISSION_TITLE,
   answeredMessage,
+  DECK_LABEL_BUDGET,
+  deckLine,
   FOLDER_BUDGET,
   folderLine,
   labelLine,
@@ -18,8 +20,9 @@ import {
   paneLine,
   publishAgentPermission,
 } from "../lib/agentPermissions";
+import { deckName } from "../lib/displayText";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
-import type { AgentPermissionAnswer, AgentPermissionRequest, DeckFleet } from "../types";
+import type { AgentPermissionAnswer, AgentPermissionRequest, ConnectionView, DeckFleet } from "../types";
 
 /** The key that makes each choice, the TUI prompt's: `k` keeps, `a` allows, `Esc` decides later. */
 type Choice = "keep" | "allow" | "later";
@@ -34,16 +37,34 @@ export type AgentPermissionRuntime = {
 /** A sentence the question leaves behind, for the shell's toast. */
 export type AgentPermissionNotice = { message: string; detail?: string };
 
-/** One waiting question of one connected deck. */
-type Pending = { deckId: string; revision: number; request: AgentPermissionRequest };
+/** One waiting question of one connected deck, with what the app calls that deck. */
+type Pending = { deckId: string; revision: number; request: AgentPermissionRequest; deck: AskingDeck };
+
+/** The deck that asks, as the app itself names it (audit A4). */
+export type AskingDeck = { name: string; address?: string };
+
+/** What the app calls `connection`'s deck: its `deckName`, and its address. */
+function askingDeck(connection: ConnectionView): AskingDeck {
+  return { name: deckName(connection), ...(connection.socketPath ? { address: connection.socketPath } : {}) };
+}
+
+/** The deck line, every part through `labelLine`. */
+function deckText(deck: AskingDeck): string {
+  return deckLine(labelLine(deck.name, DECK_LABEL_BUDGET), deck.address === undefined ? undefined : labelLine(deck.address, DECK_LABEL_BUDGET));
+}
 
 /** The identity of a question in this app: its deck and its id there. */
 function questionKey(deckId: string, requestId: string): string {
   return `${deckId}\u0000${requestId}`;
 }
 
-/** The first waiting stop-deck question of the observed decks, in fleet order. Only a connected deck's, and only while unanswered. */
-export function pendingAgentPermission(fleet: DeckFleet): Pending | undefined {
+/**
+ * The first waiting stop-deck question of the observed decks, in fleet order.
+ * Only a connected deck's, only while unanswered, and not one `skip` holds
+ * back (review R2: a question put away or answered on one deck must not hide
+ * another deck's behind it).
+ */
+export function pendingAgentPermission(fleet: DeckFleet, skip: (question: Omit<Pending, "deck">) => boolean = () => false): Pending | undefined {
   for (const deck of fleet) {
     const { connection } = deck;
     const deckId = connection.deckId;
@@ -51,7 +72,9 @@ export function pendingAgentPermission(fleet: DeckFleet): Pending | undefined {
     if (deckId === undefined || connection.status !== "connected" || !permissions) continue;
     if (permissions.stopDeckAllowed !== undefined) continue;
     const request = permissions.requests.find((candidate) => candidate.key === "stop-deck");
-    if (request) return { deckId, revision: permissions.revision, request };
+    if (!request) continue;
+    const question = { deckId, revision: permissions.revision, request };
+    if (!skip(question)) return { ...question, deck: askingDeck(connection) };
   }
   return undefined;
 }
@@ -63,7 +86,6 @@ export function pendingAgentPermission(fleet: DeckFleet): Pending | undefined {
  * an answer goes to the deck, which stores it for good and tells the agents.
  */
 export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: AgentPermissionRuntime; fleet: DeckFleet; onNotice: (notice: AgentPermissionNotice) => void }) {
-  const pending = pendingAgentPermission(fleet);
   /* The revision each question was put away at: it opens again when the
      deck's revision moves past it (an agent asked again). */
   const dismissed = useRef(new Map<string, number>());
@@ -71,10 +93,16 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
   const answered = useRef(new Set<string>());
   // voice-registry-exempt: re-renders the gate after a dismissal or an answer recorded in the refs above; set only by the dialog's own answers
   const [, setTick] = useState(0);
+  /* Skipping the put-away and answered questions in the search, rather than
+     after it, lets the next deck's question show (review R2). */
+  const pending = pendingAgentPermission(fleet, (question) => {
+    const asked = questionKey(question.deckId, question.request.requestId);
+    const put = dismissed.current.get(asked);
+    return answered.current.has(asked) || (put !== undefined && question.revision <= put);
+  });
   const answer = runtime.answerAgentPermission;
   const key = pending ? questionKey(pending.deckId, pending.request.requestId) : undefined;
-  const put = key !== undefined ? dismissed.current.get(key) : undefined;
-  const shown = pending !== undefined && answer !== undefined && key !== undefined && !answered.current.has(key) && (put === undefined || pending.revision > put);
+  const shown = pending !== undefined && answer !== undefined && key !== undefined;
 
   const declare = runtime.declareAgentPermissionDialog;
   useEffect(() => {
@@ -103,7 +131,7 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
   }, [answer, key, onNotice, pending]);
 
   if (!shown || !pending) return null;
-  return <AgentPermissionDialog key={key} request={pending.request} onAnswer={(allow) => choose(allow ? "allow" : "keep")} onDismiss={() => choose("later")} />;
+  return <AgentPermissionDialog key={key} request={pending.request} deck={pending.deck} onAnswer={(allow) => choose(allow ? "allow" : "keep")} onDismiss={() => choose("later")} />;
 }
 
 /**
@@ -120,7 +148,7 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
  * `let_agents_stop_deck` rows, which answer only while this dialog is on
  * screen and nothing is drawn over it.
  */
-export function AgentPermissionDialog({ request, onAnswer, onDismiss }: { request: AgentPermissionRequest; onAnswer: (allow: boolean) => void; onDismiss: () => void }) {
+export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { request: AgentPermissionRequest; deck?: AskingDeck; onAnswer: (allow: boolean) => void; onDismiss: () => void }) {
   const [inVoicePeer, setInVoicePeer] = useState<boolean>();
   const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
   const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, onDismiss);
@@ -142,13 +170,17 @@ export function AgentPermissionDialog({ request, onAnswer, onDismiss }: { reques
     },
   }), [onAnswer, ref]);
 
-  /* The keys answer only once it has been on screen for the TUI's arm delay:
-     it opens on its own, so a key already being typed elsewhere answers
-     nothing. */
-  const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose);
+  /* The keys answer only after a pause as long as the TUI's arm delay, each
+     key held back before then starting the wait again (audit A3): it opens on
+     its own, so typing that was going on elsewhere answers nothing, however
+     long it goes on. */
+  const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose, { quiet: true });
 
   /* Keep has the focus, as in the TUI: the safe answer is the default. */
   useEffect(() => { keepButton.current?.focus(); }, []);
+
+  const paneText = paneLine(labelLine(request.paneName, PANE_NAME_BUDGET));
+  const folderText = folderLine(labelLine(request.folder, FOLDER_BUDGET));
 
   /** A button's answer; a click a key made before the keys arm answers nothing. */
   const here = (allow: boolean, event: { detail: number }) => () => {
@@ -171,10 +203,16 @@ export function AgentPermissionDialog({ request, onAnswer, onDismiss }: { reques
     >
       <div className="star-icon"><ShieldQuestion size={20} /></div>
       <h2 id="agent-permission-title">{AGENT_PERMISSION_TITLE}</h2>
-      <p data-testid="agent-permission-pane">{paneLine(labelLine(request.paneName, PANE_NAME_BUDGET))}</p>
-      <p data-testid="agent-permission-folder">{folderLine(labelLine(request.folder, FOLDER_BUDGET))}</p>
+      {/* Audit A5: each label on a line of its own, cut with an ellipsis
+          rather than wrapped, so no label can push the warning or the
+          choices away; `title` carries the whole line. */}
+      <div className="agent-permission-labels">
+        {deck && <p className="agent-permission-label agent-permission-deck" data-testid="agent-permission-deck" title={deckText(deck)}>{deckText(deck)}</p>}
+        <p className="agent-permission-label" data-testid="agent-permission-pane" title={paneText}>{paneText}</p>
+        <p className="agent-permission-label" data-testid="agent-permission-folder" title={folderText}>{folderText}</p>
+      </div>
       <p id="agent-permission-body">{AGENT_PERMISSION_BODY}</p>
-      <div>
+      <div className="agent-permission-choices">
         <button ref={keepButton} className="button primary" onClick={(event) => VOICE_ACTIONS.keepDeckStopToMe.run({ keepDeckStopToMe: here(false, event) })}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
         <button className="button secondary" onClick={(event) => VOICE_ACTIONS.letAgentsStopDeck.run({ letAgentsStopDeck: here(true, event) })}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
       </div>

@@ -1026,6 +1026,23 @@ desktopScenario("agent-permission-prompt", async (page) => {
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("An agent in pane “coder” asked to stop the deck.")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeFocused();
+  await expect(dialog.getByTestId("agent-permission-deck")).toHaveText("Deck: “Local daemon” (/tmp/dot-agent-deck.sock)");
+});
+
+// PRD #1886 audit A5 — the same question from a pane whose name and folder
+// are as long as the dialog shows, in wide characters: each label stays one
+// line, cut with an ellipsis, and the warning and both choices stay in view.
+desktopScenario("agent-permission-long-labels", async (page) => {
+  await page.goto("/?fixture=1&state=empty&stop-question=long");
+  const dialog = page.getByRole("alertdialog", { name: "Let agents stop the deck?" });
+  await expect(dialog).toBeVisible();
+  for (const id of ["agent-permission-deck", "agent-permission-pane", "agent-permission-folder"]) {
+    const box = await dialog.getByTestId(id).boundingBox();
+    expect(box?.height ?? 0).toBeLessThan(40);
+  }
+  await expect(dialog.locator("#agent-permission-body")).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeInViewport();
 });
 
 desktopScenario("agent-pane", async (page) => {

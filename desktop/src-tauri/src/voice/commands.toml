@@ -2532,7 +2532,7 @@ must_name   = ["approve"]
 # which dismisses the question unanswered, like Esc) from answering it.
 [[commands]]
 id          = "keep_deck_stop_to_me"
-description = "Answer the deck's 'Let agents stop the deck?' question with Keep it to me, so agents running inside the deck can never stop it and only the user can — the voice form of that dialog's Keep it to me button. Use for keep it to me, keep it to myself, keep stopping the deck to me, only me, no, do not let agents stop the deck. The deck remembers the answer. Runs only while the question is on screen. A bare close or never mind is `close`, which dismisses the question without answering it; letting agents stop the deck is `let_agents_stop_deck`."
+description = "Answer the deck's 'Let agents stop the deck?' question with Keep it to me, so the deck refuses agents' requests to stop it and the user stops it — the voice form of that dialog's Keep it to me button. Use for keep it to me, keep it to myself, keep stopping the deck to me, only me, keep that to myself. The deck remembers the answer. Runs only while the question is on screen. A bare close or never mind is `close`, which dismisses the question without answering it; letting agents stop the deck is `let_agents_stop_deck`."
 invoke      = "keepDeckStopToMe"
 screens     = ["deck", "overview", "agent", "pull_request"]
 requires    = ["agent_permission_dialog"]

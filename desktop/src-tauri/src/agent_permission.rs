@@ -64,7 +64,8 @@ pub(crate) async fn answer_agent_permission_on(
 }
 
 /// The user answered the deck `deck_id`'s question `request_id`: `allow` lets
-/// agents stop the deck from now on, otherwise only the user may. The deck
+/// agents stop the deck from now on, otherwise the deck refuses agents'
+/// stop requests. The deck
 /// stores the answer for good, closes the question in every client and tells
 /// each waiting agent. A question another client already answered returns
 /// that answer with `alreadyAnswered`.
@@ -92,16 +93,59 @@ pub(crate) fn desktop_declare_agent_permission_dialog(
     Ok(())
 }
 
+/// How long [`hold_watch`] waits before opening the watch again after it
+/// failed to open or the deck closed it (the TUI's
+/// `hold_agent_permission_watch` waits the same).
+const WATCH_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Hold this deck's agent-permission watch for as long as the returned task
 /// lives: while one is held, an agent's attempt to stop the deck waits for
-/// the person's answer instead of being refused outright. Ends quietly on a
-/// deck that predates the question, or when the deck closes the watch.
+/// the person's answer instead of being refused outright. A watch that fails
+/// to open, or that the deck closes, is opened again after
+/// [`WATCH_RETRY_AFTER`], as the TUI's is (PRD #1886 review R8); the task ends
+/// on a deck that predates the question.
 pub(crate) fn hold_watch(client: std::sync::Arc<DaemonClient>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        if let Ok(GatedQuery::Answered(mut watch)) = client.watch_agent_permissions().await {
-            watch.closed().await;
+    tokio::spawn(hold_open(
+        move || {
+            let client = client.clone();
+            async move {
+                match client.watch_agent_permissions().await {
+                    Ok(GatedQuery::Answered(mut watch)) => {
+                        Opened::Held(Box::pin(async move { watch.closed().await }))
+                    }
+                    Ok(GatedQuery::Unsupported) => Opened::Unsupported,
+                    Err(_) => Opened::Failed,
+                }
+            }
+        },
+        WATCH_RETRY_AFTER,
+    ))
+}
+
+/// One attempt to open the watch: held until the future resolves, refused for
+/// good by a deck without the question, or failed for now.
+enum Opened<C> {
+    Held(C),
+    Unsupported,
+    Failed,
+}
+
+/// Open with `open` and hold what it opens until it closes, again and again,
+/// `retry_after` apart, until a deck says it has no such watch.
+async fn hold_open<F, Fut, C>(mut open: F, retry_after: std::time::Duration)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Opened<C>>,
+    C: std::future::Future<Output = ()>,
+{
+    loop {
+        match open().await {
+            Opened::Held(closed) => closed.await,
+            Opened::Unsupported => return,
+            Opened::Failed => {}
         }
-    })
+        tokio::time::sleep(retry_after).await;
+    }
 }
 
 #[cfg(test)]
@@ -123,6 +167,33 @@ mod tests {
                 "agentPermissions.ts must carry {text:?}"
             );
         }
+    }
+
+    /// R8: a watch that fails to open, or that the deck closes, is opened
+    /// again; a deck without the question ends the hold.
+    #[tokio::test]
+    async fn the_watch_is_opened_again_until_the_deck_has_none() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = attempts.clone();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            hold_open(
+                move || {
+                    let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        match n {
+                            0 | 2 => Opened::Failed,
+                            1 | 3 => Opened::Held(async {}),
+                            _ => Opened::Unsupported,
+                        }
+                    }
+                },
+                std::time::Duration::from_millis(1),
+            ),
+        )
+        .await
+        .expect("the hold ends on a deck without the question");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 5);
     }
 
     /// A request id the deck could not have minted is refused before any deck

@@ -64,6 +64,22 @@ export function folderLine(folder: string): string {
   return `Folder: “${folder}”`;
 }
 
+/** The most characters of the asking deck's name and of its address shown. */
+export const DECK_LABEL_BUDGET = 96;
+
+/**
+ * PRD #1886 audit A4 — the line naming the deck that asks, from what the app
+ * itself calls that deck (its name in the deck list, and its socket path or
+ * `user@host` address), never from the asking pane's own labels (a remote
+ * deck's name comes from the deck list, which `remote add` writes). The app holds
+ * several decks at once, and the pane and folder lines are an agent's to
+ * choose, so this line is what tells two decks' questions apart. The address
+ * is left off when it is the name. Both already through {@link labelLine}.
+ */
+export function deckLine(name: string, address?: string): string {
+  return address && address !== name ? `Deck: “${name}” (${address})` : `Deck: “${name}”`;
+}
+
 /** The question on screen, as the voice surface reaches it. */
 type PublishedAgentPermission = { answer: (allow: boolean) => string | undefined };
 
@@ -76,11 +92,6 @@ let published: PublishedAgentPermission | undefined;
 export function answerShownAgentPermission(allow: boolean): string | undefined {
   if (!published) return NO_AGENT_PERMISSION_QUESTION;
   return published.answer(allow);
-}
-
-/** Whether the question is on screen. */
-export function agentPermissionIsShown(): boolean {
-  return published !== undefined;
 }
 
 /** Publish the question on screen; answers the unpublish, which only takes back its own. */

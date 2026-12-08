@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AGENT_PERMISSION_ALLOW,
@@ -119,5 +119,103 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(answer).toHaveBeenCalledWith("c", request().requestId, true);
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Agents may now stop the deck. DOT Deck won't ask again." }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Two connected decks at different addresses, each asking with the same pane name and folder. */
+  function twoDecks(revisionA = 1, revisionB = 1): DeckFleet {
+    return [
+      { connection: { deckId: "a", status: "connected", deckKind: "remote", name: "build box", socketPath: "dev@build-a", agentPermissions: { revision: revisionA, requests: [request({ requestId: "aa".repeat(16) })] } } },
+      { connection: { deckId: "b", status: "connected", deckKind: "remote", name: "lab", socketPath: "dev@lab-b", agentPermissions: { revision: revisionB, requests: [request({ requestId: "bb".repeat(16) })] } } },
+    ] as unknown as DeckFleet;
+  }
+
+  /** Scenario: two decks ask at once; the user presses Esc on the first deck's question. The second deck's question shows next, and the first stays away until its deck's revision moves (review R2). */
+  it("shows the next deck's question after Esc on one", async () => {
+    const answer = vi.fn(async () => ({ allowed: false, alreadyAnswered: false }));
+    const runtime = { answerAgentPermission: answer };
+    const { rerender } = render(<AgentPermissionGate runtime={runtime} fleet={twoDecks()} onNotice={vi.fn()} />);
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
+    await keysReady(screen.getByRole("alertdialog"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “lab” (dev@lab-b)");
+    await keysReady(screen.getByRole("alertdialog"));
+    await act(async () => { fireEvent.keyDown(window, { key: "k" }); });
+    expect(answer).toHaveBeenCalledWith("b", "bb".repeat(16), false);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    rerender(<AgentPermissionGate runtime={runtime} fleet={twoDecks(2, 1)} onNotice={vi.fn()} />);
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
+  });
+
+  /** Scenario: a question is answered on one deck while the other deck's waits; the answered one is in flight. The other deck's question shows at once, not after the first deck's snapshot drops its question (review R2). */
+  it("shows the next deck's question while an answer is in flight", async () => {
+    let settle: (value: { allowed: boolean; alreadyAnswered: boolean }) => void = () => undefined;
+    const answer = vi.fn(() => new Promise<{ allowed: boolean; alreadyAnswered: boolean }>((resolve) => { settle = resolve; }));
+    render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={twoDecks()} onNotice={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }), { detail: 1 });
+    expect(answer).toHaveBeenCalledWith("a", "aa".repeat(16), true);
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “lab” (dev@lab-b)");
+    await act(async () => { settle({ allowed: true, alreadyAnswered: false }); });
+  });
+
+  /** Scenario: two decks with identical pane names and folders, the second selected in the app, and only the first asking. The dialog names the first deck by its own name and address, and both a click and a spoken answer go to that deck (audit A4). */
+  it("names the deck that asks and answers that deck, by click and by voice", async () => {
+    const answer = vi.fn(async () => ({ allowed: false, alreadyAnswered: false }));
+    const fleet = twoDecks();
+    (fleet[1].connection as { agentPermissions?: unknown }).agentPermissions = { revision: 1, requests: [] };
+    const { unmount } = render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
+    expect(screen.getByTestId("agent-permission-pane").textContent).toBe("An agent in pane “coder” asked to stop the deck.");
+    await act(async () => { expect(answerShownAgentPermission(false)).toBeUndefined(); });
+    expect(answer).toHaveBeenLastCalledWith("a", "aa".repeat(16), false);
+    unmount();
+    answer.mockClear();
+    render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }), { detail: 1 });
+    });
+    expect(answer).toHaveBeenCalledWith("a", "aa".repeat(16), false);
+    expect(answer).not.toHaveBeenCalledWith("b", expect.anything(), expect.anything());
+  });
+
+  /** Scenario: the question opens while the user is typing a key every 300 ms for over a second, `a` among them, then pauses. Nothing is answered while they type, a keyboard press of a button is refused too, and after a full quiet period `a` answers (audit A3). */
+  it("arms its keys only after a pause in typing", () => {
+    vi.useFakeTimers();
+    const onAnswer = vi.fn();
+    render(<AgentPermissionDialog request={request()} onAnswer={onAnswer} onDismiss={vi.fn()} />);
+    const dialog = screen.getByRole("alertdialog");
+    for (const key of ["h", "e", "a", "l", "a", "k", "Enter"]) {
+      act(() => { vi.advanceTimersByTime(AGENT_PERMISSION_KEYS_ARM_MS - 100); });
+      fireEvent.keyDown(window, { key });
+    }
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }), { detail: 0 });
+    expect(dialog).toHaveAttribute("data-keys-ready", "false");
+    expect(onAnswer).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(AGENT_PERMISSION_KEYS_ARM_MS); });
+    expect(dialog).toHaveAttribute("data-keys-ready", "true");
+    fireEvent.keyDown(window, { key: "a" });
+    expect(onAnswer).toHaveBeenCalledWith(true);
+  });
+
+  /** Scenario: open the dialog for a deck, pane and folder at the length it shows. Each label is a single-line row of its own, outside the warning and the choices, and the stylesheet keeps those rows to one line with an ellipsis (audit A5; jsdom lays nothing out, so the screenshot scenario `agent-permission-long-labels` shows the drawn result). */
+  it("gives each label a single line of its own", () => {
+    const long = "長".repeat(PANE_NAME_BUDGET);
+    render(<AgentPermissionDialog request={request({ paneName: long, folder: "/".concat("Ｗ".repeat(FOLDER_BUDGET)) })} deck={{ name: "n".repeat(200), address: "dev@".concat("h".repeat(200)) }} onAnswer={vi.fn()} onDismiss={vi.fn()} />);
+    const labels = ["agent-permission-deck", "agent-permission-pane", "agent-permission-folder"].map((id) => screen.getByTestId(id));
+    for (const label of labels) {
+      expect(label).toHaveClass("agent-permission-label");
+      expect(label.getAttribute("title")).toBe(label.textContent);
+      expect(label.closest(".agent-permission-labels")).not.toBeNull();
+    }
+    const body = document.getElementById("agent-permission-body");
+    expect(body?.closest(".agent-permission-labels")).toBeNull();
+    for (const button of screen.getAllByRole("button")) expect(button.closest(".agent-permission-labels")).toBeNull();
+    const css = readFileSync(resolve("src/styles.css"), "utf8");
+    const rule = css.split("\n").find((line) => line.startsWith(".confirm-dialog.agent-permission-dialog p.agent-permission-label {"));
+    expect(rule).toContain("white-space: nowrap");
+    expect(rule).toContain("text-overflow: ellipsis");
+    expect(rule).toContain("overflow: hidden");
+    expect(rule).toContain("overflow-wrap: normal");
   });
 });
