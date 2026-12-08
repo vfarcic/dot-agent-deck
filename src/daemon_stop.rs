@@ -161,6 +161,13 @@ pub enum StopError {
     /// taken instead: only a daemon that answered and does not advertise
     /// [`CAP_STOP_DAEMON`] is known to be older.
     Unchecked(String),
+    /// PRD #1886 audit A2: `--force` was given, but the daemon did not answer
+    /// whether this caller may stop it (its `Hello` failed, timed out or could
+    /// not be read), so nothing was sent and no signal was delivered: an agent
+    /// in a deck pane must not get past the one-time confirmation because the
+    /// daemon was busy. `pid` is the process that accepted the connection,
+    /// when known, for the person's own signal ([`STOP_FORCE_UNCHECKED`]).
+    ForceUnchecked { pid: Option<u32> },
 }
 
 /// Does `capabilities`, as advertised on a `Hello` reply, include the wire stop?
@@ -216,6 +223,20 @@ impl std::fmt::Display for StopError {
             ),
             // The reason is logged where the query failed.
             Self::Unchecked(_) => write!(f, "{STOP_UNCHECKED} {STOP_ANYWAY_HINT}"),
+            Self::ForceUnchecked { pid } => {
+                write!(f, "{STOP_FORCE_UNCHECKED} ")?;
+                match pid {
+                    Some(pid) if cfg!(windows) => write!(
+                        f,
+                        "To stop a deck that does not answer, end its process yourself: taskkill /PID {pid} /F"
+                    ),
+                    Some(pid) => write!(
+                        f,
+                        "To stop a deck that does not answer, signal its process yourself: kill {pid} (kill -9 {pid} if it does not exit)"
+                    ),
+                    None => write!(f, "Try again once the deck answers."),
+                }
+            }
         }
     }
 }
@@ -269,18 +290,35 @@ pub async fn run_daemon_stop(
         // PRD #1886 (design 7.4): `--force` asks too, so an agent in a deck
         // pane is sent the daemon's own guarded stop rather than a signal,
         // until the person let agents stop the deck; then `--force` is what it
-        // always was. A `Hello` that fails leaves `--force` what it was, since
-        // a daemon that answers nothing must still be stoppable this way.
+        // always was. Audit A2: a `Hello` that fails, times out or cannot be
+        // read is a refusal with no signal, since it does not show that this
+        // caller is a person; the person's way to stop a deck that answers
+        // nothing is its process's own signal, which the refusal names.
         match ask_stop_guard(endpoint).await {
             Ok(StopGuard::Agent {
                 pid,
                 allowed: false,
             }) => return stop_over_local_wire(endpoint, pid, true).await,
-            Ok(StopGuard::Agent { pid, allowed: true }) => Some(pid),
-            _ => None,
+            Ok(StopGuard::Agent { pid, allowed: true })
+            | Ok(StopGuard::Guarded { pid })
+            | Ok(StopGuard::Older { pid }) => Some(pid),
+            Ok(StopGuard::NoDaemon) => return Ok(StopOutcome::NoDaemonRunning),
+            // Not even connected: nothing could be signalled anyway.
+            Err(GuardFailed { error, pid: None }) => return Err(error),
+            Err(failed) => {
+                warn!(
+                    target: "daemon_stop",
+                    reason = %failed.error,
+                    "forced stop not sent: the daemon did not classify this caller"
+                );
+                return Err(StopError::ForceUnchecked { pid: failed.pid });
+            }
         }
     } else {
-        match ask_stop_guard(endpoint).await? {
+        match ask_stop_guard(endpoint)
+            .await
+            .map_err(|failed| failed.error)?
+        {
             StopGuard::NoDaemon => return Ok(StopOutcome::NoDaemonRunning),
             StopGuard::Guarded { pid } | StopGuard::Agent { pid, .. } => {
                 return stop_over_local_wire(endpoint, pid, false).await;
@@ -330,8 +368,8 @@ pub async fn run_daemon_stop(
     };
 
     if force {
-        // Nothing to decide, and a daemon that answers nothing must still be
-        // stoppable this way: it is what `STOP_UNCHECKED` points at.
+        // Nothing to decide: reached only after a successful `Hello` (audit
+        // A2), which `STOP_UNCHECKED`'s hint leads to.
         drop(stream);
     } else {
         let (mut rd, mut wr) = stream.into_split();
@@ -424,30 +462,56 @@ fn unchecked(reason: String) -> StopError {
     StopError::Unchecked(reason)
 }
 
+/// Why [`ask_stop_guard`] got no answer, and the process that accepted the
+/// connection when it got that far.
+struct GuardFailed {
+    error: StopError,
+    pid: Option<u32>,
+}
+
+impl From<StopError> for GuardFailed {
+    fn from(error: StopError) -> Self {
+        Self { error, pid: None }
+    }
+}
+
 /// Ask the daemon at `endpoint` whether it guards its own stop. A reply that
 /// does not come within [`WIRE_STOP_REQUEST_TIMEOUT`], or is not a good one, is
 /// [`StopError::Unchecked`]: the daemon's `Hello` handler does not refuse one,
 /// so a failed one does not show an older daemon.
-async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError> {
+async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, GuardFailed> {
     let Some(stream) = connect_daemon(endpoint.path()).await? else {
         return Ok(StopGuard::NoDaemon);
     };
     let pid = peer_pid(&stream).map_err(StopError::PeerPid)?;
+    let failed = |error: StopError| GuardFailed {
+        error,
+        pid: Some(pid),
+    };
+    #[cfg(feature = "e2e")]
+    if let Some(reason) = e2e_stop_hello_fails() {
+        return Err(failed(unchecked(reason)));
+    }
     let (mut rd, mut wr) = stream.into_split();
     let hello = AttachRequest::Hello {
         client_version: crate::daemon_protocol::PROTOCOL_VERSION,
         client_build_version: None,
         follow_on: false,
     };
-    let resp = tokio::time::timeout(
-        WIRE_STOP_REQUEST_TIMEOUT,
-        issue_command(&mut rd, &mut wr, &hello),
-    )
+    let resp = tokio::time::timeout(WIRE_STOP_REQUEST_TIMEOUT, async {
+        #[cfg(feature = "e2e")]
+        e2e_stop_hello_delay().await;
+        issue_command(&mut rd, &mut wr, &hello).await
+    })
     .await
-    .map_err(|_| unchecked("the daemon did not answer the capability query".into()))?
-    .map_err(|e| unchecked(e.to_string()))?;
+    .map_err(|_| {
+        failed(unchecked(
+            "the daemon did not answer the capability query".into(),
+        ))
+    })?
+    .map_err(|e| failed(unchecked(e.to_string())))?;
     if !resp.ok {
-        return Err(unchecked(resp.error.unwrap_or_default()));
+        return Err(failed(unchecked(resp.error.unwrap_or_default())));
     }
     Ok(if resp.caller_class.as_deref() == Some("agent") {
         let allowed = resp
@@ -461,6 +525,30 @@ async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError
     } else {
         StopGuard::Older { pid }
     })
+}
+
+/// PRD #1886 audit A2 e2e seam: `DOT_AGENT_DECK_E2E_STOP_HELLO=fail` makes
+/// `daemon stop`'s classification `Hello` fail before it is sent, as a broken
+/// connection would; `DOT_AGENT_DECK_E2E_STOP_HELLO=delay:<ms>` holds it that
+/// long inside [`WIRE_STOP_REQUEST_TIMEOUT`], so a delay past it times out as
+/// a busy daemon does. Read by the CLI process, so a test sets it on the
+/// `daemon stop` it runs (in an agent's pane or outside the deck). Compiled
+/// only into the `e2e` build, so a shipped binary has no such switch.
+#[cfg(feature = "e2e")]
+fn e2e_stop_hello_fails() -> Option<String> {
+    (std::env::var("DOT_AGENT_DECK_E2E_STOP_HELLO").as_deref() == Ok("fail"))
+        .then(|| "e2e seam: the capability query failed".to_string())
+}
+
+/// [`e2e_stop_hello_fails`]'s `delay:<ms>`.
+#[cfg(feature = "e2e")]
+async fn e2e_stop_hello_delay() {
+    let ms = std::env::var("DOT_AGENT_DECK_E2E_STOP_HELLO")
+        .ok()
+        .and_then(|v| v.strip_prefix("delay:")?.parse::<u64>().ok());
+    if let Some(ms) = ms {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
 }
 
 /// PRD #1790 review F3: an unforced stop of a local daemon that guards its own
@@ -1116,6 +1204,12 @@ pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon s
 /// whether stopping is safe; [`STOP_ANYWAY_HINT`] follows it.
 pub const STOP_UNCHECKED: &str =
     "The deck could not check whether a stop is safe, so it stopped nothing.";
+
+/// PRD #1886 audit A2: what `daemon stop --force` says when the daemon did not
+/// answer whether this caller may stop it. Followed by the process's own
+/// signal, which is the person's way to stop a deck that answers nothing.
+pub const STOP_FORCE_UNCHECKED: &str =
+    "The deck did not answer whether this caller may stop it, so --force stopped nothing.";
 
 /// PRD #1790 review R10: a refused stop as a client shows it — the TUI's Stop
 /// dialog and the desktop's Stop daemon dialog build it here, so the two show
@@ -2516,6 +2610,29 @@ mod local_stop_tests {
                 error.to_string(),
                 format!("{STOP_UNCHECKED} {STOP_ANYWAY_HINT}")
             );
+            assert_eq!(*silent.asked.lock().unwrap(), ["hello"], "nothing was sent");
+        }
+    }
+
+    /// PRD #1886 audit A2: `--force` against a daemon whose classification
+    /// `Hello` fails (hangs up) or comes back as an error sends nothing and
+    /// signals nothing: a regression to the pid path would signal this test
+    /// process. The refusal names the process for the person's own signal.
+    #[tokio::test]
+    async fn a_forced_stop_whose_classification_fails_signals_nothing() {
+        for answers in [false, true] {
+            let silent = daemon(move |op| match op {
+                "hello" if answers => Some(AttachResponse::err("not now")),
+                _ => None,
+            });
+            let refused = run_daemon_stop(&silent.endpoint, true).await;
+            let Err(error @ StopError::ForceUnchecked { pid: Some(pid) }) = &refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(*pid, std::process::id());
+            let said = error.to_string();
+            assert!(said.starts_with(STOP_FORCE_UNCHECKED), "{said}");
+            assert!(said.contains(&format!("kill {pid}")), "{said}");
             assert_eq!(*silent.asked.lock().unwrap(), ["hello"], "nothing was sent");
         }
     }

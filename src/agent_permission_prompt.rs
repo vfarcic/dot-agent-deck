@@ -60,28 +60,46 @@ pub fn answered_message(allowed: bool) -> &'static str {
     }
 }
 
+/// Between the two choices when they share a row.
+const BUTTON_GAP: &str = "   ";
+
 /// The widest the prompt is drawn.
 const MAX_WIDTH: u16 = 112;
 
-/// `prefix` + quoted `label` + `suffix`, the label cut (never wrapped) so the
-/// whole row fits `width` characters.
+/// The columns `text` takes on a terminal.
+fn cols(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+/// `prefix` + quoted `label` + `suffix`, the label cut (never wrapped) by
+/// display width, so the whole row fits `width` columns even when the label
+/// is wide (CJK, emoji) and the closing quote and suffix stay on screen.
 fn quoted_row(prefix: &str, label: &str, suffix: &str, width: usize) -> String {
-    let fixed = prefix.chars().count() + suffix.chars().count() + 2;
+    let fixed = cols(prefix) + cols(suffix) + cols("“”");
     let room = width.saturating_sub(fixed);
-    let cut: String = label.chars().take(room).collect();
+    let mut cut = String::new();
+    let mut used = 0;
+    for c in label.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > room {
+            break;
+        }
+        used += w;
+        cut.push(c);
+    }
     format!("{prefix}“{cut}”{suffix}")
 }
 
-/// `text` word-wrapped to `width` characters.
+/// `text` word-wrapped to `width` columns.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
         let needed = if line.is_empty() {
-            word.chars().count()
+            cols(word)
         } else {
-            line.chars().count() + 1 + word.chars().count()
+            cols(&line) + 1 + cols(word)
         };
         if needed > width && !line.is_empty() {
             lines.push(std::mem::take(&mut line));
@@ -132,16 +150,21 @@ pub fn lines(request: &AgentPermissionRequest, focus: Choice, width: usize) -> V
             Span::styled(text, plain)
         }
     };
-    lines.push(Line::from(vec![
-        button(KEEP_LABEL, focus == Choice::Keep),
-        Span::raw("   "),
-        button(ALLOW_LABEL, focus == Choice::Allow),
-    ]));
+    let keep = button(KEEP_LABEL, focus == Choice::Keep);
+    let allow = button(ALLOW_LABEL, focus == Choice::Allow);
+    if cols(&keep.content) + BUTTON_GAP.len() + cols(&allow.content) <= width {
+        lines.push(Line::from(vec![keep, Span::raw(BUTTON_GAP), allow]));
+    } else {
+        // Too narrow for one row: stacked, so neither choice is cut off.
+        lines.push(Line::from(keep));
+        lines.push(Line::from(allow));
+    }
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        FOOTER,
-        Style::default().fg(Color::DarkGray),
-    )));
+    lines.extend(
+        wrap(FOOTER, width)
+            .into_iter()
+            .map(|row| Line::from(Span::styled(row, Style::default().fg(Color::DarkGray)))),
+    );
     lines
 }
 
@@ -268,6 +291,49 @@ mod tests {
         let joined = wrap(BODY, 40).join(" ");
         assert_eq!(joined, BODY);
         assert!(wrap(BODY, 40).iter().all(|l| l.chars().count() <= 40));
+    }
+
+    #[test]
+    fn a_wide_label_is_cut_by_display_width_and_keeps_its_closing_quote() {
+        // R12: each CJK character and emoji takes two columns; a cut by char
+        // count would push the closing quote and the suffix off the row.
+        let pane = "漢字".repeat(30);
+        let folder = "📁".repeat(60);
+        // Widths where the fixed text fits: below that no label can be shown.
+        for width in [60u16, 80, 100] {
+            let inner = width.saturating_sub(4) as usize;
+            for line in lines(&request(&pane, &folder), Choice::Keep, inner) {
+                let row: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                assert!(cols(&row) <= inner, "{row:?} wider than {inner}");
+            }
+            let shown = text(&render_to_buffer(
+                &request(&pane, &folder),
+                Choice::Keep,
+                width,
+                40,
+            ));
+            assert!(shown.contains("” asked to stop the deck."), "{shown}");
+            assert!(
+                shown
+                    .lines()
+                    .any(|l| l.contains("Folder: “") && l.contains('”'))
+            );
+        }
+    }
+
+    #[test]
+    fn both_choices_stay_whole_in_a_narrow_terminal() {
+        // R12: below the width of one button row, the choices stack.
+        for width in [32u16, 40, 51, 52] {
+            let shown = text(&render_to_buffer(
+                &request("coder", "/w"),
+                Choice::Keep,
+                width,
+                60,
+            ));
+            assert!(shown.contains(&format!("[ {KEEP_LABEL} ]")), "{shown}");
+            assert!(shown.contains(&format!("[ {ALLOW_LABEL} ]")), "{shown}");
+        }
     }
 
     #[test]

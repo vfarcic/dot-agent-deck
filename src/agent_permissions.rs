@@ -83,18 +83,6 @@ pub const NOTICE_SUBJECT: &str = "Stopping the deck";
 /// which pane asked.
 pub const UNKNOWN_PANE: &str = "unknown";
 
-/// The pane line (design 7.3), with `pane_name` already through
-/// [`pane_label`].
-pub fn pane_line(pane_name: &str) -> String {
-    format!("An agent in pane “{pane_name}” asked to stop the deck.")
-}
-
-/// The folder line (design 7.3), with `folder` already through
-/// [`folder_label`].
-pub fn folder_line(folder: &str) -> String {
-    format!("Folder: “{folder}”")
-}
-
 /// The asking pane's name as every surface shows it: one line, no control,
 /// bidi or invisible formatting characters, at most [`PANE_NAME_BUDGET`]
 /// characters (design 7.3, finding 7).
@@ -266,14 +254,28 @@ impl PermissionStore {
         let Some(dir) = self.dir(false)? else {
             return Ok(None);
         };
-        Ok(self.entry(&read_file(&dir)?, key))
+        self.entry(&read_file(&dir)?, key)
     }
 
-    fn entry(&self, file: &StoreFile, key: PermissionKey) -> Option<StoredAnswer> {
-        file.decks
+    /// This deck's entry for `key`. A value of the wrong shape is an error,
+    /// not unanswered: read as unanswered it would be overwritten by the next
+    /// answer, and whatever it meant would be lost (review finding R14).
+    fn entry(&self, file: &StoreFile, key: PermissionKey) -> io::Result<Option<StoredAnswer>> {
+        let Some(value) = file
+            .decks
             .get(&self.deck)
             .and_then(|entries| entries.get(key.as_str()))
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
+        else {
+            return Ok(None);
+        };
+        serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("this deck's {} answer is not readable: {e}", key.as_str()),
+                )
+            })
     }
 
     /// Store `answer` for `key` unless this deck already has one: under the
@@ -291,7 +293,7 @@ impl PermissionStore {
         })?;
         let _lock = crate::project_trust::lock_named(&dir, LOCK_FILE)?;
         let mut file = read_file(&dir)?;
-        if let Some(stored) = self.entry(&file, key) {
+        if let Some(stored) = self.entry(&file, key)? {
             return Ok(Inserted::Already(stored));
         }
         file.version = STORE_VERSION;
@@ -805,6 +807,31 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"not json\n");
+    }
+
+    #[test]
+    fn a_wrong_shaped_answer_is_an_error_and_is_never_overwritten() {
+        // R14: this deck's entry is present but not an answer. Reading it as
+        // unanswered would let the next answer replace it.
+        let dir = crate::test_temp::tempdir().unwrap();
+        let s = store(dir.path(), "/run/a.sock");
+        s.insert_if_unanswered(PermissionKey::StopDeck, answer(false))
+            .unwrap();
+        let path = s.file_path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["decks"]["/run/a.sock"]["stop-deck"] = serde_json::json!("yes please");
+        let wrong = serde_json::to_string_pretty(&file).unwrap();
+        std::fs::write(&path, &wrong).unwrap();
+        assert!(s.read(PermissionKey::StopDeck).is_err());
+        assert!(
+            s.insert_if_unanswered(PermissionKey::StopDeck, answer(true))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), wrong);
+        // Another deck's entries are its own business.
+        let other = store(dir.path(), "/run/b.sock");
+        assert_eq!(other.read(PermissionKey::StopDeck).unwrap(), None);
     }
 
     #[test]

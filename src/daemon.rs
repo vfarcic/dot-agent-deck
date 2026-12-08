@@ -314,6 +314,10 @@ pub fn should_exit_orphaned(original_ppid: i32, current_ppid: i32) -> bool {
 /// gone; the PTY scrollback is the journal.
 const EVENT_BROADCAST_CAPACITY: usize = 1024;
 
+/// PRD #1886 review R9: how long the exit waits for each attach endpoint's
+/// supervision to close its listener before aborting it.
+const ATTACH_CLOSE_WAIT: Duration = Duration::from_secs(5);
+
 /// Lock file path for a daemon socket. Used to serialize concurrent
 /// `daemon serve` starts against the same `socket_path` (PRD #93 round-2
 /// auditor BLOCKER). Each socket gets a dedicated `.lock` file derived
@@ -338,10 +342,12 @@ const EVENT_BROADCAST_CAPACITY: usize = 1024;
 /// `hook.sock` would all serialize through one global lock file.
 /// PRD #1886 (design 4.6): the lock file one attach endpoint (the client or
 /// the agent one) is bound under, in the same owner-only root as the hook
-/// socket's. Startup passes the daemon's lock-directory override; attach
-/// recovery has none to pass, so it takes the lock from the default root
-/// (which still honours the environment override), and the probe before the
-/// unlink is what keeps a live listener safe either way.
+/// socket's. Startup passes the daemon's lock-directory override, and attach
+/// recovery rebinds under the very lock file startup computed
+/// ([`crate::attach_recovery::SupervisedEndpoint`], audit A6), so one daemon's
+/// startup and recovery serialise with each other. Two daemons given
+/// different lock-directory overrides for one endpoint path take different
+/// locks; for them the probe before the unlink is the only guard.
 pub(crate) fn endpoint_lock_path(endpoint: &Path, override_root: Option<&Path>) -> PathBuf {
     lock_path_for(endpoint, override_root)
 }
@@ -1063,7 +1069,11 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // ever connect to the attach socket. Returning Err here lets the
     // caller (production `main`, or a test) treat it as a daemon-start
     // failure.
-    let mut bound_endpoints: Vec<(PathBuf, Option<(u64, u64)>)> = Vec::new();
+    // PRD #1886 review R9: each endpoint's supervision shares what its path
+    // names now (startup's inode, then each rebind's), so the exit below
+    // removes the path only while it is still this daemon's.
+    let mut supervised_endpoints: Vec<(PathBuf, crate::attach_recovery::SupervisedEndpoint)> =
+        Vec::new();
     let attach_handle = if let Some(path) = daemon.attach_socket_path {
         // Issue #1121: the attach endpoint's own bind site. Idempotent with the
         // hook endpoint's call above — in the fallback case both sockets live
@@ -1087,16 +1097,16 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         )
         .await?;
         info!("Agent endpoint listening on {}", agent_path.display());
-        // Design 4.6: what each endpoint's path names now, so the exit below
-        // removes it only while it is still this daemon's.
-        bound_endpoints = vec![
+        // Design 4.6: what each endpoint's path names now, and the lock it was
+        // bound under, shared with its supervision (review R9, audit A6).
+        supervised_endpoints = vec![
             (
                 path.clone(),
-                crate::attach_recovery::endpoint_identity(&path),
+                crate::attach_recovery::SupervisedEndpoint::new(&path, lock_override),
             ),
             (
                 agent_path.clone(),
-                crate::attach_recovery::endpoint_identity(&agent_path),
+                crate::attach_recovery::SupervisedEndpoint::new(&agent_path, lock_override),
             ),
         ];
         // PRD #1886 part B (design 7.5): the one-time confirmation's answers
@@ -1110,14 +1120,17 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             event_tx.clone(),
         );
         let mut supervisors = Vec::with_capacity(2);
-        for (endpoint, at, listener) in [
+        for ((endpoint, at, listener), (_, supervised)) in [
             (crate::control_plane::EndpointClass::Client, path, listener),
             (
                 crate::control_plane::EndpointClass::Agent,
                 agent_path,
                 agent_listener,
             ),
-        ] {
+        ]
+        .into_iter()
+        .zip(supervised_endpoints.iter())
+        {
             let registry = pty_registry.clone();
             let attach_event_tx = event_tx.clone();
             let attach_counter = client_count.clone();
@@ -1143,7 +1156,8 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                 state.clone(),
                 restart_control.clone(),
             );
-            supervisors.push(tokio::spawn(crate::attach_recovery::supervise(
+            let supervised = supervised.clone();
+            supervisors.push(tokio::spawn(crate::attach_recovery::supervise_endpoint(
                 at,
                 daemon_state_dir.clone(),
                 listener,
@@ -1165,6 +1179,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                     )
                 },
                 move || lost,
+                supervised,
             )));
         }
         supervisors
@@ -1312,11 +1327,26 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     .await;
     telemetry.shutdown(Duration::from_secs(3)).await;
 
-    for h in attach_handle {
-        h.abort();
+    // PRD #1886 review R9: an abort only asks, so wait until each listener is
+    // closed before the paths are removed and a successor binds them; a
+    // successor probing a path this daemon still answers on would refuse with
+    // `AddrInUse`. Bounded, so a supervision busy in its `lost` drain cannot
+    // hold the exit.
+    for (_, supervised) in &supervised_endpoints {
+        supervised.stop();
     }
-    for (path, bound) in &bound_endpoints {
-        crate::attach_recovery::unlink_if_ours(path, *bound);
+    for mut h in attach_handle {
+        if tokio::time::timeout(ATTACH_CLOSE_WAIT, &mut h)
+            .await
+            .is_err()
+        {
+            warn!("the attach endpoint's supervision did not end in time; aborting it");
+            h.abort();
+            let _ = h.await;
+        }
+    }
+    for (path, supervised) in &supervised_endpoints {
+        crate::attach_recovery::unlink_if_ours(path, supervised.bound());
     }
     if let Some(h) = idle_handle {
         h.abort();

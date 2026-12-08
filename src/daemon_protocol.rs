@@ -5376,15 +5376,35 @@ pub fn daemon_instance_id() -> &'static str {
 /// PR #2646 review (Qodo item 3): the process-table walk runs off the async
 /// worker ([`crate::request_origin::of_stream_off_worker`]), so a slow read
 /// of one sender's ancestry does not stall the daemon's other clients.
+///
+/// PRD #1886 audit A1: `class` is the connection's class, fixed when it was
+/// accepted. A restricted class (the agent endpoint, an agent's pane, a caller
+/// that could not be placed) is final: the walk is not run again for it, so a
+/// later walk cannot place it as a person (an outside process on the agent
+/// endpoint, or a pid reused after the accept). Only a client connection is
+/// walked again, which can only make it stricter.
 async fn from_agent_or_pane(
+    class: &crate::control_plane::CallerClass,
     caller: Option<&CallerClaim>,
     stream: &IpcStream,
     registry: &Arc<AgentPtyRegistry>,
 ) -> bool {
-    caller.is_some()
-        || !crate::request_origin::of_stream_off_worker(stream, registry)
+    match own_refusal_without_walk(class, caller.is_some()) {
+        Some(from_agent) => from_agent,
+        None => !crate::request_origin::of_stream_off_worker(stream, registry)
             .await
-            .is_person()
+            .is_person(),
+    }
+}
+
+/// [`from_agent_or_pane`]'s answer when it needs no walk: `Some(true)` for a
+/// restricted connection or a request carrying a pane claim, `None` for a
+/// client connection with no claim, which is walked again.
+fn own_refusal_without_walk(
+    class: &crate::control_plane::CallerClass,
+    claimed: bool,
+) -> Option<bool> {
+    (class.is_agent() || claimed).then_some(true)
 }
 
 /// PRD #1790 decision D4: why [`AttachRequest::SendSavedTask`] is refused
@@ -9016,6 +9036,7 @@ async fn handle_connection(
                 } else {
                     crate::control_plane::PaneKind::for_client_start(
                         agent_type_for_kind.as_ref(),
+                        command.as_deref(),
                         tab_membership_for_kind.as_ref(),
                         authored,
                     )
@@ -9398,7 +9419,8 @@ async fn handle_connection(
         } => {
             // Every refusal, an agent caller's included, is a report on an
             // `ok` response, as `CloseAgents`' are.
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome =
                 crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, from_agent).await;
             let resp = AttachResponse {
@@ -9408,7 +9430,8 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::DismissInterrupted { ids, all, caller } => {
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome =
                 crate::interrupted_work_daemon::dismiss(&registry, ids, all, from_agent).await;
             let resp = AttachResponse {
@@ -9426,7 +9449,8 @@ async fn handle_connection(
         } => {
             // PRD #1790 stage 3: every check again, then start, confirm and
             // deliver, or stop and refuse — see `crate::agent_restore`.
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::restore(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -9452,7 +9476,8 @@ async fn handle_connection(
             dry_run,
             caller,
         } => {
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::start_over(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -9479,7 +9504,7 @@ async fn handle_connection(
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
             let resp = if let Some(refused) = send_saved_task_refusal(
-                from_agent_or_pane(caller.as_ref(), &stream, &registry).await,
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await,
                 instance.as_deref(),
                 try_daemon_instance_id().ok(),
             ) {
@@ -21744,6 +21769,38 @@ mod send_saved_task_tests {
                 crate::interrupted_work::RestoreRefusal::AgentCaller
             ))
         );
+    }
+
+    /// PRD #1886 audit A1: a person-only verb on a restricted connection is
+    /// refused without walking the sender's ancestry again, so an outside
+    /// process on the agent endpoint (or a pid reused since the accept) is
+    /// never placed as a person; only a client connection is walked again.
+    #[test]
+    fn an_own_refusal_never_downgrades_a_restricted_connection() {
+        use crate::control_plane::{CallerClass, UnverifiedReason};
+        let restricted = [
+            CallerClass::AgentPane { pane_id: None },
+            CallerClass::AgentPane {
+                pane_id: Some("p1".into()),
+            },
+            CallerClass::Unverified {
+                why: UnverifiedReason::PeerGone,
+            },
+        ];
+        for class in &restricted {
+            for claimed in [false, true] {
+                assert_eq!(
+                    own_refusal_without_walk(class, claimed),
+                    Some(true),
+                    "{class:?} claimed={claimed}"
+                );
+            }
+        }
+        assert_eq!(
+            own_refusal_without_walk(&CallerClass::Client, true),
+            Some(true)
+        );
+        assert_eq!(own_refusal_without_walk(&CallerClass::Client, false), None);
     }
 
     /// The pin is an additive optional field: absent from the wire when

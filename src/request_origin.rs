@@ -303,8 +303,8 @@ pub fn init_host() {
     let host = Host::current();
     if !host.parent_lookups {
         tracing::warn!(
-            "this daemon cannot read process ancestry here, so every attach caller is served \
-             as a person (agents in deck panes are not told apart on this host)"
+            "this daemon cannot read process ancestry here, so every caller on the client endpoint \
+             is served as a person (agents in deck panes are not told apart on this host)"
         );
     }
 }
@@ -373,7 +373,8 @@ const ANCESTOR_RETRIES: usize = 8;
 /// would give: a person whose launcher (a shell that started the TUI, a
 /// desktop launcher) exits during the walk is a person, not
 /// [`UnverifiedReason::AncestorGone`]. A pane member whose parent exits is
-/// still in its pane's session, which the fresh walk matches. Only an
+/// still in its pane's session, which the fresh walk matches, unless it
+/// called `setsid` (the double-fork residual). Only an
 /// ancestor still missing after [`ANCESTOR_RETRIES`] walks is
 /// [`UnverifiedReason::AncestorGone`].
 pub fn place_with(
@@ -585,8 +586,8 @@ pub async fn of_stream_off_worker(
 /// peer's pid (and, on Linux 6.5 and later, a reference to the exact peer
 /// process, `SO_PEERPIDFD`) is taken from the socket now; the walk runs off
 /// the async worker. A peer whose process reference says it has exited by
-/// the time the walk ends is gone, whatever its pid now names, so a pid
-/// reissued in the accept window is not followed. A walk that panics or is
+/// the time the walk ends is gone, whatever its pid now names, so, where that
+/// reference exists, a pid reissued in the accept window is not followed. A walk that panics or is
 /// cancelled reads as gone too.
 pub async fn connection_of(
     stream: &crate::platform::ipc::IpcStream,

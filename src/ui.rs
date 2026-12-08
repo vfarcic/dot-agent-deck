@@ -2090,6 +2090,14 @@ struct UiState {
     /// ([`poll_agent_permissions`] sends it): the request id and whether it
     /// lets agents stop the deck.
     agent_permission_answer: Option<(String, bool)>,
+    /// PRD #1886 part B: the request the person answered here, kept hidden
+    /// while snapshots taken before the daemon settled it still list it. Keyed
+    /// by request id alone: ids are minted per request, so once one is
+    /// answered it never needs asking again, whatever the revision.
+    agent_permission_answered: Option<String>,
+    /// PRD #1886 part B: after an answer the deck did not record, no prompt
+    /// opens before this, so the error stays readable before it asks again.
+    agent_permission_retry_at: Option<std::time::Instant>,
     /// PRD #1885: saved orchestrations the startup restore held back because
     /// they are not approved as they now read, each waiting for its own trust
     /// prompt ([`open_next_trust_restore`]). Nothing of one is spawned until it
@@ -3038,6 +3046,8 @@ impl UiState {
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
             agent_permission_answer: None,
+            agent_permission_answered: None,
+            agent_permission_retry_at: None,
             pending_trust_restores: std::collections::VecDeque::new(),
             declined_trust_restores: Vec::new(),
             held_saved_team_restores: Vec::new(),
@@ -18733,6 +18743,7 @@ fn handle_agent_permission_key(key: KeyEvent, ui: &mut UiState) -> Action {
     if let Some(choice) = choice
         && let Some(prompt) = ui.agent_permission_prompt.take()
     {
+        ui.agent_permission_answered = Some(prompt.request.request_id.clone());
         ui.agent_permission_answer = Some((prompt.request.request_id, choice.allows()));
         ui.mode = prompt.return_to;
     }
@@ -18744,7 +18755,13 @@ fn handle_agent_permission_key(key: KeyEvent, ui: &mut UiState) -> Action {
 /// longer lists its request (answered in another client); and, once the deck
 /// is free for it (on the dashboard or in a pane, with no dialog open), opens
 /// the prompt for a pending request, unless the person dismissed that request
-/// and no agent has asked since.
+/// and no agent has asked since, or already answered it here.
+///
+/// The snapshot it reads can predate the answer it just sent, so a tick that
+/// sends an answer opens nothing, and the answered request stays hidden until
+/// the daemon drops it. An answer the deck did not record clears that, and
+/// holds the prompt back for [`TRUST_REQUEST_RETRY_AFTER`] so the error can be
+/// read before the question opens again.
 fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneController) {
     if let Some((request_id, allow)) = ui.agent_permission_answer.take() {
         let message = match pane.answer_agent_permission(&request_id, allow) {
@@ -18754,21 +18771,36 @@ fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn Pane
             Ok(crate::daemon_client::GatedQuery::Unsupported) => {
                 "The deck no longer asks this question.".to_string()
             }
-            Err(e) => crate::untrusted_text::escape_control_and_bidi(&format!(
-                "The deck did not record your answer: {e}"
-            )),
+            Err(e) => {
+                ui.agent_permission_answered = None;
+                ui.agent_permission_retry_at =
+                    Some(std::time::Instant::now() + TRUST_REQUEST_RETRY_AFTER);
+                crate::untrusted_text::escape_control_and_bidi(&format!(
+                    "The deck did not record your answer: {e}"
+                ))
+            }
         };
         ui.status_message = Some((message, std::time::Instant::now()));
+        return;
     }
     let Some(state) = snapshot.agent_permissions.as_ref() else {
         return;
     };
-    if let Some(prompt) = ui.agent_permission_prompt.as_ref() {
-        if !state
+    if let Some(answered) = ui.agent_permission_answered.as_ref()
+        && !state.requests.iter().any(|r| r.request_id == *answered)
+    {
+        ui.agent_permission_answered = None;
+    }
+    if let Some(prompt) = ui.agent_permission_prompt.as_mut() {
+        if state
             .requests
             .iter()
             .any(|r| r.request_id == prompt.request.request_id)
         {
+            // Still asked: `Esc` puts it away as of the latest revision, so
+            // an ask that only re-joined it does not open it again.
+            prompt.revision = prompt.revision.max(state.revision);
+        } else {
             let return_to = prompt.return_to;
             ui.agent_permission_prompt = None;
             if ui.mode == UiMode::AgentPermissionPrompt {
@@ -18777,16 +18809,22 @@ fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn Pane
         }
         return;
     }
-    if !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput) || ui.trust_prompt.is_some() {
+    if !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput)
+        || ui.trust_prompt.is_some()
+        || ui
+            .agent_permission_retry_at
+            .is_some_and(|at| std::time::Instant::now() < at)
+    {
         return;
     }
     let Some(request) = state.requests.first() else {
         return;
     };
-    if ui
-        .agent_permission_dismissed
-        .as_ref()
-        .is_some_and(|(id, revision)| *id == request.request_id && *revision >= state.revision)
+    if ui.agent_permission_answered.as_deref() == Some(request.request_id.as_str())
+        || ui
+            .agent_permission_dismissed
+            .as_ref()
+            .is_some_and(|(id, revision)| *id == request.request_id && *revision >= state.revision)
     {
         return;
     }
@@ -52149,6 +52187,205 @@ mod tests {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // PRD #1886 part B — the stop-deck question's polling (review finding R1)
+    // -----------------------------------------------------------------------
+
+    /// Records each stop-deck answer sent and replies with `reply`.
+    struct AnsweringPaneController {
+        sent: std::sync::Mutex<Vec<(String, bool)>>,
+        fail_with: std::sync::Mutex<Option<String>>,
+        inner: CapturingPaneController,
+    }
+
+    impl AnsweringPaneController {
+        fn new() -> Self {
+            Self {
+                sent: std::sync::Mutex::new(Vec::new()),
+                fail_with: std::sync::Mutex::new(None),
+                inner: CapturingPaneController::new(),
+            }
+        }
+    }
+
+    impl PaneController for AnsweringPaneController {
+        fn create_pane_with_options(
+            &self,
+            command: Option<&str>,
+            cwd: Option<&str>,
+            opts: AgentSpawnOptions<'_>,
+        ) -> Result<(String, String), PaneError> {
+            self.inner.create_pane_with_options(command, cwd, opts)
+        }
+        fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            self.inner.focus_pane(pane_id)
+        }
+        fn pane_agent_id(&self, pane_id: &str) -> Option<String> {
+            self.inner.pane_agent_id(pane_id)
+        }
+        fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            self.inner.close_pane(pane_id)
+        }
+        fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, PaneError> {
+            self.inner.list_panes()
+        }
+        fn resize_pane(
+            &self,
+            pane_id: &str,
+            direction: crate::pane::PaneDirection,
+            amount: u16,
+        ) -> Result<(), PaneError> {
+            self.inner.resize_pane(pane_id, direction, amount)
+        }
+        fn rename_pane(&self, pane_id: &str, name: &str) -> Result<RenameOutcome, PaneError> {
+            self.inner.rename_pane(pane_id, name)
+        }
+        fn write_to_pane(&self, pane_id: &str, text: &str) -> Result<(), PaneError> {
+            self.inner.write_to_pane(pane_id, text)
+        }
+        fn answer_agent_permission(
+            &self,
+            request_id: &str,
+            allow: bool,
+        ) -> Result<
+            crate::daemon_client::GatedQuery<crate::agent_permissions::AgentPermissionAnswer>,
+            String,
+        > {
+            self.sent
+                .lock()
+                .unwrap()
+                .push((request_id.to_string(), allow));
+            if let Some(e) = self.fail_with.lock().unwrap().clone() {
+                return Err(e);
+            }
+            Ok(crate::daemon_client::GatedQuery::Answered(
+                crate::agent_permissions::AgentPermissionAnswer {
+                    allowed: allow,
+                    already_answered: false,
+                },
+            ))
+        }
+        fn name(&self) -> &str {
+            "answering"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// A daemon state at `revision` with one pending stop-deck request `id`.
+    fn asking_to_stop(id: &str, revision: u64) -> AppState {
+        let mut state = AppState::default();
+        state.agent_permissions = Some(crate::agent_permissions::AgentPermissionState {
+            revision,
+            permissions: Vec::new(),
+            requests: vec![crate::agent_permissions::AgentPermissionRequest {
+                request_id: id.to_string(),
+                key: crate::control_plane::PermissionKey::StopDeck,
+                pane_id: "p1".to_string(),
+                pane_name: "coder".to_string(),
+                folder: "/w".to_string(),
+                asked_at: String::new(),
+            }],
+        });
+        state
+    }
+
+    fn arm_agent_permission(ui: &mut UiState) {
+        let prompt = ui
+            .agent_permission_prompt
+            .as_mut()
+            .expect("the stop-deck question is open");
+        prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+    }
+
+    /// R1(a): the tick that sends an answer opens nothing, and the answered
+    /// request stays closed while stale snapshots still list it.
+    #[test]
+    fn agent_permission_an_answered_question_does_not_reopen_from_a_stale_snapshot() {
+        let pc = AnsweringPaneController::new();
+        let mut ui = default_ui();
+        let stale = asking_to_stop("req-1", 3);
+        poll_agent_permissions(&mut ui, &stale, &pc);
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+        arm_agent_permission(&mut ui);
+        handle_agent_permission_key(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            &mut ui,
+        );
+        assert_eq!(ui.mode, UiMode::Normal);
+
+        poll_agent_permissions(&mut ui, &stale, &pc);
+        assert_eq!(*pc.sent.lock().unwrap(), vec![("req-1".to_string(), false)]);
+        assert!(ui.agent_permission_prompt.is_none(), "reopened on send");
+        poll_agent_permissions(&mut ui, &stale, &pc);
+        assert!(ui.agent_permission_prompt.is_none(), "reopened from stale");
+        assert_eq!(ui.mode, UiMode::Normal);
+
+        // Once the daemon drops it, a new request opens as usual.
+        poll_agent_permissions(&mut ui, &AppState::default(), &pc);
+        let mut cleared = AppState::default();
+        cleared.agent_permissions = Some(Default::default());
+        poll_agent_permissions(&mut ui, &cleared, &pc);
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-2", 5), &pc);
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+    }
+
+    /// R1(a): an answer the deck did not record leaves the error readable for
+    /// a while, then asks again; it does not reopen on every tick over it.
+    #[test]
+    fn agent_permission_a_failed_answer_waits_before_asking_again() {
+        let pc = AnsweringPaneController::new();
+        *pc.fail_with.lock().unwrap() = Some("disk full".to_string());
+        let mut ui = default_ui();
+        let state = asking_to_stop("req-1", 3);
+        poll_agent_permissions(&mut ui, &state, &pc);
+        arm_agent_permission(&mut ui);
+        handle_agent_permission_key(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            &mut ui,
+        );
+        poll_agent_permissions(&mut ui, &state, &pc);
+        let shown = ui.status_message.as_ref().unwrap().0.clone();
+        assert!(shown.contains("disk full"), "{shown}");
+        for _ in 0..3 {
+            poll_agent_permissions(&mut ui, &state, &pc);
+            assert!(ui.agent_permission_prompt.is_none());
+        }
+        assert_eq!(ui.status_message.as_ref().unwrap().0, shown);
+        ui.agent_permission_retry_at = Some(std::time::Instant::now());
+        poll_agent_permissions(&mut ui, &state, &pc);
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt, "asks again");
+    }
+
+    /// R1(b): while open, the prompt follows the daemon's revision, so `Esc`
+    /// puts the question away as of the latest ask, not the first.
+    #[test]
+    fn agent_permission_esc_dismisses_at_the_latest_revision() {
+        let pc = AnsweringPaneController::new();
+        let mut ui = default_ui();
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+        // Another agent joins the same request while it is open.
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 4), &pc);
+        assert_eq!(ui.agent_permission_prompt.as_ref().unwrap().revision, 4);
+        arm_agent_permission(&mut ui);
+        handle_agent_permission_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        assert_eq!(
+            ui.agent_permission_dismissed,
+            Some(("req-1".to_string(), 4))
+        );
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 4), &pc);
+        assert!(ui.agent_permission_prompt.is_none(), "reopened at 4");
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 5), &pc);
+        assert!(
+            ui.agent_permission_prompt.is_some(),
+            "an ask after Esc opens it"
+        );
     }
 
     // -----------------------------------------------------------------------

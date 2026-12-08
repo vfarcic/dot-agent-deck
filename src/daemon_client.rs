@@ -3358,26 +3358,6 @@ impl DaemonClient {
         Ok((trust_requests_of(&resp), agent_permissions_of(&resp)))
     }
 
-    /// PRD #1886 part B — the daemon's one-time confirmation state, from one
-    /// `Hello` exchange. `Ok(None)` from a daemon that does not advertise
-    /// [`crate::daemon_protocol::CAP_AGENT_PERMISSIONS`].
-    pub async fn agent_permission_state(
-        &self,
-    ) -> Result<Option<crate::agent_permissions::AgentPermissionState>, ClientError> {
-        let (mut rd, mut wr) = self.connect().await?;
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::Hello {
-                client_version: crate::daemon_protocol::PROTOCOL_VERSION,
-                client_build_version: None,
-                follow_on: false,
-            },
-        )
-        .await?;
-        Ok(agent_permissions_of(&resp))
-    }
-
     /// PRD #1886 part B — the person answered the "Let agents stop the deck?"
     /// question `request_id` names: `allow` lets agents stop the deck.
     /// `answered_in` is `tui` or `desktop`. Answers the stored answer, which

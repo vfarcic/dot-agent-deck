@@ -39,7 +39,8 @@ use crate::event::AgentType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PaneKind {
-    /// An agent's pane: its callers get the agent set only.
+    /// An agent's pane: its callers get the agent set, except on a host where
+    /// the walk cannot place them (design 2.2, `Unsupported`).
     Agent,
     /// A person's plain shell pane: its callers are the person.
     PersonShell,
@@ -48,15 +49,19 @@ pub enum PaneKind {
 impl PaneKind {
     /// The kind of a pane a client (the TUI, the desktop app, a CLI outside
     /// the deck) starts with `StartAgent` / `StartPreparedAgent`: a person's
-    /// shell only when it names no recognised agent and carries no
-    /// orchestration seat and no authoring kind. Every other spawn path forces
-    /// [`PaneKind::Agent`].
+    /// shell only when neither its agent type nor its command names a
+    /// recognised agent ([`AgentType::from_command`], as the spawn itself
+    /// resolves an absent type) and it carries no orchestration seat and no
+    /// authoring kind. Every other spawn path forces [`PaneKind::Agent`].
     pub fn for_client_start(
         agent_type: Option<&AgentType>,
+        command: Option<&str>,
         tab_membership: Option<&TabMembership>,
         authoring: bool,
     ) -> Self {
-        let names_agent = agent_type.is_some_and(|t| *t != AgentType::None);
+        let named = |t: &AgentType| *t != AgentType::None;
+        let names_agent = agent_type.is_some_and(named)
+            || AgentType::from_command(command).is_some_and(|t| named(&t));
         let orchestration = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
         if names_agent || orchestration || authoring {
             PaneKind::Agent
@@ -69,16 +74,18 @@ impl PaneKind {
     /// kind (design 2.3): classified from its frozen spawn-time fields only,
     /// as [`PaneKind::Agent`] unless every one of them says "a person's
     /// shell". `dispatched` is whether the record served a dispatched unit or
-    /// a scheduled fire, which the deck starts only as agents.
+    /// a scheduled fire, which the deck starts only as agents. `command` is
+    /// the record's command, read as [`Self::for_client_start`] reads it.
     pub fn migrate(
         agent_type: Option<&AgentType>,
+        command: Option<&str>,
         tab_membership: Option<&TabMembership>,
         dispatched: bool,
     ) -> Self {
         if dispatched {
             return PaneKind::Agent;
         }
-        Self::for_client_start(agent_type, tab_membership, false)
+        Self::for_client_start(agent_type, command, tab_membership, false)
     }
 }
 
@@ -582,23 +589,51 @@ mod tests {
             orchestration_id: None,
         };
         assert_eq!(
-            PaneKind::for_client_start(None, None, false),
+            PaneKind::for_client_start(None, None, None, false),
             PaneKind::PersonShell
         );
         assert_eq!(
-            PaneKind::for_client_start(Some(&AgentType::None), None, false),
+            PaneKind::for_client_start(Some(&AgentType::None), None, None, false),
             PaneKind::PersonShell
         );
         assert_eq!(
-            PaneKind::for_client_start(Some(&AgentType::ClaudeCode), None, false),
+            PaneKind::for_client_start(Some(&AgentType::ClaudeCode), None, None, false),
             PaneKind::Agent
         );
         assert_eq!(
-            PaneKind::for_client_start(None, Some(&seat), false),
+            PaneKind::for_client_start(None, None, Some(&seat), false),
             PaneKind::Agent
         );
         assert_eq!(
-            PaneKind::for_client_start(None, None, true),
+            PaneKind::for_client_start(None, None, None, true),
+            PaneKind::Agent
+        );
+    }
+
+    /// R5: a client start that names its agent only by command is an agent's
+    /// pane, as the spawn resolves it; a plain shell command stays the
+    /// person's.
+    #[test]
+    fn a_client_start_naming_an_agent_by_command_is_an_agent_pane() {
+        assert_eq!(
+            PaneKind::for_client_start(None, Some("claude"), None, false),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            PaneKind::for_client_start(None, Some("sh -c 'codex --yolo'"), None, false),
+            PaneKind::Agent
+        );
+        // An explicit "no agent" type does not hide a command that is one.
+        assert_eq!(
+            PaneKind::for_client_start(Some(&AgentType::None), Some("claude"), None, false),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            PaneKind::for_client_start(None, Some("bash"), None, false),
+            PaneKind::PersonShell
+        );
+        assert_eq!(
+            PaneKind::migrate(None, Some("opencode"), None, false),
             PaneKind::Agent
         );
     }
@@ -607,10 +642,13 @@ mod tests {
     /// field says a person's shell; a stored kind round-trips.
     #[test]
     fn a_kindless_record_migrates_from_its_frozen_fields() {
-        assert_eq!(PaneKind::migrate(None, None, false), PaneKind::PersonShell);
-        assert_eq!(PaneKind::migrate(None, None, true), PaneKind::Agent);
         assert_eq!(
-            PaneKind::migrate(Some(&AgentType::Codex), None, false),
+            PaneKind::migrate(None, None, None, false),
+            PaneKind::PersonShell
+        );
+        assert_eq!(PaneKind::migrate(None, None, None, true), PaneKind::Agent);
+        assert_eq!(
+            PaneKind::migrate(Some(&AgentType::Codex), None, None, false),
             PaneKind::Agent
         );
         assert_eq!(
@@ -639,8 +677,8 @@ mod tests {
         );
     }
 
-    /// PRD #1886 (design 4.6): a live listener at the path is never replaced;
-    /// a stale inode is.
+    /// PRD #1886 (design 4.6): a live listener at the path is not replaced by
+    /// a bind under the same lock; a stale inode is.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_exclusive_bind_keeps_a_live_listener_and_replaces_a_stale_one() {
