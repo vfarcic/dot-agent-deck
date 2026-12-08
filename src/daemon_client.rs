@@ -1332,6 +1332,47 @@ impl CardCatalogEditConnection {
     }
 }
 
+/// PRD #2662 (PR #2732 review): a connection on which a Substrate settings
+/// change can be sent, its capability exchange done and nothing of the change
+/// written yet ([`DaemonClient::substrate_set_connection`]).
+pub struct SubstrateSetConnection {
+    rd: TransportReadHalf,
+    wr: TransportWriteHalf,
+}
+
+impl SubstrateSetConnection {
+    /// Write the change of `key` to `value` and wait for the daemon's answer.
+    /// A refused value is [`ClientError::Server`] with the daemon's reason,
+    /// nothing written; every other failure, from the request's first byte
+    /// on, is [`ClientError::Unanswered`]: the change may have been written
+    /// whatever became of the reply.
+    pub async fn send(
+        mut self,
+        key: &str,
+        value: &str,
+    ) -> Result<crate::substrate::settings::SubstrateSettingsView, ClientError> {
+        let resp = issue_command(
+            &mut self.rd,
+            &mut self.wr,
+            &AttachRequest::SetSubstrateSetting {
+                key: key.to_string(),
+                value: value.to_string(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-substrate-setting failed".into()),
+            ));
+        }
+        resp.substrate_settings.ok_or_else(|| {
+            ClientError::Unanswered("the daemon answered no Substrate settings".into())
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // PRD #819 M5: the client's reading of the daemon's advertised capability set.
 // ---------------------------------------------------------------------------
@@ -5549,27 +5590,49 @@ impl DaemonClient {
     /// refused value is [`ClientError::Server`] with the daemon's reason,
     /// nothing written. **Withheld unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    ///
+    /// This is [`Self::substrate_set_unsendable`],
+    /// [`Self::substrate_set_connection`] and
+    /// [`SubstrateSetConnection::send`] in one; a caller that must tell a save
+    /// that never left from one that may have been written calls them in turn
+    /// ([`crate::substrate::save_within`]).
     pub async fn set_substrate_setting(
         &self,
         key: &str,
         value: &str,
     ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
-        let req = AttachRequest::SetSubstrateSetting {
+        if let Some(error) = Self::substrate_set_unsendable(key, value) {
+            return Err(error);
+        }
+        match self.substrate_set_connection().await? {
+            None => Ok(GatedQuery::Unsupported),
+            Some(connection) => connection.send(key, value).await.map(GatedQuery::Answered),
+        }
+    }
+
+    /// PRD #2662 (PR #2732 review): why a change of `key` to `value` would
+    /// be refused before a byte of it is written — its frame is over
+    /// [`crate::daemon_protocol::MAX_FRAME_LEN`], or it does not encode — or
+    /// `None` when it can be sent. Nothing is sent, so nothing is saved.
+    pub fn substrate_set_unsendable(key: &str, value: &str) -> Option<ClientError> {
+        Self::unsendable(&AttachRequest::SetSubstrateSetting {
             key: key.to_string(),
             value: value.to_string(),
-        };
-        match self
-            .substrate_request(&req, "set-substrate-setting")
+        })
+    }
+
+    /// PRD #2662 (PR #2732 review): [`Self::set_substrate_setting`]'s first
+    /// step — a connection whose `Hello` advertised
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`], with nothing of
+    /// the change written yet, or `None` when the daemon does not advertise
+    /// it. A failure or a timeout here is a change that was never sent.
+    pub async fn substrate_set_connection(
+        &self,
+    ) -> Result<Option<SubstrateSetConnection>, ClientError> {
+        Ok(self
+            .follow_on_connection(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
             .await?
-        {
-            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
-            GatedQuery::Answered(resp) => resp
-                .substrate_settings
-                .map(GatedQuery::Answered)
-                .ok_or_else(|| {
-                    ClientError::Unanswered("the daemon answered no Substrate settings".into())
-                }),
-        }
+            .map(|(rd, wr, _)| SubstrateSetConnection { rd, wr }))
     }
 
     /// PRD #2662: run the Substrate connection check on the daemon's

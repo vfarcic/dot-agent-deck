@@ -4093,6 +4093,84 @@ fn docs_screenshot_substrate_unconfirmed() {
     });
 }
 
+/// Scenario: Launch the deck with its daemon refusing the capability
+/// exchange of new connections, press `,`, set the connection settings,
+/// select image, type an image pinned by digest and press Enter. Capture the
+/// form after the save could not be sent: the message says image was not
+/// saved because it was not sent to the deck, and the edit stays open with
+/// the typed value, to save again.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_not_sent() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let refused = scratch.path().join("refuse-follow-on-hello");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env(
+            dot_agent_deck::substrate::test_hooks::HELLO_REFUSED_ENV,
+            refused.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    substrate_fill(&deck);
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    // From here the daemon refuses the save's connection before it is sent.
+    std::fs::write(&refused, b"").expect("refuse the next connection");
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-not-sent", |grid| {
+        grid.contains("image was not saved:")
+            && grid.contains(SUBSTRATE_IMAGE_TAIL)
+            && grid.contains("Enter save")
+            && !grid.contains("Saving…")
+    });
+    std::fs::remove_file(&refused).expect("accept connections again");
+}
+
+/// Scenario: Launch the deck with its daemon dropping the answer to a
+/// settings change it has written and then to the reading of the settings,
+/// press `,`, set the connection settings, select image, type an image
+/// pinned by digest and press Enter. Capture the form after both: the
+/// message says image was not confirmed and may or may not have been saved,
+/// and below it that the settings could not be read.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_unconfirmed_unreadable() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let lost = scratch.path().join("drop-substrate-answers");
+    let unreadable = scratch.path().join("drop-substrate-readings");
+    let deck = open_substrate_form_with(|builder| {
+        builder
+            .with_env(
+                dot_agent_deck::substrate::test_hooks::SET_UNANSWERED_ENV,
+                lost.to_str().expect("a UTF-8 scratch path"),
+            )
+            .with_env(
+                dot_agent_deck::substrate::test_hooks::GET_UNANSWERED_ENV,
+                unreadable.to_str().expect("a UTF-8 scratch path"),
+            )
+    });
+    substrate_fill(&deck);
+    // From here the daemon writes each save and answers none, and answers
+    // no reading of the settings either.
+    std::fs::write(&lost, b"").expect("drop the daemon's next answer");
+    std::fs::write(&unreadable, b"").expect("drop the daemon's next reading");
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-unconfirmed-unreadable", |grid| {
+        grid.contains("image was not confirmed")
+            && grid.contains("The settings could not be read")
+            && !grid.contains("Saving…")
+    });
+}
+
 /// Launch the deck with its daemon answering the connection check with
 /// `report` from `tests/fixtures/substrate-check-reports.json`, set every
 /// required setting, and press `t`.

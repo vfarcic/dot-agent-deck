@@ -323,6 +323,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-not-sent",
+        description: "The Substrate connection settings after a save that could not be sent: the image not saved, and the edit still open with the typed value.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-unconfirmed-unreadable",
+        description: "The Substrate connection settings after a save whose answer was lost and a reading of the settings that failed: both messages shown.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-check-pass",
         description: "The Substrate connection check passing every piece, the router included, against a fixture cluster.",
         clients: &[Client::Tui, Client::Desktop],

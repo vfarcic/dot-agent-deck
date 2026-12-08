@@ -166,6 +166,103 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(within(row("image")).getByText("set", { exact: true })).toBeVisible();
   });
 
+  /** Scenario: a save's answer is lost, so the panel reads the settings again; before that reading answers, the user saves a newer image, which is confirmed. The late reading, older than the newer save, does not replace the value shown (PR #2732 review). */
+  it("drops a reading after an unconfirmed save once a later save is shown", async () => {
+    const deck = fixtureSubstrateApi();
+    const NEWER = pinned("registry.example.test/newer");
+    const message = "image was not confirmed: the deck did not answer within 15s. It may or may not have been saved; the settings shown are read again from the deck.";
+    let releaseRead: () => void = () => {};
+    let held = false;
+    const api: SubstrateApi = {
+      settings: async (deckId) => {
+        // The reading after the lost answer: taken now, answered later.
+        const snapshot = await deck.settings(deckId);
+        if (!held) return snapshot;
+        return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+      },
+      set: async (deckId, key, value) => {
+        const answer = await deck.set(deckId, key, value);
+        if (value === IMAGE) {
+          held = true;
+          return { state: "unconfirmed", message };
+        }
+        return answer;
+      },
+      test: (deckId) => deck.test(deckId),
+    };
+    await renderPanel(bridge(api));
+
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: IMAGE } });
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
+    expect(screen.getByTestId("substrate-unconfirmed")).toHaveTextContent(message);
+
+    held = false;
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: NEWER } });
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
+    expect(row("image")).toHaveTextContent(NEWER);
+    expect(screen.getByText("Saved image.")).toBeVisible();
+
+    await act(async () => { releaseRead(); });
+    await act(async () => {});
+
+    expect(row("image")).toHaveTextContent(NEWER);
+    expect(row("image")).not.toHaveTextContent(IMAGE);
+    expect(screen.getByText("Saved image.")).toBeVisible();
+  });
+
+  /** Scenario: a save's answer is lost and the reading of the settings after it fails too; the panel says both, that the save may have been written and that the settings could not be read (PR #2732 review). */
+  it("keeps an unconfirmed save in view when the reading after it fails", async () => {
+    const deck = fixtureSubstrateApi();
+    const message = "image was not confirmed: the connection broke. It may or may not have been saved; the settings shown are read again from the deck.";
+    let lost = false;
+    const api: SubstrateApi = {
+      settings: async (deckId) => {
+        if (lost) throw new Error("the deck did not answer GetSubstrateSettings within 15s");
+        return deck.settings(deckId);
+      },
+      set: async (deckId, key, value) => {
+        await deck.set(deckId, key, value);
+        lost = true;
+        return { state: "unconfirmed", message };
+      },
+      test: (deckId) => deck.test(deckId),
+    };
+    await renderPanel(bridge(api));
+
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: IMAGE } });
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
+    await act(async () => {});
+
+    expect(screen.getByTestId("substrate-unconfirmed")).toHaveTextContent(message);
+    expect(screen.getByText("The settings could not be read: the deck did not answer GetSubstrateSettings within 15s")).toBeVisible();
+    expect(screen.queryByTestId("substrate-settings")).not.toBeInTheDocument();
+  });
+
+  /** Scenario: the save never leaves the app (the deck could not be reached); the panel says it was not sent and keeps the edit open with the typed value, to save again (PR #2732 review). */
+  it("keeps the edit open when a save was not sent", async () => {
+    const deck = fixtureSubstrateApi();
+    const api: SubstrateApi = {
+      settings: (deckId) => deck.settings(deckId),
+      set: async () => {
+        throw new Error("it was not sent to the deck (the deck did not answer within 15s). The edit is still open: save it again.");
+      },
+      test: (deckId) => deck.test(deckId),
+    };
+    await renderPanel(bridge(api));
+
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: IMAGE } });
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
+
+    expect(within(row("image")).getByRole("alert")).toHaveTextContent("image was not saved: it was not sent to the deck (the deck did not answer within 15s). The edit is still open: save it again.");
+    expect(screen.getByLabelText("New value for image")).toHaveValue(IMAGE);
+    expect(within(row("image")).getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(screen.queryByTestId("substrate-unconfirmed")).not.toBeInTheDocument();
+  });
+
   /** Scenario: Save is pressed and the daemon has not answered yet; Cancel and Escape do nothing, the edit stays open saving, and the daemon's answer closes it as saved. */
   it("cannot cancel an edit whose save was sent", async () => {
     const api = fixtureSubstrateApi();

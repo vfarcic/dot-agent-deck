@@ -21,8 +21,15 @@
 //!   can still be deleted by that name. The request is deleted again once
 //!   the signer answered or gave up, or once its create failed in a way that
 //!   does not prove nothing was stored ([`IdentityAttempt::not_deleted`] says
-//!   when that delete failed). The create and the wait for the signer share
-//!   one deadline; the delete has a bound of its own ([`DELETE_TIMEOUT`]).
+//!   when that delete failed). Every delete carries the request's UID as a
+//!   precondition, so a retried delete cannot remove a replacement under the
+//!   same name; when the create's reply was lost, the request under the name
+//!   is deleted only once its `spec.podUID`, generated here, proves it the
+//!   check's, and a request not found yet is looked for again until
+//!   [`RECONCILE_LIMIT`], since the create may still be in flight. The create
+//!   and the wait for the signer share one deadline; the delete has a bound
+//!   of its own ([`DELETE_TIMEOUT`]), past which it goes on in the
+//!   background.
 //!   While a request may exist, its name is in the caller's
 //!   [`OutstandingRequest`], so a check cancelled at its own deadline can
 //!   still name it.
@@ -247,37 +254,114 @@ pub struct NotDeleted {
     pub error: KubeError,
 }
 
-/// Deletes the request it names when dropped before [`Self::delete`]
-/// finished — the check was cancelled while it waited for the signer, or
-/// while its own DELETE was still in flight — on a task of its own, best
-/// effort: a runtime that is shutting down may not run it. A background
-/// delete that fails is logged with the request's name.
+/// How long after its create was sent the check goes on looking for a
+/// request whose create was never confirmed: a create still being processed
+/// by the API server when the check gave up on it can store the request
+/// after a first look found nothing. Past this, a request that was never
+/// seen is reported, not assumed gone. Longer than the API server's default
+/// request timeout (60s), after which it no longer processes the create.
+pub const RECONCILE_LIMIT: Duration = Duration::from_secs(90);
+
+/// How often the check looks again for a request whose create was never
+/// confirmed and which it has not found yet.
+const RECONCILE_EVERY: Duration = Duration::from_millis(250);
+
+/// What the check knows of the request it created, so its cleanup deletes
+/// that request and never another under the same name (PR #2732 review).
+#[derive(Debug, Clone)]
+struct Ours {
+    /// The request's path.
+    item: String,
+    /// The `spec.podUID` the check generated for it: no other request
+    /// carries it, so a request found under the name with it is the check's.
+    pod_uid: String,
+    /// The request's own UID, once the create's answer gave it or a lookup
+    /// proved the request found under the name is the check's.
+    uid: Option<String>,
+    /// When the create was sent: [`RECONCILE_LIMIT`] runs from here.
+    sent_at: Instant,
+}
+
+/// Delete the check's request and nothing else. Every delete carries the
+/// request's UID as a precondition, so a delete retried after an earlier
+/// one committed cannot delete a replacement under the same name (409, which
+/// counts as gone). Without a UID — the create was never confirmed — the
+/// request under the name is read first, and only one carrying the check's
+/// `pod_uid` is deleted; while none is there, the create may still be
+/// processing, so it looks again until [`RECONCILE_LIMIT`] has passed since
+/// the create was sent, and then answers that its deletion is unconfirmed.
+async fn delete_ours(kube: &KubeClient, ours: &Ours) -> Result<(), KubeError> {
+    let uid = match &ours.uid {
+        Some(uid) => uid.clone(),
+        None => loop {
+            match kube
+                .get(&ours.item, "looking for the PodCertificateRequest")
+                .await
+            {
+                Ok(found) if found["spec"]["podUID"].as_str() == Some(ours.pod_uid.as_str()) => {
+                    match found["metadata"]["uid"].as_str() {
+                        Some(uid) => break uid.to_string(),
+                        None => {
+                            return Err(KubeError::Api(
+                                "the request found under its name carries no UID, so it was not deleted".into(),
+                            ));
+                        }
+                    }
+                }
+                // Another request holds the name: the check's create could
+                // not have stored one under it.
+                Ok(_) => return Ok(()),
+                Err(KubeError::NotFound(_)) => {
+                    let now = Instant::now();
+                    if now >= ours.sent_at + RECONCILE_LIMIT {
+                        return Err(KubeError::Unreachable(format!(
+                            "its create was never confirmed and it was not found within {}s of it, so whether it exists is unconfirmed",
+                            RECONCILE_LIMIT.as_secs()
+                        )));
+                    }
+                    tokio::time::sleep_until(
+                        (now + RECONCILE_EVERY).min(ours.sent_at + RECONCILE_LIMIT),
+                    )
+                    .await;
+                }
+                Err(error) => return Err(error),
+            }
+        },
+    };
+    match kube
+        .delete_if_uid(&ours.item, &uid, "deleting the PodCertificateRequest")
+        .await
+    {
+        Ok(_) | Err(KubeError::NotFound(_)) | Err(KubeError::Conflict(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Deletes the check's request ([`delete_ours`]) when dropped before
+/// [`Self::delete`] finished — the check was cancelled while it waited for
+/// the signer, or while its own cleanup was still in flight — on a task of
+/// its own, best effort: a runtime that is shutting down may not run it. A
+/// background cleanup that fails is logged with the request's name.
 struct DeleteOnDrop {
     kube: Option<KubeClient>,
-    item: String,
+    ours: Ours,
     outstanding: OutstandingRequest,
 }
 
 impl DeleteOnDrop {
     /// Delete the request now, answering why it could not be. A request that
-    /// is already gone (404) counts as deleted. The guard stays armed until
-    /// the DELETE has answered, so a cancellation while it is in flight
-    /// still leaves the drop's cleanup to run.
+    /// is already gone counts as deleted. The guard stays armed until the
+    /// cleanup has answered, so a cancellation while it is in flight still
+    /// leaves the drop's cleanup to run; that one is conditioned on the same
+    /// UID, so it cannot delete a replacement.
     async fn delete(mut self) -> Result<(), KubeError> {
         let kube = self.kube.clone().expect("delete runs once");
-        let answer = kube
-            .delete(&self.item, "deleting the PodCertificateRequest")
-            .await;
+        let answer = delete_ours(&kube, &self.ours).await;
         self.kube = None;
         self.outstanding.set(None);
-        match answer {
-            Ok(_) | Err(KubeError::NotFound(_)) => Ok(()),
-            Err(e) => Err(e),
-        }
+        answer
     }
-}
 
-impl DeleteOnDrop {
     /// Forget the request: nothing was stored under its name.
     fn disarm(mut self) {
         self.kube = None;
@@ -289,20 +373,17 @@ impl Drop for DeleteOnDrop {
     fn drop(&mut self) {
         if let (Some(kube), Ok(handle)) = (self.kube.take(), tokio::runtime::Handle::try_current())
         {
-            let item = std::mem::take(&mut self.item);
+            let ours = self.ours.clone();
             let outstanding = self.outstanding.clone();
             handle.spawn(async move {
-                match kube
-                    .delete(&item, "deleting the PodCertificateRequest")
-                    .await
-                {
-                    Ok(_) | Err(KubeError::NotFound(_)) => outstanding.set(None),
+                match delete_ours(&kube, &ours).await {
+                    Ok(()) => outstanding.set(None),
                     Err(error) => {
-                        let name = item.rsplit('/').next().unwrap_or(&item);
+                        let name = ours.item.rsplit('/').next().unwrap_or(&ours.item);
                         tracing::warn!(
                             request = name,
                             namespace = SYSTEM_NAMESPACE,
-                            "the Substrate check's PodCertificateRequest could not be deleted in the background: {error}; delete it with `kubectl -n {SYSTEM_NAMESPACE} delete podcertificaterequest {name}`"
+                            "the Substrate check's PodCertificateRequest could not be deleted in the background: {error}; if `kubectl -n {SYSTEM_NAMESPACE} get podcertificaterequest {name}` finds it, delete it with `kubectl -n {SYSTEM_NAMESPACE} delete podcertificaterequest {name}`"
                         );
                     }
                 }
@@ -336,7 +417,7 @@ pub async fn request_router_identity_tracked(
             Err(_) => Some(NotDeleted {
                 name,
                 error: KubeError::Unreachable(format!(
-                    "deleting it did not answer within {}s, so its deletion is unconfirmed; the deck goes on deleting it in the background",
+                    "its deletion was not confirmed within {}s; the deck goes on deleting it in the background",
                     DELETE_TIMEOUT.as_secs()
                 )),
             }),
@@ -382,6 +463,7 @@ async fn request_and_wait(
     let base = format!(
         "/apis/certificates.k8s.io/{version}/namespaces/{SYSTEM_NAMESPACE}/podcertificaterequests"
     );
+    let pod_uid = uuid_v4();
     let mut body = serde_json::json!({
         "apiVersion": format!("certificates.k8s.io/{version}"),
         "kind": "PodCertificateRequest",
@@ -389,7 +471,7 @@ async fn request_and_wait(
         "spec": {
             "signerName": POD_IDENTITY_SIGNER,
             "podName": REQUESTER,
-            "podUID": uuid_v4(),
+            "podUID": pod_uid.clone(),
             "serviceAccountName": ROUTER_CLIENT_SERVICE_ACCOUNT,
             "serviceAccountUID": uuid_v4(),
             "nodeName": REQUESTER,
@@ -403,19 +485,24 @@ async fn request_and_wait(
     body["metadata"]["name"] = serde_json::Value::String(name.clone());
     // Armed before the create is sent: should the reply be lost, or the
     // check be cancelled while it is in flight, the request may exist.
+    let started = Instant::now();
     outstanding.set(Some(name.clone()));
     *created_request = Some((
         name.clone(),
         DeleteOnDrop {
             kube: Some(kube.clone()),
-            item: item.clone(),
+            ours: Ours {
+                item: item.clone(),
+                pod_uid,
+                uid: None,
+                sent_at: started,
+            },
             outstanding: outstanding.clone(),
         },
     ));
     // One deadline for the create and the signer: a reply that arrives
     // after it is not waited for. The guard above stays armed whichever
     // future the deadline cancels.
-    let started = Instant::now();
     let deadline = started + timeout;
     let created = match tokio::time::timeout_at(
         deadline,
@@ -442,6 +529,13 @@ async fn request_and_wait(
         return Err(IdentityError::Local(format!(
             "the cluster answered the create of {name} with another request"
         )));
+    }
+    // The create is confirmed: its cleanup deletes this UID and no other.
+    if let (Some(uid), Some((_, guard))) = (
+        created["metadata"]["uid"].as_str(),
+        created_request.as_mut(),
+    ) {
+        guard.ours.uid = Some(uid.to_string());
     }
     let chain_pem = wait_issued(kube, &item, deadline, timeout).await?;
 
@@ -654,9 +748,20 @@ mod tests {
     fn guard(kube: &KubeClient) -> DeleteOnDrop {
         DeleteOnDrop {
             kube: Some(kube.clone()),
-            item: ITEM.into(),
+            ours: Ours {
+                item: ITEM.into(),
+                pod_uid: "pod-uid-of-the-check".into(),
+                uid: Some("uid-of-the-check".into()),
+                sent_at: Instant::now(),
+            },
             outstanding: OutstandingRequest::default(),
         }
+    }
+
+    /// The UID a DELETE's precondition names, read from its body.
+    fn precondition(body: &str) -> Option<String> {
+        let sent: serde_json::Value = serde_json::from_str(body).ok()?;
+        sent["preconditions"]["uid"].as_str().map(str::to_string)
     }
 
     fn status(code: u16, message: &str) -> Answer {
@@ -719,13 +824,46 @@ mod tests {
         ))
     }
 
-    /// The created request, echoing the name the create body chose.
+    /// The created request, echoing the name the create body chose, with the
+    /// UID the API server gave it.
     fn created(body: &str) -> Answer {
+        Some((201, stored(body)))
+    }
+
+    /// The request the create body asked for, as the API server stores it:
+    /// its name, its spec, and a UID of its own.
+    fn stored(body: &str) -> serde_json::Value {
         let sent: serde_json::Value = serde_json::from_str(body).unwrap();
-        Some((
-            201,
-            serde_json::json!({"metadata": sent["metadata"].clone()}),
-        ))
+        let mut metadata = sent["metadata"].clone();
+        metadata["uid"] =
+            serde_json::json!(format!("uid-{}", sent["spec"]["podUID"].as_str().unwrap()));
+        serde_json::json!({"metadata": metadata, "spec": sent["spec"].clone()})
+    }
+
+    /// What a fake API stored from the check's create, for a lookup after a
+    /// create whose answer was lost.
+    #[derive(Clone, Default)]
+    struct Store(Arc<Mutex<Option<serde_json::Value>>>);
+
+    impl Store {
+        fn keep(&self, body: &str) {
+            *self.0.lock().unwrap() = Some(stored(body));
+        }
+
+        fn found(&self) -> Answer {
+            match self.0.lock().unwrap().clone() {
+                Some(request) => Some((200, request)),
+                None => status(404, "not found"),
+            }
+        }
+
+        fn uid(&self) -> Option<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|r| r["metadata"]["uid"].as_str().map(str::to_string))
+        }
     }
 
     /// The name the check chose in its create, read from the body it sent.
@@ -805,11 +943,19 @@ mod tests {
     /// still deletes it, by the name it chose before sending.
     #[tokio::test]
     async fn a_lost_create_reply_still_deletes_the_request_by_its_chosen_name() {
-        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
-            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
-            ("POST", p) if p == BASE => Some((0, serde_json::Value::Null)),
-            ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
-            _ => status(404, "not found"),
+        let store = Store::default();
+        let api = FakeApi::start({
+            let store = store.clone();
+            move |method, path, _, body| match (method, path) {
+                ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+                ("POST", p) if p == BASE => {
+                    store.keep(body);
+                    Some((0, serde_json::Value::Null))
+                }
+                ("GET", p) if p.starts_with(BASE) => store.found(),
+                ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+                _ => status(404, "not found"),
+            }
         })
         .await;
         let attempt = request_router_identity(&api.kube, Duration::from_secs(5)).await;
@@ -825,17 +971,31 @@ mod tests {
         let name = posted_name(&api);
         assert!(name.starts_with("dot-agent-deck-"), "{name}");
         assert_eq!(api.count("DELETE", &format!("{BASE}/{name}")), 1);
+        // It deleted the request it proved its own, by that request's UID.
+        let bodies = api.bodies.lock().unwrap().clone();
+        assert!(
+            bodies.iter().any(|b| precondition(b) == store.uid()),
+            "{bodies:?}"
+        );
     }
 
     /// A lost reply whose cleanup is refused names the request and the
     /// command that deletes it.
     #[tokio::test]
     async fn a_lost_create_reply_whose_delete_is_refused_names_the_request() {
-        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
-            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
-            ("POST", p) if p == BASE => status(504, "the create timed out"),
-            ("DELETE", _) => status(403, "cannot delete"),
-            _ => status(404, "not found"),
+        let store = Store::default();
+        let api = FakeApi::start({
+            let store = store.clone();
+            move |method, path, _, body| match (method, path) {
+                ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+                ("POST", p) if p == BASE => {
+                    store.keep(body);
+                    status(504, "the create timed out")
+                }
+                ("GET", p) if p.starts_with(BASE) => store.found(),
+                ("DELETE", _) => status(403, "cannot delete"),
+                _ => status(404, "not found"),
+            }
         })
         .await;
         let attempt = request_router_identity(&api.kube, Duration::from_secs(5)).await;
@@ -963,11 +1123,19 @@ mod tests {
     /// may have stored.
     #[tokio::test]
     async fn a_create_unanswered_past_the_deadline_still_deletes_the_request() {
-        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
-            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
-            ("POST", p) if p == BASE => None,
-            ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
-            _ => status(404, "not found"),
+        let store = Store::default();
+        let api = FakeApi::start({
+            let store = store.clone();
+            move |method, path, _, body| match (method, path) {
+                ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+                ("POST", p) if p == BASE => {
+                    store.keep(body);
+                    None
+                }
+                ("GET", p) if p.starts_with(BASE) => store.found(),
+                ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+                _ => status(404, "not found"),
+            }
         })
         .await;
         let started = Instant::now();
@@ -1017,5 +1185,155 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(outstanding.name(), None);
+    }
+
+    /// The create's answer is lost and the API server stores the request
+    /// only after the check's first lookups found nothing, as a create still
+    /// being processed does: the check keeps looking, finds it, proves it
+    /// its own and deletes it by its UID (PR #2732 review).
+    #[tokio::test]
+    async fn a_request_stored_after_the_first_lookup_is_still_deleted() {
+        let store = Store::default();
+        let late = Store::default();
+        let api = FakeApi::start({
+            let (store, late) = (store.clone(), late.clone());
+            move |method, path, nth, body| match (method, path) {
+                ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+                ("POST", p) if p == BASE => {
+                    late.keep(body);
+                    None
+                }
+                ("GET", p) if p.starts_with(BASE) => {
+                    // The signer is never asked: the create never answered.
+                    if nth >= 2 {
+                        *store.0.lock().unwrap() = late.0.lock().unwrap().clone();
+                    }
+                    store.found()
+                }
+                ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+                _ => status(404, "not found"),
+            }
+        })
+        .await;
+        let outstanding = OutstandingRequest::default();
+        let attempt =
+            request_router_identity_tracked(&api.kube, Duration::from_millis(500), &outstanding)
+                .await;
+        assert!(
+            matches!(attempt.result, Err(IdentityError::TimedOut(_))),
+            "{:?}",
+            attempt.result
+        );
+        let name = posted_name(&api);
+        let item = format!("{BASE}/{name}");
+        assert!(api.count("GET", &item) >= 3, "it looked again");
+        assert_eq!(api.count("DELETE", &item), 1);
+        assert!(attempt.not_deleted.is_none(), "{:?}", attempt.not_deleted);
+        let bodies = api.bodies.lock().unwrap().clone();
+        assert!(
+            bodies
+                .iter()
+                .any(|b| precondition(b) == store.uid() && store.uid().is_some()),
+            "{bodies:?}"
+        );
+        assert_eq!(outstanding.name(), None);
+    }
+
+    /// A request never found under the name, while its create was never
+    /// confirmed, is not assumed gone: past [`RECONCILE_LIMIT`] the cleanup
+    /// answers that it is unconfirmed, so the report keeps its name and how
+    /// to delete it, and nothing is deleted (PR #2732 review).
+    #[tokio::test]
+    async fn a_request_never_found_after_an_unconfirmed_create_is_reported() {
+        let api = FakeApi::start(|_, _, _, _| status(404, "not found")).await;
+        let ours = Ours {
+            item: ITEM.into(),
+            pod_uid: "pod-uid-of-the-check".into(),
+            uid: None,
+            sent_at: Instant::now()
+                .checked_sub(RECONCILE_LIMIT - Duration::from_millis(600))
+                .unwrap(),
+        };
+        let answer = delete_ours(&api.kube, &ours).await;
+        assert!(
+            matches!(&answer, Err(KubeError::Unreachable(why)) if why.contains("unconfirmed")),
+            "{answer:?}"
+        );
+        assert!(api.count("GET", ITEM) >= 2, "it looked again");
+        assert_eq!(deletes(&api), 0);
+    }
+
+    /// A first delete that committed without answering, then a replacement
+    /// stored under the same name: the retried delete carries the original
+    /// UID, the API refuses it (409), and the replacement stays (PR #2732
+    /// review).
+    #[tokio::test]
+    async fn a_retried_delete_leaves_a_replacement_alone() {
+        let replaced = Arc::new(Mutex::new(false));
+        let api = FakeApi::start({
+            let replaced = replaced.clone();
+            move |method, _, nth, body| match (method, nth) {
+                // The first delete commits; its answer never arrives.
+                ("DELETE", 0) => None,
+                ("DELETE", _) => {
+                    *replaced.lock().unwrap() = true;
+                    if precondition(body).as_deref() == Some("uid-of-the-replacement") {
+                        status(200, "deleted")
+                    } else {
+                        status(409, "Precondition failed: UID in precondition: uid-of-the-check, UID in object meta: uid-of-the-replacement")
+                    }
+                }
+                _ => status(404, "not found"),
+            }
+        })
+        .await;
+        let pending = tokio::spawn(guard(&api.kube).delete());
+        assert!(
+            api.wait_for("DELETE", ITEM, 1).await,
+            "the first DELETE never arrived"
+        );
+        pending.abort();
+        let _ = pending.await;
+        assert!(
+            api.wait_for("DELETE", ITEM, 2).await,
+            "the background delete never ran"
+        );
+        assert!(*replaced.lock().unwrap());
+        let bodies = api.bodies.lock().unwrap().clone();
+        assert!(
+            bodies
+                .iter()
+                .filter(|b| precondition(b).is_some())
+                .all(|b| precondition(b).as_deref() == Some("uid-of-the-check")),
+            "every delete named the check's own UID: {bodies:?}"
+        );
+        // The 409 counts as gone: nothing is reported left behind.
+        assert_eq!(
+            delete_ours(&api.kube, &guard(&api.kube).ours.clone()).await,
+            Ok(())
+        );
+    }
+
+    /// After a create whose answer was lost, the request under the name is
+    /// someone else's (another `podUID`): the check's create stored nothing,
+    /// so nothing is deleted (PR #2732 review).
+    #[tokio::test]
+    async fn a_request_of_someone_else_under_the_name_is_not_deleted() {
+        let api = FakeApi::start(|method, _, _, _| match method {
+            "GET" => Some((
+                200,
+                serde_json::json!({"metadata": {"uid": "theirs"}, "spec": {"podUID": "another-pod"}}),
+            )),
+            _ => status(200, "deleted"),
+        })
+        .await;
+        let ours = Ours {
+            item: ITEM.into(),
+            pod_uid: "pod-uid-of-the-check".into(),
+            uid: None,
+            sent_at: Instant::now(),
+        };
+        assert_eq!(delete_ours(&api.kube, &ours).await, Ok(()));
+        assert_eq!(deletes(&api), 0);
     }
 }

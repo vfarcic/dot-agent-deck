@@ -9811,6 +9811,11 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::GetSubstrateSettings => {
+            // The docs screenshots' failed reading after a lost save reply.
+            #[cfg(feature = "e2e")]
+            if crate::substrate::test_hooks::get_unanswered().await {
+                return Ok(());
+            }
             let deck = registry.inbox().deck().to_string();
             let resp = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
                 .await
@@ -10021,6 +10026,17 @@ async fn handle_connection(
             client_build_version,
             follow_on,
         } => {
+            // The docs screenshots' save that is never sent: its connection's
+            // capability exchange is refused.
+            #[cfg(feature = "e2e")]
+            if follow_on && crate::substrate::test_hooks::hello_refused().await {
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::err(crate::substrate::test_hooks::HELLO_REFUSED_MESSAGE),
+                )
+                .await?;
+                return Ok(());
+            }
             // PRD #76 M2.21: the daemon never enforces or rejects on
             // `client_version` — we always reply with our own
             // `PROTOCOL_VERSION` and let the caller decide. Centralizing the

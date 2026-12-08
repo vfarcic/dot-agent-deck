@@ -8,13 +8,21 @@
 //! - [`SET_UNANSWERED_ENV`] names a file; while it exists, a person's
 //!   settings change is applied and its connection closed with no answer, so
 //!   a client shows a save whose reply was lost: not confirmed, read back.
+//! - [`HELLO_REFUSED_ENV`] names a file; while it exists, the daemon refuses
+//!   the capability exchange of every follow-on connection (a `Hello` with
+//!   `follow_on`), so a client's settings change is never sent: not saved,
+//!   the edit kept open.
+//! - [`GET_UNANSWERED_ENV`] names a file; while it exists, a reading of the
+//!   settings is closed with no answer, so a client cannot read them back
+//!   after a save whose reply was lost.
 //! - [`REPORT_ENV`] names a JSON file holding a
 //!   [`super::check::SubstrateTestReport`]; a person's connection check
 //!   answers it instead of reaching a cluster. A file that cannot be read as
 //!   a report is ignored, and the real check runs.
 //!
-//! Each acts after the daemon has refused an agent's pane, so none changes
-//! who may change the settings or run the check.
+//! The change and check hooks act after the daemon has refused an agent's
+//! pane, so none changes who may change the settings or run the check; the
+//! other two only refuse or drop, so neither lets anything through.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -26,6 +34,16 @@ pub const SET_BARRIER_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_SET_BARRIER";
 
 /// The file whose existence drops a settings change's answer.
 pub const SET_UNANSWERED_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_SET_UNANSWERED";
+
+/// The file whose existence refuses every follow-on connection's `Hello`.
+pub const HELLO_REFUSED_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_HELLO_REFUSED";
+
+/// What the daemon answers a follow-on `Hello` it refuses for
+/// [`HELLO_REFUSED_ENV`].
+pub const HELLO_REFUSED_MESSAGE: &str = "the deck is not accepting new connections right now";
+
+/// The file whose existence drops a settings reading's answer.
+pub const GET_UNANSWERED_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_GET_UNANSWERED";
 
 /// The JSON report a connection check answers instead of running.
 pub const REPORT_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT";
@@ -47,7 +65,23 @@ pub async fn set_barrier() {
 /// Whether [`SET_UNANSWERED_ENV`]'s file exists: a change that was applied
 /// then goes unanswered.
 pub async fn set_unanswered() -> bool {
-    match std::env::var_os(SET_UNANSWERED_ENV) {
+    named_file_exists(SET_UNANSWERED_ENV).await
+}
+
+/// Whether [`HELLO_REFUSED_ENV`]'s file exists: a follow-on `Hello` is
+/// refused.
+pub async fn hello_refused() -> bool {
+    named_file_exists(HELLO_REFUSED_ENV).await
+}
+
+/// Whether [`GET_UNANSWERED_ENV`]'s file exists: a settings reading goes
+/// unanswered.
+pub async fn get_unanswered() -> bool {
+    named_file_exists(GET_UNANSWERED_ENV).await
+}
+
+async fn named_file_exists(env: &str) -> bool {
+    match std::env::var_os(env) {
         Some(path) => tokio::fs::try_exists(PathBuf::from(path))
             .await
             .unwrap_or(false),

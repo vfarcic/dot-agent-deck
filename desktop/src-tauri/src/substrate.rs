@@ -19,6 +19,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use dot_agent_deck::daemon_client::{ClientError, DaemonClient, GatedQuery};
+use dot_agent_deck::substrate::SaveFailure;
 use dot_agent_deck::substrate::check::{PieceState, SubstrateTestReport};
 use dot_agent_deck::substrate::settings::SubstrateSettingsView;
 use serde::Serialize;
@@ -167,42 +168,50 @@ pub(crate) async fn settings(
 
 /// Set `key` to `value` in the deck's settings (empty clears it), answering
 /// the settings afterwards. A refusal is the daemon's reason; nothing was
-/// written. A request that got no readable answer in time is
-/// [`SubstrateReply::Unconfirmed`], not a refusal: the daemon may have
-/// written it. No pane claim: the desktop is the person's client.
+/// written. A change that never left the app (the deck could not be reached,
+/// the capability exchange failed or ran out of time, or the request was too
+/// big to send) is refused too, with
+/// [`dot_agent_deck::substrate::save_not_sent_reason`]: nothing was written,
+/// and the panel keeps the edit open. A request that went out and got no
+/// readable answer in time is [`SubstrateReply::Unconfirmed`], not a refusal:
+/// the daemon may have written it. No pane claim: the desktop is the person's
+/// client.
 pub(crate) async fn set(
     client: &DaemonClient,
     key: &str,
     value: &str,
 ) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
-    set_within(
+    set_outcome(
         key,
-        SETTINGS_TIMEOUT,
-        client.set_substrate_setting(key, value),
+        dot_agent_deck::substrate::save_within(client, key, value, SETTINGS_TIMEOUT).await,
     )
-    .await
 }
 
-/// [`set`]'s answer to `request`, within `timeout`.
-async fn set_within(
+/// [`set`]'s reply to how the save of `key` ended.
+fn set_outcome(
     key: &str,
-    timeout: Duration,
-    request: impl Future<Output = Result<GatedQuery<SubstrateSettingsView>, ClientError>>,
+    outcome: Result<GatedQuery<SubstrateSettingsView>, SaveFailure>,
 ) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
-    let unconfirmed = |why: &str| SubstrateReply::Unconfirmed {
-        message: safe_message(dot_agent_deck::substrate::save_unconfirmed_sentence(
-            &safe_display_text(key),
-            why,
-        )),
+    use dot_agent_deck::substrate::{
+        save_failure_why, save_not_sent_reason, save_unconfirmed_sentence,
     };
-    match tokio::time::timeout(timeout, request).await {
-        Ok(Err(error)) if dot_agent_deck::substrate::save_unconfirmed(&error) => {
-            Ok(unconfirmed(&error.to_string()))
-        }
-        Err(_) => Ok(unconfirmed(&dot_agent_deck::substrate::save_not_answered(
-            timeout,
+    match outcome {
+        Ok(GatedQuery::Answered(view)) => Ok(SubstrateReply::Answered {
+            answer: scrubbed(view),
+        }),
+        Ok(GatedQuery::Unsupported) => Ok(SubstrateReply::Unsupported {
+            message: dot_agent_deck::substrate::OLDER_DAEMON.to_string(),
+        }),
+        Err(SaveFailure::Refused(reason)) => Err(safe_message(reason)),
+        Err(SaveFailure::NotSent(error)) => Err(safe_message(save_not_sent_reason(
+            &save_failure_why(&error),
         ))),
-        Ok(answer) => reply("SetSubstrateSetting", timeout, async { answer }, scrubbed).await,
+        Err(SaveFailure::Unconfirmed(error)) => Ok(SubstrateReply::Unconfirmed {
+            message: safe_message(save_unconfirmed_sentence(
+                &safe_display_text(key),
+                &save_failure_why(&error),
+            )),
+        }),
     }
 }
 
@@ -355,20 +364,22 @@ mod tests {
     /// unconfirmed too.
     #[tokio::test]
     async fn a_change_whose_answer_misses_the_deadline_is_unconfirmed() {
+        use dot_agent_deck::substrate::save_staged;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let committed = Arc::new(AtomicBool::new(false));
-        let daemon = {
-            let committed = committed.clone();
-            async move {
-                committed.store(true, Ordering::SeqCst);
-                std::future::pending::<Result<GatedQuery<SubstrateSettingsView>, ClientError>>()
-                    .await
-            }
-        };
-        let late = set_within("image", Duration::from_millis(20), daemon)
-            .await
-            .unwrap();
+        let late = set_outcome(
+            "image",
+            save_staged(Duration::from_millis(20), async { Ok(Some(())) }, |()| {
+                let committed = committed.clone();
+                async move {
+                    committed.store(true, Ordering::SeqCst);
+                    std::future::pending::<Result<SubstrateSettingsView, ClientError>>().await
+                }
+            })
+            .await,
+        )
+        .unwrap();
         assert!(
             committed.load(Ordering::SeqCst),
             "the stand-in daemon wrote it"
@@ -391,18 +402,43 @@ mod tests {
             "{message}"
         );
 
-        let cut = set_within("image", Duration::from_secs(1), async {
-            Err(ClientError::Unanswered("the connection broke".into()))
-        })
-        .await
+        let cut = set_outcome(
+            "image",
+            Err(SaveFailure::Unconfirmed(ClientError::Unanswered(
+                "the connection broke".into(),
+            ))),
+        )
         .unwrap();
         assert!(matches!(cut, SubstrateReply::Unconfirmed { .. }), "{cut:?}");
 
-        let refused = set_within("image", Duration::from_secs(1), async {
-            Err(ClientError::Server("a tag alone is not a digest".into()))
-        })
-        .await
+        let refused = set_outcome(
+            "image",
+            Err(SaveFailure::Refused("a tag alone is not a digest".into())),
+        )
         .unwrap_err();
         assert_eq!(refused, "a tag alone is not a digest");
+    }
+
+    /// A change that never left the app — its capability exchange stalled
+    /// past the deadline — is a refusal saying it was not sent, so the panel
+    /// keeps the edit open; it is not unconfirmed (PR #2732 review).
+    #[tokio::test]
+    async fn a_change_that_was_not_sent_is_refused_as_not_sent() {
+        let stalled = set_outcome(
+            "image",
+            dot_agent_deck::substrate::save_staged(
+                Duration::from_millis(20),
+                std::future::pending::<Result<Option<()>, ClientError>>(),
+                |()| async {
+                    Err::<SubstrateSettingsView, _>(ClientError::Server("never sent".into()))
+                },
+            )
+            .await,
+        )
+        .unwrap_err();
+        assert_eq!(
+            stalled,
+            "it was not sent to the deck (the deck did not answer within 0s). The edit is still open: save it again."
+        );
     }
 }
