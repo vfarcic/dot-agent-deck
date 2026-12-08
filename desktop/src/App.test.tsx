@@ -2668,7 +2668,7 @@ describe("ControlDeck", () => {
     // modifier works on either platform (`zoomIntentFromKey` accepts both) so
     // there is nothing to detect. Note the `⌘ K` row above it has the same
     // pre-existing problem and is deliberately left alone — see Open Question
-    // 5 in `prds/744-desktop-zoom-text-size.md`.
+    // 5 in `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/744-desktop-zoom-text-size.md`.
     expect(within(dialog).getByText("⌘/Ctrl + / − / 0")).toBeVisible();
   });
 
