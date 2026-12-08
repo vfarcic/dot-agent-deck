@@ -237,7 +237,7 @@ fn background_002_subagent_pairing_bounds_and_codex_hooks() {
     }
 }
 
-/// Scenario: Send the payloads the deck's OpenCode plugin sends for a root session that starts a subagent's child session, through the real `hook --agent opencode` CLI. The child's start and tool call leave the live turn's status alone; after the root goes idle the card reads Idle with `Background: 1 subagent`, the child going busy again does not double-count, and the child going idle clears the line while the card stays Idle.
+/// Scenario: Send the payloads the deck's OpenCode plugin sends for a root session that starts a subagent's child session, through the real `hook --agent opencode` CLI. The child's start and tool call leave the live turn's status alone; after the root goes idle the card reads Waiting with `Background: 1 subagent`, since the root started that child in the turn that just ended (issue #2690); the child going busy again neither double-counts nor moves the card, and the child going idle clears the line and returns the card to Idle.
 #[spec("status/background/010")]
 #[test]
 fn background_010_opencode_child_session_counts_as_a_subagent() {
@@ -276,13 +276,17 @@ fn background_010_opencode_child_session_counts_as_a_subagent() {
         "the root's idle broadcast carries the running child: {ended}"
     );
     f.assert_subagents(1);
-    assert_eq!(f.live()["status"], json!("Idle"));
+    assert_eq!(
+        f.live()["status"],
+        json!("Waiting"),
+        "issue #2690: a child the ended turn started is awaited"
+    );
     assert!(
         f.deck
             .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(10)), |grid| {
-                grid.contains("Idle") && grid.contains("Background: 1 subagent")
+                grid.contains("Waiting") && grid.contains("Background: 1 subagent")
             }),
-        "Idle and the background subagent must be visible:\n{}",
+        "Waiting and the background subagent must be visible:\n{}",
         f.deck.snapshot_grid()
     );
     let original = f.live()["background"].clone();
@@ -299,7 +303,7 @@ fn background_010_opencode_child_session_counts_as_a_subagent() {
     );
     assert_eq!(
         f.live()["status"],
-        json!("Idle"),
+        json!("Waiting"),
         "a background child's tool call does not turn the ended turn Working"
     );
 
@@ -307,10 +311,12 @@ fn background_010_opencode_child_session_counts_as_a_subagent() {
     f.assert_subagents(0);
     assert_eq!(f.live()["status"], json!("Idle"));
     assert!(
-        f.deck
-            .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(10)), |grid| {
-                grid.contains("Idle") && !grid.contains("Background:")
-            }),
+        f.deck.wait_for_grid_predicate_within(
+            common::load_scaled(Duration::from_secs(10)),
+            |grid| {
+                grid.contains("Idle") && !grid.contains("Waiting") && !grid.contains("Background:")
+            }
+        ),
         "the line clears when the child goes idle:\n{}",
         f.deck.snapshot_grid()
     );

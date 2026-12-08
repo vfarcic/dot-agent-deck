@@ -15,7 +15,7 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 | compacting | **Compacting** | `Compacting` | The agent is compressing its context window. | Nothing. |
 | needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane, or in the desktop app [by voice](desktop/voice-typing.md#answering-an-agents-question). In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
 | idle | **Idle** | `Idle` | The agent finished its turn and waits for a prompt. | Give it the next prompt. |
-| waiting | **Waiting** | `Waiting` | The turn ended while a command started in it still runs, such as a build or a server ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when the command ends. You can still prompt it. |
+| waiting | **Waiting** | `Waiting` | The turn ended while a command or subagent started in it still runs, such as a build, a server or a subagent reviewing code ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when they end. You can still prompt it. |
 | error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |
 | blocked | **Blocked** | `Blocked` | The agent's provider refused it because a usage limit or credit pool is exhausted. | Wait for the limit to reset, switch account or provider, or add credit ([Blocked](#blocked)). |
 | running | **No agent** | — | The pane runs no agent the deck recognises (such as a shell), or the agent has not reported yet. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
@@ -70,19 +70,20 @@ Background: 2 commands, 1 subagent · 3h 12m
 
 The time is the oldest one's; it shows counts only when the time is unknown. The line goes when the last one ends, and is hidden during a turn. In the desktop app it is in the agent's pane and on its tile on the Daemons screen; in the TUI, on the card under `Dir:`.
 
-- **Waiting** shows when a command started in the turn that just ended still runs. It turns **Idle** when those commands end, or when the agent ends another turn (turns the agent starts by itself to report finished background work do not count). So a dev server reads **Waiting** until it exits or you send the agent any prompt.
-- **Idle** with the line shows when everything still running was started in an earlier turn, or only subagents run.
+- **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn (turns the agent starts by itself to report finished background work do not count). So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
+- **Idle** with the line shows when everything still running was started in an earlier turn.
 
-While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command, ask the agent or stop it in the pane.
+While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command or subagent, ask the agent or stop it in the pane.
 
 | | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
 |---|---|---|---|---|---|---|
-| Background commands, and **Waiting** | Yes | Yes | Yes | Yes | Yes | Yes |
-| Background subagents | Yes | Yes | Yes | No | No | No |
+| Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes | Yes |
+| Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No | No |
 
 - On Windows, background commands are not counted, so no card reads **Waiting**.
-- **Waiting** does not mean the agent will pick up the command's result by itself.
-- With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it; put both on the same release.
+- Pi, Devin and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
+- **Waiting** does not mean the agent will pick up the command's or subagent's result by itself.
+- With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it, and with an older daemon a card waiting only on subagents reads **Idle**; put both on the same release.
 
 ### Blocked
 

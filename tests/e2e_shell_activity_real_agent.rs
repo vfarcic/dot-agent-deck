@@ -231,7 +231,7 @@ fn background_007_real_background_command_clears_after_scoped_kill() {
     );
 }
 
-/// Scenario: Ask real interactive Haiku Claude to launch one Haiku subagent doing three exact slow Bash steps against unique absolute start/completion sentinel paths in the fixture directory, then end the main turn immediately. The rendered card reads Idle with one background subagent (and may also count its commands), and loses the indicator only after that paired subagent's terminal hook and completion sentinel.
+/// Scenario: Ask real interactive Haiku Claude to launch one Haiku subagent doing three exact slow Bash steps against unique absolute start/completion sentinel paths in the fixture directory, then end the main turn immediately. The rendered card reads Waiting with one background subagent (and may also count its commands), since the main turn that just ended started it (issue #2690), and turns Idle without the indicator only after that paired subagent's terminal hook and completion sentinel.
 #[spec("status/background/008")]
 #[test]
 fn background_008_real_background_subagent_clears_on_paired_stop() {
@@ -313,18 +313,25 @@ fn background_008_real_background_subagent_clears_on_paired_stop() {
     }
     deck.send_keys(b"\x04");
     deck.wait_for_string("Dir:");
-    // Issue #1757: the subagent's own commands are counted as background
-    // commands too, and one first sampled before the main turn ended (or just
-    // after it) was started in that turn, so the card may read Waiting.
+    // Issue #2690: the main turn that just ended started the subagent, so the
+    // card reads Waiting, not Idle, while it runs. Read the status from the
+    // card's own title row: Claude Code's pane prints `Waiting for 1 background
+    // agent to finish` beside it, which a whole-grid match would take for it.
+    let card_title = |grid: &str| -> String {
+        grid.lines()
+            .find(|line| line.contains("ClaudeCode"))
+            .and_then(|line| line.split('┓').next())
+            .unwrap_or_default()
+            .to_string()
+    };
     assert!(
-        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| (grid
-            .contains("Idle")
-            || grid.contains("Waiting"))
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| card_title(grid)
+            .contains("● Waiting")
             && grid
                 .lines()
                 .any(|line| line.contains("Background:") && line.contains("1 subagent"))
             && !grid.contains("Working")),
-        "subagent part must survive unpaired internal stops:\n{}",
+        "the card must read Waiting while the turn's subagent runs, through unpaired internal stops:\n{}",
         deck.snapshot_grid()
     );
     // Ignore Claude's unpaired internal stops: only this start's id ends
@@ -346,9 +353,10 @@ fn background_008_real_background_subagent_clears_on_paired_stop() {
         "subagent completion sentinel is required"
     );
     assert!(
-        deck.wait_for_grid_predicate_within(Duration::from_secs(30), |grid| grid.contains("Idle")
+        deck.wait_for_grid_predicate_within(Duration::from_secs(30), |grid| card_title(grid)
+            .contains("● Idle")
             && !grid.contains("Background:")),
-        "paired SubagentStop must clear indicator:\n{}",
+        "paired SubagentStop must clear indicator and Waiting:\n{}",
         deck.snapshot_grid()
     );
 }
