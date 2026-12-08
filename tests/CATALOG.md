@@ -19,6 +19,49 @@ Platform coverage column shorthand: **mac+linux** = macOS and Linux (Windows onc
 
 Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `cargo test-fast`. L2 tests are split by whether they reach a **real agent** — **lane 1** is the credential-free `tests/e2e_*.rs` files, `cargo test-e2e`, which CI runs on every PR; **lane-2** entries below are in a file gated `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`, run by `cargo test-e2e-live`, which **runs on a developer's machine and nowhere in CI** — no e2e test reaches a real agent on a runner, and no test credential is registered on this repository (the separately credentialed agent PR reviewer is out of scope; see [`docs/develop/governance.md`](../docs/develop/governance.md#the-automated-reviewer)). Lane 2 is where the real-agent tests live and it is flaky-tolerant. Nothing here is a "pre-PR" tier any more — that obligation was removed with #502 — but this catalog is how you find the tests that cover what you changed, which rule 5 still requires you to run and to name. See [`docs/develop/e2e-lanes.md`](../docs/develop/e2e-lanes.md), and note that a lane-2 test whose preflight cannot be satisfied SKIPS and is counted as a pass.
 
+### Agent control plane (PRD #1886)
+
+#### control-plane/refuse
+
+##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
+- **Asserts:** every pre-consent client-only AttachRequest in the design's Refused set returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates its request shapes before sending them. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
+- **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements. The additive AnswerAgentPermission request is probed as raw JSON until its enum variant exists.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return failed responses; a fresh client Hello succeeds and the original pane remains running.
+- **Does not assert:** the later confirmation dialog, persistence of its answer or the allowed-stop branch (part B).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/endpoint
+
+##### control-plane/endpoint/001 — Agent panes receive the restricted endpoint while a person's shell stays a client.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and a person's ordinary shell; no real agent.
+- **Asserts:** a fresh agent receives the agent endpoint; another spawn overwrites a supplied/replayed client attach address with the filename carrying -agent before the extension. That listener refuses a client-only read even from outside the daemon's panes. A client-started shell retains the client address and the client-only card list command typed into it succeeds.
+- **Does not assert:** restoring an on-disk snapshot across binary versions, named pipes, or hostile same-user filesystem access.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/endpoint/002 — Every Allowed request remains available through the agent endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes with one interrupted predecessor; no real agent.
+- **Asserts:** Hello, AgentCardCatalog, ListInterruptedWork, ShowInterrupted with a real interrupted item, ReloadSchedules and an attested AddressedMessage succeed through the agent endpoint; the addressed message reaches its recipient's inbox.
+- **Does not assert:** real-agent delivery or the separate OwnRefusal set's existing sentences.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/pty
+
+##### control-plane/pty/001 — A client-only command visibly refuses in an agent's attached terminal.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`), real TUI and vt100 grid.
+- **Agent:** synthetic Python pane executing the real CLI; no real agent.
+- **Asserts:** schedule run-now executed by the pane prints the exact shared refusal in the visible pane; the command fails and the daemon continues answering Hello.
+- **Does not assert:** confirmation UI (part B), voice controls or real-agent behavior (lane 2).
+- **Platform coverage:** mac+linux.
+
 ### Telemetry export (PRD #1741)
 
 #### telemetry/resources
@@ -8704,6 +8747,7 @@ without depending on the config struct API.
 #### dispatch/close-verb
 
 ##### dispatch/close-verb/001 — A completed single unit closes from its dispatcher's environment; its worktree is removed and its branch kept.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python dispatchers. A dispatcher closes its own completed unit through the agent endpoint while another dispatcher's unit stays live.
 - **Layer:** L2 synthetic, lane 1, real CLI/daemon with an attached `TuiDeck` (`tests/e2e_close_verb.rs`).
 - **Agent:** none — identity-recording probes that emit a synthetic `SessionStart` and exec `cat`, using their own minted pane capabilities under the default provenance policy.
 - **Asserts:** attested `work-done --done` is posted to the caller's inbox; `close <name>` exits 0 and says `closed`; the unit disappears from `ListAgents`, its clean worktree is removed before the reply, its branch remains and the dispatcher remains registered.
@@ -8722,6 +8766,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux.
 
 ##### dispatch/close-verb/004 — A sibling dispatcher cannot close another dispatcher's unit, including with force.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. Another dispatcher's unit remains refused; a claimless close from genuine agent ancestry on either endpoint uses CLOSE_REFUSED_NO_CLAIM_FROM_AGENT with NotAttested and preserves the named live pane.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_close_verb.rs`).
 - **Agent:** none — distinct live caller panes with their own minted agent identities and tokens.
 - **Asserts:** the sibling's requests exit 1 with JSON `refused` / `not-your-unit`; the unit and both dispatchers remain registered.
@@ -8856,6 +8901,7 @@ without depending on the config struct API.
 #### orchestration/roles
 
 ##### orchestration/roles/001 — Discover orchestrators and workers across folders through the roles CLI.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real roles CLI works with the agent endpoint; raw ListAgents from a pane on the client endpoint omits live sessions while the person's listing includes the fixture's prompt.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_001_lists_seats_and_filters`).
 - **Agent:** none; identity-recording Python probes emit synthetic Claude SessionStart hooks and wait in cat.
 - **Asserts:** text headers and seat markers, standalone dashes, JSON keys and values, folder filtering and its intersection with the orchestration name across two same-named teams in distinct folders.
@@ -8901,6 +8947,7 @@ without depending on the config struct API.
 - **Does not assert:** agent model parity, reply delivery or concurrent real-agent routing isolation.
 
 ##### orchestration/address/006 — `--name` and `--pane` reach one of two standalone agents in a folder; the reply names its sender.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant with only the agent attach endpoint, delivers to a standalone recipient.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_inbox_send_by_name.rs`, `orchestration_address_006_name_and_pane_reach_one_of_two_standalone_agents`).
 - **Agent:** none; identity-recording Python probes that emit a synthetic Claude SessionStart hook and wait in cat.
 - **Asserts:** with a caller, `dispatcher` and `observability` open as standalone agents in one folder, `inbox send --folder` is refused as ambiguous, naming both panes and `--name`; `--folder … --name dispatcher` and `--pane <observability>` each deliver to that agent alone; an unknown `--name` is refused and delivers nothing; `roles --json --name dispatcher` lists only the dispatcher; the reply command the deck wrote into the dispatcher's message carries `--name=caller`, and running it from the dispatcher's pane delivers to the caller alone.
@@ -17028,6 +17075,7 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 #### agent-report/cli
 
 ##### agent-report/cli/001 — An agent's published card is listed with what the deck computed.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. A real in-pane card publish --field uses the agent endpoint's catalog to publish a number rather than fallback text.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** two synthetic routing stand-ins; no real agent.
 - **Asserts:** with a user catalog adding an always-offered `explain` action, `card publish --file` from a pane (waiting status, a catalog and a custom field, a question, a custom action) exits 0 printing `Card published (revision N).`; `card list` shows the card with `report.source == "agent"`, reasons `["question","waiting"]`, the catalog field's resolved label/type/placement and the custom field's `custom`/`detail` defaults, the question's option actions with the deck-composed prompt, each action's `prompt_source` (`agent` for the deck-composed answer, which quotes the agent's question and label, and for an option's own prompt and the custom action, `catalog` for `explain`, null for `reply`), that user-configured `explain`, the custom action and the deck actions in the contract's order, `close-keep-worktree` omitted without a worktree, and `primary_action_id` on the first option; the second pane's card has `report: null`; `--json` prints the key and a higher revision.
