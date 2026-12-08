@@ -3768,10 +3768,12 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
   const params = new URLSearchParams(search);
   const check = params.get("substrate-check");
   const hold = params.get("substrate-hold");
+  const unanswered = params.get("substrate-unanswered");
   return {
     older: params.get("substrate") === "older",
     checkReport: check === "router-pass" || check === "router-fail" ? check : undefined,
     heldSaves: hold ? new Set([hold]) : undefined,
+    unansweredSaves: unanswered ? new Set([unanswered]) : undefined,
   };
 }
 
@@ -3782,7 +3784,8 @@ class FixtureDeckBridge implements DeckBridge {
    * answers every deck as a daemon that predates the settings;
    * `substrate-check=router-pass` or `router-fail` makes the check answer that
    * report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
-   * that key unanswered.
+   * that key unanswered; `substrate-unanswered=<key>` stores a save of that
+   * key and answers it as unconfirmed, as a lost reply leaves it.
    */
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import reports from "../../../tests/fixtures/substrate-check-reports.json";
-import { FIXTURE_CHECK_REPORTS, fixtureSubstrateApi, normalizeSetReply, substrateDeckChoices } from "./substrate";
+import { FIXTURE_CHECK_REPORTS, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, substrateDeckChoices } from "./substrate";
 
 const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
@@ -69,6 +69,20 @@ describe("the Substrate fixture (PRD #2662)", () => {
     await expect(api.set("deck", "router", "router.example.test:443")).resolves.toMatchObject({ state: "answered" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(answered).toBe(false);
+  });
+
+  /** Scenario: with substrate-unanswered=image a save of image is stored and answered as unconfirmed in the bridge's sentence for a lost reply, the settings read back show it, and a save of another key is answered as before. */
+  it("stores an unanswered key's save and answers it as unconfirmed", async () => {
+    const api = fixtureSubstrateApi({ unansweredSaves: new Set(["image"]) });
+    await expect(api.set("deck", "router", "router.example.test:443")).resolves.toMatchObject({ state: "answered" });
+    const reply = await api.set("deck", "image", `img@${DIGEST}`);
+    expect(reply).toEqual({ state: "unconfirmed", message: fixtureUnconfirmed("image") });
+    expect(fixtureUnconfirmed("image")).toBe(
+      "image was not confirmed: no answer was read after the request was sent (malformed daemon response: daemon closed connection before sending RESP); unknown whether the daemon acted on it. It may or may not have been saved; the settings shown are read again from the deck.",
+    );
+    const stored = await api.settings("deck");
+    if (stored.state !== "answered") throw new Error("answered");
+    expect(stored.answer.entries.find((e) => e.key === "image")).toMatchObject({ source: "set", value: `img@${DIGEST}` });
   });
 });
 

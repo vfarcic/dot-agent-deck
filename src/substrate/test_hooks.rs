@@ -5,12 +5,15 @@
 //!   change waits before it is applied, so a client shows a save that was sent
 //!   and not yet answered. The wait gives up after [`BARRIER_LIMIT`], so a
 //!   test that died cannot hold the daemon's answer for good.
+//! - [`SET_UNANSWERED_ENV`] names a file; while it exists, a person's
+//!   settings change is applied and its connection closed with no answer, so
+//!   a client shows a save whose reply was lost: not confirmed, read back.
 //! - [`REPORT_ENV`] names a JSON file holding a
 //!   [`super::check::SubstrateTestReport`]; a person's connection check
 //!   answers it instead of reaching a cluster. A file that cannot be read as
 //!   a report is ignored, and the real check runs.
 //!
-//! Both act after the daemon has refused an agent's pane, so neither changes
+//! Each acts after the daemon has refused an agent's pane, so none changes
 //! who may change the settings or run the check.
 
 use std::path::PathBuf;
@@ -20,6 +23,9 @@ use super::check::SubstrateTestReport;
 
 /// The file whose existence holds a settings change back.
 pub const SET_BARRIER_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_SET_BARRIER";
+
+/// The file whose existence drops a settings change's answer.
+pub const SET_UNANSWERED_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_SET_UNANSWERED";
 
 /// The JSON report a connection check answers instead of running.
 pub const REPORT_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT";
@@ -35,6 +41,17 @@ pub async fn set_barrier() {
     let deadline = Instant::now() + BARRIER_LIMIT;
     while tokio::fs::try_exists(&path).await.unwrap_or(false) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether [`SET_UNANSWERED_ENV`]'s file exists: a change that was applied
+/// then goes unanswered.
+pub async fn set_unanswered() -> bool {
+    match std::env::var_os(SET_UNANSWERED_ENV) {
+        Some(path) => tokio::fs::try_exists(PathBuf::from(path))
+            .await
+            .unwrap_or(false),
+        None => false,
     }
 }
 

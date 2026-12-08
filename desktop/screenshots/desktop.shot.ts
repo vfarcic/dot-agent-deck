@@ -1613,7 +1613,8 @@ const SUBSTRATE_KUBECONFIG = "/home/dev/.kube/config";
 const SUBSTRATE_IMAGE = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
 // `scene` adds the fixture's Substrate options (`substrateFixtureOptions` in
-// desktop/src/lib/bridge.ts): a held save, or a named check report.
+// desktop/src/lib/bridge.ts): a held save, an unanswered one, or a named check
+// report.
 async function openSubstrateSettings(page: Page, scene = ""): Promise<Locator> {
   await page.goto(`/?fixture=1&state=docs${scene}`);
   await page.getByTestId("open-settings").click();
@@ -1678,6 +1679,21 @@ desktopScenario("substrate-saving", async (page) => {
   const row = panel.getByTestId("substrate-row-image");
   await expect(row.getByRole("button", { name: "Saving…" })).toBeDisabled();
   await expect(row.getByRole("button", { name: "Cancel" })).toBeDisabled();
+});
+
+// The daemon wrote the save and its answer was lost
+// (`substrate-unanswered=image`): the edit is closed, the message says the
+// image was not confirmed, and the row shows the value read back.
+desktopScenario("substrate-unconfirmed", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-unanswered=image");
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByTestId("substrate-unconfirmed")).toContainText("image was not confirmed");
+  await expect(panel.getByTestId("substrate-row-image")).toContainText(SUBSTRATE_IMAGE);
+  await expect(panel.getByLabel("New value for image")).toHaveCount(0);
+  await panel.getByTestId("substrate-unconfirmed").scrollIntoViewIfNeeded();
 });
 
 // Every required setting set, then Test connection against the fixture's

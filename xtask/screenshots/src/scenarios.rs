@@ -318,6 +318,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-unconfirmed",
+        description: "The Substrate connection settings after a save whose answer was lost: the edit closed, the image not confirmed and perhaps saved, and the settings read back from the daemon.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-check-pass",
         description: "The Substrate connection check passing every piece, the router included, against a fixture cluster.",
         clients: &[Client::Tui, Client::Desktop],

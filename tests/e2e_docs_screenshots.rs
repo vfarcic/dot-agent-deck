@@ -4018,6 +4018,41 @@ fn docs_screenshot_substrate_saving() {
     deck.wait_for_string("Saved image.");
 }
 
+/// Scenario: Launch the deck with its daemon dropping the answer to a
+/// settings change it has written, press `,`, set the connection settings,
+/// select image, type an image pinned by digest and press Enter. Capture the
+/// form after the lost reply: the edit is closed, the message says image was
+/// not confirmed and may or may not have been saved, and the image row shows
+/// the value read back from the daemon.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_unconfirmed() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let lost = scratch.path().join("drop-substrate-answers");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env(
+            dot_agent_deck::substrate::test_hooks::SET_UNANSWERED_ENV,
+            lost.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    substrate_fill(&deck);
+    // From here the daemon writes each save and answers none.
+    std::fs::write(&lost, b"").expect("drop the daemon's next answer");
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-unconfirmed", |grid| {
+        grid.contains("image was not confirmed")
+            && grid.contains(SUBSTRATE_IMAGE_HEAD)
+            && !grid.contains("Saving…")
+            && !grid.contains("Enter save")
+    });
+}
+
 /// Launch the deck with its daemon answering the connection check with
 /// `report` from `tests/fixtures/substrate-check-reports.json`, set every
 /// required setting, and press `t`.
