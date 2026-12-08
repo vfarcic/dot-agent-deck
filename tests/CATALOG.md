@@ -491,9 +491,9 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** billing, exact token counts or a different agent/model.
 - **Platform coverage:** mac+linux when authenticated.
 
-##### telemetry/usage/008 — A child started from a parent pane keeps its usage under its own run id.
+##### telemetry/usage/008 — A child spawned with its parent's telemetry environment keeps its usage under its own run id.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_telemetry_usage.rs`).
-- **Agent:** offline Pi parent and child; parent requests the child through the real attach socket from inside its process.
+- **Agent:** offline Pi parent and child; a person's client starts the child through the real attach socket, supplying the parent's recorded telemetry environment in the spawn request. Dispatch has no spawn-env field, so it cannot carry the inherited values this regression checks.
 - **Asserts:** inherited usage-file and OTEL resource environment do not combine the runs; receiver spans have different run ids and separate model/aggregate token counts and estimated costs, each with completed termination.
 - **Does not assert:** work-item rollups, real-agent tool invocation or orchestration role accounting.
 - **Platform coverage:** mac+linux.

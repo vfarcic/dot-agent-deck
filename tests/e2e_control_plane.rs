@@ -2022,7 +2022,7 @@ fn control_plane_endpoint_002_allowed_requests_work_through_agent_endpoint() {
     }
 }
 
-/// Scenario: Two stand-in dispatchers each start a unit in a fixture directory. Through the agent endpoint one dispatcher cannot close the other's unit, then closes its own completed unit; the other unit remains live.
+/// Scenario: Two stand-in dispatchers each start a unit in a fixture directory and wait until close lists both registered units. Through either endpoint one dispatcher cannot close the other's unit, then closes its own completed unit; the other unit remains live.
 #[spec("dispatch/close-verb/001")]
 #[test]
 fn dispatch_close_verb_001_agent_endpoint_keeps_close_scoped_to_own_units() {
@@ -2073,6 +2073,28 @@ fn assert_scoped_close(via_agent: bool) {
             .unwrap();
         units.push(plane.ready(record["pane_id_env"].as_str().unwrap()));
     }
+    // Dispatch acknowledges before its background spawn has registered the
+    // unit. ListAgents and the stand-in's ready file only prove that the pane
+    // exists; close's own listing proves its unit-name lookup is ready too.
+    let listing = RefCell::new(Value::Null);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *listing.borrow_mut() = plane.person(json!({
+                "op":"close-agents", "selector":{"kind":"all-units"}, "dry_run":true
+            }));
+            ["own-unit", "other-unit"].into_iter().all(|name| {
+                listing.borrow()["close_report"]["targets"]
+                    .as_array()
+                    .is_some_and(|targets| {
+                        targets
+                            .iter()
+                            .any(|target| target["name"] == name && target["outcome"] == "listed")
+                    })
+            })
+        }),
+        "both live units must be listed before testing close ownership: {}",
+        listing.borrow()
+    );
     let refused = plane.cli(
         "dispatcher-a",
         &["close", "other-unit", "--yes", "--json"],
