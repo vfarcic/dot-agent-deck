@@ -196,6 +196,20 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 # Both are already in the lockfile (xtask-site's yaml-rust2, reqwest's base64).
 yaml-rust2 = "0.13"
 base64 = "0.22"
+# PRD #2662 M2: the agent link between the daemon and the agent host that runs
+# an agent in a Substrate actor (`src/agent_link`, `src/agent_host`). One
+# binary WebSocket per pane: tokio-tungstenite without its default `connect`
+# feature (no TLS, no DNS — the link rides whatever stream the transport
+# dialled), which brings tungstenite, sha1 and data-encoding, all pure Rust.
+# The host serves `/readyz` and the `/v1/link` upgrade with hyper's HTTP/1
+# server; hyper 1 and hyper-util are already in the graph as reqwest's, so
+# naming them only turns on their server halves.
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
+  "handshake",
+] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 # Issue #250: `build.rs` validates an injected `DAD_VERSION` with the EXACT
 # parser `src/version.rs` uses (`semver::Version::parse`), so the set of

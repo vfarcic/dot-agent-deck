@@ -1,0 +1,642 @@
+//! PRD #2662 M2: the agent link's frames, and their wire codec.
+//!
+//! Each frame is one binary WebSocket message: `[type u8][flags u8][body]`.
+//! Integers are big-endian. A sequenced frame's body starts with its `seq`
+//! (`u64`). The rare control frames carry JSON; the hot ones (`IN`, `OUT`,
+//! `RESIZE`, `ACK`) are binary.
+//!
+//! Flag bit 0 ([`FLAG_OPTIONAL`]) marks a frame a receiver may drop when it
+//! does not know the type, instead of failing the link: how a later link
+//! version adds a frame an older peer can ignore.
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+
+/// The link protocol version this build speaks. Separate from the
+/// TUI↔daemon `PROTOCOL_VERSION`: an agent image's deck need not be the
+/// daemon's build, only speak an overlapping link version.
+pub const LINK_VERSION: u32 = 1;
+
+/// The oldest link version this build still speaks.
+pub const MIN_LINK_VERSION: u32 = 1;
+
+/// The largest frame either side accepts, header included. `OUT` and `IN`
+/// chunks are far smaller; this bounds a hostile or broken peer.
+pub const MAX_FRAME_BYTES: usize = 4 << 20;
+
+/// A frame whose type the receiver does not know may be dropped.
+pub const FLAG_OPTIONAL: u8 = 0b0000_0001;
+
+const T_HELLO: u8 = 1;
+const T_ATTACH: u8 = 2;
+const T_START: u8 = 3;
+const T_IN: u8 = 4;
+const T_SIGNAL: u8 = 5;
+const T_RESIZE: u8 = 6;
+const T_OUT: u8 = 7;
+const T_EVENT: u8 = 8;
+const T_ACK: u8 = 9;
+const T_HOOK_REPLY: u8 = 10;
+const T_PROCS: u8 = 11;
+const T_PROCS_REPLY: u8 = 12;
+const T_ERROR: u8 = 13;
+
+/// One frame of the link, either direction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frame {
+    /// Host→daemon, the host's first frame on a connection (after the
+    /// daemon's [`Attach`] proved the session key).
+    Hello(Hello),
+    /// Daemon→host, the daemon's first frame on a connection.
+    Attach(Attach),
+    /// A frame of the direction's single ordered log, numbered by `seq`.
+    Seq(u64, Sequenced),
+    /// Daemon→host: the pane's size. Not sequenced: the latest wins, and the
+    /// daemon sends it again after every attach.
+    Resize { rows: u16, cols: u16 },
+    /// Both: everything up to and including this `seq` was applied.
+    Ack(u64),
+    /// Daemon→host: bytes the daemon's hook socket answered a relayed hook
+    /// connection with; `fin` once the daemon closed it. Best effort.
+    HookReply {
+        conn: u32,
+        fin: bool,
+        bytes: Vec<u8>,
+    },
+    /// Daemon→host: list the actor's processes.
+    Procs { req: u32 },
+    /// Host→daemon: the answer to [`Frame::Procs`].
+    ProcsReply(ProcsReply),
+    /// Either: the link cannot go on; the sender closes after it.
+    Error(LinkError),
+}
+
+/// The frames of a direction's ordered log. Host→daemon: `Out` and `Event`.
+/// Daemon→host: `Start`, `In` and `Signal`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sequenced {
+    /// Start generation `spec.generation` of the agent.
+    Start(StartSpec),
+    /// Keystrokes for the running generation.
+    In(Vec<u8>),
+    /// Send `signo` to the process group of generation `generation`.
+    Signal { generation: u32, signo: i32 },
+    /// Terminal output of generation `generation`.
+    Out { generation: u32, bytes: Vec<u8> },
+    /// Everything else the host reports, in order with the output.
+    Event(Event),
+}
+
+impl Sequenced {
+    /// The bytes this entry holds, which the log's bounds count.
+    pub fn weight(&self) -> usize {
+        match self {
+            Sequenced::In(bytes) | Sequenced::Out { bytes, .. } => bytes.len() + 16,
+            Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
+            _ => 64,
+        }
+    }
+}
+
+/// What the host's state is, as its [`Hello`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostState {
+    /// No agent was ever started (the host booted empty).
+    Empty,
+    /// A generation is running.
+    Running,
+    /// The last generation exited.
+    Exited,
+}
+
+/// The host's greeting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub link: u32,
+    pub min_link: u32,
+    pub host_version: String,
+    /// Random per host process: a different one means the host restarted
+    /// and its logs are new.
+    pub boot_id: String,
+    pub state: HostState,
+    /// The latest generation started, 0 before any.
+    pub generation: u32,
+    /// The oldest `seq` still in the host's outbound log, 0 when empty.
+    pub out_head: u64,
+    /// The newest `seq` the host has assigned, 0 before any.
+    pub out_tail: u64,
+    /// The newest daemon→host `seq` the host applied: the daemon replays
+    /// from the one after it.
+    pub in_applied: u64,
+}
+
+/// The daemon's greeting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attach {
+    pub link: u32,
+    pub min_link: u32,
+    pub daemon_version: String,
+    /// The session key, hex: the first attach claims the host with it, and
+    /// every later one must present the same.
+    pub session_key: String,
+    /// The newest host→daemon `seq` the daemon applied: the host replays
+    /// from the one after it.
+    pub out_acked: u64,
+}
+
+/// What generation of the agent to start, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartSpec {
+    pub generation: u32,
+    #[serde(default)]
+    pub agent_type: Option<String>,
+    /// The command line, run as the daemon runs a local pane's: through the
+    /// shell when it needs one. `None` starts the shell.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The shell for the `-c` wrap and the no-command case; the host's own
+    /// default when `None`.
+    #[serde(default)]
+    pub shell: Option<String>,
+    /// The working directory inside the host. `None` is the host's work
+    /// directory.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The agent's environment overlay. The host adds its own endpoints
+    /// (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_EXE`, `HOME`), which win.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    pub rows: u16,
+    pub cols: u16,
+    /// The pane's tab membership, as the daemon records it; carried for the
+    /// host's own records, not acted on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<serde_json::Value>,
+}
+
+/// The host's reports, in the outbound log beside the output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    /// One relayed hook connection's bytes (base64), read until its EOF.
+    Hook { conn: u32, data: String },
+    /// Generation `generation` started.
+    Started {
+        generation: u32,
+        #[serde(default)]
+        pid: Option<u32>,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    /// Generation `generation` ended: the last thing the daemon sees of it.
+    Exited {
+        generation: u32,
+        #[serde(default)]
+        code: Option<u32>,
+        #[serde(default)]
+        signal: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// The host's outbound log overflowed while nobody acked it: the
+    /// entries numbered `lost_from..=lost_to` were dropped.
+    Gap { lost_from: u64, lost_to: u64 },
+}
+
+impl Event {
+    /// A hook event carrying `bytes`.
+    pub fn hook(conn: u32, bytes: &[u8]) -> Self {
+        Event::Hook {
+            conn,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+    }
+
+    /// A hook event's bytes; `None` for another event or bad base64.
+    pub fn hook_bytes(&self) -> Option<Vec<u8>> {
+        match self {
+            Event::Hook { data, .. } => base64::engine::general_purpose::STANDARD.decode(data).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// One process in the actor, as `/proc` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub pgid: i32,
+    pub sid: i32,
+    pub state: String,
+    pub comm: String,
+    pub start_ticks: u64,
+    pub cpu_ticks: u64,
+}
+
+/// The answer to a [`Frame::Procs`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcsReply {
+    pub req: u32,
+    pub procs: Vec<ProcInfo>,
+    /// The running generation's process group, `None` when none runs.
+    #[serde(default)]
+    pub agent_pgid: Option<i32>,
+}
+
+/// Why the link ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkError {
+    pub code: String,
+    pub message: String,
+}
+
+impl LinkError {
+    /// The attach presented a session key other than the one that claimed
+    /// the host.
+    pub const UNAUTHORIZED: &'static str = "unauthorized";
+    /// The two sides share no link version.
+    pub const INCOMPATIBLE: &'static str = "incompatible";
+    /// The peer sent something the protocol does not allow there.
+    pub const PROTOCOL: &'static str = "protocol";
+
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+/// A frame that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FrameError {
+    #[error("empty frame")]
+    Empty,
+    #[error("frame of {0} bytes is over the {MAX_FRAME_BYTES}-byte limit")]
+    TooLarge(usize),
+    #[error("frame type {0} is unknown and not optional")]
+    UnknownType(u8),
+    #[error("frame type {0} is truncated")]
+    Truncated(u8),
+    #[error("frame type {ty} has a bad body: {why}")]
+    BadBody { ty: u8, why: String },
+}
+
+/// The link versions both sides speak, or `None`: the newest version in the
+/// overlap of `[ours_min, ours]` and `[theirs_min, theirs]`.
+pub fn negotiate(ours: u32, ours_min: u32, theirs: u32, theirs_min: u32) -> Option<u32> {
+    let top = ours.min(theirs);
+    (top >= ours_min.max(theirs_min)).then_some(top)
+}
+
+impl Frame {
+    /// The frame as one WebSocket message's bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Frame::Hello(hello) => json_frame(&mut out, T_HELLO, hello),
+            Frame::Attach(attach) => json_frame(&mut out, T_ATTACH, attach),
+            Frame::Seq(seq, body) => {
+                let ty = match body {
+                    Sequenced::Start(_) => T_START,
+                    Sequenced::In(_) => T_IN,
+                    Sequenced::Signal { .. } => T_SIGNAL,
+                    Sequenced::Out { .. } => T_OUT,
+                    Sequenced::Event(_) => T_EVENT,
+                };
+                out.extend_from_slice(&[ty, 0]);
+                out.extend_from_slice(&seq.to_be_bytes());
+                match body {
+                    Sequenced::Start(spec) => {
+                        out.extend_from_slice(&serde_json::to_vec(spec).expect("spec serializes"))
+                    }
+                    Sequenced::In(bytes) => out.extend_from_slice(bytes),
+                    Sequenced::Signal { generation, signo } => {
+                        out.extend_from_slice(&generation.to_be_bytes());
+                        out.extend_from_slice(&signo.to_be_bytes());
+                    }
+                    Sequenced::Out { generation, bytes } => {
+                        out.extend_from_slice(&generation.to_be_bytes());
+                        out.extend_from_slice(bytes);
+                    }
+                    Sequenced::Event(event) => {
+                        out.extend_from_slice(&serde_json::to_vec(event).expect("event serializes"))
+                    }
+                }
+            }
+            Frame::Resize { rows, cols } => {
+                out.extend_from_slice(&[T_RESIZE, 0]);
+                out.extend_from_slice(&rows.to_be_bytes());
+                out.extend_from_slice(&cols.to_be_bytes());
+            }
+            Frame::Ack(seq) => {
+                out.extend_from_slice(&[T_ACK, 0]);
+                out.extend_from_slice(&seq.to_be_bytes());
+            }
+            Frame::HookReply { conn, fin, bytes } => {
+                out.extend_from_slice(&[T_HOOK_REPLY, 0]);
+                out.extend_from_slice(&conn.to_be_bytes());
+                out.push(u8::from(*fin));
+                out.extend_from_slice(bytes);
+            }
+            Frame::Procs { req } => {
+                out.extend_from_slice(&[T_PROCS, 0]);
+                out.extend_from_slice(&req.to_be_bytes());
+            }
+            Frame::ProcsReply(reply) => json_frame(&mut out, T_PROCS_REPLY, reply),
+            Frame::Error(error) => json_frame(&mut out, T_ERROR, error),
+        }
+        out
+    }
+
+    /// Read one message. `Ok(None)` is an optional frame of a type this
+    /// build does not know, which the caller drops.
+    pub fn decode(bytes: &[u8]) -> Result<Option<Frame>, FrameError> {
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err(FrameError::TooLarge(bytes.len()));
+        }
+        let [ty, flags, body @ ..] = bytes else {
+            return Err(if bytes.is_empty() {
+                FrameError::Empty
+            } else {
+                FrameError::Truncated(bytes[0])
+            });
+        };
+        let ty = *ty;
+        let frame = match ty {
+            T_HELLO => Frame::Hello(json_body(ty, body)?),
+            T_ATTACH => Frame::Attach(json_body(ty, body)?),
+            T_START | T_IN | T_SIGNAL | T_OUT | T_EVENT => {
+                let (seq, rest) = split_u64(ty, body)?;
+                let seq_body = match ty {
+                    T_START => Sequenced::Start(json_body(ty, rest)?),
+                    T_IN => Sequenced::In(rest.to_vec()),
+                    T_SIGNAL => {
+                        let (generation, rest) = split_u32(ty, rest)?;
+                        let signo: [u8; 4] =
+                            rest.try_into().map_err(|_| FrameError::Truncated(ty))?;
+                        Sequenced::Signal {
+                            generation,
+                            signo: i32::from_be_bytes(signo),
+                        }
+                    }
+                    T_OUT => {
+                        let (generation, rest) = split_u32(ty, rest)?;
+                        Sequenced::Out {
+                            generation,
+                            bytes: rest.to_vec(),
+                        }
+                    }
+                    _ => Sequenced::Event(json_body(ty, rest)?),
+                };
+                Frame::Seq(seq, seq_body)
+            }
+            T_RESIZE => {
+                let [r0, r1, c0, c1] = body else {
+                    return Err(FrameError::Truncated(ty));
+                };
+                Frame::Resize {
+                    rows: u16::from_be_bytes([*r0, *r1]),
+                    cols: u16::from_be_bytes([*c0, *c1]),
+                }
+            }
+            T_ACK => {
+                let (seq, rest) = split_u64(ty, body)?;
+                if !rest.is_empty() {
+                    return Err(FrameError::BadBody {
+                        ty,
+                        why: "trailing bytes".into(),
+                    });
+                }
+                Frame::Ack(seq)
+            }
+            T_HOOK_REPLY => {
+                let (conn, rest) = split_u32(ty, body)?;
+                let [fin, bytes @ ..] = rest else {
+                    return Err(FrameError::Truncated(ty));
+                };
+                Frame::HookReply {
+                    conn,
+                    fin: *fin != 0,
+                    bytes: bytes.to_vec(),
+                }
+            }
+            T_PROCS => {
+                let req: [u8; 4] = body.try_into().map_err(|_| FrameError::Truncated(ty))?;
+                Frame::Procs {
+                    req: u32::from_be_bytes(req),
+                }
+            }
+            T_PROCS_REPLY => Frame::ProcsReply(json_body(ty, body)?),
+            T_ERROR => Frame::Error(json_body(ty, body)?),
+            unknown if flags & FLAG_OPTIONAL != 0 => {
+                tracing::debug!(
+                    ty = unknown,
+                    "agent link: dropping an optional frame of an unknown type"
+                );
+                return Ok(None);
+            }
+            unknown => return Err(FrameError::UnknownType(unknown)),
+        };
+        Ok(Some(frame))
+    }
+}
+
+fn json_frame(out: &mut Vec<u8>, ty: u8, body: &impl Serialize) {
+    out.extend_from_slice(&[ty, 0]);
+    out.extend_from_slice(&serde_json::to_vec(body).expect("a link body serializes"));
+}
+
+fn json_body<T: for<'de> Deserialize<'de>>(ty: u8, body: &[u8]) -> Result<T, FrameError> {
+    serde_json::from_slice(body).map_err(|e| FrameError::BadBody {
+        ty,
+        why: e.to_string(),
+    })
+}
+
+fn split_u64(ty: u8, body: &[u8]) -> Result<(u64, &[u8]), FrameError> {
+    let (head, rest) = body.split_at_checked(8).ok_or(FrameError::Truncated(ty))?;
+    Ok((u64::from_be_bytes(head.try_into().expect("8 bytes")), rest))
+}
+
+fn split_u32(ty: u8, body: &[u8]) -> Result<(u32, &[u8]), FrameError> {
+    let (head, rest) = body.split_at_checked(4).ok_or(FrameError::Truncated(ty))?;
+    Ok((u32::from_be_bytes(head.try_into().expect("4 bytes")), rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_frame() -> Vec<Frame> {
+        vec![
+            Frame::Hello(Hello {
+                link: 1,
+                min_link: 1,
+                host_version: "1.2.3".into(),
+                boot_id: "b".into(),
+                state: HostState::Running,
+                generation: 2,
+                out_head: 5,
+                out_tail: 9,
+                in_applied: 4,
+            }),
+            Frame::Attach(Attach {
+                link: 1,
+                min_link: 1,
+                daemon_version: "1.2.3".into(),
+                session_key: "ab".repeat(32),
+                out_acked: 7,
+            }),
+            Frame::Seq(
+                1,
+                Sequenced::Start(StartSpec {
+                    generation: 1,
+                    agent_type: Some("claude".into()),
+                    command: Some("claude --model haiku".into()),
+                    shell: None,
+                    cwd: Some("/deck/work".into()),
+                    env: vec![("A".into(), "b".into())],
+                    rows: 24,
+                    cols: 80,
+                    role: None,
+                }),
+            ),
+            Frame::Seq(2, Sequenced::In(b"ls\r".to_vec())),
+            Frame::Seq(
+                3,
+                Sequenced::Signal {
+                    generation: 1,
+                    signo: 15,
+                },
+            ),
+            Frame::Seq(
+                u64::MAX,
+                Sequenced::Out {
+                    generation: 3,
+                    bytes: vec![0, 255, 27, b'['],
+                },
+            ),
+            Frame::Seq(4, Sequenced::Event(Event::hook(9, b"{\"x\":1}\n"))),
+            Frame::Seq(
+                5,
+                Sequenced::Event(Event::Exited {
+                    generation: 1,
+                    code: Some(0),
+                    signal: None,
+                    error: None,
+                }),
+            ),
+            Frame::Seq(
+                6,
+                Sequenced::Event(Event::Gap {
+                    lost_from: 1,
+                    lost_to: 3,
+                }),
+            ),
+            Frame::Resize {
+                rows: 50,
+                cols: 200,
+            },
+            Frame::Ack(42),
+            Frame::HookReply {
+                conn: 3,
+                fin: true,
+                bytes: b"ok\n".to_vec(),
+            },
+            Frame::Procs { req: 8 },
+            Frame::ProcsReply(ProcsReply {
+                req: 8,
+                procs: vec![ProcInfo {
+                    pid: 10,
+                    ppid: 1,
+                    pgid: 10,
+                    sid: 10,
+                    state: "S".into(),
+                    comm: "claude".into(),
+                    start_ticks: 100,
+                    cpu_ticks: 3,
+                }],
+                agent_pgid: Some(10),
+            }),
+            Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
+        ]
+    }
+
+    /// Every frame type reads back as the frame that was written.
+    #[test]
+    fn every_frame_round_trips() {
+        for frame in every_frame() {
+            let bytes = frame.encode();
+            assert_eq!(
+                Frame::decode(&bytes).expect("decodes"),
+                Some(frame.clone()),
+                "{frame:?}"
+            );
+        }
+    }
+
+    /// A frame cut short anywhere is an error, never a different frame and
+    /// never a panic.
+    #[test]
+    fn a_truncated_frame_is_an_error() {
+        for frame in every_frame() {
+            let bytes = frame.encode();
+            for len in 0..bytes.len() {
+                let cut = &bytes[..len];
+                // A JSON or byte-payload body can be legitimately shorter, so
+                // only require that a cut never decodes as a frame of another
+                // type or panics.
+                if let Ok(Some(decoded)) = Frame::decode(cut) {
+                    assert_eq!(
+                        std::mem::discriminant(&decoded),
+                        std::mem::discriminant(&frame)
+                    );
+                }
+            }
+        }
+        assert_eq!(Frame::decode(&[]), Err(FrameError::Empty));
+        assert_eq!(
+            Frame::decode(&[T_ACK, 0, 1]),
+            Err(FrameError::Truncated(T_ACK))
+        );
+    }
+
+    /// An unknown type is dropped when the sender marked it optional, and
+    /// fails the link otherwise.
+    #[test]
+    fn an_unknown_type_is_dropped_only_when_optional() {
+        assert_eq!(Frame::decode(&[200, FLAG_OPTIONAL, 1, 2]), Ok(None));
+        assert_eq!(
+            Frame::decode(&[200, 0, 1, 2]),
+            Err(FrameError::UnknownType(200))
+        );
+    }
+
+    /// A frame over the limit is refused before its body is read.
+    #[test]
+    fn an_oversized_frame_is_refused() {
+        let big = vec![T_IN; MAX_FRAME_BYTES + 1];
+        assert_eq!(
+            Frame::decode(&big),
+            Err(FrameError::TooLarge(MAX_FRAME_BYTES + 1))
+        );
+    }
+
+    /// The newest common version, or none.
+    #[test]
+    fn versions_negotiate_to_the_newest_in_the_overlap() {
+        assert_eq!(negotiate(1, 1, 1, 1), Some(1));
+        assert_eq!(negotiate(3, 1, 2, 2), Some(2));
+        assert_eq!(negotiate(1, 1, 3, 2), None);
+    }
+
+    /// A hook event's bytes survive the base64 body, binary included.
+    #[test]
+    fn hook_bytes_round_trip() {
+        let raw = [0u8, 10, 255, b'{'];
+        assert_eq!(Event::hook(1, &raw).hook_bytes(), Some(raw.to_vec()));
+    }
+}

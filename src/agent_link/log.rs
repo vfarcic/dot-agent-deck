@@ -1,0 +1,370 @@
+//! PRD #2662 M2: one direction of the agent link as an ordered log.
+//!
+//! The sender numbers every sequenced frame ([`OutLog::push`]) and keeps it
+//! until the peer acknowledges it ([`OutLog::ack`]); a reconnect replays
+//! what is past the peer's `applied` ([`OutLog::after`]). The receiver keeps
+//! one number ([`Applied`]) and drops anything at or below it, which removes
+//! the overlap a replay can send twice. Together: every frame is applied
+//! exactly once, in order, across any number of cuts — unless the sender's
+//! bound dropped it, which the sender reports with an [`Event::Gap`].
+
+use std::collections::VecDeque;
+
+use super::frame::{Event, Sequenced};
+
+/// The host's outbound log keeps this many bytes of unacked `OUT`/`EVENT`
+/// entries: 8× the daemon's 1 MiB scrollback.
+pub const HOST_LOG_BYTES: usize = 8 << 20;
+
+/// The host's outbound log keeps at most this many unacked hook events.
+pub const HOST_LOG_HOOKS: usize = 4096;
+
+/// The daemon's outbound log (keystrokes, starts, signals) keeps this many
+/// bytes; past it, a write fails rather than the log growing.
+pub const DAEMON_LOG_BYTES: usize = 256 << 10;
+
+/// What a log does when it is full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// The host's: drop the oldest output (and, past `max_hooks`, the oldest
+    /// hook events), never a `started` or `exited`, and say so with a gap.
+    DropOldestOutput { max_bytes: usize, max_hooks: usize },
+    /// The daemon's: refuse the new entry.
+    Refuse { max_bytes: usize },
+}
+
+impl Bound {
+    /// The host's bound.
+    pub const HOST: Bound = Bound::DropOldestOutput {
+        max_bytes: HOST_LOG_BYTES,
+        max_hooks: HOST_LOG_HOOKS,
+    };
+    /// The daemon's bound.
+    pub const DAEMON: Bound = Bound::Refuse {
+        max_bytes: DAEMON_LOG_BYTES,
+    };
+}
+
+/// A push the [`Bound::Refuse`] bound turned away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the agent link's outbound log is full ({bytes} bytes waiting for the agent host)")]
+pub struct LogFull {
+    pub bytes: usize,
+}
+
+/// The sender's half: numbered entries kept until acknowledged.
+#[derive(Debug)]
+pub struct OutLog {
+    entries: VecDeque<(u64, Sequenced)>,
+    /// The `seq` the last pushed entry got; 0 before any.
+    tail: u64,
+    /// The newest `seq` the peer acknowledged.
+    acked: u64,
+    bytes: usize,
+    hooks: usize,
+    bound: Bound,
+}
+
+impl OutLog {
+    pub fn new(bound: Bound) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            tail: 0,
+            acked: 0,
+            bytes: 0,
+            hooks: 0,
+            bound,
+        }
+    }
+
+    /// Number `body` and keep it until acknowledged; its `seq`.
+    pub fn push(&mut self, body: Sequenced) -> Result<u64, LogFull> {
+        let weight = body.weight();
+        if let Bound::Refuse { max_bytes } = self.bound
+            && !self.entries.is_empty()
+            && self.bytes + weight > max_bytes
+        {
+            return Err(LogFull { bytes: self.bytes });
+        }
+        let seq = self.append(body);
+        if let Bound::DropOldestOutput {
+            max_bytes,
+            max_hooks,
+        } = self.bound
+        {
+            self.shed(max_bytes, max_hooks);
+        }
+        Ok(seq)
+    }
+
+    fn append(&mut self, body: Sequenced) -> u64 {
+        self.tail += 1;
+        self.bytes += body.weight();
+        if is_hook(&body) {
+            self.hooks += 1;
+        }
+        self.entries.push_back((self.tail, body));
+        self.tail
+    }
+
+    /// Drop the oldest output, then the oldest hook events, until the log
+    /// is within its bound, and report what went as one gap at the tail,
+    /// widening (and replacing) an unacked gap already there.
+    fn shed(&mut self, max_bytes: usize, max_hooks: usize) {
+        let mut lost: Option<(u64, u64)> = None;
+        let mut widen = |seq: u64| {
+            lost = Some(match lost {
+                Some((from, to)) => (from.min(seq), to.max(seq)),
+                None => (seq, seq),
+            });
+        };
+        while self.hooks > max_hooks {
+            let Some(at) = self.entries.iter().position(|(_, b)| is_hook(b)) else {
+                break;
+            };
+            let (seq, body) = self.entries.remove(at).expect("position is in range");
+            self.forget(&body);
+            widen(seq);
+        }
+        while self.bytes > max_bytes {
+            let Some(at) = self
+                .entries
+                .iter()
+                .position(|(_, b)| matches!(b, Sequenced::Out { .. }))
+            else {
+                break;
+            };
+            let (seq, body) = self.entries.remove(at).expect("position is in range");
+            self.forget(&body);
+            widen(seq);
+        }
+        let Some((mut from, mut to)) = lost else {
+            return;
+        };
+        if let Some(at) = self
+            .entries
+            .iter()
+            .position(|(_, b)| matches!(b, Sequenced::Event(Event::Gap { .. })))
+        {
+            let (_, body) = self.entries.remove(at).expect("position is in range");
+            self.forget(&body);
+            if let Sequenced::Event(Event::Gap { lost_from, lost_to }) = body {
+                from = from.min(lost_from);
+                to = to.max(lost_to);
+            }
+        }
+        self.append(Sequenced::Event(Event::Gap {
+            lost_from: from,
+            lost_to: to,
+        }));
+    }
+
+    fn forget(&mut self, body: &Sequenced) {
+        self.bytes -= body.weight();
+        if is_hook(body) {
+            self.hooks -= 1;
+        }
+    }
+
+    /// The peer applied everything up to `seq`: forget it.
+    pub fn ack(&mut self, seq: u64) {
+        let seq = seq.min(self.tail);
+        if seq <= self.acked {
+            return;
+        }
+        self.acked = seq;
+        while let Some((front, _)) = self.entries.front() {
+            if *front > seq {
+                break;
+            }
+            let (_, body) = self.entries.pop_front().expect("front exists");
+            self.forget(&body);
+        }
+    }
+
+    /// The kept entries numbered after `seq`, oldest first.
+    pub fn after(&self, seq: u64) -> impl Iterator<Item = &(u64, Sequenced)> {
+        self.entries.iter().filter(move |(s, _)| *s > seq)
+    }
+
+    /// The oldest kept `seq`, 0 when nothing is kept.
+    pub fn head(&self) -> u64 {
+        self.entries.front().map_or(0, |(s, _)| *s)
+    }
+
+    /// The newest `seq` assigned, 0 before any.
+    pub fn tail(&self) -> u64 {
+        self.tail
+    }
+
+    /// The newest `seq` the peer acknowledged.
+    pub fn acked(&self) -> u64 {
+        self.acked
+    }
+
+    /// The bytes the kept entries weigh.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// How many entries are kept.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn is_hook(body: &Sequenced) -> bool {
+    matches!(body, Sequenced::Event(Event::Hook { .. }))
+}
+
+/// The receiver's half: the newest `seq` applied.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Applied(pub u64);
+
+impl Applied {
+    /// Whether the entry numbered `seq` is new, recording it as applied
+    /// when it is. A replay's overlap, and anything older, is not.
+    pub fn admit(&mut self, seq: u64) -> bool {
+        if seq <= self.0 {
+            return false;
+        }
+        self.0 = seq;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out(n: usize) -> Sequenced {
+        Sequenced::Out {
+            generation: 1,
+            bytes: vec![b'x'; n],
+        }
+    }
+
+    /// Entries are numbered from 1 and replayed from the peer's applied.
+    #[test]
+    fn entries_are_numbered_and_replayed_after_a_seq() {
+        let mut log = OutLog::new(Bound::DAEMON);
+        for _ in 0..5 {
+            log.push(Sequenced::In(b"a".to_vec())).unwrap();
+        }
+        assert_eq!(log.tail(), 5);
+        let after: Vec<u64> = log.after(2).map(|(s, _)| *s).collect();
+        assert_eq!(after, vec![3, 4, 5]);
+    }
+
+    /// An ack forgets what it covers and never more than was assigned.
+    #[test]
+    fn an_ack_forgets_what_it_covers() {
+        let mut log = OutLog::new(Bound::DAEMON);
+        for _ in 0..5 {
+            log.push(Sequenced::In(b"a".to_vec())).unwrap();
+        }
+        log.ack(3);
+        assert_eq!(log.head(), 4);
+        assert_eq!(log.len(), 2);
+        log.ack(2);
+        assert_eq!(log.acked(), 3, "an older ack moves nothing back");
+        log.ack(99);
+        assert!(log.is_empty());
+        assert_eq!(log.acked(), 5, "an ack past the tail stops at the tail");
+        assert_eq!(log.bytes(), 0);
+    }
+
+    /// The daemon's bound refuses rather than grows, but never refuses the
+    /// first entry of an empty log.
+    #[test]
+    fn the_daemon_bound_refuses_when_full() {
+        let mut log = OutLog::new(Bound::Refuse { max_bytes: 100 });
+        log.push(Sequenced::In(vec![0; 500]))
+            .expect("an empty log takes one");
+        assert!(log.push(Sequenced::In(vec![0; 1])).is_err());
+        log.ack(1);
+        log.push(Sequenced::In(vec![0; 10])).expect("room again");
+    }
+
+    /// The host's bound drops the oldest output, never a start or an exit,
+    /// and reports one gap that widens as more goes.
+    #[test]
+    fn the_host_bound_drops_oldest_output_and_reports_one_gap() {
+        let mut log = OutLog::new(Bound::DropOldestOutput {
+            max_bytes: 1000,
+            max_hooks: 10,
+        });
+        log.push(Sequenced::Event(Event::Started {
+            generation: 1,
+            pid: Some(5),
+            cwd: None,
+        }))
+        .unwrap();
+        for _ in 0..30 {
+            log.push(out(100)).unwrap();
+        }
+        assert!(
+            log.bytes() <= 1000 + 64,
+            "within the bound: {}",
+            log.bytes()
+        );
+        let entries: Vec<_> = log.after(0).cloned().collect();
+        assert!(
+            matches!(entries[0].1, Sequenced::Event(Event::Started { .. })),
+            "the start is kept"
+        );
+        let gaps: Vec<_> = entries
+            .iter()
+            .filter_map(|(_, b)| match b {
+                Sequenced::Event(Event::Gap { lost_from, lost_to }) => Some((*lost_from, *lost_to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1, "one gap, widened: {gaps:?}");
+        let (from, to) = gaps[0];
+        assert_eq!(from, 2, "the oldest output went first");
+        let kept_out: Vec<u64> = entries
+            .iter()
+            .filter(|(_, b)| matches!(b, Sequenced::Out { .. }))
+            .map(|(s, _)| *s)
+            .collect();
+        assert!(kept_out.iter().all(|s| *s > to), "{kept_out:?} after {to}");
+    }
+
+    /// Past the hook cap the oldest hook events go, with a gap.
+    #[test]
+    fn the_host_bound_caps_hook_events() {
+        let mut log = OutLog::new(Bound::DropOldestOutput {
+            max_bytes: 1 << 20,
+            max_hooks: 3,
+        });
+        for conn in 0..6 {
+            log.push(Sequenced::Event(Event::hook(conn, b"{}")))
+                .unwrap();
+        }
+        let hooks: Vec<u32> = log
+            .after(0)
+            .filter_map(|(_, b)| match b {
+                Sequenced::Event(Event::Hook { conn, .. }) => Some(*conn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hooks, vec![3, 4, 5]);
+    }
+
+    /// A replay's overlap is not applied twice.
+    #[test]
+    fn applied_admits_each_seq_once() {
+        let mut applied = Applied::default();
+        assert!(applied.admit(1));
+        assert!(applied.admit(2));
+        assert!(!applied.admit(2));
+        assert!(!applied.admit(1));
+        assert!(applied.admit(5), "a gap in numbering is admitted");
+        assert!(!applied.admit(4));
+    }
+}

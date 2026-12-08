@@ -20538,3 +20538,12 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** each report in `tests/fixtures/substrate-check-reports.json` (every piece passing, and the same with the router answering `502`) equals the report the daemon's verdict functions build for the same inputs, state, sentence and remedy alike, so the TUI capture (whose daemon answers the fixture) and the desktop fixture show no wording the daemon never writes.
 - **Does not assert:** that the desktop fixture's copy matches the file (`desktop/src/lib/substrate.test.ts` does), or a real cluster's answers (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
+
+#### substrate/stream
+
+##### substrate/stream/001 — The agent link delivers each frame exactly once, in order, across cuts.
+- **Layer:** L1/fast unit (`src/agent_link/session.rs`).
+- **Agent:** none.
+- **Asserts:** with the daemon's and the host's link ends joined by a WebSocket over an in-memory duplex, 3,000 output lines, 15 hook events and 3,000 keystrokes, half pushed before the first connection and half while one is live, arrive at the other end exactly once and in order although the connection is cut abruptly mid-stream twice and each reconnect replays from the peer's applied number; both outbound logs are empty once acknowledged.
+- **Does not assert:** the agent host or the daemon's remote PTY (`substrate/host/*`), the log's overflow bound (`agent_link::log`'s unit tests), or a real network.
+- **Platform coverage:** mac+linux.
