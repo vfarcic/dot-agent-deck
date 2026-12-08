@@ -142,7 +142,7 @@ fn control_plane_consent_render_003_short_terminal_keeps_choices_and_hints() {
     insta::assert_snapshot!("stop_deck_short_terminal", short);
 }
 
-/// Scenario: Draw the stop-deck question in terminals too small to show it whole: 40 columns by 3 rows, 80 by 5, and 30 columns wide (where a stacked choice no longer fits). Each shows an "enlarge the terminal to answer" notice instead of a partial question, with no choice drawn, and reports that it is not answerable; at the smallest sizes that fit everything (80 by 6, and 40 by 8 with the choices stacked), the whole question is drawn and reported answerable.
+/// Scenario: Draw the stop-deck question in terminals too small to show it whole: 40 columns by 3 rows, 80 by 5, and 30 columns wide (where a stacked choice no longer fits). Each shows an "enlarge the terminal to answer" notice instead of a partial question, with no choice drawn, and reports that it is not answerable; at the smallest sizes that fit everything (80 by 6, and 40 by 8 with the choices stacked), and at every width from 32 to 52 columns, the whole question is drawn and reported answerable, the pane's name always drawn from its first character: under 48 columns, where the sentence leaves no room for it, whole on a `Pane: “coder”` row of its own.
 #[spec("control-plane/consent-render/004")]
 #[test]
 fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerable() {
@@ -169,6 +169,33 @@ fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerab
         assert!(screen.contains("[ Keep it to me ]"), "{screen}");
         assert!(screen.contains("[ Let agents stop the deck ]"), "{screen}");
         assert!(screen.contains("Folder: “"), "{screen}");
+        assert!(screen.contains("coder"), "{width}x{height}:\n{screen}");
+    }
+    // PR #2733 review M4: at every width marked answerable, the pane's name
+    // is drawn from its first character, never as empty quotes; the sentence
+    // form starts at 48 columns and holds the whole of "coder" from 52.
+    for width in 32u16..=52 {
+        let (buffer, answerable) =
+            render_to_buffer_answerable(&request, Choice::default(), width, 16);
+        let screen = shown(&buffer);
+        assert!(answerable, "{width}x16:\n{screen}");
+        assert!(!screen.contains("“”"), "{width}x16:\n{screen}");
+        assert!(screen.contains("Folder: “/"), "{width}x16:\n{screen}");
+        if width < 48 {
+            assert!(screen.contains("Pane: “coder”"), "{width}x16:\n{screen}");
+            assert!(
+                !screen.contains("An agent in pane"),
+                "{width}x16:\n{screen}"
+            );
+        } else {
+            let name = &"coder"[..(usize::from(width) - 47).min(5)];
+            assert!(
+                screen.contains(&format!(
+                    "An agent in pane “{name}” asked to stop the deck."
+                )),
+                "{width}x16:\n{screen}"
+            );
+        }
     }
     let (notice, _) = render_to_buffer_answerable(&request, Choice::default(), 40, 4);
     insta::assert_snapshot!("stop_deck_too_small", shown(&notice));

@@ -100,6 +100,23 @@ fn quoted_row(prefix: &str, label: &str, suffix: &str, width: usize) -> String {
     format!("{prefix}“{cut}”{suffix}")
 }
 
+/// Whether `prefix` + quoted `label` + `suffix` fits `width` columns with at
+/// least the label's first character drawn (all of an empty label).
+fn label_starts(prefix: &str, label: &str, suffix: &str, width: usize) -> bool {
+    let first = label.chars().next().map_or(0, |c| {
+        unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+    });
+    cols(prefix) + cols(suffix) + cols("“”") + first <= width
+}
+
+/// The pane row's sentence, around the quoted pane name.
+const PANE_PREFIX: &str = "An agent in pane ";
+const PANE_SUFFIX: &str = " asked to stop the deck.";
+/// The pane row where the sentence leaves no room for the name (PR #2733
+/// review M4): the name on a row of its own, as the folder is.
+const PANE_SHORT_PREFIX: &str = "Pane: ";
+const FOLDER_PREFIX: &str = "Folder: ";
+
 /// `text` word-wrapped to `width` columns.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
@@ -134,7 +151,8 @@ pub fn lines(request: &AgentPermissionRequest, focus: Choice, width: usize) -> V
 pub struct Fitted {
     pub lines: Vec<Line<'static>>,
     /// Whether `lines` hold everything the person needs to answer: the pane
-    /// row, the folder row, both choices whole and the key hints. When not,
+    /// row and the folder row, each with at least the first character of its
+    /// label, both choices whole and the key hints. When not,
     /// `lines` are the [`TOO_SMALL`] notice, and the keys that answer must
     /// not answer.
     pub answerable: bool,
@@ -144,6 +162,8 @@ pub struct Fitted {
 struct Parts {
     /// The pane row and the folder row.
     labels: Vec<Line<'static>>,
+    /// Whether both rows draw at least the first character of their label.
+    labels_start: bool,
     /// The warning, wrapped.
     body: Vec<String>,
     /// The two choices, on one row or stacked.
@@ -155,18 +175,23 @@ struct Parts {
 fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts {
     let plain = Style::default();
     let bold = Style::default().add_modifier(Modifier::BOLD);
+    let pane = pane_label(&request.pane_name);
+    let folder = folder_label(&request.folder);
+    // PR #2733 review M4: where the sentence leaves no room for the pane's
+    // name (under 48 columns), the name gets a row of its own, `Pane: “…”`,
+    // rather than showing as empty quotes.
+    let sentence = label_starts(PANE_PREFIX, &pane, PANE_SUFFIX, width);
+    let pane_row = if sentence {
+        quoted_row(PANE_PREFIX, &pane, PANE_SUFFIX, width)
+    } else {
+        quoted_row(PANE_SHORT_PREFIX, &pane, "", width)
+    };
+    let labels_start = (sentence || label_starts(PANE_SHORT_PREFIX, &pane, "", width))
+        && label_starts(FOLDER_PREFIX, &folder, "", width);
     let labels = vec![
+        Line::from(Span::styled(pane_row, plain)),
         Line::from(Span::styled(
-            quoted_row(
-                "An agent in pane ",
-                &pane_label(&request.pane_name),
-                " asked to stop the deck.",
-                width,
-            ),
-            plain,
-        )),
-        Line::from(Span::styled(
-            quoted_row("Folder: ", &folder_label(&request.folder), "", width),
+            quoted_row(FOLDER_PREFIX, &folder, "", width),
             plain,
         )),
     ];
@@ -197,6 +222,7 @@ fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts
         .collect();
     Parts {
         labels,
+        labels_start,
         body: wrap(BODY, width),
         choices,
         footer,
@@ -208,9 +234,10 @@ fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts
 /// PRD #1886 review (Qodo 4): the pane row, the folder row, both choices and
 /// the key hints always get their rows, since the keys answer for good.
 /// Where everything does not fit, the spacing goes first, then the warning,
-/// cut with an ellipsis. PR #2733 audit P2: where not even those rows fit, or
-/// a choice is wider than the prompt, the question is not drawn at all: the
-/// [`TOO_SMALL`] notice is, and [`Fitted::answerable`] says so.
+/// cut with an ellipsis. PR #2733 audit P2: where not even those rows fit, a
+/// choice is wider than the prompt, or a row cannot draw the start of its
+/// label (review M4), the question is not drawn at all: the [`TOO_SMALL`]
+/// notice is, and [`Fitted::answerable`] says so.
 pub fn fitted_lines(
     request: &AgentPermissionRequest,
     focus: Choice,
@@ -219,13 +246,14 @@ pub fn fitted_lines(
 ) -> Fitted {
     let Parts {
         labels,
+        labels_start,
         body,
         choices,
         footer,
     } = parts(request, focus, width);
     let needed = labels.len() + choices.len() + footer.len();
     let choices_whole = choices.iter().all(|row| row.width() <= width);
-    if needed > rows || !choices_whole {
+    if needed > rows || !choices_whole || !labels_start {
         return Fitted {
             lines: too_small(width, rows),
             answerable: false,
