@@ -160,6 +160,49 @@ fn doorbell_066_an_armed_waiter_that_never_takes_the_mail_is_rung_past() {
     );
 }
 
+/// Scenario: Two Claude Code panes report Idle, then Thinking: the turn a deck message started, which the user interrupted with Esc, so no `Stop` hook ever reports its end and no waiter is armed. A task is queued for each, with the busy bound shortened to 1.5 s. The pane whose agent then sends nothing gets the doorbell's token-led line once the bound passes, while the other pane, whose agent keeps reporting tool use, is not typed into; once it falls silent too, it is rung as well (issue #2385).
+#[spec("inbox/doorbell/067")]
+#[test]
+fn doorbell_067_a_busy_status_nothing_refreshes_is_rung_past() {
+    let bound = Duration::from_millis(1500);
+    let daemon = daemon_unbound(&[("DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS", "1500")]);
+    let stuck = pane(&daemon, "esc-stuck");
+    let live = pane(&daemon, "live-turn");
+    for pane in [&stuck, &live] {
+        status(&daemon, pane, "idle", "claude_code");
+        status(&daemon, pane, "thinking", "claude_code");
+    }
+    let stuck_id = enqueue(&daemon, &stuck, BODY);
+    let live_id = enqueue(&daemon, &live, BODY);
+    armed(&daemon, &stuck, 0);
+    armed(&daemon, &live, 0);
+    // The control keeps its turn visibly alive for twice the bound, so only
+    // the silence differs between the two panes.
+    let started = std::time::Instant::now();
+    while started.elapsed() < bound * 2 {
+        status(&daemon, &live, "tool_start", "claude_code");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        bytes(&live).is_empty(),
+        "an agent that keeps reporting its turn is never typed into: {:?}",
+        bytes(&live)
+    );
+    state(&daemon, &live, &live_id, "queued");
+    ring(&daemon, &stuck, &stuck_id);
+    assert!(
+        rung_line(&stuck, &stuck_id).is_some_and(|line| !line.contains(BODY)),
+        "the line names the message and never carries its body"
+    );
+    assert!(
+        started.elapsed() >= bound - Duration::from_millis(100),
+        "rung before the busy bound passed"
+    );
+    // Silence alone is what admits the ring: the control is rung too once
+    // its agent stops reporting.
+    ring(&daemon, &live, &live_id);
+}
+
 /// The agent's `inbox` summary, as the daemon's agent records show it.
 fn agent_inbox(daemon: &impl Endpoint, pane: &inbox::Pane) -> serde_json::Value {
     attach(daemon, json!({"op":"list-agents"}))["agent_records"]

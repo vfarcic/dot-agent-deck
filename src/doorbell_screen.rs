@@ -867,7 +867,13 @@ const CLAUDE_LIST_INDENT: usize = 4;
 ///   midpoint (the quota warning at 80 and 120 columns): it ends exactly
 ///   [`CLAUDE_NOTICE_RIGHT_INSET`] cells short of the right edge, starts right
 ///   of [`CLAUDE_LIST_INDENT`], and stands alone, the row above it blank,
-///   where a list's last row has the rest of the list above it.
+///   where a list's last row has the rest of the list above it, or
+/// - starts at column 0 and stands alone, the row above it blank: the notice
+///   Claude Code 2.1.339 draws there after Esc interrupts a turn (`∷
+///   Interrupted · What should Claude do instead?`, measured 2026-12-08 at
+///   50×180 in truecolor dark, issue #2385). No row a suggestion list drew
+///   in the recorded menus has that shape: accepting it changes no decision
+///   in the recorded corpus's ledger (`inbox/doorbell/036`).
 ///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
@@ -900,7 +906,7 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
     let alone = row
         .checked_sub(1)
         .is_some_and(|above| grid.row_extent(above) == 0);
-    inset && first > CLAUDE_LIST_INDENT && alone
+    alone && ((inset && first > CLAUDE_LIST_INDENT) || first == 0)
 }
 
 /// The ready screen: the composer framed by two full-width rules with a

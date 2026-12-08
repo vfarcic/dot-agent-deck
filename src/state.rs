@@ -9149,6 +9149,33 @@ impl AppState {
             })
     }
 
+    /// Issue #2385: [`Self::doorbell_admission`] for a generation whose card
+    /// reads busy (Thinking, Working or Compacting) rather than idle. A turn
+    /// can end with no hook to say so (Esc runs no `Stop` in Claude Code), and
+    /// then the card reads busy for good beside an empty prompt. The doorbell
+    /// rings on this admission only once that busy status has gone
+    /// unrefreshed past the busy bound ([`crate::doorbell::QuietClock`]). It
+    /// carries the same event epoch and readiness as an idle admission, so a
+    /// change to what the pane's cards present before a byte is written voids
+    /// it, as it voids an idle one.
+    pub fn doorbell_admission_past_busy(
+        &self,
+        agent_id: &str,
+        pane_id: &str,
+    ) -> Option<DoorbellAdmission> {
+        let busy = matches!(
+            self.agent_status_and_activity(agent_id, pane_id),
+            Some((
+                SessionStatus::Thinking | SessionStatus::Working | SessionStatus::Compacting,
+                _
+            ))
+        );
+        (busy && self.pane_writable(pane_id) == Writable::Live).then(|| DoorbellAdmission {
+            epoch: self.pane_event_epochs.get(pane_id).copied().unwrap_or(0),
+            readiness: self.doorbell_readiness(agent_id, pane_id).0,
+        })
+    }
+
     /// PRD #1666 part 2 (`inbox/doorbell/008`): how far generation `agent_id`
     /// in `pane_id` has shown, by its own hooks, that it takes input, and, for
     /// [`ReadinessLevel::StartedOnScreen`], the screen that completes it.
@@ -26900,6 +26927,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Issue #2385: the busy admission exists only while the generation's
+    /// card reads Thinking, Working or Compacting, never beside an idle one or
+    /// a dialog, and a later status change voids the one a ring was decided
+    /// on.
+    #[test]
+    fn the_busy_doorbell_admission_follows_a_busy_card() {
+        let mut state = AppState::default();
+        state.register_pane("pane-x".into());
+        let mut secs = 0;
+        let mut apply = |state: &mut AppState, kind| {
+            secs += 1;
+            let mut event = codex_status_frame(kind, false, secs);
+            event.agent_type = AgentType::ClaudeCode;
+            state.apply_event(event);
+        };
+        apply(&mut state, EventType::SessionStart);
+        apply(&mut state, EventType::Idle);
+        assert!(state.doorbell_admission("agent-x", "pane-x").is_some());
+        assert!(
+            state
+                .doorbell_admission_past_busy("agent-x", "pane-x")
+                .is_none(),
+            "an idle card has no busy admission"
+        );
+        apply(&mut state, EventType::Thinking);
+        assert!(state.doorbell_admission("agent-x", "pane-x").is_none());
+        let decided = state
+            .doorbell_admission_past_busy("agent-x", "pane-x")
+            .expect("a Thinking card has a busy admission");
+        apply(&mut state, EventType::ToolStart);
+        let working = state
+            .doorbell_admission_past_busy("agent-x", "pane-x")
+            .expect("a Working card has one too");
+        assert!(
+            !decided.still_holds(&working),
+            "a status change voids the admission a ring was decided on"
+        );
+        apply(&mut state, EventType::WaitingForInput);
+        assert!(
+            state
+                .doorbell_admission_past_busy("agent-x", "pane-x")
+                .is_none(),
+            "a dialog is not busy"
+        );
+        apply(&mut state, EventType::Idle);
+        assert!(
+            state
+                .doorbell_admission_past_busy("agent-x", "pane-x")
+                .is_none()
+        );
+        assert!(state.doorbell_admission("agent-x", "pane-x").is_some());
+        assert!(
+            state
+                .doorbell_admission_past_busy("agent-x", "unknown-pane")
+                .is_none(),
+            "nor for a pane that is not live"
+        );
     }
 
     /// Scenario: a deck-launched Codex's native hooks start a session and

@@ -14071,6 +14071,14 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real agent (`inbox/claude/057`), the default bound, or a busy pane (the doorbell's own guards, `inbox/doorbell/002`).
 - **Platform coverage:** mac+linux.
 
+##### inbox/doorbell/067 — An agent whose busy status nothing has refreshed past the busy bound is rung for its waiting mail (issue #2385).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay; Fast (`src/doorbell.rs`, `src/state.rs`), which admission a tick rings on and the busy admission itself; Fast (`tests/doorbell_claude_notice.rs`), Claude Code's composer over recorded frames with the interrupt notice drawn in.
+- **Agent:** none (the e2e stand-in profile's Python editor reporting as `claude_code`; no agent executable or credential).
+- **Asserts:** with `DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS=1500`, two panes report Idle then Thinking with nothing armed and a task queued for each; the pane that then sends nothing gets the token-led line for its task, never the body, no earlier than the bound, while the pane that sends `tool_start` every 250 ms for twice the bound is not typed into and its task stays queued; once that pane falls silent it is rung too. In the fast tier: a tick rings on the idle admission when there is one, on the busy admission only once the busy bound has tripped, and on neither otherwise; the busy admission exists only while the agent's latest card reads Thinking, Working or Compacting, and a later status change voids the one a ring was decided on. Over the recorded Claude Code composers (2.1.310, 2.1.312 at 24×80 and 40×120), the notice Claude Code draws after Esc (`∷ Interrupted · What should Claude do instead?`), one run in one style at column 0 with a blank row above, leaves the empty composer ready, while the same notice under a list row, at column 1, 2 or 4, in two colours or with a column gap is refused; accepting it changes no decision in `inbox/doorbell/036`'s ledger. The lane-1 test was red without the fix (measured: no line within the wait, the task left queued).
+- **Test:** `doorbell_067_a_busy_status_nothing_refreshes_is_rung_past` in `tests/e2e_inbox_doorbell.rs`; `doorbell_067_the_interrupt_notice_leaves_the_composer_ready` in `tests/doorbell_claude_notice.rs`.
+- **Does not assert:** a real agent interrupted with Esc (`inbox/claude/059`); the default fifteen-minute bound; a dialog or a Blocked agent, which the busy bound never covers (`inbox/status/045`); that a turn still running behind a silent busy status is told apart on screen (the composer proof is what guards the write); the interrupt notice in other palettes or releases than the one measured (truecolor dark, 2.1.339).
+- **Platform coverage:** mac+linux.
+
 #### inbox/probe
 
 The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an agent's input box through the agent's own Ctrl+G, and holding what a user types while a check runs. It is built a commit at a time: the daemon feeds the output hook every byte an agent writes (inbox/probe/004), moves the input epoch at the PTY writer's enqueue and notes the output's queries into it (inbox/probe/001, 045, 060), and nothing in the daemon reads what the probe computes or calls the rest of it yet.
@@ -16067,6 +16075,16 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** that the woken turn succeeds (the model still rejects it); an error a provider returns mid-turn after a tool call; a usage-limit refusal, which reads as Blocked (`status/blocked/*`); macOS. Run by hand on Claude Code 2.1.330 and 2.1.332.
 - **Platform coverage:** linux.
 - **Cost:** no model turns (the provider rejects each request).
+
+##### inbox/claude/059 — Live: a Claude Code whose deck-started turn was interrupted with Esc is still woken for the next message (issue #2385).
+- **Layer:** L2 lane 2 (`tests/e2e_inbox_claude_live.rs`), the real TUI in a PTY with the deck's editor helper installed into the pane (`support/claude_installed.rs`), so the deck checks the input box the Esc touched, its lazy-spawned daemon with `DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS=5000`, and the deck's log.
+- **Agent:** Claude Code (Haiku).
+- **Asserts:** a first posted task, handed over by Claude Code's own wake, starts a turn running `sleep 300` in the Bash tool; Esc written to the pane ends the turn (`esc to interrupt` leaves the screen), after which the card still reads Thinking or Working and no waiter is armed; a second posted sentinel-writing task is rung for by the doorbell once the bound passes (the log names `doorbell rang`), Haiku writes the sentinel once, and the task is acknowledged after one hand-over and kept out of the user's prompt history. Before the fix the second task stayed queued beside an idle prompt with the card reading busy.
+- **Test:** `claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message` in `tests/e2e_inbox_claude_live.rs`.
+- **Skips:** where the deck's Claude Code facts are not Go, or the installed release cannot be checked (`installed::checkable`).
+- **Does not assert:** the default fifteen-minute bound; an Esc on a turn the user typed, which an older waiter covers; a pane the deck cannot check, where the Esc holds the doorbell as typing does (measured before the helper was added to this test: `unchecked: NeedsFetch`); other agents; macOS.
+- **Platform coverage:** linux.
+- **Cost:** two cheap model turns.
 
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).
