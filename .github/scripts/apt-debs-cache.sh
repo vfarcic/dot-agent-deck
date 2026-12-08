@@ -26,9 +26,14 @@
 #
 # The file name is `<package>_<version>_<arch>.deb` with an epoch's `:` written
 # as `%3a`, which `apt-cache show <package>=<version>` takes back. Only the
-# hashes of index records whose `Architecture:` is the file name's count, so a
-# record for another architecture cannot vouch for a file (Qodo on #2723). A
-# file the index does not list, or lists with another hash, is dropped.
+# hashes of index records for the file name's architecture count, so a record
+# for another architecture cannot vouch for a file (Qodo on #2723). A record's
+# architecture there is its `Architecture-Variant:` when it has one, else its
+# `Architecture:`: an `ubuntu-26.04` runner enables the `amd64v3` variant, whose
+# records read `Architecture: amd64` and `Architecture-Variant: amd64v3` and
+# whose files are named `<package>_<version>_amd64v3.deb` (checked in an
+# `ubuntu:26.04` container with the variant enabled). A file the index does not
+# list, or lists with another hash, is dropped.
 #
 # `collect` keeps only the .debs whose version is the one installed now, so a
 # package nothing installs any more, a version Ubuntu has replaced or a dropped
@@ -59,10 +64,12 @@ if [ "$mode" = restore ]; then
   for deb in "${debs[@]}"; do
     IFS=_ read -r pkg ver arch <<< "$(basename "$deb" .deb)"
     signed=$(apt-cache show "$pkg=${ver//%3a/:}" 2>/dev/null | awk -v want="$arch" '
+      function emit() { if ((v != "" ? v : a) == want && h != "") print h; a = ""; v = ""; h = "" }
       /^Architecture: / { a = $2 }
+      /^Architecture-Variant: / { v = $2 }
       /^SHA256: / { h = $2 }
-      /^$/ { if (a == want && h != "") print h; a = ""; h = "" }
-      END { if (a == want && h != "") print h }' || true)
+      /^$/ { emit() }
+      END { emit() }' || true)
     if [ -n "$signed" ] && grep -qxF "$(sha256sum "$deb" | cut -d' ' -f1)" <<< "$signed"; then
       sudo cp "$deb" "$archives/"
       kept=$((kept + 1))

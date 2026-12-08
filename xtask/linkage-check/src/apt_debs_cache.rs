@@ -33,16 +33,18 @@ const FAKE_SUDO: &str = "#!/usr/bin/env bash\nexec \"$@\"\n";
 const FAKE_APT_GET: &str = "#!/usr/bin/env bash\necho \"$*\" >> \"$FAKE_DIR/apt-get\"\n";
 
 /// `apt-cache show <pkg>=<ver>`: every line of `$FAKE_DIR/index` is
-/// `<pkg>=<ver> <sha256> <arch>`, and each one matching the key prints as a
-/// record with its `Architecture:` and `SHA256:` lines, as a package listed by
-/// two sources would. No match exits 100, as apt-cache does for an unknown
-/// version.
+/// `<pkg>=<ver> <sha256> <arch> [<variant>]`, and each one matching the key
+/// prints as a record with its `Architecture:`, any `Architecture-Variant:`
+/// and its `SHA256:` line, as a package listed by two sources would. No match
+/// exits 100, as apt-cache does for an unknown version.
 const FAKE_APT_CACHE: &str = r#"#!/usr/bin/env bash
 [ "$1" = show ] || exit 2
 found=1
-while read -r key hash arch; do
+while read -r key hash arch variant; do
   if [ "$key" = "$2" ]; then
-    printf 'Package: x\nArchitecture: %s\nSHA256: %s\n\n' "$arch" "$hash"
+    printf 'Package: x\nArchitecture: %s\nSHA256: %s\n' "$arch" "$hash"
+    [ -z "$variant" ] || printf 'Architecture-Variant: %s\n' "$variant"
+    printf '\n'
     found=0
   fi
 done < "$FAKE_DIR/index"
@@ -248,6 +250,30 @@ fn apt_debs_cache_006_a_record_for_another_architecture_does_not_vouch() {
     assert!(f.names("archives").is_empty());
     assert!(
         stdout(&out).contains("Dropped libfoo_1.0_amd64.deb"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// Scenario: an `ubuntu-26.04` runner with the `amd64v3` variant enabled. Its
+/// record reads `Architecture: amd64` with `Architecture-Variant: amd64v3`, and
+/// the file is named `_amd64v3.deb`; the file is kept. A plain `amd64` record
+/// carrying a variant file's hash does not vouch for it. Shapes from an
+/// `ubuntu:26.04` container (`libaa1`, 2026-12-08).
+#[test]
+fn apt_debs_cache_007_an_architecture_variant_is_matched_by_its_variant() {
+    let f = Fixture::new();
+    let v3 = f.deb("cache", "libaa1_1.4p5-51.1build1_amd64v3.deb", "aa v3");
+    let other = f.deb("cache", "libbb1_2_amd64v3.deb", "bb v3");
+    f.index(&[
+        ("libaa1=1.4p5-51.1build1", &v3, "amd64 amd64v3"),
+        ("libbb1=2", &other, "amd64"),
+    ]);
+    let out = f.run("restore");
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert_eq!(f.names("archives"), ["libaa1_1.4p5-51.1build1_amd64v3.deb"]);
+    assert!(
+        stdout(&out).contains("Dropped libbb1_2_amd64v3.deb"),
         "{}",
         stdout(&out)
     );
