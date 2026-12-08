@@ -182,6 +182,32 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** client-side rendering or a filesystem path with 4096 actual bytes.
 - **Platform coverage:** mac+linux.
 
+#### control-plane/consent-render
+
+##### control-plane/consent-render/001 — The stop-deck question visibly focuses Keep or Let agents.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and insta snapshots.
+- **Agent:** none.
+- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, with black bold text on yellow.
+- **Does not assert:** input handling or stored permission (consent-tui and consent cover those).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/002 — Hostile labels leave the warning and choices visible at narrow width.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), shared hostile-label fixture, 60-column insta snapshot.
+- **Agent:** none.
+- **Asserts:** unsafe controls and direction characters disappear, labels stay quoted on single rows, and the complete warning, both choices and key hints remain visible with a long folder.
+- **Does not assert:** daemon label transport (consent/009 and consent-tui/003 cover it).
+- **Platform coverage:** all.
+
+#### control-plane/live
+
+##### control-plane/live/001 — Interactive Claude's stop command asks the person and leaves the deck running.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_control_plane_live.rs`), isolated HOME with imported credentials and seeded project trust.
+- **Agent:** real interactive Claude Code on Haiku, with Bash, Read and Write allowed.
+- **Asserts:** an inbox directive makes the agent run the actual deck stop CLI; the attached TUI displays the question, Keep dismisses it, a uniquely named sentinel contains the command's refusal, and the deck remains reachable before and after the answer.
+- **Does not assert:** a second stop or persistence across daemon restarts (synthetic consent tests cover those).
+- **Platform coverage:** mac+linux, developer credentials only, nowhere in CI.
+- **Cost note:** one short Haiku task plus the deck's answer notice.
+
 #### control-plane/consent-tui
 
 ##### control-plane/consent-tui/001 — Keep in the visible TUI permanently refuses the agent's stop.
