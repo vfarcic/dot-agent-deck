@@ -324,14 +324,24 @@ fn background_008_real_background_subagent_clears_on_paired_stop() {
             .unwrap_or_default()
             .to_string()
     };
+    // The subagent's own Bash calls are background commands too, and one can
+    // hold a card on Waiting by itself, so wait for a moment between them,
+    // when the card's line counts the subagent and no command: only the
+    // subagent can be holding the card on Waiting then. The card's row is the
+    // text between the first two `┃` of a line; the pane is beyond them.
+    let card_row =
+        |line: &str| -> String { line.split('┃').nth(1).unwrap_or_default().to_string() };
     assert!(
-        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| card_title(grid)
+        deck.wait_for_grid_predicate_within(Duration::from_secs(120), |grid| card_title(grid)
             .contains("● Waiting")
             && grid
                 .lines()
-                .any(|line| line.contains("Background:") && line.contains("1 subagent"))
-            && !grid.contains("Working")),
-        "the card must read Waiting while the turn's subagent runs, through unpaired internal stops:\n{}",
+                .map(card_row)
+                .any(|row| row.contains("Background:")
+                    && row.contains("1 subagent")
+                    && !row.contains("command"))
+            && !card_title(grid).contains("Working")),
+        "the card must read Waiting while only the turn's subagent runs, through unpaired internal stops:\n{}",
         deck.snapshot_grid()
     );
     // Ignore Claude's unpaired internal stops: only this start's id ends

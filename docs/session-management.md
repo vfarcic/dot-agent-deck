@@ -80,7 +80,7 @@ While a card reads **Waiting**, the agent takes prompts and messages as an **Idl
 | Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes | Yes |
 | Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No | No |
 
-- On Windows, background commands are not counted, so no card reads **Waiting**.
+- On Windows, background commands are not counted, so only a subagent started in the turn that just ended can make a card read **Waiting**.
 - Pi, Devin and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
 - **Waiting** does not mean the agent will pick up the command's or subagent's result by itself.
 - With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it, and with an older daemon a card waiting only on subagents reads **Idle**; put both on the same release.

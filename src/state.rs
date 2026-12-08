@@ -194,6 +194,18 @@ struct BackgroundTrack {
     turn_ended_ms: i64,
     /// D3: subagent id → daemon receipt time of its `SubagentStart` (epoch ms).
     subagents: HashMap<String, i64>,
+    /// Issue #2690: subagent id → [`Self::turn_generation`] of the live turn
+    /// its `SubagentStart` was applied in. A subagent whose start was applied
+    /// while no turn was live has no entry. Kept beside [`Self::subagents`]
+    /// (same ids, inserted and removed with it) so the receipt times stay a
+    /// plain map for the age.
+    subagent_turns: HashMap<String, u64>,
+    /// Issue #2690: counts the turns that start a new chain, advanced where
+    /// [`Self::turn_started_ms`] is stamped. Unlike the millisecond stamps it
+    /// follows the order events were applied in, so a subagent started in the
+    /// same millisecond as a turn's end or start is still placed on the right
+    /// side of it.
+    turn_generation: u64,
     /// D4/D5: qualifying POSIX session id → when the daemon first sampled it.
     /// Raw: every qualifying session keeps its own first-seen age, so a
     /// session that started this turn is awaited whatever it is paired with.
@@ -239,11 +251,11 @@ impl BackgroundTrack {
             .map(|(session, _)| self.command_of(*session))
             .collect();
         // Issue #2690: a subagent the agent started in the turn that just
-        // ended is awaited as its commands are.
+        // ended (or earlier in its chain) is awaited as its commands are.
         let awaited_subagents = self
-            .subagents
+            .subagent_turns
             .values()
-            .filter(|started| self.subagent_started_this_turn(**started))
+            .filter(|turn| **turn == self.turn_generation)
             .count();
         let work = BackgroundWork {
             commands: u32::try_from(commands.len()).unwrap_or(u32::MAX),
@@ -281,19 +293,6 @@ impl BackgroundTrack {
             && first_seen <= self.turn_ended_ms.saturating_add(AWAITED_SAMPLE_GRACE_MS)
     }
 
-    /// Issue #2690: was a subagent whose `SubagentStart` the daemon received at
-    /// `started` started in the turn that just ended? Between that turn's start
-    /// and its end, with no grace after it: unlike a command's first sample,
-    /// the receipt is not late: Claude Code's and Codex's `SubagentStart`
-    /// hooks fire as the subagent starts, and OpenCode reports a child going
-    /// busy before its root goes idle, so a subagent started by the turn is
-    /// received before that turn's end, and one received after it (an OpenCode
-    /// child going busy again with no root turn running) is not counted as
-    /// this turn's.
-    fn subagent_started_this_turn(&self, started: i64) -> bool {
-        started >= self.turn_started_ms && started <= self.turn_ended_ms
-    }
-
     /// Recompute the aggregate and advance the revision when it changed.
     /// Returns whether it changed.
     fn republish(&mut self) -> bool {
@@ -319,6 +318,7 @@ impl BackgroundTrack {
     /// reads as older than this clear. Returns whether the aggregate changed.
     fn end_conversation(&mut self, drop_commands: bool) -> bool {
         self.subagents.clear();
+        self.subagent_turns.clear();
         if drop_commands {
             self.commands.clear();
         }
@@ -360,6 +360,7 @@ impl BackgroundTrack {
     fn note_genuine_event(&mut self, event: &AgentEvent, new_conversation: bool, now_ms: i64) {
         if new_conversation {
             self.subagents.clear();
+            self.subagent_turns.clear();
             self.start_conversation_clock(now_ms);
         }
         let subagent = event.metadata.get(crate::event::SUBAGENT_ID_METADATA_KEY);
@@ -370,7 +371,11 @@ impl BackgroundTrack {
                     && id.len() <= MAX_TRACKED_SUBAGENT_ID_BYTES
                     && (self.subagents.contains_key(id) || self.subagents.len() < MAX_SUBAGENT_IDS)
                 {
-                    // A duplicate start keeps the original receipt time.
+                    // A duplicate start keeps the original receipt time, and
+                    // the turn of the original start.
+                    if !self.subagents.contains_key(id) && !self.turn_ended {
+                        self.subagent_turns.insert(id.clone(), self.turn_generation);
+                    }
                     self.subagents.entry(id.clone()).or_insert(now_ms);
                 }
             }
@@ -378,6 +383,7 @@ impl BackgroundTrack {
             EventType::SubagentStop => {
                 if let Some(id) = subagent {
                     self.subagents.remove(id);
+                    self.subagent_turns.remove(id);
                 }
             }
             // Subagent events never move the main thread's turn.
@@ -402,6 +408,7 @@ impl BackgroundTrack {
                 // chain is still this turn's when it ends.
                 if self.turn_ended && !crate::injected_prompt::opens_harness_turn(event) {
                     self.turn_started_ms = now_ms;
+                    self.turn_generation = self.turn_generation.wrapping_add(1);
                 }
                 self.turn_ended = false;
             }
@@ -420,6 +427,7 @@ impl BackgroundTrack {
     /// conversation starts and ends, which stamps both edges afresh.
     fn start_conversation_clock(&mut self, now_ms: i64) {
         self.turn_started_ms = now_ms;
+        self.turn_generation = self.turn_generation.wrapping_add(1);
         if self.turn_ended {
             self.turn_ended_ms = i64::MIN;
         }
@@ -14658,6 +14666,7 @@ impl AppState {
             }
             track.commands.clear();
             track.subagents.clear();
+            track.subagent_turns.clear();
             if !track.republish() {
                 continue;
             }
@@ -23449,6 +23458,16 @@ mod tests {
             "a subagent received after the turn ended is not awaited"
         );
         subagent_only.note_genuine_event(&late_subagent("subagent_stop"), false, 220);
+        // The order events are applied in decides, not their millisecond: a
+        // start applied right after the Idle in the same millisecond is not
+        // the ended turn's.
+        subagent_only.note_genuine_event(&late_subagent("subagent_start"), false, 200);
+        assert_eq!(
+            awaited_of(subagent_only.aggregate()),
+            1,
+            "a start applied after the Idle, in its millisecond, is not awaited"
+        );
+        subagent_only.note_genuine_event(&late_subagent("subagent_stop"), false, 200);
         subagent_only.note_genuine_event(&report("thinking"), false, 300);
         subagent_only.note_genuine_event(&report("idle"), false, 400);
         let work = subagent_only.aggregate().expect("the subagent still runs");
@@ -23456,6 +23475,30 @@ mod tests {
             (work.subagents, awaited_of(Some(work))),
             (1, 0),
             "an earlier turn's subagent is not awaited"
+        );
+
+        // And the other edge: a start applied inside a turn that begins and
+        // ends in the same millisecond is that turn's; one applied before the
+        // next turn starts, in that turn's starting millisecond, is not.
+        let mut same_tick = BackgroundTrack::for_agent(Some(CLI_AGENT_ID.into()));
+        same_tick.reports_turn_boundaries = true;
+        same_tick.note_genuine_event(&report("thinking"), false, 100);
+        same_tick.note_genuine_event(&report("idle"), false, 100);
+        same_tick.note_genuine_event(&report("thinking"), false, 500);
+        same_tick.note_genuine_event(&subagent_report("subagent_start"), false, 500);
+        same_tick.note_genuine_event(&report("idle"), false, 500);
+        assert_eq!(
+            awaited_of(same_tick.aggregate()),
+            1,
+            "a start applied inside the turn"
+        );
+        same_tick.note_genuine_event(&late_subagent("subagent_start"), false, 600);
+        same_tick.note_genuine_event(&report("thinking"), false, 600);
+        same_tick.note_genuine_event(&report("idle"), false, 700);
+        assert_eq!(
+            awaited_of(same_tick.aggregate()),
+            0,
+            "both started before this turn: neither is awaited"
         );
     }
 
