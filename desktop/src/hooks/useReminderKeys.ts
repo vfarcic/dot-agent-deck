@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { insideVoicePeer, overlayAbove } from "./useInertBackground";
 
@@ -43,6 +43,13 @@ export type ReminderKeys = {
   ready: boolean;
   /** Whether a button's `click` may choose: always once armed, and before that only from a pointer. */
   pressed: (event: { detail: number }) => boolean;
+  /**
+   * Take the keys back to unarmed and start the wait again, as when the
+   * dialog opened (PR #2733 audit P2: a dialog whose question was not all in
+   * view arms afresh once it is, as the TUI's prompt does after its "enlarge
+   * the terminal" notice).
+   */
+  rearm: () => void;
 };
 
 export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void, options: { quiet?: boolean } = {}): ReminderKeys {
@@ -106,5 +113,11 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     };
   }, [keys, quiet, ref]);
 
-  return { ready, pressed: (event) => armed.current || event.detail > 0 };
+  const rearm = useCallback(() => {
+    armed.current = false;
+    setReady(false);
+    startWait.current();
+  }, []);
+
+  return { ready, pressed: (event) => armed.current || event.detail > 0, rearm };
 }

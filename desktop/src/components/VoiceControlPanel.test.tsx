@@ -3025,6 +3025,210 @@ describe("voice control panel", () => {
   });
 
   /**
+   * PR #2733 review, round 4 (reviewer H1, auditor P3). Scenario: review A is
+   * on screen and the user says "approve project commands"; it is approved
+   * and its launch starts, and the user then says "open settings". Settings
+   * opens: the review closed because of the user's own approval, which does
+   * not make the next command unsure.
+   */
+  it("round4_approve_then_open_settings_opens_settings", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([{ outcome: heard("approve project commands") }, { outcome: heard("open settings") }]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => result(utterance === "open settings" ? OPEN_SETTINGS_DISPATCH : APPROVE_PROJECT_COMMANDS));
+    const { trust, started, Reviews, openReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolveVoice, voice)} /><Reviews /></>);
+
+    await openReview("A");
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    await flush();
+    expect(trust.approveProjectTrust).toHaveBeenCalledTimes(1);
+    expect(started).toEqual(["/work/a"]);
+    expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+    await flush();
+    expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("settings-panel")).toBeVisible();
+    expect(screen.queryByText(REVIEW_MOVED_ON)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review, round 4 (reviewer H1). Scenario: review A is on screen
+   * and the user says "close", which cancels it; the user then says "show me
+   * every agent". The agent dashboard opens and nothing was approved or
+   * started.
+   */
+  it("round4_close_review_then_open_overview_opens_overview", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([{ outcome: heard("close") }, { outcome: heard("show me every agent") }]);
+    const CLOSE = { kind: "dispatch" as const, transcript: "close", action: "close", invoke: "closeTopmost", params: [], sentence: "Closed." };
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => result(utterance === "close" ? CLOSE : DISPATCH));
+    const { trust, started, Reviews, openReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolveVoice, voice)} /><Reviews /></>);
+
+    await openReview("A");
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    await flush();
+    expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+    await flush();
+    expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByTestId("overview-table-region").length).toBeGreaterThan(0);
+    expect(screen.queryByText(REVIEW_MOVED_ON)).toBeNull();
+    expect(trust.approveProjectTrust).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+  });
+
+  /**
+   * PR #2733 review, round 4 (reviewer H1, case 2). Scenario: review A is on
+   * screen when the microphone starts; the user clicks its Cancel, then says
+   * "show me every agent". The agent dashboard opens: a review that closed
+   * refuses only an answer to it, not an unrelated command.
+   */
+  it("round4_mouse_closed_review_does_not_block_an_unrelated_command", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("show me every agent")]);
+    const { trust, Reviews, openReview, cancelReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolver(result(DISPATCH)), voice)} /><Reviews /></>);
+
+    await openReview("A");
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    await cancelReview();
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByTestId("overview-table-region").length).toBeGreaterThan(0);
+    expect(screen.queryByText(REVIEW_MOVED_ON)).toBeNull();
+    expect(trust.approveProjectTrust).not.toHaveBeenCalled();
+  });
+
+  /**
+   * PR #2733 audit, round 4 (P1; reviewer M3). Scenario: voice is listening
+   * with no review on screen; between two of the microphone's status reads,
+   * review A opens, is cancelled, and review B opens; the user's "approve
+   * project commands" then ends the recording. B is not approved and nothing
+   * starts.
+   */
+  it("round4_review_opened_and_replaced_between_two_status_reads_is_refused", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("approve project commands")]);
+    const { trust, started, Reviews, openReview, cancelReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolver(result(APPROVE_PROJECT_COMMANDS)), voice)} /><Reviews /></>);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    await openReview("A");
+    await cancelReview();
+    await openReview("B");
+    expect(screen.getByTestId("project-trust-project")).toHaveTextContent("/work/b");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(trust.approveProjectTrust).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(screen.getByText(REVIEW_MOVED_ON)).toBeInTheDocument();
+    await cancelReview();
+  });
+
+  /**
+   * PR #2733 review, round 4 (reviewer H2). Scenario: review A is on screen;
+   * the user says "um" while A is cancelled and review B opens, then, in the
+   * next recording segment, "approve project commands". The joined sentence
+   * matches nothing, so the new words are tried alone; they were spoken
+   * entirely against review B, so B is approved and its launch starts.
+   */
+  it("round4_joined_fallback_approves_the_review_the_new_words_were_spoken_against", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([
+      { outcome: heard("um"), status: { speech: true } },
+      { outcome: heard("approve project commands"), status: { speech: true } },
+    ]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => (
+      /^approve project commands$/i.test(utterance)
+        ? result({ ...APPROVE_PROJECT_COMMANDS, transcript: utterance })
+        : result({ kind: "no_match", transcript: utterance, sentence: `Heard: “${utterance}” — no matching action.` })
+    ));
+    const { trust, started, Reviews, openReview, cancelReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolveVoice, voice)} /><Reviews /></>);
+
+    await openReview("A");
+    await turnVoiceOn(voice);
+    await cancelReview();
+    await openReview("B");
+    await completeAutomaticUtterance(voice);
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS * 2); });
+    await flush();
+
+    expect(resolveVoice.mock.calls.map(([utterance]) => utterance)).toEqual(["um", "um approve project commands", "approve project commands"]);
+    expect(trust.approveProjectTrust).toHaveBeenCalledTimes(1);
+    expect(trust.approveProjectTrust.mock.calls[0][0]).toMatchObject({ path: "/work/b" });
+    expect(started).toEqual(["/work/b"]);
+    expect(screen.queryByText(REVIEW_MOVED_ON)).toBeNull();
+  });
+
+  const KEEP_IT_TO_ME = { kind: "dispatch" as const, transcript: "keep it to me", action: "keep_deck_stop_to_me", invoke: "keepDeckStopToMe", params: [], sentence: "Keeping stopping the deck to you." };
+
+  /**
+   * PR #2733 review, round 4 (reviewer H1, case 3). Scenario: decks A and B
+   * both ask "Let agents stop the deck?", A's shown first; the user says "let
+   * agents stop the deck", which answers A and brings up B's question, then
+   * reads B's and says "keep it to me". B is answered too: B's question
+   * appeared because of the user's own answer.
+   */
+  it("round4_answers_deck_b_by_voice_after_answering_deck_a", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([{ outcome: heard("let agents stop the deck") }, { outcome: heard("keep it to me") }]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => result(utterance === "keep it to me" ? KEEP_IT_TO_ME : LET_AGENTS_STOP));
+    const answerAgentPermission = vi.fn(async (_deckId: string, _requestId: string, allowed: boolean) => ({ allowed, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+    await flush();
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+    await flush();
+    expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+    expect(answerAgentPermission).toHaveBeenCalledTimes(2);
+    expect(answerAgentPermission).toHaveBeenLastCalledWith("lab-deck", "bb".repeat(16), false);
+    expect(screen.queryByText(AGENT_PERMISSION_CHANGED)).toBeNull();
+  });
+
+  /**
+   * PR #2733 audit, round 4 (P1; reviewer M3). Scenario: voice is listening
+   * with no stop question on screen; between two of the microphone's status
+   * reads, deck A's question appears and deck B's replaces it; the user's
+   * "let agents stop the deck" then ends the recording. Neither deck is
+   * answered, and the user is told the question changed.
+   */
+  it("round4_stop_question_appeared_and_replaced_between_two_status_reads_is_refused", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
    * A microphone that outlives the panel in front of it.
    *
    * Every other fake in this file answers from inside the call it is in; this
@@ -4355,6 +4559,137 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
     expect(sent).toEqual([]);
     expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
     expect(screen.getByText(INTERRUPTED_MOVED_ON)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 audit, round 4 (P1, the Interrupted work tracker). Scenario:
+   * voice is listening with no "Interrupted work" dialog open; between two
+   * of the microphone's status reads the user opens deck A's dialog, closes
+   * it and opens deck B's; "dismiss the first one" then ends the recording.
+   * Neither deck is asked anything, and the report says the list changed.
+   */
+  it("round4_dialog_opened_and_replaced_between_two_status_reads_is_refused", async () => {
+    vi.useFakeTimers();
+    const { voice, next } = steppedVoice("dismiss the first one");
+    const { bridge, sent } = bridgeOf(lists());
+    render(<Shell base={runtime(resolver(dismissal("the first one")), voice)} fleet={decks()} bridge={bridge} />);
+    await flush();
+    await turnVoiceOn(voice);
+    await next({ speech: false });
+    await openOn("deck-a");
+    await closeDialog();
+    await openOn("deck-b");
+    await next({ state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([]);
+    expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
+    expect(screen.getByText(INTERRUPTED_MOVED_ON)).toBeInTheDocument();
+  });
+
+  /** A resolver for interrupted work commands said one after another: each utterance answers the outcome listed for it. */
+  function commandsResolver(outcomes: Record<string, VoiceResultDto["outcome"]>) {
+    return vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => result(outcomes[utterance] ?? { kind: "no_match", transcript: utterance, sentence: `Heard: “${utterance}” — no matching action.` }));
+  }
+  const filtered = (said: string) => [{ name: "item", kind: "filter_text", spoken: said, value: said, label: said }];
+
+  /** Three utterances in a row against the dialog of deck A, opened before voice is turned on; answers the microphone. */
+  async function sayInTurn(utterances: string[], outcomes: Record<string, VoiceResultDto["outcome"]>, bridge: DeckBridge) {
+    vi.useFakeTimers();
+    const voice = sequencedVoice(utterances.map((said) => ({ outcome: heard(said) })));
+    render(<Shell base={runtime(commandsResolver(outcomes), voice)} fleet={decks()} bridge={bridge} />);
+    await flush();
+    await openOn("deck-a");
+    await turnVoiceOn(voice);
+    const say = async (count: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+      await flush();
+      expect(voice.voiceStop).toHaveBeenCalledTimes(count);
+    };
+    return { voice, say };
+  }
+
+  /**
+   * PR #2733 review, round 4 (reviewer H1, case 1; auditor P3). Scenario:
+   * deck A's dialog is open and the user says "dismiss the first one", which
+   * asks whether to dismiss alpha-one, then "confirm dismiss". alpha-one is
+   * dismissed: the question appeared because of the user's own command.
+   */
+  it("round4_dismiss_then_confirm_dismiss_dismisses", async () => {
+    const { bridge, sent } = bridgeOf(lists());
+    const { say } = await sayInTurn(["dismiss the first one", "confirm dismiss"], {
+      "dismiss the first one": dismissal("the first one").outcome,
+      "confirm dismiss": { kind: "dispatch", transcript: "confirm dismiss", action: "confirm_dismiss_interrupted", invoke: "confirmDismissInterrupted", params: [], sentence: "Dismissing it." },
+    }, bridge);
+    await say(1);
+    expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-one");
+    await say(2);
+
+    expect(sent).toEqual([{ verb: "dismiss", deckId: "deck-a", args: [["w-a-1"]] }]);
+    expect(screen.queryByText(INTERRUPTED_MOVED_ON)).toBeNull();
+  });
+
+  /**
+   * PR #2733 audit, round 4 (P3). Scenario: deck A's dialog is open and the
+   * user says "show details of the first one", which opens alpha-one's
+   * details, then "dismiss the first one". The dialog asks whether to dismiss
+   * alpha-one.
+   */
+  it("round4_details_then_dismiss_asks_to_dismiss", async () => {
+    const { bridge, sent } = bridgeOf(lists());
+    const { say } = await sayInTurn(["show details of the first one", "dismiss the first one"], {
+      "show details of the first one": { kind: "dispatch", transcript: "show details of the first one", action: "show_interrupted_details", invoke: "showInterruptedDetails", params: filtered("the first one"), sentence: "Showing its details." } as VoiceResultDto["outcome"],
+      "dismiss the first one": dismissal("the first one").outcome,
+    }, bridge);
+    await say(1);
+    expect(screen.getByTestId("interrupted-details-view")).toBeInTheDocument();
+    await say(2);
+
+    expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-one");
+    expect(sent).toEqual([]);
+    expect(screen.queryByText(INTERRUPTED_MOVED_ON)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review, round 4 (reviewer H1, case 1). Scenario: deck A's dialog
+   * is open, alpha-one keeps twenty reports, and the user says "show reports
+   * of the first one", then "next page of reports", then "previous page of
+   * reports". Each page is fetched and shown in turn.
+   */
+  it("round4_report_paging_by_voice_turns_each_page", async () => {
+    const KEPT = 1_795_200_000_000;
+    const reported = { ...unitNamed("w-a-1", "alpha-one"), reports: Array.from({ length: 16 }, (_, at) => ({ report_id: `r-${at + 1}`, kept_until_ms: KEPT })), reports_omitted: 4 };
+    const { bridge: base, sent } = bridgeOf({ ...lists(), "deck-a": { items: [reported, unitNamed("w-a-2", "alpha-two")] } });
+    const asked: number[] = [];
+    const bridge = {
+      ...base,
+      interruptedWorkShow: vi.fn(async (target: InterruptedTarget, _id: string, from: number) => {
+        asked.push(from);
+        const length = Math.min(16, 20 - from);
+        const ids = Array.from({ length }, (_, at) => `r-${from + at + 1}`);
+        return { outcome: "answered" as const, instance: target.instance, answer: {
+          item: { ...reported, reports: ids.map((report_id) => ({ report_id, kept_until_ms: KEPT })), reports_omitted: 20 - length },
+          reports: ids.map((report_id) => ({ report_id, body: `body of ${report_id}` })),
+          reports_from: from,
+          next_reports_from: from + length < 20 ? from + length : null,
+        } };
+      }),
+    } as unknown as DeckBridge;
+    const { say } = await sayInTurn(["show reports of the first one", "next page of reports", "previous page of reports"], {
+      "show reports of the first one": { kind: "dispatch", transcript: "show reports of the first one", action: "show_interrupted_reports", invoke: "showInterruptedReports", params: filtered("the first one"), sentence: "Showing its reports." } as VoiceResultDto["outcome"],
+      "next page of reports": { kind: "dispatch", transcript: "next page of reports", action: "next_interrupted_reports", invoke: "nextInterruptedReports", params: [], sentence: "Showing the next page." },
+      "previous page of reports": { kind: "dispatch", transcript: "previous page of reports", action: "previous_interrupted_reports", invoke: "previousInterruptedReports", params: [], sentence: "Showing the previous page." },
+    }, bridge);
+    await say(1);
+    expect(screen.getAllByTestId("interrupted-report").length).toBe(16);
+    await say(2);
+    expect(screen.getAllByTestId("interrupted-report").length).toBe(4);
+    await say(3);
+
+    expect(asked).toEqual([0, 16, 0]);
+    expect(screen.getAllByTestId("interrupted-report").length).toBe(16);
+    expect(sent).toEqual([]);
+    expect(screen.queryByText(INTERRUPTED_MOVED_ON)).toBeNull();
   });
 
   /** Scenario: the control case — nothing moved while "dismiss the first one" was worked out, so the dialog it was said to asks whether to dismiss alpha-one, and sends nothing until the person confirms. */

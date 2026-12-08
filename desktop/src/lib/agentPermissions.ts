@@ -6,6 +6,8 @@
  * same thing (CLAUDE.md rule 22).
  */
 
+import { shownDialogSlot } from "./shownDialogs";
+
 export const AGENT_PERMISSION_TITLE = "Let agents stop the deck?";
 export const AGENT_PERMISSION_BODY =
   "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.";
@@ -23,7 +25,8 @@ export const NO_AGENT_PERMISSION_QUESTION = "Nothing was answered: no deck is as
 export const AGENT_PERMISSION_COVERED = "Nothing was answered: something is open over the question.";
 /**
  * A spoken answer whose question changed while the microphone was taking those
- * words, or after: it may be about either question, so it answers neither.
+ * words, or after, other than as the result of the user's own spoken command:
+ * it may be about either question, so it answers neither.
  */
 export const AGENT_PERMISSION_CHANGED = "Nothing was answered: the question on screen changed around the time you spoke. Read it, then answer again.";
 
@@ -59,15 +62,41 @@ export function labelLine(raw: string, max: number): string {
   return out;
 }
 
-/** The pane line, with the name already through {@link labelLine}. */
-export function paneLine(paneName: string): string {
-  return `An agent in pane “${paneName}” asked to stop the deck.`;
+/** A label line in three parts: the fixed words before the label, the label, and the fixed words after it. */
+export type LabelParts = { before: string; label: string; after: string };
+
+/** A line from its {@link LabelParts}. */
+export function joinParts(parts: LabelParts): string {
+  return `${parts.before}${parts.label}${parts.after}`;
 }
 
-/** The folder line, with the folder already through {@link labelLine}. */
-export function folderLine(folder: string): string {
-  return `Folder: “${folder}”`;
+/** The pane line's parts, with the name already through {@link labelLine}. */
+export function paneParts(paneName: string): LabelParts {
+  return { before: "An agent in pane “", label: paneName, after: "” asked to stop the deck." };
 }
+
+/**
+ * The pane line where the sentence leaves no room for the pane's name: the
+ * name on a line of its own, as the folder is (the TUI's
+ * `agent_permission_prompt`, PR #2733 review M4).
+ */
+export function shortPaneParts(paneName: string): LabelParts {
+  return { before: "Pane: “", label: paneName, after: "”" };
+}
+
+/** The folder line's parts, with the folder already through {@link labelLine}. */
+export function folderParts(folder: string): LabelParts {
+  return { before: "Folder: “", label: folder, after: "”" };
+}
+
+/**
+ * PR #2733 audit P2 — what the dialog says in place of being answerable when
+ * the window cannot show the deck, pane and folder lines and both choices at
+ * once (the TUI's `Enlarge the terminal to answer.`).
+ */
+export const AGENT_PERMISSION_TOO_SMALL = "Enlarge the window or zoom out to answer.";
+/** A spoken answer while that is so. */
+export const AGENT_PERMISSION_NOT_SHOWN = "Nothing was answered: the window is too small to show the whole question. Enlarge it or zoom out, then answer again.";
 
 /** The most characters of the asking deck's name and of its address shown. */
 export const DECK_LABEL_BUDGET = 96;
@@ -81,8 +110,8 @@ export const DECK_LABEL_BUDGET = 96;
  * choose, so this line is what tells two decks' questions apart. The address
  * is left off when it is the name. Both already through {@link labelLine}.
  */
-export function deckLine(name: string, address?: string): string {
-  return address && address !== name ? `Deck: “${name}” (${address})` : `Deck: “${name}”`;
+export function deckParts(name: string, address?: string): LabelParts {
+  return { before: "Deck: “", label: name, after: address && address !== name ? `” (${address})` : "”" };
 }
 
 /**
@@ -91,16 +120,17 @@ export function deckLine(name: string, address?: string): string {
  */
 type PublishedAgentPermission = { token: string; answer: (allow: boolean) => string | undefined };
 
-let published: PublishedAgentPermission | undefined;
+const slot = shownDialogSlot<PublishedAgentPermission>("agentPermission");
 
 /**
  * The identity of the question on screen, its deck and its id there, or
  * `undefined` with none. The voice surface reads it when a recording segment
- * starts and notes every change while the words are spoken, so an answer goes
- * to the question the user was looking at, or to none.
+ * starts and is told each change as the dialog publishes it
+ * (`lib/shownDialogs.ts`), so an answer goes to the question the user was
+ * looking at, or to none.
  */
 export function shownAgentPermissionToken(): string | undefined {
-  return published?.token;
+  return slot.shown()?.token;
 }
 
 /**
@@ -113,6 +143,7 @@ export function shownAgentPermissionToken(): string | undefined {
  * question changed.
  */
 export function answerShownAgentPermission(allow: boolean, declared: string | undefined): string | undefined {
+  const published = slot.shown();
   if (!published) return NO_AGENT_PERMISSION_QUESTION;
   if (declared !== published.token) return AGENT_PERMISSION_CHANGED;
   return published.answer(allow);
@@ -120,8 +151,5 @@ export function answerShownAgentPermission(allow: boolean, declared: string | un
 
 /** Publish the question on screen; answers the unpublish, which only takes back its own. */
 export function publishAgentPermission(question: PublishedAgentPermission): () => void {
-  published = question;
-  return () => {
-    if (published === question) published = undefined;
-  };
+  return slot.publish(question);
 }

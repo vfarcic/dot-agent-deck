@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ShieldQuestion } from "lucide-react";
 
 import { insideVoicePeer, overlayAbove, OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -9,18 +9,24 @@ import {
   AGENT_PERMISSION_COVERED,
   AGENT_PERMISSION_KEEP,
   AGENT_PERMISSION_KEYS_ARM_MS,
+  AGENT_PERMISSION_NOT_SHOWN,
   AGENT_PERMISSION_TITLE,
+  AGENT_PERMISSION_TOO_SMALL,
   answeredMessage,
   DECK_LABEL_BUDGET,
-  deckLine,
+  deckParts,
   FOLDER_BUDGET,
-  folderLine,
+  folderParts,
+  joinParts,
   labelLine,
   PANE_NAME_BUDGET,
-  paneLine,
+  paneParts,
   publishAgentPermission,
+  shortPaneParts,
+  type LabelParts,
 } from "../lib/agentPermissions";
 import { deckName } from "../lib/displayText";
+import { ownWorkTicket } from "../lib/shownDialogs";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentPermissionAnswer, AgentPermissionRequest, ConnectionView, DeckFleet } from "../types";
 
@@ -48,9 +54,36 @@ function askingDeck(connection: ConnectionView): AskingDeck {
   return { name: deckName(connection), ...(connection.socketPath ? { address: connection.socketPath } : {}) };
 }
 
-/** The deck line, every part through `labelLine`. */
-function deckText(deck: AskingDeck): string {
-  return deckLine(labelLine(deck.name, DECK_LABEL_BUDGET), deck.address === undefined ? undefined : labelLine(deck.address, DECK_LABEL_BUDGET));
+/** The deck line's parts, every one through `labelLine`. */
+function deckLabel(deck: AskingDeck): LabelParts {
+  return deckParts(labelLine(deck.name, DECK_LABEL_BUDGET), deck.address === undefined ? undefined : labelLine(deck.address, DECK_LABEL_BUDGET));
+}
+
+/**
+ * One label line: the fixed words and the label, the label in a span of its
+ * own so the dialog can tell whether its start is drawn. A row of its own,
+ * cut with an ellipsis rather than wrapped (audit A5); `title` carries the
+ * whole line.
+ */
+function LabelRow({ parts, rowRef, className, testId }: { parts: LabelParts; rowRef: RefObject<HTMLParagraphElement | null>; className?: string; testId: string }) {
+  const text = joinParts(parts);
+  return <p ref={rowRef} className={className === undefined ? "agent-permission-label" : `agent-permission-label ${className}`} data-testid={testId} title={text}>{parts.before}<span className="agent-permission-name">{parts.label}</span>{parts.after}</p>;
+}
+
+/**
+ * Whether the start of `row`'s label (its first character, with room for the
+ * ellipsis after it) is drawn inside the row: the row is cut at its right
+ * edge, so a label that starts past it is not shown at all (PR #2733 review
+ * M4, the TUI's blank pane name).
+ */
+function labelStartShown(row: HTMLElement): boolean {
+  const label = row.querySelector<HTMLElement>(".agent-permission-name");
+  if (!label) return false;
+  const drawn = label.getBoundingClientRect();
+  /* Its first character and the ellipsis after it, about one and a half
+     characters, or the whole label when it is shorter than that. */
+  const room = Math.min(drawn.width, 1.5 * (Number.parseFloat(getComputedStyle(row).fontSize) || 0));
+  return drawn.left + room <= row.getBoundingClientRect().right;
 }
 
 /** The identity of a question in this app: its deck and its id there. */
@@ -120,12 +153,22 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
     }
     answered.current.add(key);
     setTick((tick) => tick + 1);
+    /* PR #2733 review, round 4 — an answer a voice command gave is that
+       command's own work until the deck has saved it (or refused it, and the
+       question comes back), so the next deck's question taking this one's
+       place is the answer's result, not a change behind the user's back
+       (`lib/shownDialogs.ts`). */
+    const finish = ownWorkTicket();
     answer(pending.deckId, pending.request.requestId, choice === "allow").then(
-      (reply) => onNotice({ message: answeredMessage(reply.allowed) }),
+      (reply) => {
+        onNotice({ message: answeredMessage(reply.allowed) });
+        finish();
+      },
       (error: unknown) => {
         answered.current.delete(key);
         setTick((tick) => tick + 1);
         onNotice({ message: "DOT Deck could not save your answer; it will ask again.", detail: error instanceof Error ? error.message : String(error) });
+        finish();
       },
     );
   }, [answer, key, onNotice, pending]);
@@ -154,26 +197,79 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
   const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, onDismiss);
   const keepButton = useRef<HTMLButtonElement>(null);
   const allowButton = useRef<HTMLButtonElement>(null);
+  const deckRow = useRef<HTMLParagraphElement>(null);
+  const paneRow = useRef<HTMLParagraphElement>(null);
+  const folderRow = useRef<HTMLParagraphElement>(null);
 
-  /* PR #2733 audit P2 — whether both choices are wholly inside the dialog's
-     visible box. The stylesheet pins them to its bottom edge, so a dialog that
-     has to scroll (a short window, a large zoom) still shows them; where even
-     that leaves one out of view, the keys answer nothing, as the TUI's prompt
-     does under its "enlarge the terminal" notice, and `Esc` still decides
-     later. */
-  const choicesShown = useCallback(() => {
-    const visible = ref.current?.getBoundingClientRect();
-    if (!visible) return false;
-    return [keepButton.current, allowButton.current].every((button) => {
-      const box = button?.getBoundingClientRect();
-      return box !== undefined && box.top >= visible.top && box.bottom <= visible.bottom && box.left >= visible.left && box.right <= visible.right;
+  /* PR #2733 audit P2 — whether what identifies the question (the deck, pane
+     and folder lines, each with the start of its label drawn) and both
+     choices are all wholly inside the dialog's visible box, with no choice
+     drawn over a line. The stylesheet lays them out one under another and
+     clips the dialog rather than scrolling it, so a window too short or a
+     zoom too large leaves the choices out; the keys then answer nothing, as
+     the TUI's prompt does under its "enlarge the terminal" notice, and `Esc`
+     still decides later. */
+  const shown = useCallback((): boolean => {
+    const section = ref.current;
+    const buttons = [keepButton.current, allowButton.current];
+    if (!section || buttons.some((button) => !button)) return false;
+    const visible = section.getBoundingClientRect();
+    const inside = (box: DOMRect) => box.top >= visible.top && box.bottom <= visible.bottom && box.left >= visible.left && box.right <= visible.right;
+    const overlap = (a: DOMRect, b: DOMRect) => a.top < b.bottom && b.top < a.bottom && a.left < b.right && b.left < a.right;
+    const choices = buttons.map((button) => button!.getBoundingClientRect());
+    if (!choices.every(inside)) return false;
+    return [deckRow.current, paneRow.current, folderRow.current].every((row) => {
+      if (!row) return row === deckRow.current;
+      const box = row.getBoundingClientRect();
+      return inside(box) && !choices.some((choice) => overlap(box, choice)) && labelStartShown(row);
     });
   }, [ref]);
 
+  /* The pane line in the TUI's narrow form, `Pane: “…”`, once the sentence
+     left no room for the name: kept until the row is wider than it was when
+     the sentence failed, so the two forms never take turns at one width. */
+  const [shortPane, setShortPane] = useState(false);
+  const shortPaneAt = useRef<number | undefined>(undefined);
+  /* Whether the question was all in view when last measured, starting from
+     unmeasured: the keys arm only once it is. */
+  const [whole, setWhole] = useState(true);
+  const wholeNow = useRef(true);
+  const rearm = useRef<() => void>(() => undefined);
+
+  /** Measure the drawn dialog: switch the pane line's form if it must, else note whether the question is all in view, arming the keys afresh when it comes back into view. */
+  const settle = useCallback(() => {
+    const row = paneRow.current;
+    if (row) {
+      const width = row.clientWidth;
+      if (shortPaneAt.current === undefined && !labelStartShown(row)) {
+        shortPaneAt.current = width;
+        setShortPane(true);
+        return;
+      }
+      if (shortPaneAt.current !== undefined && width > shortPaneAt.current) {
+        shortPaneAt.current = undefined;
+        setShortPane(false);
+        return;
+      }
+    }
+    const now = shown();
+    if (now === wholeNow.current) return;
+    wholeNow.current = now;
+    setWhole(now);
+    if (now) rearm.current();
+  }, [shown]);
+
+  /** Whether a key or a spoken answer may answer now: the question was in view before this moment and still is. One that has just come back into view arms afresh instead. */
+  const answerable = useCallback(() => {
+    const before = wholeNow.current;
+    settle();
+    return before && wholeNow.current;
+  }, [settle]);
+
   const onChoose = useCallback((choice: Choice) => {
     if (choice === "later") onDismiss();
-    else if (choicesShown()) onAnswer(choice === "allow");
-  }, [choicesShown, onAnswer, onDismiss]);
+    else if (answerable()) onAnswer(choice === "allow");
+  }, [answerable, onAnswer, onDismiss]);
 
   /* Voice's two answers, published while the dialog is on screen. A LAYOUT
      effect, so they are published in the commit that draws the dialog and
@@ -186,30 +282,49 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
     token: published,
     answer: (allow) => {
       if (overlayAbove(ref.current)) return AGENT_PERMISSION_COVERED;
+      if (!answerable()) return AGENT_PERMISSION_NOT_SHOWN;
       onAnswer(allow);
       return undefined;
     },
-  }), [onAnswer, published, ref]);
+  }), [answerable, onAnswer, published, ref]);
 
   /* The keys answer only after a pause as long as the TUI's arm delay, each
      key held back before then starting the wait again (audit A3): it opens on
      its own, so typing that was going on elsewhere answers nothing, however
      long it goes on. */
   const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose, { quiet: true });
+  rearm.current = keys.rearm;
 
-  /* Keep has the focus, as in the TUI: the safe answer is the default. */
-  useEffect(() => { keepButton.current?.focus(); }, []);
+  /* Measured after every render, before it is painted, and again whenever
+     the dialog's size or the window's (a resize, a zoom) changes. */
+  useLayoutEffect(() => { settle(); });
+  useEffect(() => {
+    const again = () => settle();
+    window.addEventListener("resize", again);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(again);
+    if (ref.current) observer?.observe(ref.current);
+    void document.fonts?.ready.then(again);
+    return () => {
+      window.removeEventListener("resize", again);
+      observer?.disconnect();
+    };
+  }, [ref, settle]);
 
-  const paneText = paneLine(labelLine(request.paneName, PANE_NAME_BUDGET));
-  const folderText = folderLine(labelLine(request.folder, FOLDER_BUDGET));
+  /* Keep has the focus, as in the TUI: the safe answer is the default. The
+     dialog clips rather than scrolls, so focusing never moves what it shows. */
+  useEffect(() => { keepButton.current?.focus({ preventScroll: true }); }, []);
 
-  /** A button's answer; a click a key made before the keys arm, or while the choices are out of view, answers nothing. */
+  const paneName = labelLine(request.paneName, PANE_NAME_BUDGET);
+  const pane = shortPane ? shortPaneParts(paneName) : paneParts(paneName);
+  const folder = folderParts(labelLine(request.folder, FOLDER_BUDGET));
+
+  /** A button's answer; a click a key made before the keys arm, or while the question is not all in view, answers nothing. */
   const here = (allow: boolean, event: { detail: number }) => () => {
-    if (keys.pressed(event) && (event.detail > 0 || choicesShown())) onAnswer(allow);
+    if (keys.pressed(event) && (event.detail > 0 || answerable())) onAnswer(allow);
     return undefined;
   };
 
-  return <div ref={placed} className="dialog-backdrop" role="presentation">
+  return <div ref={placed} className="dialog-backdrop agent-permission-backdrop" role="presentation">
     <section
       ref={ref}
       tabIndex={-1}
@@ -220,23 +335,25 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
       aria-describedby="agent-permission-body"
       data-testid="agent-permission-dialog"
       data-keys-ready={keys.ready}
+      data-whole={whole}
       onMouseDown={(event) => event.stopPropagation()}
     >
       <div className="star-icon"><ShieldQuestion size={20} /></div>
       <h2 id="agent-permission-title">{AGENT_PERMISSION_TITLE}</h2>
       {/* Audit A5: each label on a line of its own, cut with an ellipsis
           rather than wrapped, so no label can push the warning or the
-          choices away; `title` carries the whole line. */}
+          choices away. */}
       <div className="agent-permission-labels">
-        {deck && <p className="agent-permission-label agent-permission-deck" data-testid="agent-permission-deck" title={deckText(deck)}>{deckText(deck)}</p>}
-        <p className="agent-permission-label" data-testid="agent-permission-pane" title={paneText}>{paneText}</p>
-        <p className="agent-permission-label" data-testid="agent-permission-folder" title={folderText}>{folderText}</p>
+        {deck && <LabelRow parts={deckLabel(deck)} rowRef={deckRow} className="agent-permission-deck" testId="agent-permission-deck" />}
+        <LabelRow parts={pane} rowRef={paneRow} testId="agent-permission-pane" />
+        <LabelRow parts={folder} rowRef={folderRow} testId="agent-permission-folder" />
       </div>
       <p id="agent-permission-body">{AGENT_PERMISSION_BODY}</p>
       <div className="agent-permission-choices">
         <button ref={keepButton} className="button primary" onClick={(event) => VOICE_ACTIONS.keepDeckStopToMe.run({ keepDeckStopToMe: here(false, event) })}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
         <button ref={allowButton} className="button secondary" onClick={(event) => VOICE_ACTIONS.letAgentsStopDeck.run({ letAgentsStopDeck: here(true, event) })}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
       </div>
+      {!whole && <p className="agent-permission-too-small" role="status" data-testid="agent-permission-too-small">{AGENT_PERMISSION_TOO_SMALL}</p>}
     </section>
   </div>;
 }

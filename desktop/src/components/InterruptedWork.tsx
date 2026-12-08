@@ -13,6 +13,7 @@ import {
   type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { ownWorkTicket } from "../lib/shownDialogs";
 
 /**
  * PRD #1790 stage 2 — the banner on a deck's section of the dashboard while
@@ -255,6 +256,9 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       setDryRun(undefined);
       return true;
     };
+    /* PR #2733 review, round 4 — asked by voice, the dry run is the voice
+       command's own work until its answer is shown (`lib/shownDialogs.ts`). */
+    const finish = ownWorkTicket();
     return runtime.reclaim(target, chosen.id, true).then((reply) => {
       if (!settle()) return undefined;
       if (reply.outcome === "unsupported") {
@@ -270,7 +274,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       setMessage(why);
       setView(LIST);
       return why;
-    });
+    }).finally(finish);
   };
 
   /** Show the answer to a real reclaim or a dismissal the runtime sent, if this dialog is still the one that sent it. */
@@ -423,6 +427,9 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     setView((open) => (open.kind === "details" && open.id === id
       ? { ...open, asked: true, failed: undefined }
       : { kind: "details", id, asked: true, trail: [] }));
+    /* PR #2733 review, round 4 — asked by voice, the page is the voice
+       command's own work until it is shown (`lib/shownDialogs.ts`). */
+    const finish = ownWorkTicket();
     void runtime.show(target, id, from).then((reply) => {
       if (!mounted.current || ops.current.show !== op) return;
       ops.current.show = undefined;
@@ -435,7 +442,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       if (!mounted.current || ops.current.show !== op) return;
       ops.current.show = undefined;
       setView((open) => (open.kind === "details" && open.id === id ? { ...open, failed: failure(error), asked: open.show !== undefined } : open));
-    });
+    }).finally(finish);
   };
 
   const showReports = (said?: string): string | undefined => {

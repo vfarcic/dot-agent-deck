@@ -17,6 +17,7 @@
 
 import type { VoiceResolvedParamDto } from "./bridge";
 import { collidingChoiceEntry, ordinal, spokenWords } from "./voiceChoice";
+import { shownDialogSlot } from "./shownDialogs";
 
 // ---------------------------------------------------------------------------
 // The daemon's answers.
@@ -364,24 +365,21 @@ export function resolveSpokenItem(ordered: readonly InterruptedItem[], selected:
  * while the dialog is covered.
  */
 export interface ShownInterruptedDialog { token: string; covered: () => boolean }
-let shownDialog: ShownInterruptedDialog | undefined;
+const slot = shownDialogSlot<ShownInterruptedDialog>("interrupted");
 
 /** The dialog on screen, or `undefined` with none. */
 export function shownInterruptedDialog(): ShownInterruptedDialog | undefined {
-  return shownDialog;
+  return slot.shown();
 }
 
-/** The token of the dialog on screen, or `undefined` with none (read when an utterance is declared). */
+/** The token of the dialog on screen, or `undefined` with none (read when an utterance is declared; voice is told each change as it is published, `lib/shownDialogs.ts`). */
 export function shownInterruptedToken(): string | undefined {
-  return shownDialog?.token;
+  return slot.shown()?.token;
 }
 
 /** Publish the dialog on screen; answers the unpublish, which only takes back its own. */
 export function publishInterruptedDialog(dialog: ShownInterruptedDialog): () => void {
-  shownDialog = dialog;
-  return () => {
-    if (shownDialog === dialog) shownDialog = undefined;
-  };
+  return slot.publish(dialog);
 }
 
 /** What a spoken action on the dialog says while another modal covers it. */

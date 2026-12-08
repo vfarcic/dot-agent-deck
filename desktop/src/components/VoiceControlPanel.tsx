@@ -101,6 +101,7 @@ import { AGENT_GONE_AFTER_RESTART } from "../lib/agentIdentity";
 import { shownReviewToken } from "../lib/projectTrust";
 import { AGENT_PERMISSION_CHANGED, shownAgentPermissionToken } from "../lib/agentPermissions";
 import { shownInterruptedToken } from "../lib/interruptedWork";
+import { collectOwnWork, onShownDialogChange } from "../lib/shownDialogs";
 
 /**
  * How long an Undo stays on offer, in milliseconds.
@@ -1191,32 +1192,41 @@ type VoiceContext = {
 };
 
 /**
- * PR #2733 review (Qodo, inlines 4840424269 and 4841109693) — the dialogs
- * whose identity a spoken answer is bound to, as they stood while the words
- * were SPOKEN, not when the transcript came back. Each kind (the review, the
- * stop question, Interrupted work) is tracked on its own: read when the
- * recording segment starts, noted at every poll tick and at the segment's end,
- * and from then on carried unchanged through the transcription, the resolve
- * and the dispatch. It is never refreshed from the microphone's status:
- * `speech: false` is not proof that nobody has started speaking (the detector
- * latches only once enough speech has been heard, and quiet speech may never
- * latch).
+ * PR #2733 review (Qodo, inlines 4840424269 and 4841109693; round 4) — the
+ * dialogs whose identity a spoken answer is bound to, as they stood while the
+ * words were SPOKEN, not when the transcript came back. Each kind (the review,
+ * the stop question, Interrupted work) is tracked on its own: read when the
+ * recording segment starts, followed through every change the dialog
+ * publishes while the segment is open (`lib/shownDialogs.ts`: each is heard as
+ * it happens, so none falls between two of the microphone's status reads), and
+ * from the segment's end carried unchanged through the transcription, the
+ * resolve and the dispatch. It is never refreshed from the microphone's
+ * status: `speech: false` is not proof that nobody has started speaking (the
+ * detector latches only once enough speech has been heard, and quiet speech
+ * may never latch).
  *
- * What makes a kind `uncertain` is REPLACEMENT, not appearance:
+ * What makes a kind `uncertain` is a REPLACEMENT the user did not cause:
  * - with none of that kind on screen when the segment started, the first one
  *   that appears during it is the one the segment is bound to (none → X):
  *   words said before X existed could answer it only by coincidence, and
  *   refusing here would refuse the first answer to every dialog that pops up
  *   while voice is listening, the stop question's whole path;
  * - once the segment is bound to a dialog (shown at its start, or the first to
- *   appear), any change from it, closed or replaced (X → none, X → Y,
+ *   appear), any other change from it, closed or replaced (X → none, X → Y,
  *   X → none → Y, none → X → Y), leaves it `uncertain` for good, joins
  *   included. The words may be about either dialog, so an answer to it
- *   answers nothing, and the user's next utterance, in a segment that starts
- *   after the change, is the one that can answer.
+ *   answers nothing;
+ * - a change the panel's own command caused, while that command is being
+ *   dispatched and until the work it started has finished and been drawn
+ *   (answering deck A brings up deck B's question, "show details" changes
+ *   Interrupted work's view, "approve project commands" closes the review),
+ *   rebinds the open segment to the dialog the command left on screen. It is
+ *   the expected result of what the user just said, so the user's next
+ *   command answers what that command produced.
  *
- * Changes are seen at poll ticks ({@link VOICE_STATUS_POLL_MS}), so a dialog
- * shown and gone again between two ticks is not seen.
+ * Only an answer TO that dialog is refused by an uncertain kind
+ * ({@link dispatchLost}): "open settings" after a review closed is not about
+ * the review.
  */
 type SpokenToken = { value: string | undefined; uncertain: boolean };
 type SpokenDialogs = Readonly<Record<"trustReview" | "agentPermission" | "interrupted", SpokenToken>>;
@@ -1224,7 +1234,7 @@ type SpokenDialogs = Readonly<Record<"trustReview" | "agentPermission" | "interr
 /** Stands in for an `uncertain` token: equal to no token a dialog shows, so the answer is refused as one about a dialog that changed. */
 const UNCERTAIN_DIALOG_TOKEN = "\u0000spoken against a dialog that changed";
 
-/** What each dialog's token is right now. */
+/** What each dialog's token is right now, as a segment that starts now is bound to it. */
 function shownDialogs(): SpokenDialogs {
   return {
     trustReview: { value: shownReviewToken(), uncertain: false },
@@ -1234,20 +1244,25 @@ function shownDialogs(): SpokenDialogs {
 }
 
 /**
- * One kind's token, `before`, after `later` was seen (a later tick's token, or
- * a later segment's): bound to the first token seen, so none → X binds to X;
- * any move away from a bound token, to none or another, is `uncertain` for
- * good. A `before` with no token yet has seen nothing it could have moved from.
+ * One kind's token, `before`, after `later` was seen (a change the dialog
+ * published that the user's command did not cause, or a later segment's
+ * token): bound to the first token seen, so none → X binds to X; any move away
+ * from a bound token, to none or another, is `uncertain` for good. A `before`
+ * with no token yet has seen nothing it could have moved from.
  */
 function followToken(before: SpokenToken, later: SpokenToken): SpokenToken {
   if (before.value === undefined && !before.uncertain) return later;
   return { value: before.value, uncertain: before.uncertain || later.uncertain || later.value !== before.value };
 }
 
-/** `spoken`, followed to what each dialog shows now ({@link followToken}): a dialog that appeared binds, one that moved is `uncertain`, and once marked it stays marked. */
-function noteShownDialogs(spoken: SpokenDialogs): SpokenDialogs {
-  const now = shownDialogs();
-  return { trustReview: followToken(spoken.trustReview, now.trustReview), agentPermission: followToken(spoken.agentPermission, now.agentPermission), interrupted: followToken(spoken.interrupted, now.interrupted) };
+/**
+ * One kind's token, `before`, after the user's own command changed that
+ * dialog to `token`: bound to what the command left on screen (with none
+ * there, to the first dialog that appears next). A segment already unsure
+ * from an earlier change it did not cause stays unsure.
+ */
+function rebindToken(before: SpokenToken, token: string | undefined): SpokenToken {
+  return before.uncertain ? before : { value: token, uncertain: false };
 }
 
 /**
@@ -1321,7 +1336,6 @@ function contextLost(was: VoiceContext, now: VoiceContext, touches: Touches): Lo
     if (now.screen !== was.screen) return { code: "screen", why: "you moved to another screen" };
     if (!sameNewAgentDeclaration(was.newAgent, now.newAgent) || now.instance !== was.instance) return { code: "dialog", why: "the New agent dialog changed" };
     if (now.generation !== was.generation) return { code: "mode", why: "typing mode changed" };
-    if (now.trustReview !== was.trustReview) return { code: "review", why: "the project commands review changed" };
   }
   const aim = touches.pane;
   if (aim) {
@@ -1399,6 +1413,16 @@ const EDITOR_PANE_INVOKES: ReadonlySet<string> = new Set(["openCardActionsEditor
 const AGENT_PERMISSION_INVOKES: ReadonlySet<string> = new Set(Object.entries(VOICE_ACTIONS as Record<string, { needs: readonly string[] }>).filter(([, entry]) => entry.needs.includes("keepDeckStopToMe") || entry.needs.includes("letAgentsStopDeck")).map(([invoke]) => invoke));
 
 /**
+ * PR #2733 review, round 4 (reviewer H1) — the invokes that answer the
+ * project commands review: every registry entry that needs its approval. Read
+ * from the registry, so a new answer row is gated without being listed. A
+ * review that closed or changed refuses these, and nothing else: "open
+ * settings" said after one closed is not about it. (Its Cancel is reached
+ * through the generic `close`, which closes whatever is topmost.)
+ */
+const REVIEW_ANSWER_INVOKES: ReadonlySet<string> = new Set(Object.entries(VOICE_ACTIONS as Record<string, { needs: readonly string[] }>).filter(([, entry]) => entry.needs.includes("approveProjectCommands")).map(([invoke]) => invoke));
+
+/**
  * The gate for dispatching a resolved outcome: {@link contextLost}'s `answer`
  * touch, then its `agent` touch for every agent the outcome's params name —
  * so a stop resolved before a same-id replacement, or before the selected deck
@@ -1426,6 +1450,10 @@ function dispatchLost(was: VoiceContext, now: VoiceContext, params: readonly Voi
     const samePane = was.pane === undefined ? now.pane === undefined : showsAgent(now.pane, { ...was.pane, incarnation: was.pane.incarnation });
     if (!samePane) return { code: "pane", why: now.pane === undefined ? "the pane closed" : "the pane on screen changed" };
   }
+  /* PRD #1885 (auditor 3), narrowed in PR #2733 review round 4 — an approval
+     of the project commands review approves the review it was spoken
+     against, or nothing. */
+  if (invoke !== undefined && REVIEW_ANSWER_INVOKES.has(invoke) && now.trustReview !== was.trustReview) return { code: "review", why: "the project commands review changed" };
   /* PRD #1790 stage 2 (auditor 2) — an action on the Interrupted work dialog
      acts on the dialog it was said to, as its deck, process, opening, items,
      selection and view stood, or on nothing. */
@@ -2446,6 +2474,36 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     heardContext.current = current();
   }, [current]);
   /**
+   * PR #2733 review, round 4 (reviewer H1, auditor P3) — how many of the
+   * panel's own dispatches are still under way: from the dispatch until the
+   * work it started has finished and React has drawn its result. A dialog
+   * change heard meanwhile is that command's result, not a change behind the
+   * user's back.
+   */
+  const ownDispatches = useRef(0);
+  /**
+   * A promise that resolves once React has committed everything scheduled
+   * before it was asked for, and the dialogs' changes that commit published
+   * have been heard: it schedules a render of its own and resolves from that
+   * render's passive effect, which runs after the commit's layout effects
+   * (where the dialogs publish) and after the microtask that tells an
+   * unpublish (`shownDialogSlot` in `lib/shownDialogs.ts`).
+   */
+  const [committed, setCommitted] = useState(0);
+  const commitsAsked = useRef(0);
+  const commitWaiters = useRef<Array<{ at: number; resolve: () => void }>>([]);
+  useEffect(() => {
+    const ready = commitWaiters.current.filter((waiter) => waiter.at <= committed);
+    commitWaiters.current = commitWaiters.current.filter((waiter) => waiter.at > committed);
+    for (const waiter of ready) waiter.resolve();
+  }, [committed]);
+  const afterCommit = useCallback(() => new Promise<void>((resolve) => {
+    commitsAsked.current += 1;
+    const at = commitsAsked.current;
+    commitWaiters.current.push({ at, resolve });
+    setCommitted(at);
+  }), []);
+  /**
    * The declared context of the dispatch running right now, so the pane seams
    * it reaches synchronously (`typeIntoAgent`, `submitAgentPrompt`,
    * `startDictation`) gate against the utterance's declaration rather than
@@ -2459,12 +2517,20 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        another cannot drop the outer one's declaration on its way out. */
     const outer = dispatching.current;
     dispatching.current = declared;
+    /* PR #2733 review, round 4 — the command's own: a dialog it changes, now
+       or once the work it started has finished and been drawn, rebinds the
+       segment being spoken instead of making it unsure. */
+    ownDispatches.current += 1;
+    let settled = Promise.resolve();
     try {
       /* G-fix7: every agent the outcome names, bound to the process that
          listed it at the declaration (the gate above held it there). */
-      return onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, declared.trustReview, declared.agentPermission);
+      const own = collectOwnWork(() => onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, declared.trustReview, declared.agentPermission));
+      settled = own.settled;
+      return own.value;
     } finally {
       dispatching.current = outer;
+      void settled.then(afterCommit).finally(() => { ownDispatches.current -= 1; });
       /* PR #1451 round 3, change 4 — what voice just did may have changed the
          numbered list ("next page" renumbers it), and the user's next words
          are about the screen that command produced. So the list is taken
@@ -2477,7 +2543,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          command. Do not downgrade it. */
       window.setTimeout(hearNumbers, 0);
     }
-  }, [hearNumbers, onDispatch]);
+  }, [afterCommit, hearNumbers, onDispatch]);
   /** The pane seams' gate: the dispatch's declaration against now, for writes to `aim`. */
   const paneLost = useCallback((aim: AgentAddress) => contextLost(dispatching.current ?? current(), current(), { pane: aim }), [current]);
   /**
@@ -3056,13 +3122,19 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    */
   const held = useRef<{ answer: VoiceResultDto; transcript: string; continued: boolean; spoken?: SpokenDialogs }>(undefined);
   /**
-   * PR #2733 review (Qodo) — the dialogs as the recording segment being
-   * spoken now is bound to ({@link SpokenDialogs}). Read when a segment
-   * starts ({@link startSpokenSegment}); every poll and the segment's end can
-   * only bind a kind that had none on screen to the first one that appears,
-   * or mark one that moved from its bound dialog as uncertain.
+   * PR #2733 review (Qodo; round 4) — the dialogs as the recording segment
+   * being spoken now is bound to ({@link SpokenDialogs}). Read when a segment
+   * starts ({@link startSpokenSegment}), then followed through each change a
+   * dialog publishes (the subscription below): a kind that had none on screen
+   * binds to the first one that appears, one that moved from its bound dialog
+   * is marked uncertain, and one the panel's own command changed is rebound to
+   * what that command left on screen.
    */
   const spokenDialogs = useRef<SpokenDialogs>(shownDialogs());
+  useEffect(() => onShownDialogChange((kind, token) => {
+    const was = spokenDialogs.current;
+    spokenDialogs.current = { ...was, [kind]: ownDispatches.current > 0 ? rebindToken(was[kind], token) : followToken(was[kind], { value: token, uncertain: false }) };
+  }), []);
   /**
    * PR #2733 review (auditor P1, Qodo 4841109693) — which recording segment
    * is being spoken now, counted up each time one starts. A status read is
@@ -3933,7 +4005,12 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          same-id replacement or a deck change must not open the confirmation
          for whatever agent carries that id now. */
       const lost = dispatchLost(declared, current(), answer.outcome.kind === "dispatch" ? answer.outcome.params : [], answer.outcome.kind === "dispatch" ? answer.outcome.invoke : undefined);
-      if (lost) {
+      /* PR #2733 review, round 4 (reviewer H2) — a joined sentence that
+         matches nothing is not refused yet: the new words are tried alone
+         below, against their own segment's dialogs, and the refusal stands
+         only if they match nothing either. */
+      const fallsBack = alone !== undefined && declaredDictation === undefined && HOLDABLE_OUTCOMES.has(answer.outcome.kind);
+      if (lost && !fallsBack) {
         if (lost.code !== "mode" || declaredDictation === undefined) setProblem(answerRefusal(lost));
         return;
       }
@@ -3954,7 +4031,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          with that page, rather than held or reported as matching nothing.
          Voice acts only on what is on screen, so nothing runs. */
       const pager = pagesRef.current?.();
-      const offPage = declaredDictation === undefined && pager && (HOLDABLE_OUTCOMES.has(answer.outcome.kind) || answer.outcome.kind === "param_unresolved")
+      const offPage = !lost && declaredDictation === undefined && pager && (HOLDABLE_OUTCOMES.has(answer.outcome.kind) || answer.outcome.kind === "param_unresolved")
         ? offPageNamed(utterance, pager.elsewhere)
         : undefined;
       if (pager && offPage) {
@@ -3989,6 +4066,9 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
           declared = ownDeclared;
           final = own;
           setCapture({ sentence: heardSentence(alone), transcript: alone });
+        } else if (lost) {
+          setProblem(answerRefusal(lost));
+          return;
         }
       }
       setResult(final);
@@ -4051,7 +4131,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        taken with the segment before the transcription is awaited and carried
        unchanged to the dispatch; the next segment starts from what shows
        now. */
-    const spoken = noteShownDialogs(spokenDialogs.current);
+    const spoken = spokenDialogs.current;
     startSpokenSegment();
     setPhase("transcribing");
     /* PRD #1497 D8 — the segment ends here, and the next one starts. */
@@ -4158,13 +4238,6 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    * two answers differ: one is transcribed and one is thrown away.
    */
   const poll = useCallback(async () => {
-    /* PR #2733 review (Qodo, auditor P1) — a dialog that moved from the one
-       the segment being spoken now is bound to leaves it uncertain, and one
-       that appeared where there was none binds it, whatever the microphone
-       says about speech: noted at every tick, the ticks that land while an
-       utterance is worked out included (they note the next segment's), and
-       never refreshed. */
-    spokenDialogs.current = noteShownDialogs(spokenDialogs.current);
     if (!voiceStatus || phaseRef.current !== "listening") return;
     const generation = segmentGeneration.current;
     let status;
@@ -4182,7 +4255,6 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     // Re-read AFTER the await: voice may have been turned off, or a cycle may
     // already be running, in the round trip this answer took.
     if (!onRef.current || phaseRef.current !== "listening") return;
-    spokenDialogs.current = noteShownDialogs(spokenDialogs.current);
     /* PR #1451 round 3, change 3 — nobody has spoken into this recording yet,
        so what is on screen now is still what the coming words are about. */
     if (status.speech === false) hearNumbers();

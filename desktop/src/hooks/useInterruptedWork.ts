@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DeckBridge } from "../lib/bridge";
 import { isInterruptedList, listedCount, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "../lib/interruptedWork";
 import type { DeckFleet } from "../types";
+import { ownWorkTicket } from "../lib/shownDialogs";
 
 /** PRD #1790 stage 2 — what the app holds of one deck's interrupted work. */
 export interface InterruptedDeck {
@@ -222,6 +223,11 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
     const op = ++lastOp.current;
     mutations.current.set(target.deckId, { instance: target.instance, op });
     setMutating((held) => ({ ...held, [target.deckId]: target.instance }));
+    /* PR #2733 review, round 4 — sent by voice, the change and the list it
+       brings back are the voice command's own work (`lib/shownDialogs.ts`),
+       so the dialog showing the new list is its result, not a change behind
+       the user's back. */
+    const finish = ownWorkTicket();
     const settled = () => {
       if (mutations.current.get(target.deckId)?.op === op) {
         mutations.current.delete(target.deckId);
@@ -231,7 +237,8 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
           return rest;
         });
       }
-      if (current.current.get(target.deckId) === target.instance) void fetchList(target.deckId, false);
+      if (current.current.get(target.deckId) === target.instance) void fetchList(target.deckId, false).finally(finish);
+      else finish();
     };
     return send().then((reply) => {
       settled();
