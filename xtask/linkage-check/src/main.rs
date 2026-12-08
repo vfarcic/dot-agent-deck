@@ -98,6 +98,11 @@
 /// rule 2's and rule 5's gates a change needs — the full gates for code or a
 /// build input, the tests that read them for text.
 mod affected_checks;
+/// `.github/scripts/apt-debs-cache.sh`'s hash check on a restored .deb cache,
+/// driven under `bash` with stand-ins for `sudo`, `apt-get`, `apt-cache` and
+/// `dpkg-query`. Tests only, and Linux only, like `apt_prefetch` below.
+#[cfg(all(test, target_os = "linux"))]
+mod apt_debs_cache;
 /// `.github/scripts/apt-prefetch.sh`'s mirror fallback, driven under `bash`
 /// with stand-ins for `sudo`, `timeout` and `apt-get`. Tests only, and Linux
 /// only: the script runs on Ubuntu jobs and edits the mirror list with GNU
