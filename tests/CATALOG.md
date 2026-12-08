@@ -20547,3 +20547,35 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** with the daemon's and the host's link ends joined by a WebSocket over an in-memory duplex, 3,000 output lines, 15 hook events and 3,000 keystrokes, half pushed before the first connection and half while one is live, arrive at the other end exactly once and in order although the connection is cut abruptly mid-stream twice and each reconnect replays from the peer's applied number; both outbound logs are empty once acknowledged.
 - **Does not assert:** the agent host or the daemon's remote PTY (`substrate/host/*`), the log's overflow bound (`agent_link::log`'s unit tests), or a real network.
 - **Platform coverage:** mac+linux.
+
+#### substrate/host
+
+##### substrate/host/001 — An empty host starts on its first daemon attach and resumes the same agent after reconnecting.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** shell stand-in on a real agent-host binary, driven by the daemon-side remote PTY.
+- **Asserts:** `/readyz` answers before an attach with no agent running; START supplies the command and environment; after a held link cut the host accepts its second attach with the same generation, the command has run once, and queued input reaches the continuing process once.
+- **Does not assert:** Substrate cluster provisioning or either client's form.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/002 — A direct-host pane accepts client input, streams output and proven hook status, and stops its agent.
+- **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** Pi-compatible shell stand-in.
+- **Asserts:** a real daemon starts the host, an attached client receives the agent's output and typed input, the agent's own hook reaches a status subscriber as proven Thinking, and StopAgent ends the stream and host-side agent process.
+- **Does not assert:** either client's form or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/003 — Output, hooks and keystrokes survive a held link cut once and in order.
+- **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** Pi-compatible shell stand-in producing output and hooks without its daemon.
+- **Asserts:** three sentinel lines and hook statuses queue while disconnected; two input lines typed through the attached client wait for restoration; the same generation resumes, the client sees each sentinel and echoed input once in order, and proven Thinking, WaitingForInput and Idle arrive once in order.
+- **Does not assert:** log overflow or a host process restart.
+- **Platform coverage:** mac+linux.
+
+#### substrate/pane
+
+##### substrate/pane/001 — The TUI chooses Substrate, shows the running pane and its placement/status, and closes its agent.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** shell stand-in emitting the real agent-event CLI hook.
+- **Asserts:** Ctrl+n and Space open a new-agent form with Run in: Local / Substrate; Tab reaches Command then Run in, Right selects Substrate and Enter starts through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
+- **Does not assert:** the desktop form, real Substrate provisioning or a real agent.
+- **Platform coverage:** mac+linux.

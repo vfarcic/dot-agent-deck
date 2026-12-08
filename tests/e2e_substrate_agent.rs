@@ -1,0 +1,368 @@
+#![cfg(all(feature = "e2e", unix))]
+
+//! One synthetic agent on a real agent-host binary, through the direct transport.
+
+dot_agent_deck_test_harness::link!();
+
+#[path = "support/substrate_agent.rs"]
+mod substrate_agent;
+
+use std::io::Write;
+use std::sync::Arc;
+
+use dot_agent_deck::agent_link::remote_pty::{RemoteLaunch, RemoteStart};
+use dot_agent_deck::agent_link::transport::DirectTransport;
+use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
+use dot_agent_deck::event::{AgentType, EventType};
+use spec::spec;
+use substrate_agent::*;
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+const STAND_IN: &str = r#"stty -echo
+printf '%s\n' "$$" >> "$FIXTURE/starts"
+printf 'READY:%s\n' "$START_MARKER"
+if [ "$OFFLINE_PRODUCER" = 1 ]; then
+    (
+        while [ ! -f "$FIXTURE/produce" ]; do sleep 0.02; done
+        for state in running waiting finished; do
+            printf 'OFFLINE:%s\n' "$state"
+            "$DOT_AGENT_DECK_EXE" agent-event --type "$state" || exit 1
+        done
+        touch "$FIXTURE/produced"
+    ) &
+fi
+while IFS= read -r line; do
+    printf 'INPUT:%s\n' "$line"
+    printf '%s\n' "$line" >> "$FIXTURE/inputs"
+    case "$line" in
+        running|waiting|finished) "$DOT_AGENT_DECK_EXE" agent-event --type "$line" ;;
+    esac
+done
+"#;
+
+fn start(
+    daemon: &common::DaemonProc,
+    fixture: &std::path::Path,
+    pane: &str,
+    offline: bool,
+) -> String {
+    let script = fixture.join("stand-in.sh");
+    std::fs::write(&script, STAND_IN).unwrap();
+    runtime()
+        .block_on(
+            DaemonClient::new(daemon.attach_socket.clone()).start_agent(StartAgentOptions {
+                command: Some(format!(
+                    "sh {}",
+                    shlex::try_quote(&script.to_string_lossy()).unwrap()
+                )),
+                cwd: Some(fixture.to_string_lossy().into()),
+                agent_type: Some(AgentType::Pi),
+                env: vec![
+                    ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
+                    ("FIXTURE".into(), fixture.to_string_lossy().into()),
+                    ("START_MARKER".into(), "from-start-env".into()),
+                    (
+                        "OFFLINE_PRODUCER".into(),
+                        if offline { "1" } else { "0" }.into(),
+                    ),
+                ],
+                ..Default::default()
+            }),
+        )
+        .expect("start the direct-host pane")
+}
+
+/// Scenario: Boot a real agent host and query readiness before attaching, then send the command and environment over its daemon-side remote PTY. Cut and restore the link, type another line, and verify that the same agent process and generation continue without another start.
+#[spec("substrate/host/001")]
+#[test]
+fn host_001_first_attach_starts_and_reconnect_resumes_the_same_process() {
+    let fixture = common::harness_tempdir().unwrap();
+    let host = HostProcess::spawn(&fixture.path().join("host"));
+    host.assert_ready();
+    let empty = status(&host.dir);
+    assert_eq!(empty["attaches"], 0);
+    assert_eq!(empty["generation"], 0);
+    assert!(!fixture.path().join("starts").exists());
+    let script = fixture.path().join("stand-in.sh");
+    std::fs::write(&script, STAND_IN).unwrap();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Tcp(host.address())),
+        true,
+        None,
+        Box::new(|| ()),
+    );
+    let mut pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some(format!(
+                "sh {}",
+                shlex::try_quote(&script.to_string_lossy()).unwrap()
+            )),
+            shell: Some("/bin/sh".into()),
+            cwd: Some(fixture.path().to_string_lossy().into()),
+            env: vec![
+                ("FIXTURE".into(), fixture.path().to_string_lossy().into()),
+                ("START_MARKER".into(), "first-attach-env".into()),
+            ],
+            rows: 24,
+            cols: 100,
+            role: None,
+        })
+        .unwrap();
+    let initial = wait_status(&host.dir, "the first attach starts generation one", |s| {
+        s["state"] == "running" && s["attaches"] == 1
+    });
+    assert_eq!(initial["generation"], 1);
+    common::wait_for_file_lines(&fixture.path().join("starts"), 1, LIMIT).unwrap();
+    let process = std::fs::read_to_string(fixture.path().join("starts")).unwrap();
+    let cut_status = cut(&host.dir);
+    assert_eq!(cut_status["state"], "running");
+    pty.writer.write_all(b"after-reconnect\n").unwrap();
+    let resumed = restore(&host.dir);
+    assert_eq!(resumed["generation"], initial["generation"]);
+    assert_eq!(resumed["state"], "running");
+    common::wait_for_file_containing(&fixture.path().join("inputs"), "after-reconnect", LIMIT)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("starts")).unwrap(),
+        process,
+        "reconnect must not execute the command again"
+    );
+    pty.child.kill().unwrap();
+    wait_status(&host.dir, "the agent exits after signal", |s| {
+        s["state"] == "exited"
+    });
+    pty.child.wait().unwrap();
+    let mut output = String::new();
+    std::io::Read::read_to_string(&mut pty.reader, &mut output).unwrap();
+    assert_once_in_order(
+        &output,
+        &["READY:first-attach-env", "INPUT:after-reconnect"],
+    );
+}
+
+/// Scenario: Start a shell stand-in through a real daemon on a direct agent host, attach a client and type a status command. Its output and proven hook status must reach the client, and stopping the pane must end its output stream and agent process.
+#[spec("substrate/host/002")]
+#[test]
+fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
+    let fixture = common::harness_tempdir().unwrap();
+    let daemon = common::spawn_daemon_serve_with_env(
+        None,
+        "0",
+        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")],
+    );
+    let events = daemon.subscribe_events();
+    let id = start(&daemon, fixture.path(), "substrate-host-002", false);
+    let host = host_dir(&daemon.home, "substrate-host-002");
+    wait_status(&host, "agent starts", |s| s["state"] == "running");
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+    let mut attached = rt.block_on(client.attach(&id)).unwrap();
+    let mut output = String::new();
+    rt.block_on(output_until(
+        &mut attached,
+        &mut output,
+        "READY:from-start-env",
+    ));
+    rt.block_on(attached.write_input(b"running\n")).unwrap();
+    rt.block_on(output_until(&mut attached, &mut output, "INPUT:running"));
+    let event = events.wait_for(
+        |e| {
+            e.pane_id.as_deref() == Some("substrate-host-002")
+                && e.event_type == EventType::Thinking
+        },
+        LIMIT,
+    );
+    assert!(
+        !event.is_unproven(),
+        "host hooks retain the pane's capability"
+    );
+    let pid: i32 = std::fs::read_to_string(fixture.path().join("starts"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    rt.block_on(client.stop_agent(&id)).unwrap();
+    rt.block_on(output_to_end(&mut attached, &mut output));
+    assert!(
+        common::wait_until(LIMIT, || unsafe { libc::kill(pid, 0) } == -1),
+        "the host's agent must end on StopAgent"
+    );
+    assert_once_in_order(&output, &["READY:from-start-env", "INPUT:running"]);
+}
+
+/// Scenario: Cut an attached pane's host link while a stand-in keeps emitting three sentinel lines and hook statuses, then type two lines while disconnected. Restore the link and verify that the attached client receives each output line, status and queued input once, in order, before stopping the pane.
+#[spec("substrate/host/003")]
+#[test]
+fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
+    let fixture = common::harness_tempdir().unwrap();
+    let daemon = common::spawn_daemon_serve_with_env(
+        None,
+        "0",
+        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")],
+    );
+    let events = daemon.subscribe_events();
+    let id = start(&daemon, fixture.path(), "substrate-host-003", true);
+    let host = host_dir(&daemon.home, "substrate-host-003");
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+    let mut attached = rt.block_on(client.attach(&id)).unwrap();
+    let mut output = String::new();
+    rt.block_on(output_until(
+        &mut attached,
+        &mut output,
+        "READY:from-start-env",
+    ));
+    let before = cut(&host);
+    let mut input = common::AttachInput::attach(&daemon.attach_socket, &id);
+    input.write("queued-a\nqueued-b\n");
+    std::fs::write(fixture.path().join("produce"), "go").unwrap();
+    assert!(
+        common::wait_for_path(&fixture.path().join("produced"), LIMIT),
+        "the agent must produce output and hooks without its daemon"
+    );
+    let offline = status(&host);
+    assert_eq!(offline["attached"], false);
+    assert!(
+        offline["out_tail"].as_u64().unwrap() > before["out_tail"].as_u64().unwrap(),
+        "output and hooks queue while cut: {offline}"
+    );
+    assert!(
+        !fixture.path().join("inputs").exists(),
+        "input cannot reach the host while the link is cut: {:?}; status: {offline}",
+        std::fs::read_to_string(fixture.path().join("inputs"))
+    );
+    assert!(
+        !events
+            .snapshot()
+            .iter()
+            .any(|e| e.pane_id.as_deref() == Some("substrate-host-003")
+                && matches!(
+                    e.event_type,
+                    EventType::Thinking | EventType::WaitingForInput | EventType::Idle
+                )),
+        "offline hook statuses must wait for restore: {:?}",
+        events.snapshot()
+    );
+    let restored = restore(&host);
+    assert_eq!(restored["generation"], before["generation"]);
+    rt.block_on(output_until(&mut attached, &mut output, "INPUT:queued-b"));
+    events.wait_for(
+        |e| e.pane_id.as_deref() == Some("substrate-host-003") && e.event_type == EventType::Idle,
+        LIMIT,
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+    rt.block_on(output_to_end(&mut attached, &mut output));
+    assert_once_in_order(
+        &output,
+        &[
+            "READY:from-start-env",
+            "OFFLINE:running",
+            "OFFLINE:waiting",
+            "OFFLINE:finished",
+            "INPUT:queued-a",
+            "INPUT:queued-b",
+        ],
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("inputs")).unwrap(),
+        "queued-a\nqueued-b\n",
+        "keystrokes must be applied once"
+    );
+    let statuses: Vec<_> = events
+        .snapshot()
+        .into_iter()
+        .filter(|e| {
+            e.pane_id.as_deref() == Some("substrate-host-003")
+                && matches!(
+                    e.event_type,
+                    EventType::Thinking | EventType::WaitingForInput | EventType::Idle
+                )
+        })
+        .map(|e| {
+            assert!(!e.is_unproven());
+            e.event_type
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            EventType::Thinking,
+            EventType::WaitingForInput,
+            EventType::Idle
+        ],
+        "hook statuses replay once, in order"
+    );
+}
+
+/// Scenario: Open the new-agent form, choose Run in: Substrate, start a shell stand-in and type into its attached pane. The TUI must display its Substrate placement and hook status, and closing the selected agent must end the host's agent.
+#[spec("substrate/pane/001")]
+#[test]
+fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let script = deck.workdir().join("substrate-stand-in.sh");
+    std::fs::write(&script, "stty -echo\nprintf '%s\\n' \"$$\" > substrate-agent.pid\nprintf 'SUBSTRATE_READY\\n'\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; \"$DOT_AGENT_DECK_EXE\" agent-event --type running; done\n").unwrap();
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("Tab: switch");
+    let offered = deck.wait_for_grid_predicate_within(LIMIT, |grid| {
+        grid.lines().any(|line| {
+            line.contains("Run in:") && line.contains("Local") && line.contains("Substrate")
+        })
+    });
+    let grid = deck.snapshot_grid();
+    assert!(
+        offered,
+        "the new-agent form must offer Run in: Local / Substrate:\n{grid}"
+    );
+    // Field order: Mode, Name, Command, Run in. Right cycles Local → Substrate.
+    deck.send_keys(b"\t\t");
+    deck.send_keys(
+        format!(
+            "sh {}",
+            shlex::try_quote(&script.to_string_lossy()).unwrap()
+        )
+        .as_bytes(),
+    );
+    deck.send_keys(b"\t\x1b[C");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("SUBSTRATE_READY");
+    deck.wait_for_string("Substrate");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert_eq!(records.len(), 1);
+    let pane = records[0].pane_id_env.as_deref().expect("pane id");
+    let host = host_dir(deck.home_dir(), pane);
+    wait_status(&host, "the form must choose the direct host", |s| {
+        s["state"] == "running"
+    });
+    deck.send_keys(b"tui-sentinel\r");
+    deck.wait_for_string("ANSWER:tui-sentinel");
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("Thinking");
+    deck.wait_for_string("Substrate");
+    let pid: i32 = std::fs::read_to_string(deck.workdir().join("substrate-agent.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+    assert!(
+        common::wait_until(LIMIT, || unsafe { libc::kill(pid, 0) } == -1),
+        "closing the Substrate pane must end its agent"
+    );
+}
