@@ -221,7 +221,8 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
   const shortPaneAt = useRef<number | undefined>(undefined);
   /* Whether the question was all in view when last measured, taken as in
      view until the first measurement. Only the two answers wait on it (their
-     keys, clicks and spoken answers); Esc and the keys' arm delay do not, and
+     keys, keyboard presses of their buttons and spoken answers; a pointer
+     click on a visible button still answers); Esc and the keys' arm delay do not, and
      the question coming back into view starts the arm delay again. */
   const [whole, setWhole] = useState(true);
   const wholeNow = useRef(true);

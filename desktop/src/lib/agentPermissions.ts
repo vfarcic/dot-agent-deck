@@ -135,6 +135,17 @@ export function shownAgentPermissionToken(): string | undefined {
 }
 
 /**
+ * PR #2733 audit round 6 — how many times the question on screen has changed
+ * (shown, closed, put away or replaced; the same question republished in the
+ * commit that took it back is not a change). A spoken answer notes it when its words are taken, and is refused
+ * if it moved before the answer is dispatched, so a question put away and asked
+ * again while the words were worked out is not answered by them.
+ */
+export function shownAgentPermissionChanges(): number {
+  return slot.changes();
+}
+
+/**
  * A spoken answer: give it to the question on screen when that is the one
  * `declared` names (the question the words were spoken against), or say why
  * not. With no question showing it answers nothing and says so; with another

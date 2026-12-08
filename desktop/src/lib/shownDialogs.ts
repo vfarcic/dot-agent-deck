@@ -32,6 +32,12 @@ export interface ShownDialogSlot<T extends { token: string }> {
   shown(): T | undefined;
   /** Publish what is on screen; answers the unpublish, which only takes back its own. */
   publish(value: T): () => void;
+  /**
+   * How many changes of token listeners have been told so far. Two reads that
+   * differ had a change told between them, even when the token on screen at
+   * both is the same one, gone away (closed, replaced or put away) and back.
+   */
+  changes(): number;
 }
 
 /**
@@ -47,14 +53,17 @@ export function shownDialogSlot<T extends { token: string }>(kind: ShownDialogKi
   let shown: T | undefined;
   /* The token listeners were last told. */
   let told: string | undefined;
+  let changes = 0;
   const tell = () => {
     const token = shown?.token;
     if (token === told) return;
     told = token;
+    changes += 1;
     for (const listener of [...listeners]) listener(kind, token);
   };
   return {
     shown: () => shown,
+    changes: () => changes,
     publish(value: T) {
       shown = value;
       tell();
