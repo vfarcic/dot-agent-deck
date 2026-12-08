@@ -5932,7 +5932,17 @@ fn probe_endpoint(_path: &Path, _timeout: Duration) -> EndpointProbe {
 
 /// [`bind_endpoint_exclusive`] under the endpoint's own owner-only lock, in
 /// `lock_file`, held across the probe, the unlink and the bind.
-pub async fn bind_endpoint_locked(path: &Path, lock_file: &Path) -> io::Result<IpcListener> {
+///
+/// Returns the listener with the device and inode the path named once it was
+/// bound, read before the lock is let go (PR #2733 review R3), so the caller's
+/// [`crate::attach_recovery::SupervisedEndpoint`] records this socket's inode
+/// even when another process replaces or removes the path right after the
+/// lock drops; a rebind (`attach_recovery`'s `bind_holding`) reads its
+/// identity the same way.
+pub async fn bind_endpoint_locked(
+    path: &Path,
+    lock_file: &Path,
+) -> io::Result<(IpcListener, Option<(u64, u64)>)> {
     if let Some(parent) = lock_file.parent() {
         crate::platform::fsperm::ensure_owner_only_dir(parent)?;
     }
@@ -5942,7 +5952,8 @@ pub async fn bind_endpoint_locked(path: &Path, lock_file: &Path) -> io::Result<I
     // cannot let another binder in while the probe, unlink and bind go on
     // (PRD #1886 re-review N2).
     tokio::task::spawn_blocking(move || {
-        let bound = bind_endpoint_exclusive(&path);
+        let bound = bind_endpoint_exclusive(&path)
+            .map(|listener| (listener, crate::attach_recovery::endpoint_identity(&path)));
         drop(lock);
         bound
     })

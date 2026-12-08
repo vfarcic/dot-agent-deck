@@ -183,10 +183,23 @@ pub struct SupervisedEndpoint {
 
 impl SupervisedEndpoint {
     /// The endpoint at `path`, as just bound, with its lock in the root
-    /// `lock_override` names (the default root when `None`).
+    /// `lock_override` names (the default root when `None`). Its inode is read
+    /// now; a bind that read it under the endpoint's lock hands it to
+    /// [`Self::bound_as`] instead.
     pub fn new(path: &Path, lock_override: Option<&Path>) -> Self {
+        Self::bound_as(path, endpoint_identity(path), lock_override)
+    }
+
+    /// The endpoint at `path`, bound as `identity` (the device and inode its
+    /// bind read while it held the endpoint's lock, PR #2733 review R3), with
+    /// its lock in the root `lock_override` names.
+    pub fn bound_as(
+        path: &Path,
+        identity: Option<(u64, u64)>,
+        lock_override: Option<&Path>,
+    ) -> Self {
         Self {
-            bound: Arc::new(std::sync::Mutex::new(endpoint_identity(path))),
+            bound: Arc::new(std::sync::Mutex::new(identity)),
             lock_file: crate::daemon::endpoint_lock_path(path, lock_override),
             stop: tokio::sync::watch::channel(false).0,
             binding: tokio::sync::watch::channel(0).0,
@@ -288,7 +301,7 @@ pub async fn supervise_endpoint<S, F, L, LF>(
         // PRD #1886 (design 4.6): the inode this listener was bound to, so a
         // path that is removed or replaced under a live server is noticed and
         // listened on again, with the class the `serve` closure carries. Read
-        // where the listener was bound (startup's `SupervisedEndpoint::new`,
+        // where the listener was bound (startup's bind, under its lock,
         // or just after a rebind), not here: a path removed before this task
         // first runs would otherwise read as nothing to watch.
         let bound = endpoint.bound();
@@ -693,6 +706,44 @@ mod tests {
         );
     }
 
+    /// PR #2733 review R3: a startup bind reads its socket's inode before it
+    /// lets the endpoint's lock go, so a path replaced by another process
+    /// right after the lock drops is not recorded as this daemon's, and the
+    /// exit leaves that other socket in place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_startup_bind_records_the_inode_it_bound_under_its_lock() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let lock_file = crate::daemon::endpoint_lock_path(&path, Some(&locks));
+        let (listener, bound) = crate::daemon_protocol::bind_endpoint_locked(&path, &lock_file)
+            .await
+            .unwrap();
+        assert!(bound.is_some());
+        assert_eq!(bound, endpoint_identity(&path));
+
+        // Another process renames its own socket over the path in the window
+        // after the lock was let go.
+        let other = root.path().join("other.sock");
+        let foreign = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_ne!(endpoint_identity(&path), bound);
+
+        let endpoint = SupervisedEndpoint::bound_as(&path, bound, Some(&locks));
+        assert_eq!(
+            endpoint.bound(),
+            bound,
+            "the inode the bind read, not the one there now"
+        );
+        endpoint.unlink_if_ours_locked(&path).await;
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_ok(),
+            "the other process's socket is still at the path"
+        );
+        drop((listener, foreign));
+    }
+
     /// PRD #1886 review R9: the daemon's shared endpoint follows a rebind,
     /// so the exit removes the rebound socket; and a stopped supervision has
     /// closed its listener by the time it returns, so nothing answers at the
@@ -841,7 +892,11 @@ mod tests {
         endpoint.stop();
         let second = tokio::spawn({
             let (path, lock_file) = (path.clone(), endpoint.lock_file.clone());
-            async move { crate::daemon_protocol::bind_endpoint_locked(&path, &lock_file).await }
+            async move {
+                crate::daemon_protocol::bind_endpoint_locked(&path, &lock_file)
+                    .await
+                    .map(|(listener, _)| listener)
+            }
         });
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(

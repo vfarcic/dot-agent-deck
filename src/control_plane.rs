@@ -410,9 +410,13 @@ fn agent_endpoint_in(client: &Path, primary_dir: &Path, short_dir: &Path) -> Opt
 /// The agent endpoint when it can be named from `client` alone, without
 /// choosing a per-user directory: the `-agent` sibling when it fits (or when
 /// the client path does not fit either, so its own bind reports the length
-/// first), and [`SHORT_AGENT_ENDPOINT_FILE`] beside a client that is itself in
-/// the per-user directory or a relocated sibling of it. `None` when the short
-/// fallback in a per-user directory is needed.
+/// first); and, for a client that is itself in the per-user directory or a
+/// relocated sibling of it, an endpoint in that same directory:
+/// [`SHORT_AGENT_ENDPOINT_FILE`] beside the default client name
+/// (`attach.sock`), and [`short_agent_endpoint`]'s hashed name beside any
+/// other, so two decks with explicit client names there get two agent
+/// endpoints (PR #2733 review R4). `None` when the short fallback in a
+/// per-user directory is needed.
 #[cfg(unix)]
 fn agent_endpoint_beside(client: &Path, primary_dir: &Path) -> Option<PathBuf> {
     let sibling = sibling_agent_endpoint(client);
@@ -429,9 +433,20 @@ fn agent_endpoint_beside(client: &Path, primary_dir: &Path) -> Option<PathBuf> {
     if let Some(parent) = client.parent()
         && is_deck_endpoint_dir(parent, primary_dir)
     {
-        let beside = parent.join(SHORT_AGENT_ENDPOINT_FILE);
-        if beside.as_os_str().len() <= limit && beside != client {
-            return Some(beside);
+        let default_name = client.file_name()
+            == Some(std::ffi::OsStr::new(
+                crate::platform::paths::FALLBACK_ATTACH_ENDPOINT_FILE,
+            ));
+        if default_name {
+            let beside = parent.join(SHORT_AGENT_ENDPOINT_FILE);
+            if beside.as_os_str().len() <= limit {
+                return Some(beside);
+            }
+        }
+        if let Some(hashed) = short_agent_endpoint(client, parent)
+            && hashed != client
+        {
+            return Some(hashed);
         }
     }
     None
@@ -851,6 +866,32 @@ mod tests {
         assert_eq!(
             agent_endpoint_in(&in_primary, &long_primary, &long_primary),
             Some(long_primary.join("agent.sock"))
+        );
+
+        // PR #2733 review R4: only the default client name gets `agent.sock`.
+        // Two decks with long explicit client names in one deck endpoint
+        // directory get two distinct agent endpoints, both in that directory.
+        let explicit_room = limit - relocated.as_os_str().len() - 1 - ".sock".len();
+        let first = relocated.join(format!("{}.sock", "a".repeat(explicit_room)));
+        let second = relocated.join(format!("{}.sock", "b".repeat(explicit_room)));
+        assert_eq!(first.as_os_str().len(), limit);
+        let first_agent = agent_endpoint_in(&first, &short_dir, &short_dir).unwrap();
+        let second_agent = agent_endpoint_in(&second, &short_dir, &short_dir).unwrap();
+        assert_ne!(first_agent, second_agent, "two decks, two agent endpoints");
+        for (client, agent) in [(&first, &first_agent), (&second, &second_agent)] {
+            assert_eq!(
+                agent.parent(),
+                Some(relocated.as_path()),
+                "{}",
+                agent.display()
+            );
+            assert_ne!(agent, &relocated.join("agent.sock"), "{}", agent.display());
+            assert_ne!(agent, client);
+            assert!(agent.as_os_str().len() <= limit, "{}", agent.display());
+        }
+        assert_ne!(
+            first_agent, agent,
+            "an explicit name never takes the default deck's agent.sock"
         );
 
         // Names that only resemble a relocated sibling do not count: another

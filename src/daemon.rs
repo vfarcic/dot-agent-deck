@@ -1099,136 +1099,145 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // removes the path only while it is still this daemon's.
     let mut supervised_endpoints: Vec<(PathBuf, crate::attach_recovery::SupervisedEndpoint)> =
         Vec::new();
-    let attach_handle = if let (Some(path), Some(agent_path)) =
-        (daemon.attach_socket_path, agent_socket_path)
-    {
-        // Issue #1121: the attach endpoint's own bind site. Idempotent with the
-        // hook endpoint's call above — in the fallback case both sockets live
-        // in the same per-uid directory.
-        crate::endpoint_resolve::ensure_endpoint_dir(&path)?;
-        // PRD #1886 (design 4.6): two endpoints, each bound under its own lock
-        // and only over a stale inode, never over a live listener. The agent
-        // endpoint is the one agent panes are handed; a failure to bind it
-        // fails startup like the client endpoint's.
-        let lock_override = daemon.lock_dir_override.as_deref();
-        let listener = crate::daemon_protocol::bind_endpoint_locked(
-            &path,
-            &endpoint_lock_path(&path, lock_override),
-        )
-        .await?;
-        info!("Attach protocol listening on {}", path.display());
-        let client_endpoint = crate::attach_recovery::SupervisedEndpoint::new(&path, lock_override);
-        // PRD #1886 review (Qodo 7): a failed agent bind fails startup, so the
-        // client socket just bound is closed and its path removed, only while
-        // it still names that socket, rather than left with nothing behind it.
-        // Review (Qodo 3): a too-long agent path falls back into a per-user
-        // endpoint directory of ours, made ready when it was resolved; this
-        // is idempotent with that.
-        let agent_bound = match crate::endpoint_resolve::ensure_endpoint_dir(&agent_path) {
-            Ok(()) => {
-                crate::daemon_protocol::bind_endpoint_locked(
-                    &agent_path,
-                    &endpoint_lock_path(&agent_path, lock_override),
-                )
-                .await
-            }
-            Err(e) => Err(e),
-        };
-        let agent_listener = match agent_bound {
-            Ok(listener) => listener,
-            Err(e) => {
-                drop(listener);
-                client_endpoint.unlink_if_ours_locked(&path).await;
-                return Err(e.into());
-            }
-        };
-        info!("Agent endpoint listening on {}", agent_path.display());
-        // Design 4.6: what each endpoint's path names now, and the lock it was
-        // bound under, shared with its supervision (review R9, audit A6).
-        supervised_endpoints = vec![
-            (path.clone(), client_endpoint),
-            (
-                agent_path.clone(),
-                crate::attach_recovery::SupervisedEndpoint::new(&agent_path, lock_override),
-            ),
-        ];
-        // PRD #1886 part B (design 7.5): the one-time confirmation's answers
-        // live in this run's own state root, keyed by the client endpoint as
-        // bound, so another daemon on the same root keeps its own.
-        pty_registry.permissions().install(
-            crate::agent_permissions::PermissionStore::new(
-                daemon_state_dir.clone(),
-                crate::agent_permissions::PermissionStore::deck_key(&path),
-            ),
-            event_tx.clone(),
-        );
-        let mut supervisors = Vec::with_capacity(2);
-        for ((endpoint, at, listener), (_, supervised)) in [
-            (crate::control_plane::EndpointClass::Client, path, listener),
-            (
-                crate::control_plane::EndpointClass::Agent,
-                agent_path,
-                agent_listener,
-            ),
-        ]
-        .into_iter()
-        .zip(supervised_endpoints.iter())
-        {
-            let registry = pty_registry.clone();
-            let attach_event_tx = event_tx.clone();
-            let attach_counter = client_count.clone();
-            let attach_state = state.clone();
-            // PRD #92 F1: hand the same `shutdown` Notify the idle monitor and
-            // hook loop use to the attach server. The KIND_SHUTDOWN frame
-            // handler signals it after the registry's graceful drain so the
-            // hook loop exits, run_daemon_with returns, and the registry's
-            // Drop impl kills any survivors.
-            let attach_shutdown = shutdown.clone();
-            let attach_scheduler = scheduler.clone();
-            let attach_reuse = reuse_registry.clone();
-            let attach_worktrees = worktree_registry.clone();
-            let attach_restart = restart_control.clone();
-            // Issue #1794: a daemon whose attach server ended must not stay up
-            // serving hooks only, since then no client can reach it and no
-            // replacement can start. Put the listener back; stop when that
-            // fails. PRD #1886: the same holds for the agent endpoint, whose
-            // agents could otherwise reach the deck no more.
-            let lost = crate::attach_recovery::stop_after_attach_lost(
-                shutdown.clone(),
-                pty_registry.clone(),
-                state.clone(),
-                restart_control.clone(),
+    let attach_handle =
+        if let (Some(path), Some(agent_path)) = (daemon.attach_socket_path, agent_socket_path) {
+            // Issue #1121: the attach endpoint's own bind site. Idempotent with the
+            // hook endpoint's call above — in the fallback case both sockets live
+            // in the same per-uid directory.
+            crate::endpoint_resolve::ensure_endpoint_dir(&path)?;
+            // PRD #1886 (design 4.6): two endpoints, each bound under its own lock
+            // and only over a stale inode, never over a live listener. The agent
+            // endpoint is the one agent panes are handed; a failure to bind it
+            // fails startup like the client endpoint's.
+            let lock_override = daemon.lock_dir_override.as_deref();
+            let (listener, client_bound) = crate::daemon_protocol::bind_endpoint_locked(
+                &path,
+                &endpoint_lock_path(&path, lock_override),
+            )
+            .await?;
+            info!("Attach protocol listening on {}", path.display());
+            // PR #2733 review R3: the inode the bind read under the endpoint's
+            // lock, never one read after the lock was let go.
+            let client_endpoint = crate::attach_recovery::SupervisedEndpoint::bound_as(
+                &path,
+                client_bound,
+                lock_override,
             );
-            let supervised = supervised.clone();
-            supervisors.push(tokio::spawn(crate::attach_recovery::supervise_endpoint(
-                at,
-                daemon_state_dir.clone(),
-                listener,
-                // The class is fixed per listener: every rebind serves the
-                // endpoint it had (design 4.6).
-                move |listener| {
-                    crate::daemon_protocol::serve_attach_classified(
-                        listener,
-                        endpoint,
-                        registry.clone(),
-                        attach_event_tx.clone(),
-                        attach_counter.clone(),
-                        attach_state.clone(),
-                        Some(attach_shutdown.clone()),
-                        attach_scheduler.clone(),
-                        attach_reuse.clone(),
-                        attach_worktrees.clone(),
-                        attach_restart.clone(),
+            // PRD #1886 review (Qodo 7): a failed agent bind fails startup, so the
+            // client socket just bound is closed and its path removed, only while
+            // it still names that socket, rather than left with nothing behind it.
+            // Review (Qodo 3): a too-long agent path falls back into a per-user
+            // endpoint directory of ours, made ready when it was resolved; this
+            // is idempotent with that.
+            let agent_bound = match crate::endpoint_resolve::ensure_endpoint_dir(&agent_path) {
+                Ok(()) => {
+                    crate::daemon_protocol::bind_endpoint_locked(
+                        &agent_path,
+                        &endpoint_lock_path(&agent_path, lock_override),
                     )
-                },
-                move || lost,
-                supervised,
-            )));
-        }
-        supervisors
-    } else {
-        Vec::new()
-    };
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            let (agent_listener, agent_identity) = match agent_bound {
+                Ok(bound) => bound,
+                Err(e) => {
+                    drop(listener);
+                    client_endpoint.unlink_if_ours_locked(&path).await;
+                    return Err(e.into());
+                }
+            };
+            info!("Agent endpoint listening on {}", agent_path.display());
+            // Design 4.6: what each endpoint's path names now, and the lock it was
+            // bound under, shared with its supervision (review R9, audit A6).
+            supervised_endpoints = vec![
+                (path.clone(), client_endpoint),
+                (
+                    agent_path.clone(),
+                    crate::attach_recovery::SupervisedEndpoint::bound_as(
+                        &agent_path,
+                        agent_identity,
+                        lock_override,
+                    ),
+                ),
+            ];
+            // PRD #1886 part B (design 7.5): the one-time confirmation's answers
+            // live in this run's own state root, keyed by the client endpoint as
+            // bound, so another daemon on the same root keeps its own.
+            pty_registry.permissions().install(
+                crate::agent_permissions::PermissionStore::new(
+                    daemon_state_dir.clone(),
+                    crate::agent_permissions::PermissionStore::deck_key(&path),
+                ),
+                event_tx.clone(),
+            );
+            let mut supervisors = Vec::with_capacity(2);
+            for ((endpoint, at, listener), (_, supervised)) in [
+                (crate::control_plane::EndpointClass::Client, path, listener),
+                (
+                    crate::control_plane::EndpointClass::Agent,
+                    agent_path,
+                    agent_listener,
+                ),
+            ]
+            .into_iter()
+            .zip(supervised_endpoints.iter())
+            {
+                let registry = pty_registry.clone();
+                let attach_event_tx = event_tx.clone();
+                let attach_counter = client_count.clone();
+                let attach_state = state.clone();
+                // PRD #92 F1: hand the same `shutdown` Notify the idle monitor and
+                // hook loop use to the attach server. The KIND_SHUTDOWN frame
+                // handler signals it after the registry's graceful drain so the
+                // hook loop exits, run_daemon_with returns, and the registry's
+                // Drop impl kills any survivors.
+                let attach_shutdown = shutdown.clone();
+                let attach_scheduler = scheduler.clone();
+                let attach_reuse = reuse_registry.clone();
+                let attach_worktrees = worktree_registry.clone();
+                let attach_restart = restart_control.clone();
+                // Issue #1794: a daemon whose attach server ended must not stay up
+                // serving hooks only, since then no client can reach it and no
+                // replacement can start. Put the listener back; stop when that
+                // fails. PRD #1886: the same holds for the agent endpoint, whose
+                // agents could otherwise reach the deck no more.
+                let lost = crate::attach_recovery::stop_after_attach_lost(
+                    shutdown.clone(),
+                    pty_registry.clone(),
+                    state.clone(),
+                    restart_control.clone(),
+                );
+                let supervised = supervised.clone();
+                supervisors.push(tokio::spawn(crate::attach_recovery::supervise_endpoint(
+                    at,
+                    daemon_state_dir.clone(),
+                    listener,
+                    // The class is fixed per listener: every rebind serves the
+                    // endpoint it had (design 4.6).
+                    move |listener| {
+                        crate::daemon_protocol::serve_attach_classified(
+                            listener,
+                            endpoint,
+                            registry.clone(),
+                            attach_event_tx.clone(),
+                            attach_counter.clone(),
+                            attach_state.clone(),
+                            Some(attach_shutdown.clone()),
+                            attach_scheduler.clone(),
+                            attach_reuse.clone(),
+                            attach_worktrees.clone(),
+                            attach_restart.clone(),
+                        )
+                    },
+                    move || lost,
+                    supervised,
+                )));
+            }
+            supervisors
+        } else {
+            Vec::new()
+        };
 
     // PRD #93 M1.2 idle monitor — edge-triggered via the registry's
     // `change_notify` so transitions on both sides (attach counter via
