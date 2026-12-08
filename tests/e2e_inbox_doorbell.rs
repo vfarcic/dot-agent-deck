@@ -180,9 +180,11 @@ fn doorbell_067_a_busy_status_nothing_refreshes_is_rung_past() {
     armed(&daemon, &live, 0);
     // The control keeps its turn visibly alive for twice the bound, so only
     // the silence differs between the two panes.
-    // The heartbeat is the stimulus, a report every 250 ms, not a wait for
-    // a condition; each beat also looks at the stuck pane, so a ring typed
-    // into it before the bound is seen when it lands.
+    // A report every 250 ms keeps the control's turn alive. Each beat waits
+    // for what must not happen, a byte typed into the control, so a breach
+    // ends the beat early and the assertion below reports it; each also
+    // looks at the stuck pane, so a ring typed into it before the bound is
+    // seen when it lands.
     let started = std::time::Instant::now();
     let mut stuck_typed_after = None;
     while started.elapsed() < bound * 2 {
@@ -190,7 +192,9 @@ fn doorbell_067_a_busy_status_nothing_refreshes_is_rung_past() {
         if stuck_typed_after.is_none() && !bytes(&stuck).is_empty() {
             stuck_typed_after = Some(quiet_from.elapsed());
         }
-        std::thread::sleep(Duration::from_millis(250));
+        if common::wait_until(Duration::from_millis(250), || !bytes(&live).is_empty()) {
+            break;
+        }
     }
     if let Some(after) = stuck_typed_after {
         assert!(
