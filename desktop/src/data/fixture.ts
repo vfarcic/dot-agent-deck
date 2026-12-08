@@ -760,6 +760,16 @@ const longStopQuestion = {
   requests: [{ requestId: "fedcba9876543210fedcba9876543210", key: "stop-deck", paneId: "coder", paneName: "長いペイン名".repeat(11).slice(0, 64), folder: `/home/dev/${"ＷＩＤＥ".repeat(30)}`.slice(0, 96), askedAt: "2026-09-01T12:00:00Z" }],
 };
 
+/**
+ * PRD #1886 — whether `requestId` is the stop question this scene's deck asks
+ * (`stop-question=ask` or `long`), so the preview can answer it as a deck
+ * would and the app shows the sentence an answer leaves behind.
+ */
+export function fixtureStopQuestionAsked(requestId: string): boolean {
+  const scene = sceneParam("stop-question", "ask") ? docsStopQuestion : sceneParam("stop-question", "long") ? longStopQuestion : undefined;
+  return scene?.requests.some((request) => request.requestId === requestId) ?? false;
+}
+
 /** Whether the page was opened with `name=value` in its URL. */
 function sceneParam(name: string, value: string): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get(name) === value;

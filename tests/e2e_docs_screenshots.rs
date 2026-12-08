@@ -3838,20 +3838,78 @@ fn docs_screenshot_agent_permission_prompt() {
     });
 }
 
-/// The dashboard right after `k`: the question closed and the status line
-/// saying stopping the deck stays with the user.
-#[test]
-#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
-fn docs_screenshot_agent_permission_kept() {
-    let deck = agent_permission_question();
+/// Hold the open question until its keys arm, so the next key answers it.
+fn arm_agent_permission_question(deck: &TuiDeck) {
     deck.wait_until_grid_then_hold(
         "stop question while its keys arm",
         dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
         |grid| grid.contains("Let agents stop the deck?"),
     );
+}
+
+/// The Let agents stop the deck button as the prompt draws it.
+const AGENT_PERMISSION_ALLOW_BUTTON: &str = "[ Let agents stop the deck ]";
+
+/// Scenario: An agent in pane `coder` runs `daemon stop` and the one-time
+/// Let agents stop the deck? question opens; once its keys arm, `k` is
+/// pressed. The question closes and the status line says stopping the deck
+/// stays with the user.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_kept() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
     deck.send_keys(b"k");
     capture(&deck, "agent-permission-kept", |grid| {
         grid.contains("Stopping the deck stays with you.")
+            && !grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_PANE)
+    });
+}
+
+/// Scenario: The `coder` agent's `daemon stop` opens the Let agents stop the
+/// deck? question; once its keys arm, `Tab` is pressed. The focus moves from
+/// Keep it to me to Let agents stop the deck, and nothing is answered yet.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_allow_focused() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"\t");
+    let focused = |deck: &TuiDeck| {
+        deck.visible_text_cell_styles(AGENT_PERMISSION_ALLOW_BUTTON)
+            .is_some_and(|cells| {
+                cells
+                    .iter()
+                    .all(|cell| cell.bgcolor == vt100::Color::Idx(3))
+            })
+    };
+    assert!(
+        common::wait_until(common::child_boot_budget(), || focused(&deck)),
+        "Tab must move the focus to Let agents stop the deck"
+    );
+    capture(&deck, "agent-permission-allow-focused", |grid| {
+        grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_ALLOW_BUTTON)
+            && grid.contains("[ Keep it to me ]")
+    });
+    assert!(
+        focused(&deck),
+        "the focus must stay on Let agents stop the deck"
+    );
+}
+
+/// Scenario: The `coder` agent's `daemon stop` opens the Let agents stop the
+/// deck? question; once its keys arm, `a` is pressed. The question closes and
+/// the status line says agents may now stop the deck.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_allowed() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"a");
+    capture(&deck, "agent-permission-allowed", |grid| {
+        grid.contains("Agents may now stop the deck.")
             && !grid.contains("Let agents stop the deck?")
             && grid.contains(AGENT_PERMISSION_PANE)
     });

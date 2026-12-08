@@ -624,8 +624,18 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "agent-permission-kept",
-        description: "The TUI dashboard right after Keep it to me: the question closed and the status line saying stopping the deck stays with the user (PRD #1886).",
-        clients: &[Client::Tui],
+        description: "Right after Keep it to me (`k`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying stopping the deck stays with the user (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-allow-focused",
+        description: "The Let agents stop the deck? question after `Tab`, in both clients: Let agents stop the deck has the focus, not yet chosen (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-allowed",
+        description: "Right after Let agents stop the deck (`a`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying agents may now stop the deck (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "live-rename-entry",

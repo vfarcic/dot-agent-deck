@@ -1047,6 +1047,41 @@ desktopScenario("agent-permission-prompt", async (page) => {
   await expect(dialog.getByTestId("agent-permission-deck")).toHaveText("Deck: “Local daemon” (/tmp/dot-agent-deck.sock)");
 });
 
+/** PRD #1886 — the stop question open, its keys armed, so the next key answers it. */
+async function armedStopQuestion(page: Page) {
+  await page.goto("/?fixture=1&state=empty&stop-question=ask");
+  const dialog = page.getByRole("alertdialog", { name: "Let agents stop the deck?" });
+  await expect(dialog).toHaveAttribute("data-keys-ready", "true");
+  return dialog;
+}
+
+// PRD #1886 — `k` (Keep it to me), as the TUI `agent-permission-kept` image:
+// the question closed and the toast saying stopping the deck stays with you.
+desktopScenario("agent-permission-kept", async (page) => {
+  const dialog = await armedStopQuestion(page);
+  await page.keyboard.press("k");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("trust-request-toast")).toHaveText("Stopping the deck stays with you. DOT Deck won't ask again.");
+});
+
+// PRD #1886 — `Tab` in the question, as the TUI `agent-permission-allow-focused`
+// image: Let agents stop the deck has the focus, nothing answered yet.
+desktopScenario("agent-permission-allow-focused", async (page) => {
+  const dialog = await armedStopQuestion(page);
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeFocused();
+  await expect(dialog).toBeVisible();
+});
+
+// PRD #1886 — `a` (Let agents stop the deck), as the TUI `agent-permission-allowed`
+// image: the question closed and the toast saying agents may now stop the deck.
+desktopScenario("agent-permission-allowed", async (page) => {
+  const dialog = await armedStopQuestion(page);
+  await page.keyboard.press("a");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("trust-request-toast")).toHaveText("Agents may now stop the deck. DOT Deck won't ask again.");
+});
+
 // PRD #1886 audit A5 — the same question from a pane whose name and folder
 // are as long as the dialog shows, in wide characters: each label stays one
 // line, cut with an ellipsis, and the warning and both choices stay in view.
