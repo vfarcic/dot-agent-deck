@@ -389,7 +389,9 @@ webkit2gtk = { version = "3", features = ["v2_16"] }
 # declares `windows-sys = "0.101"` for its named pipes and Job Objects, and
 # this crate already links the root package, so it resolves the same 0.101
 # copy; keep the two requirements on one version, or this line builds a
-# second copy. `Win32_System_Power` is the only
+# second copy. (The lockfile also carries windows-sys 0.61, which `keyring`'s
+# Windows backend and other dependencies resolve; that copy is theirs, not
+# ours.) `Win32_System_Power` is the only
 # feature named here and it adds no crate — windows-sys features select which
 # of its own bindings are compiled, and the whole of `Win32_System_Power` is
 # three constants and one `link!`.
