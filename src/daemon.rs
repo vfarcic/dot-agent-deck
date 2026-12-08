@@ -318,6 +318,13 @@ const EVENT_BROADCAST_CAPACITY: usize = 1024;
 /// supervision to close its listener before aborting it.
 const ATTACH_CLOSE_WAIT: Duration = Duration::from_secs(5);
 
+/// PRD #1886 auditor P2: how long the exit then waits for a rebind's blocking
+/// job, which an abort does not end, to finish and let the endpoint's locks
+/// go. Its probe is bounded by
+/// [`crate::daemon_protocol::ENDPOINT_PROBE_TIMEOUT`], so this is that bound
+/// with room for a slow filesystem and a busy blocking pool.
+const ATTACH_BIND_SETTLE_WAIT: Duration = Duration::from_secs(2);
+
 /// Lock file path for a daemon socket. Used to serialize concurrent
 /// `daemon serve` starts against the same `socket_path` (PRD #93 round-2
 /// auditor BLOCKER). Each socket gets a dedicated `.lock` file derived
@@ -1345,7 +1352,21 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             let _ = h.await;
         }
     }
+    // Auditor P2: aborting a supervision does not end a rebind's blocking job,
+    // which goes on holding the endpoint's locks until its bounded probe and
+    // its bind return, then closes what it bound. Wait for it, bounded too. A
+    // path is removed only while it names the inode this daemon is listening
+    // on, and during a rebind it names none of this daemon's, so a job still
+    // running cannot have its socket removed here; what it can still do is
+    // hold the endpoint lock a successor's startup waits for.
     for (path, supervised) in &supervised_endpoints {
+        if !supervised.binds_settled(ATTACH_BIND_SETTLE_WAIT).await {
+            warn!(
+                "a rebind of the attach endpoint {} is still running; it closes what it \
+                 binds when it returns, and holds the endpoint's lock until then",
+                path.display()
+            );
+        }
         crate::attach_recovery::unlink_if_ours(path, supervised.bound());
     }
     if let Some(h) = idle_handle {

@@ -699,4 +699,55 @@ mod tests {
         let _rebound = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
         assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
     }
+
+    /// PRD #1886 auditor P2: the exclusive bind's probe of a listener that
+    /// never accepts and whose accept queue is full comes back within its
+    /// bound instead of parking in `connect(2)`. Where the platform parks such
+    /// a connect (Linux), the probe proves nothing stale, so the bind refuses
+    /// with `AddrInUse` and leaves the inode where it is. The BSDs refuse the
+    /// connect outright, which reads as stale there (the documented limit);
+    /// only the bound is asserted for them.
+    #[cfg(unix)]
+    #[test]
+    fn the_exclusive_bind_probe_is_bounded_and_refuses_a_listener_that_never_accepts() {
+        use crate::platform::ipc::{QueueFull, SaturatedListener};
+        use std::os::unix::fs::MetadataExt;
+        use std::time::{Duration, Instant};
+        let saturated = SaturatedListener::new();
+        let path = saturated.path.clone();
+        let before = std::fs::metadata(&path).unwrap().ino();
+        // On its own thread, so a probe that parks fails the test rather than
+        // hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let started = Instant::now();
+                let bound = crate::daemon_protocol::bind_endpoint_exclusive(&path);
+                let _ = tx.send((started.elapsed(), bound));
+            }
+        });
+        let (elapsed, bound) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the probe never returned: it is parked in connect(2)");
+        // A generous multiple: the assertion is "bounded, not parked", and a
+        // loaded box may schedule the thread late.
+        assert!(
+            elapsed < crate::daemon_protocol::ENDPOINT_PROBE_TIMEOUT * 8,
+            "the probe must end within its bound, took {elapsed:?}"
+        );
+        if saturated.behaviour == QueueFull::Parks {
+            let err = bound
+                .err()
+                .expect("a listener that may be live is not replaced");
+            assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
+            assert!(err.to_string().contains("could not prove"), "{err}");
+            assert!(err.to_string().contains(path.to_str().unwrap()), "{err}");
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().ino(),
+                before,
+                "nothing was unlinked"
+            );
+        }
+    }
 }

@@ -5760,10 +5760,15 @@ pub fn bind_attach_listener(path: &Path) -> io::Result<IpcListener> {
 }
 
 /// PRD #1886 (design 4.6): bind a daemon's own attach endpoint (the client or
-/// the agent one) without ever replacing a live listener. An inode at `path`
-/// is probed first: one that accepts a connection belongs to a live listener,
-/// so the bind refuses with `AddrInUse` naming the path and leaves it alone;
-/// only one that refuses the connection (a stale inode) is unlinked. Callers
+/// the agent one) without replacing a listener that answers. An inode at
+/// `path` is probed first, for at most [`ENDPOINT_PROBE_TIMEOUT`]: one that
+/// accepts a connection belongs to a live listener, so the bind refuses with
+/// `AddrInUse` naming the path and leaves it alone. Only an inode the connect
+/// is refused at, or one gone by the time it is probed, is unlinked; a probe
+/// that runs out of time or fails any other way proves nothing stale, so the
+/// bind refuses the same way. On the BSDs (macOS included) a listener whose
+/// accept queue is full refuses connections outright, so there such a listener
+/// reads as stale. Callers
 /// hold the endpoint's lock across this ([`bind_endpoint_locked`]), so two
 /// daemons racing for one path cannot both pass the probe. On Windows the
 /// pipe is created as the first instance of its name, which fails while
@@ -5784,15 +5789,28 @@ pub(crate) fn bind_endpoint_exclusive_after_probe(
         crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
         path,
     ) {
-        if endpoint_accepts(path) {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!(
-                    "address already in use (AddrInUse): a live listener answers at {}; \
-                     refusing to replace it",
-                    path.display()
-                ),
-            ));
+        match probe_endpoint(path, ENDPOINT_PROBE_TIMEOUT) {
+            EndpointProbe::Stale => {}
+            EndpointProbe::Live => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "address already in use (AddrInUse): a live listener answers at {}; \
+                         refusing to replace it",
+                        path.display()
+                    ),
+                ));
+            }
+            EndpointProbe::Unproven(e) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "address already in use (AddrInUse): could not prove the endpoint at {} \
+                         is stale ({e}); refusing to replace it",
+                        path.display()
+                    ),
+                ));
+            }
         }
         after_probe();
         crate::platform::ipc::remove_stale_endpoint(
@@ -5803,17 +5821,52 @@ pub(crate) fn bind_endpoint_exclusive_after_probe(
     IpcListener::bind(path)
 }
 
-/// Whether a listener accepts connections at `path` now.
+/// PRD #1886 (design 4.6, auditor P2): the longest [`bind_endpoint_exclusive`]
+/// waits for a listener at the path to take its probe connection. A blocking
+/// connect to a listener whose accept queue is full parks on Linux until the
+/// listener accepts, which a wedged one never does, and a rebind runs its
+/// probe with the endpoint's locks held, so the probe has to end on its own.
+/// Half a second is ample for a listener that is accepting at all (an
+/// `AF_UNIX` connect has no handshake), short against the daemon's five-second
+/// wait for a stopped supervision ([`crate::attach_recovery`]'s rebind runs
+/// inside it), and costs nothing when the inode is stale: the connect is
+/// refused at once.
+pub(crate) const ENDPOINT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// What a probe of the inode at a daemon endpoint found.
+#[derive(Debug)]
+enum EndpointProbe {
+    /// A listener took the connection.
+    Live,
+    /// The connect was refused, or nothing is at the path any more.
+    Stale,
+    /// The probe ran out of time or failed some other way, which proves
+    /// nothing stale: the bind treats it as live.
+    Unproven(io::Error),
+}
+
+/// Probe `path` with a connect bounded by `timeout`.
 #[cfg(unix)]
-fn endpoint_accepts(path: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(path).is_ok()
+fn probe_endpoint(path: &Path, timeout: Duration) -> EndpointProbe {
+    match crate::platform::ipc::IpcClient::connect_timeout(path, timeout) {
+        Ok(_) => EndpointProbe::Live,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            ) =>
+        {
+            EndpointProbe::Stale
+        }
+        Err(e) => EndpointProbe::Unproven(e),
+    }
 }
 
 /// No inode to probe off Unix: the pipe's first-instance flag refuses a name
 /// another server holds.
 #[cfg(not(unix))]
-fn endpoint_accepts(_path: &Path) -> bool {
-    false
+fn probe_endpoint(_path: &Path, _timeout: Duration) -> EndpointProbe {
+    EndpointProbe::Stale
 }
 
 /// [`bind_endpoint_exclusive`] under the endpoint's own owner-only lock, in
