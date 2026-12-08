@@ -8717,6 +8717,7 @@ async fn handle_connection(
                 // pane work, minted by the spawn), or a role of its
                 // orchestration's work.
                 work_id: None,
+                placement: crate::agent_pty::Placement::Local,
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.

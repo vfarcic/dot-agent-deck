@@ -2783,6 +2783,7 @@ async fn start(
         // A fresh pane work: the agent comes back as a dashboard pane of its
         // own, which every client shows through the ordinary events.
         work_id: None,
+        placement: crate::agent_pty::Placement::Local,
     };
     // Round 6 (B1): the fence goes on disk before the agent can exist, as
     // wide as this start could need: the conversations it is asked into or

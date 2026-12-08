@@ -1811,6 +1811,7 @@ fn spawn_one(
         // dispatched spawn rather than reading "No agent" until its first task.
         agent_type: agent_type.or_else(|| AgentType::from_command(command)),
         work_id,
+        placement: crate::agent_pty::Placement::Local,
     };
     registry.spawn_agent(opts).map_err(|e| {
         if e.is_admission_frozen() {

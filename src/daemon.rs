@@ -6740,6 +6740,14 @@ fn admit_component(
         (Some(None), None) if required => return Err(ComponentRefusal::Unidentified),
         (_, None) => {}
     }
+    // PRD #2662 M2: a connection this daemon made itself is a hook relayed
+    // from an agent host (`agent_link::remote_pty`). Its agent's processes
+    // live in another machine's process table, so a receiver it names is a
+    // pid that means nothing here, and is not taken: without this, the walks
+    // below would admit any ancestor of the daemon as that receiver.
+    if used_as == ComponentUse::Receiver && claimed.is_some() && peer.pid == std::process::id() {
+        return Err(ComponentRefusal::Unidentified);
+    }
     let Some(claimed) = claimed.filter(|_| used_as == ComponentUse::Receiver) else {
         return Ok(claimed);
     };
@@ -15162,6 +15170,40 @@ mod hook_ingestion_tests {
             started: None,
             same_user,
         })
+    }
+
+    /// PRD #2662 M2: a hook relayed from an agent host reaches the hook
+    /// socket from the daemon's own process. It is a member on the pane's
+    /// capability, as any process of the deck's user holding it is, but a
+    /// receiver it names (a pid in the host's process table) is refused, even
+    /// one the daemon descends from; another same-user process naming the same
+    /// receiver is still walked as before.
+    #[test]
+    fn a_relayed_hook_cannot_name_a_receiver() {
+        let me = std::process::id();
+        let descends = |_pid: u32, _root: u32| Some(true);
+        let parents = |_pid: u32| None;
+        let admit = |peer_pid: u32, used_as| {
+            admit_component(
+                peer(peer_pid, Some(true)),
+                Some(4242),
+                None,
+                used_as,
+                Evidence::Required,
+                descends,
+                parents,
+                |_| None,
+            )
+        };
+        assert_eq!(
+            admit(me, ComponentUse::Receiver),
+            Err(ComponentRefusal::Unidentified)
+        );
+        assert_eq!(admit(me, ComponentUse::Cli), Ok(Some(4242)));
+        assert_eq!(
+            admit(me.wrapping_add(1), ComponentUse::Receiver),
+            Ok(Some(4242))
+        );
     }
 
     /// PRD #1666 hardening M2, where the deck cannot read the caller's user

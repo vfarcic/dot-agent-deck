@@ -954,6 +954,29 @@ pub(crate) fn overlay_value<'a>(env: &'a [(String, String)], key: &str) -> Optio
         .map(|(_, v)| v.as_str())
 }
 
+/// PRD #2662 M2: where an agent runs. `Local` is a PTY on the daemon's
+/// machine; `Remote` is an agent host the daemon reaches over the agent link
+/// ([`crate::agent_link::remote_pty`]), already provisioned (a Substrate
+/// actor, or in an `e2e` build a direct host on the test machine).
+#[derive(Debug, Clone, Default)]
+pub enum Placement {
+    #[default]
+    Local,
+    #[cfg(unix)]
+    Remote(Arc<crate::agent_link::remote_pty::RemoteLaunch>),
+}
+
+impl Placement {
+    /// Whether the agent runs on an agent host rather than here.
+    pub fn is_remote(&self) -> bool {
+        match self {
+            Placement::Local => false,
+            #[cfg(unix)]
+            Placement::Remote(_) => true,
+        }
+    }
+}
+
 /// How to spawn an agent.
 pub struct SpawnOptions<'a> {
     /// Command to run. `None` falls back to `$SHELL`. Strings containing spaces
@@ -1005,6 +1028,9 @@ pub struct SpawnOptions<'a> {
     /// spawn a pane of its own, with a fresh pane work. Handed to the child as
     /// [`crate::work_journal::ENV_WORK_ID`] and pinned on its record.
     pub work_id: Option<crate::work_journal::WorkId>,
+    /// PRD #2662 M2: where the agent runs ([`Placement`]). Set by the
+    /// daemon's own launch paths, never taken from the wire as such.
+    pub placement: Placement,
 }
 
 impl Default for SpawnOptions<'_> {
@@ -1020,6 +1046,7 @@ impl Default for SpawnOptions<'_> {
             agent_type: None,
             origin: None,
             work_id: None,
+            placement: Placement::Local,
         }
     }
 }
@@ -2135,6 +2162,84 @@ fn linux_fd_cwd(
     }
 }
 
+/// PRD #2662 M2: the agent host a spawn's [`Placement`] names, if any.
+#[cfg(unix)]
+fn remote_launch(
+    placement: &Placement,
+) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
+    match placement {
+        Placement::Local => None,
+        Placement::Remote(launch) => Some(Arc::clone(launch)),
+    }
+}
+
+/// PRD #2662 M2: off Unix nothing is remote.
+#[cfg(not(unix))]
+fn remote_launch(_placement: &Placement) -> Option<std::convert::Infallible> {
+    None
+}
+
+/// PRD #2662 M2: what the agent host needs of a spawn.
+#[cfg(unix)]
+fn remote_start(
+    opts: &SpawnOptions<'_>,
+    membership: Option<&TabMembership>,
+) -> crate::agent_link::remote_pty::RemoteStart {
+    crate::agent_link::remote_pty::RemoteStart {
+        agent_type: opts
+            .agent_type
+            .as_ref()
+            .and_then(|t| serde_json::to_value(t).ok())
+            .and_then(|v| v.as_str().map(str::to_string)),
+        command: opts
+            .command
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string),
+        shell: overlay_value(&opts.env, "SHELL").map(str::to_string),
+        cwd: opts.cwd.map(str::to_string),
+        env: remote_pane_env(&opts.env),
+        rows: opts.rows,
+        cols: opts.cols,
+        role: membership.and_then(|m| serde_json::to_value(m).ok()),
+    }
+}
+
+/// The overlay a pane's child gets from its spawn's `env`: all of it but
+/// `SHELL`. PRD #127 C2: `SHELL` in the overlay is a wrapper-choice override
+/// only (consumed as the shell for the `-c` wrap) — never exported into the
+/// child, or the spawned agent's sub-shell would silently differ from an
+/// interactive session. Shared by the local spawn and, through
+/// [`remote_pane_env`], by an agent host's (PRD #2662 M2).
+pub(crate) fn pane_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    env.iter().filter(|(k, _)| k != "SHELL")
+}
+
+/// PRD #2662 M2: [`pane_env`] for an agent that runs on an agent host. What
+/// names this machine — its endpoints, its binary, its `HOME` and `PATH`,
+/// the receipt spool, the editor helper's and the e2e placement's variables
+/// — is left out: the host sets its own endpoints, and nothing of the
+/// daemon's machine reaches the agent.
+pub fn remote_pane_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    const LOCAL: &[&str] = &[
+        DOT_AGENT_DECK_SOCKET,
+        "DOT_AGENT_DECK_ATTACH_SOCKET",
+        crate::platform::paths::DOT_AGENT_DECK_EXE,
+        crate::inbox_receipt::ENV_INBOX_SPOOL,
+        crate::lifetime_tag::DOT_AGENT_DECK_TEST_LIFETIME_TAG,
+        "HOME",
+        "PATH",
+        "DOT_AGENT_DECK_E2E_RUNS_IN",
+    ];
+    pane_env(env)
+        .filter(|(k, _)| {
+            !LOCAL.contains(&k.as_str())
+                && !crate::composer_probe::install::helper_reserved(std::ffi::OsStr::new(k))
+        })
+        .cloned()
+        .collect()
+}
+
 /// `forks`, when given, records the child's session the moment the fork
 /// returns ([`PaneForks`]), before any later step here can fail and reap it.
 /// `forked`, when given, is set once `spawn_command` has returned the child:
@@ -2390,14 +2495,7 @@ fn spawn_with_dir(
         cmd.env_remove(key);
     }
 
-    for (k, v) in &opts.env {
-        // PRD #127 C2: `SHELL` in `opts.env` is a wrapper-choice override only
-        // (consumed as `shell_override` above) — do NOT export it into the
-        // child, or the spawned agent's sub-shell would silently differ from an
-        // interactive session.
-        if k == "SHELL" {
-            continue;
-        }
+    for (k, v) in pane_env(&opts.env) {
         cmd.env(k, v);
     }
 
@@ -16309,6 +16407,24 @@ impl AgentPtyRegistry {
             opts.env
                 .push((DOT_AGENT_DECK_SOCKET.to_string(), sock.to_string()));
         }
+        // PRD #2662 M2: in an `e2e` build, the direct provisioner may place
+        // this agent on an agent host started on this machine
+        // (`agent_link::direct`), so lane 1 runs the remote path without a
+        // cluster.
+        #[cfg(all(unix, feature = "e2e"))]
+        if !opts.placement.is_remote() && crate::agent_link::direct::wants_direct(&opts.env) {
+            let key = pane_id_env.clone().unwrap_or_else(|| "agent".to_string());
+            let (cwd, socket) = (opts.cwd, registry_socket.clone());
+            let launch = crate::inbox_hub::off_the_executor(|| {
+                crate::agent_link::direct::provision(&key, cwd, socket)
+            })?;
+            opts.placement = Placement::Remote(Arc::new(launch));
+        }
+        // PRD #2662 M2: an agent on an agent host skips what only a local
+        // child has: the launch check of this machine's `PATH`, the inbox
+        // integrations' local refresh, the hook repair of this machine's
+        // agent config, and the editor helper.
+        let remote = opts.placement.is_remote();
         // PRD #1589 D8: the attach endpoint, pinned the same "only fill the
         // gap" way — a caller-supplied value (a test pinning its own, or a
         // respawn replaying a `spawn_env` that already carries ours) wins. A
@@ -16672,13 +16788,17 @@ impl AgentPtyRegistry {
         // Held with the reservation from before the fork, so a first report
         // that arrives before publication decides it (see
         // [`RegistryInner::pending_launch_checks`]).
-        let launch_check = crate::launch_mark::LaunchCheck::for_pane(
-            spawn_agent_type.as_ref(),
-            opts.command,
-            &opts.env,
-            std::env::var("PATH").ok().as_deref(),
-            crate::telemetry::shim::installed_dir().as_deref(),
-        );
+        let launch_check = if remote {
+            crate::launch_mark::LaunchCheck::default()
+        } else {
+            crate::launch_mark::LaunchCheck::for_pane(
+                spawn_agent_type.as_ref(),
+                opts.command,
+                &opts.env,
+                std::env::var("PATH").ok().as_deref(),
+                crate::telemetry::shim::installed_dir().as_deref(),
+            )
+        };
         self.inner.lock().pending_launch_checks.insert(
             preallocated_id.clone(),
             (spawn_agent_type.clone(), launch_check),
@@ -16743,7 +16863,9 @@ impl AgentPtyRegistry {
         // that runs that very file, and runs nothing it finds itself.
         let mut standalone_command: Option<String> = None;
         let mut opencode_spawn_version = None;
-        let inbox_refresh = if opencode_spawn(inbox_agent_type.as_ref(), spawn_command.as_deref()) {
+        let inbox_refresh = if remote {
+            None
+        } else if opencode_spawn(inbox_agent_type.as_ref(), spawn_command.as_deref()) {
             let daemon_path = std::env::var_os("PATH");
             let path_env = overlay_value(&opts.env, "PATH")
                 .map(std::ffi::OsString::from)
@@ -16810,8 +16932,9 @@ impl AgentPtyRegistry {
         // Hooks that already name a usable deck are left as they are: they
         // live in the user's own config, which the deck does not rewrite on
         // every start. OpenCode's plugin is refreshed above.
-        if let Some(agent) = spawned_agent(inbox_agent_type.as_ref(), spawn_command.as_deref())
-            .filter(crate::hooks_refresh::repairs_before_spawn)
+        if !remote
+            && let Some(agent) = spawned_agent(inbox_agent_type.as_ref(), spawn_command.as_deref())
+                .filter(crate::hooks_refresh::repairs_before_spawn)
         {
             self.repair_hooks_before_spawn(agent);
         }
@@ -16837,13 +16960,17 @@ impl AgentPtyRegistry {
         // with; off, its agent gets no helper and no doorbell.
         let (doorbell_switch, composer_install) = crate::inbox_hub::off_the_executor(|| {
             let switch = crate::doorbell_switch::at_spawn();
-            let installation = crate::composer_probe::install::at_spawn(
-                opts.command,
-                opts.agent_type.as_ref(),
-                &preallocated_id,
-                &opts.env,
-                &switch,
-            );
+            let installation = if remote {
+                Err(crate::composer_probe::install::NotInstalled::Platform)
+            } else {
+                crate::composer_probe::install::at_spawn(
+                    opts.command,
+                    opts.agent_type.as_ref(),
+                    &preallocated_id,
+                    &opts.env,
+                    &switch,
+                )
+            };
             (switch, installation)
         });
         let composer_install = match composer_install {
@@ -16911,12 +17038,22 @@ impl AgentPtyRegistry {
         }
         // PRD #1790 (round-4 re-audit A): the fork records the pane's
         // session itself ([`PaneForks`]), whatever happens after it.
-        let guard = PtyGuard::new(spawn_with_dir(
-            opts,
-            dir,
-            Some(&self.pane_forks),
-            Some(forked),
-        )?);
+        let guard = match remote_launch(&opts.placement) {
+            None => PtyGuard::new(spawn_with_dir(
+                opts,
+                dir,
+                Some(&self.pane_forks),
+                Some(forked),
+            )?),
+            #[cfg(unix)]
+            Some(launch) => {
+                let start = remote_start(&opts, tab_membership.as_ref());
+                let pty = launch.start(start)?;
+                // From here the host may run the command.
+                forked.set(true);
+                PtyGuard::new(pty)
+            }
+        };
         let child_pid = guard.pty.as_ref().and_then(|pty| pty.child.process_id());
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
         // so the pid is still its own, and outside the registry lock.
@@ -18701,6 +18838,7 @@ impl AgentPtyRegistry {
             // PRD #1889: the pane's work, pinned on its predecessor: a new
             // attempt of the same work.
             work_id: previous_facts.work.clone(),
+            placement: Placement::Local,
         };
         // PRD #1666 part 3, round 5 (plan D7): from here to the end of the
         // replacement's `publish` there is no `.await`, so the window runs as
@@ -19243,6 +19381,7 @@ impl AgentPtyRegistry {
             // PRD #1889: a re-created pane keeps the work its last generation
             // served, so it is a new attempt of the same work.
             work_id: self.work.work_of_pane(pane_id_env),
+            placement: Placement::Local,
         })
     }
 

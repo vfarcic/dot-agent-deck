@@ -14,13 +14,19 @@
 //! - [`session`]: replay and pump over one connection, shared by both ends.
 //! - [`transport`]: the stream under the WebSocket.
 //! - `remote_pty`: the daemon's side, a PTY whose far end is the link.
+//! - `direct` (`e2e` builds): the direct provisioner, a real agent host on
+//!   the test machine instead of an actor.
 //!
 //! The link protocol is versioned on its own ([`frame::LINK_VERSION`]),
 //! apart from the TUI↔daemon `PROTOCOL_VERSION`:
 //! `docs/develop/agent-link.md` documents it.
 
+#[cfg(all(unix, feature = "e2e"))]
+pub mod direct;
 pub mod frame;
 pub mod log;
+#[cfg(unix)]
+pub mod remote_pty;
 pub mod session;
 pub mod transport;
 
