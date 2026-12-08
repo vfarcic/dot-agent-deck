@@ -1184,6 +1184,50 @@ type VoiceContext = {
 };
 
 /**
+ * PR #2733 review (Qodo, inline 4840424269) — the dialogs whose identity a
+ * spoken answer is bound to, as they stood while the words were SPOKEN, not
+ * when the transcript came back. Each is read when the recording segment
+ * starts, kept fresh only while nobody has spoken in it yet, and from then on
+ * carried unchanged through the transcription, the resolve and the dispatch.
+ * A dialog that changed while the words were being spoken is `uncertain`: the
+ * words may be about either one, so an answer to it answers nothing.
+ */
+type SpokenToken = { value: string | undefined; uncertain: boolean };
+type SpokenDialogs = Readonly<Record<"trustReview" | "agentPermission" | "interrupted", SpokenToken>>;
+
+/** Stands in for an `uncertain` token: equal to no token a dialog shows, so the answer is refused as one about a dialog that changed. */
+const UNCERTAIN_DIALOG_TOKEN = "\u0000spoken against a dialog that changed";
+
+/** What each dialog's token is right now. */
+function shownDialogs(): SpokenDialogs {
+  return {
+    trustReview: { value: shownReviewToken(), uncertain: false },
+    agentPermission: { value: shownAgentPermissionToken(), uncertain: false },
+    interrupted: { value: shownInterruptedToken(), uncertain: false },
+  };
+}
+
+/** `spoken`, with every dialog that no longer shows the token it was spoken against marked `uncertain`. */
+function noteShownDialogs(spoken: SpokenDialogs): SpokenDialogs {
+  const now = shownDialogs();
+  const keep = (key: keyof SpokenDialogs): SpokenToken => ({ value: spoken[key].value, uncertain: spoken[key].uncertain || spoken[key].value !== now[key].value });
+  return { trustReview: keep("trustReview"), agentPermission: keep("agentPermission"), interrupted: keep("interrupted") };
+}
+
+/** Two segments joined into one utterance: a dialog either half was unsure of, or that the halves were spoken against differently, is `uncertain`. */
+function joinSpokenDialogs(first: SpokenDialogs, second: SpokenDialogs): SpokenDialogs {
+  const join = (key: keyof SpokenDialogs): SpokenToken => ({ value: first[key].value, uncertain: first[key].uncertain || second[key].uncertain || first[key].value !== second[key].value });
+  return { trustReview: join("trustReview"), agentPermission: join("agentPermission"), interrupted: join("interrupted") };
+}
+
+/** `context` with each dialog as the words were spoken against it. */
+function spokenAgainst(context: VoiceContext, spoken: SpokenDialogs | undefined): VoiceContext {
+  if (!spoken) return context;
+  const token = (key: keyof SpokenDialogs) => spoken[key].uncertain ? UNCERTAIN_DIALOG_TOKEN : spoken[key].value;
+  return { ...context, trustReview: token("trustReview"), agentPermission: token("agentPermission"), interrupted: token("interrupted") };
+}
+
+/**
  * What one side effect acts on, which is what has to still hold for it:
  * `answer` for acting on a resolved utterance at all, `pane` for typing into
  * or pressing Enter in that agent's pane, `agent` for dispatching an outcome —
@@ -2957,7 +3001,14 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    * microphone hears speech inside the window; the held answer then waits for
    * that utterance instead of the clock.
    */
-  const held = useRef<{ answer: VoiceResultDto; transcript: string; continued: boolean }>(undefined);
+  const held = useRef<{ answer: VoiceResultDto; transcript: string; continued: boolean; spoken?: SpokenDialogs }>(undefined);
+  /**
+   * PR #2733 review (Qodo) — the dialogs as the recording segment being
+   * spoken now stood when its words began ({@link SpokenDialogs}). Started
+   * fresh with each segment, refreshed by the poll while nobody has spoken in
+   * it, and taken with the segment when it ends.
+   */
+  const spokenDialogs = useRef<SpokenDialogs>(shownDialogs());
   const heldTimer = useRef<number>(undefined);
   const clearHeld = useCallback(() => {
     if (heldTimer.current !== undefined) window.clearTimeout(heldTimer.current);
@@ -3584,7 +3635,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        opened, not after: capture can begin recording while `voiceStart` is
        still pending, so the app's speech that starts and ends during the
        open is in this recording and must stay marked. */
-    if (!carried) reader.startSegment(false);
+    if (!carried) {
+      reader.startSegment(false);
+      spokenDialogs.current = shownDialogs();
+    }
     try {
       await voiceStart();
       if (!ours()) return;
@@ -3712,7 +3766,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
   }, [current, offerAsked, offerChoice, setProblem]);
   useEffect(() => { runChainRef.current = runChain; }, [runChain]);
 
-  const resolveOne = useCallback(async (utterance: string, ours: () => boolean, alone?: string) => {
+  const resolveOne = useCallback(async (utterance: string, ours: () => boolean, alone?: string, spoken?: SpokenDialogs) => {
     if (!resolveVoice) return;
     /* PRD #1631 — the agent on screen waits on a question: the utterance is
        offered to it first, ahead of a numbered choice and of every command, so
@@ -3777,8 +3831,11 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     if (!ours()) return;
     /* The context this utterance is JUDGED against, declared once and held
        for the round trip: `unavailable` means "not on that screen", so an
-       outcome is only an answer about the context declared with it. */
-    const declared = current();
+       outcome is only an answer about the context declared with it. The
+       dialogs a spoken answer is bound to are declared as they stood while
+       the words were spoken (PR #2733 review, Qodo), not as they stand now
+       that the transcription is back. */
+    const declared = spokenAgainst(current(), spoken);
     /* PRD #1260 — while the dictation mode is on, its target rides the
        declaration, and Rust answers the utterance with no Commands backend
        call at all. */
@@ -3837,7 +3894,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       if (declaredDictation === undefined && HOLDABLE_OUTCOMES.has(answer.outcome.kind)) {
         if (alone === undefined) {
           clearHeld();
-          held.current = { answer, transcript: utterance, continued: false };
+          held.current = { answer, transcript: utterance, continued: false, spoken };
           heldTimer.current = window.setTimeout(() => {
             heldTimer.current = undefined;
             if (held.current && !held.current.continued) reportHeld();
@@ -3913,6 +3970,12 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     /* PRD #1631 (audit A3) — and an answer's countdown stops here too, before
        the transcription is awaited: whatever was just said may be "cancel". */
     stopAnswerForSpeech();
+    /* PR #2733 review (Qodo) — the dialogs these words were spoken against,
+       taken with the segment before the transcription is awaited and carried
+       unchanged to the dispatch; the next segment starts from what shows
+       now. */
+    const spoken = noteShownDialogs(spokenDialogs.current);
+    spokenDialogs.current = shownDialogs();
     setPhase("transcribing");
     /* PRD #1497 D8 — the segment ends here, and the next one starts. */
     const segment = reader.takeSegment();
@@ -3951,7 +4014,8 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
         const joined = joinUtterances(waiting.transcript, transcription.outcome.transcript);
         forget();
         setCapture({ sentence: heardSentence(joined), transcript: joined });
-        await resolveOne(joined, ours, transcription.outcome.transcript);
+        /* Halves spoken against different dialogs answer neither. */
+        await resolveOne(joined, ours, transcription.outcome.transcript, joinSpokenDialogs(waiting.spoken ?? spoken, spoken));
         if (!ours()) return;
         await listen(ours, true);
         return;
@@ -3975,7 +4039,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          full stop. Whether it ends up typed into an agent is the resolver's
          answer — `dictate_to_agent` is a row like any other — rather than a
          mode this surface was holding. */
-      if (transcription.outcome.kind === "heard") await resolveOne(transcription.outcome.transcript, ours);
+      if (transcription.outcome.kind === "heard") await resolveOne(transcription.outcome.transcript, ours, undefined, spoken);
     } catch (cause) {
       if (!ours()) return;
       forget();
@@ -4031,6 +4095,12 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     /* PR #1451 round 3, change 3 — nobody has spoken into this recording yet,
        so what is on screen now is still what the coming words are about. */
     if (status.speech === false) hearNumbers();
+    /* PR #2733 review (Qodo) — and the dialogs a spoken answer is bound to
+       are the ones on screen now, until somebody speaks; from then on a
+       change marks them uncertain instead. A runtime that does no speech
+       detection (`undefined`, which the desktop's capture never sends) pins
+       them at the last poll before the utterance ended. */
+    spokenDialogs.current = status.speech === true ? noteShownDialogs(spokenDialogs.current) : shownDialogs();
     /*
       PRD #802 D6 — *"a visible countdown the user can cancel by continuing to
       speak"*, and this is the seam that notices the speaking.
