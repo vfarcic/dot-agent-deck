@@ -6873,7 +6873,9 @@ impl PaneWriter {
 
     /// Issue #2385: the boundary a probe is admitted on at `now`: a lone ESC
     /// that has stood alone long enough reads as ground
-    /// ([`crate::composer_probe::planner::Boundary::for_probe`]).
+    /// ([`crate::composer_probe::planner::Boundary::for_probe`]). Linux only,
+    /// as the probe that reads it is.
+    #[cfg(target_os = "linux")]
     pub(crate) fn probe_boundary(
         &self,
         now: std::time::Instant,
@@ -6882,7 +6884,9 @@ impl PaneWriter {
     }
 
     /// Issue #2385: when the lone ESC this generation's stream sits after
-    /// will admit a probe; `None` when it isn't after one.
+    /// will admit a probe; `None` when it isn't after one. Linux only, as the
+    /// probe that reads it is.
+    #[cfg(target_os = "linux")]
     pub(crate) fn lone_escape_settles_at(&self) -> Option<std::time::Instant> {
         self.pty.physical.lone_escape_settles_at()
     }
