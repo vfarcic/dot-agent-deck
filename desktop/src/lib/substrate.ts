@@ -314,6 +314,19 @@ export function fixtureUnconfirmed(key: string): string {
   return `${key} was not confirmed: ${FIXTURE_LOST_REPLY}. It may or may not have been saved; the settings shown are read again from the deck.`;
 }
 
+/**
+ * Why a change was not sent when the daemon refused its connection's
+ * capability exchange, as the TUI capture's daemon does
+ * (`HELLO_REFUSED_MESSAGE` in src/substrate/test_hooks.rs), in the bridge's
+ * words (`save_not_sent_reason` in src/substrate/mod.rs).
+ */
+export const FIXTURE_NOT_SENT =
+  "it was not sent to the deck (daemon returned error: the deck is not accepting new connections right now). The edit is still open: save it again.";
+
+/** Why a reading of the settings failed when the daemon closed it without an answer, as the bridge words it. */
+export const FIXTURE_UNREADABLE =
+  "no answer was read after the request was sent (malformed daemon response: daemon closed connection before sending RESP); unknown whether the daemon acted on it";
+
 /** A daemon report as the Rust bridge hands it to the webview: each piece with its label and mark, and the verdict. */
 function bridged(report: DaemonReport): SubstrateReport {
   return {
@@ -330,9 +343,11 @@ function bridged(report: DaemonReport): SubstrateReport {
  * `older` decks (every deck, when `true`) answering as a daemon that predates
  * the settings. `checkReport` makes every check answer that report instead,
  * a save of a key in `heldSaves` is sent and never answered, as a daemon
- * still writing it would leave it, and a save of a key in `unansweredSaves`
+ * still writing it would leave it, a save of a key in `unansweredSaves`
  * is stored and answered as unconfirmed, as the bridge answers a write whose
- * reply was lost.
+ * reply was lost, and a save of a key in `unsentSaves` is refused as never
+ * sent (`FIXTURE_NOT_SENT`), storing nothing. With `unreadableAfterUnconfirmed`,
+ * every reading after an unconfirmed save fails (`FIXTURE_UNREADABLE`).
  */
 export function fixtureSubstrateApi(
   options: {
@@ -341,6 +356,8 @@ export function fixtureSubstrateApi(
     checkReport?: FixtureCheckReport;
     heldSaves?: ReadonlySet<string>;
     unansweredSaves?: ReadonlySet<string>;
+    unsentSaves?: ReadonlySet<string>;
+    unreadableAfterUnconfirmed?: boolean;
   } = {},
 ): SubstrateApi {
   const stored = new Map<string, Map<string, string>>();
@@ -362,14 +379,17 @@ export function fixtureSubstrateApi(
     }),
   });
   const older = (deckId: string) => (typeof options.older === "boolean" ? options.older : options.older?.has(deckId) ?? false);
+  let unconfirmedOnce = false;
   return {
     async settings(deckId) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };
+      if (options.unreadableAfterUnconfirmed && unconfirmedOnce) throw new Error(FIXTURE_UNREADABLE);
       return { state: "answered", answer: view(deckId) };
     },
     async set(deckId, key, value) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };
       if (options.heldSaves?.has(key)) return new Promise<never>(() => {});
+      if (options.unsentSaves?.has(key)) throw new Error(FIXTURE_NOT_SENT);
       const trimmed = value.trim();
       if (trimmed) {
         const refusal = fixtureRefusal(key, trimmed);
@@ -378,7 +398,10 @@ export function fixtureSubstrateApi(
       } else {
         of(deckId).delete(key);
       }
-      if (options.unansweredSaves?.has(key)) return { state: "unconfirmed", message: fixtureUnconfirmed(key) };
+      if (options.unansweredSaves?.has(key)) {
+        unconfirmedOnce = true;
+        return { state: "unconfirmed", message: fixtureUnconfirmed(key) };
+      }
       return { state: "answered", answer: view(deckId) };
     },
     async test(deckId) {

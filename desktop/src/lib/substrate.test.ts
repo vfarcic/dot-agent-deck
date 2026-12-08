@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import reports from "../../../tests/fixtures/substrate-check-reports.json";
-import { FIXTURE_CHECK_REPORTS, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, substrateDeckChoices } from "./substrate";
+import { FIXTURE_CHECK_REPORTS, FIXTURE_NOT_SENT, FIXTURE_UNREADABLE, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, substrateDeckChoices } from "./substrate";
 
 const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
@@ -83,6 +83,27 @@ describe("the Substrate fixture (PRD #2662)", () => {
     const stored = await api.settings("deck");
     if (stored.state !== "answered") throw new Error("answered");
     expect(stored.answer.entries.find((e) => e.key === "image")).toMatchObject({ source: "set", value: `img@${DIGEST}` });
+  });
+});
+
+describe("the Substrate fixture's not-sent and unreadable outcomes (PR #2732 review)", () => {
+  /** Scenario: with substrate-unsent=image a save of image is refused as never sent, in the bridge's words (`substrate::tests::the_screenshot_sentences_are_the_bridge_s` pins the same text), and nothing is stored. */
+  it("refuses an unsent key's save as not sent and stores nothing", async () => {
+    const api = fixtureSubstrateApi({ unsentSaves: new Set(["image"]) });
+    await expect(api.set("deck", "image", `img@${DIGEST}`)).rejects.toThrow(FIXTURE_NOT_SENT);
+    expect(FIXTURE_NOT_SENT).toBe("it was not sent to the deck (daemon returned error: the deck is not accepting new connections right now). The edit is still open: save it again.");
+    const stored = await api.settings("deck");
+    if (stored.state !== "answered") throw new Error("answered");
+    expect(stored.answer.entries.find((e) => e.key === "image")).toMatchObject({ source: "unset" });
+  });
+
+  /** Scenario: with substrate-unreadable=1 readings succeed until a save is answered as unconfirmed, then fail with the bridge's sentence for a reading closed without an answer. */
+  it("fails readings after an unconfirmed save", async () => {
+    const api = fixtureSubstrateApi({ unansweredSaves: new Set(["image"]), unreadableAfterUnconfirmed: true });
+    await expect(api.settings("deck")).resolves.toMatchObject({ state: "answered" });
+    await api.set("deck", "image", `img@${DIGEST}`);
+    await expect(api.settings("deck")).rejects.toThrow(FIXTURE_UNREADABLE);
+    expect(FIXTURE_UNREADABLE).toBe("no answer was read after the request was sent (malformed daemon response: daemon closed connection before sending RESP); unknown whether the daemon acted on it");
   });
 });
 

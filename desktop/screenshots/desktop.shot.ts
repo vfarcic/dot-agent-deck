@@ -1696,6 +1696,37 @@ desktopScenario("substrate-unconfirmed", async (page) => {
   await panel.getByTestId("substrate-unconfirmed").scrollIntoViewIfNeeded();
 });
 
+// The save's connection is refused before anything is sent
+// (`substrate-unsent=image`): the edit stays open with the typed value, and
+// the message says the image was not saved because it was not sent.
+desktopScenario("substrate-not-sent", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-unsent=image");
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const row = panel.getByTestId("substrate-row-image");
+  await expect(row.getByRole("alert")).toContainText("image was not saved: it was not sent to the deck");
+  await expect(panel.getByLabel("New value for image")).toHaveValue(SUBSTRATE_IMAGE);
+  await expect(row.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  await row.getByRole("alert").scrollIntoViewIfNeeded();
+});
+
+// The daemon wrote the save, its answer was lost, and the reading after it
+// failed too (`substrate-unanswered=image&substrate-unreadable=1`): the panel
+// says both, that the image was not confirmed and that the settings could
+// not be read.
+desktopScenario("substrate-unconfirmed-unreadable", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-unanswered=image&substrate-unreadable=1");
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByTestId("substrate-unconfirmed")).toContainText("image was not confirmed");
+  await expect(panel.getByText("The settings could not be read:", { exact: false })).toBeVisible();
+  await panel.getByTestId("substrate-unconfirmed").scrollIntoViewIfNeeded();
+});
+
 // Every required setting set, then Test connection against the fixture's
 // report `report` (tests/fixtures/substrate-check-reports.json), with the
 // router's line in view.
