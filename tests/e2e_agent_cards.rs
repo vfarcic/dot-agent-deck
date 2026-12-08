@@ -1919,7 +1919,8 @@ fn cli_003_unauthenticated_or_invalid_publishes_are_refused() {
 
 /// Scenario: A stand-in publishes a card with a question and a suggested
 /// action, then its process exits on its own. Its card stays, marked stopped
-/// and needing the user, with its report kept and every prompt action
+/// and no longer needing the user, its open question included (issue #2717),
+/// with its report kept and every prompt action
 /// disabled as `agent_stopped`, so `card act` on one is refused. Closing it
 /// with `card act --action close --confirm` removes the card, and an event
 /// subscriber sees the card's removal doorbell.
@@ -1947,9 +1948,10 @@ fn state_001_exit_keeps_a_stopped_card_and_close_removes_it() {
 
     kill_agent(&pane);
     let e = wait_entry(&daemon, &k, "stopped", |e| e["status"] == "stopped");
-    let reasons = e["needs_you_reasons"].as_array().unwrap();
-    assert_eq!(reasons[0], "stopped", "{e:#}");
-    assert_eq!(e["needs_you"], true);
+    // Issue #2717: a stopped agent has finished; nothing on its card waits on
+    // the user, not even the question it can no longer be answered on.
+    assert_eq!(e["needs_you_reasons"], json!([]), "{e:#}");
+    assert_eq!(e["needs_you"], false, "{e:#}");
     assert_eq!(
         e["report"]["summary"], "CARD-EXIT-SUMMARY",
         "the report is kept"
@@ -2003,10 +2005,10 @@ fn state_001_exit_keeps_a_stopped_card_and_close_removes_it() {
 }
 
 /// Scenario: A stand-in agent under a TUI's daemon reports a turn and
-/// publishes a `done` card, so `card list` marks it needing the user. The user
-/// presses `1` on the TUI's dashboard to open that agent's pane; the card no
-/// longer needs the user while its `done` report stays, and the agent's next
-/// `waiting` report marks it again.
+/// publishes a `failed` card, so `card list` marks it needing the user. The
+/// user presses `1` on the TUI's dashboard to open that agent's pane; the card
+/// no longer needs the user while its `failed` report stays, and the agent's
+/// next `waiting` report marks it again.
 #[spec("agent-report/state/003")]
 #[test]
 fn state_003_opening_the_agent_in_the_tui_deals_with_its_report() {
@@ -2023,10 +2025,10 @@ fn state_003_opening_the_agent_in_the_tui_deals_with_its_report() {
         &deck,
         &pane,
         deck.cwd(),
-        &json!({"status": "done", "summary": "CARD-OPEN-DONE-3b7e"}),
+        &json!({"status": "failed", "summary": "CARD-OPEN-FAILED-3b7e"}),
     );
-    wait_entry(&deck, &k, "needing the user for its done report", |e| {
-        e["needs_you_reasons"] == json!(["done"])
+    wait_entry(&deck, &k, "needing the user for its failed report", |e| {
+        e["needs_you_reasons"] == json!(["failed"])
     });
 
     deck.send_keys(b"1");
@@ -2034,8 +2036,8 @@ fn state_003_opening_the_agent_in_the_tui_deals_with_its_report() {
         e["needs_you"] == false
     });
     assert_eq!(e["needs_you_reasons"], json!([]), "{e:#}");
-    assert_eq!(e["report"]["status"], "done", "the report is kept: {e:#}");
-    assert_eq!(e["report"]["summary"], "CARD-OPEN-DONE-3b7e", "{e:#}");
+    assert_eq!(e["report"]["status"], "failed", "the report is kept: {e:#}");
+    assert_eq!(e["report"]["summary"], "CARD-OPEN-FAILED-3b7e", "{e:#}");
 
     publish(&deck, &pane, deck.cwd(), &json!({"status": "waiting"}));
     wait_entry(&deck, &k, "needing the user for its new report", |e| {
@@ -2047,7 +2049,8 @@ fn state_003_opening_the_agent_in_the_tui_deals_with_its_report() {
 /// inside it and ends the turn, so `card list` marks it needing the user. Its
 /// hooks then report the next turn starting (the user replied); the card no
 /// longer needs the user, while a turn that was already running when a newer
-/// `done` was published does not deal with that one.
+/// `failed` was published does not deal with that one. A `done` report
+/// published after it does not need the user at all (issue #2717).
 #[spec("agent-report/state/004")]
 #[test]
 fn state_004_the_agents_next_turn_deals_with_its_report() {
@@ -2075,12 +2078,21 @@ fn state_004_the_agents_next_turn_deals_with_its_report() {
     );
 
     // Published inside the turn now running: that turn does not deal with it.
-    publish(&daemon, &pane, daemon.cwd(), &json!({"status": "done"}));
+    publish(&daemon, &pane, daemon.cwd(), &json!({"status": "failed"}));
     inbox::status(&daemon, &pane, "tool_start", "codex");
-    let e = wait_entry(&daemon, &k, "needing the user for its done report", |e| {
-        e["needs_you_reasons"] == json!(["done"])
+    let e = wait_entry(&daemon, &k, "needing the user for its failed report", |e| {
+        e["needs_you_reasons"] == json!(["failed"])
     });
     assert_eq!(e["status"], "working", "{e:#}");
+
+    // Issue #2717: an agent that says it is done has finished; its card does
+    // not need the user, and the report is kept.
+    publish(&daemon, &pane, daemon.cwd(), &json!({"status": "done"}));
+    let e = wait_entry(&daemon, &k, "a done report needing nobody", |e| {
+        e["report"]["status"] == "done"
+    });
+    assert_eq!(e["needs_you"], false, "{e:#}");
+    assert_eq!(e["needs_you_reasons"], json!([]), "{e:#}");
 }
 
 /// Scenario: An orchestrator and a worker stand-in run under a real daemon;

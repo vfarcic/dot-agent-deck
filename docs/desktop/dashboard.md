@@ -76,7 +76,7 @@ Agent tiles show `✉N queued` while messages await acknowledgement and `✉ del
 
 ## The agent pane
 
-1. Click an agent's row (or `Tab` to it and press `Enter`), or its card in the Cards view. Its live terminal opens over the Dashboard, on the **Terminal** tab. Opening it clears the **Needs you** its card raised for a waiting, done or failed report.
+1. Click an agent's row (or `Tab` to it and press `Enter`), or its card in the Cards view. Its live terminal opens over the Dashboard, on the **Terminal** tab. Opening it clears the **Needs you** its card raised for a waiting or failed report.
 2. Type a prompt: the pane opens with the keyboard in the terminal, unless the terminal is read-only or the pane opens on its **Card** tab. [Keys typed into an agent's terminal](settings.md#keys-typed-into-an-agents-terminal) says which keys reach the agent.
 3. Scroll up to read earlier output; a scrollbar shows how far back you are.
 4. To copy, drag across the output. Agents that handle the mouse themselves (Codex, OpenCode, Claude Code in fullscreen mode) copy when you release the button. Otherwise press your system's copy key: `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows. Plain `Ctrl+C` interrupts the agent, except on Windows while text is highlighted: there it copies and clears the highlight, so pressing it again interrupts.
