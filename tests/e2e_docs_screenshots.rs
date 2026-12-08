@@ -1821,6 +1821,98 @@ fn docs_screenshot_self_upgrade() {
     write_page("self-upgrade", &page);
 }
 
+/// Scenario: Start the deck as a v0.47.0 copy installed as a downloaded binary
+/// in a folder it can write, beside a v0.46.0 release resource collector, with
+/// a fake release server offering v0.47.0 for both. The footer badge names the
+/// collector; pressing `u` opens the upgrade dialog at the collector's own
+/// question, with Cancel selected, and that frame is written as
+/// `collector-upgrade-tui.html` (issue #2465).
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_collector_upgrade() {
+    use fake_releases::{
+        FakeReleases, cli_asset, collector_asset, collector_script, release_script, sha256_hex,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(collector_name) = collector_asset() else {
+        println!("SKIP: the collector ships for Linux only");
+        return;
+    };
+    html_dir();
+    // As in `docs_screenshot_self_upgrade`: a `/tmp` folder whose path is as
+    // long as the displayed one, so swapping it in moves no cell. The
+    // collector's path starts with the CLI's, so one swap covers both.
+    const TAIL: &str = "/bin/dot-agent-deck";
+    const RANDOM: usize = 6;
+    let prefix_len = SELF_UPGRADE_DISPLAY_EXE.len() - "/tmp/".len() - RANDOM - TAIL.len();
+    let install = tempfile::Builder::new()
+        .prefix(&"dad-docs-collector"[..prefix_len])
+        .rand_bytes(RANDOM)
+        .tempdir_in("/tmp")
+        .expect("create the scene's install folder");
+    let exe = install.path().join("bin/dot-agent-deck");
+    let exe_text = exe.to_str().expect("UTF-8 path").to_string();
+    assert_eq!(
+        exe_text.chars().count(),
+        SELF_UPGRADE_DISPLAY_EXE.chars().count(),
+        "the install path must be as long as the one displayed"
+    );
+    std::fs::create_dir_all(exe.parent().unwrap()).expect("create the install's bin folder");
+    std::fs::write(&exe, b"#!/bin/sh\necho current\n").expect("write the installed copy");
+    let beside = exe.with_file_name("dot-agent-deck-collector");
+    std::fs::write(&beside, collector_script(SELF_UPGRADE_RUNNING)).expect("write the collector");
+    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o755))
+        .expect("make the collector executable");
+
+    let asset = release_script(SELF_UPGRADE_LATEST);
+    let collector = collector_script(SELF_UPGRADE_LATEST);
+    let manifest = format!(
+        "{}  {}\n{}  {collector_name}\n",
+        sha256_hex(&asset),
+        cli_asset(),
+        sha256_hex(&collector)
+    );
+    let server = FakeReleases::start_with(
+        SELF_UPGRADE_LATEST,
+        asset,
+        vec![(collector_name.to_string(), collector)],
+        manifest,
+    );
+    let system_root = install.path().join("system");
+    let deck = launch_with(|mut builder| {
+        for (key, value) in server.env(&exe, SELF_UPGRADE_LATEST) {
+            builder = builder.with_env(key, value);
+        }
+        builder.with_env(
+            "DOT_AGENT_DECK_TEST_SYSTEM_ROOT",
+            system_root.to_str().expect("UTF-8 path"),
+        )
+    });
+    deck.wait_for_string("No active agents");
+    deck.wait_for_string("u to upgrade");
+    deck.send_keys(b"u");
+
+    let page = deck.capture_screen_when("collector-upgrade", |screen| {
+        let grid = screen.contents();
+        (grid.contains(&format!(
+            "Resource collector (dot-agent-deck-collector): update available: v{SELF_UPGRADE_LATEST} (current: v{SELF_UPGRADE_RUNNING})"
+        )) && grid.contains("Upgrading it leaves the CLI as it is.")
+            && grid.contains(&format!(
+                "Upgrade the resource collector (dot-agent-deck-collector) to v{SELF_UPGRADE_LATEST}?"
+            ))
+            && grid.contains("> Cancel"))
+        .then(|| render_page(screen, "collector-upgrade (TUI)", &RenderOptions::default()))
+    });
+    let page = page.replace(&exe_text, SELF_UPGRADE_DISPLAY_EXE);
+    let temp_root = install.path().to_str().expect("UTF-8 path");
+    assert!(
+        !page.contains(temp_root),
+        "no part of the scene's temp path reaches the image"
+    );
+    write_page("collector-upgrade", &page);
+}
+
 /// The `remote-add-cli` scene's host, which plays a remote machine: a stand-in
 /// `ssh` runs each remote command in `/bin/sh` under the scene's own HOME
 /// there, and relays a `-L` forward to the daemon that HOME's service runs.

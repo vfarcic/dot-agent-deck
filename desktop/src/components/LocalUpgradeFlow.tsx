@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import type { DeckRuntimeState } from "../types";
-import { cliBehind, type SelfCopy, type SelfUpgradeApi, type SelfUpgradeCheck } from "../lib/selfUpgrade";
+import { cliBehind, collectorOnly, type SelfCopy, type SelfUpgradeApi, type SelfUpgradeCheck } from "../lib/selfUpgrade";
 import { SelfUpgradeDialog } from "./SelfUpgradeDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./UpgradeDialog";
 
@@ -33,6 +33,16 @@ function restartAfterCli(daemon: UpgradeTarget): string {
   const versions = offer ? `, which runs ${offer.from}, onto ${offer.to},` : " onto";
   return `After the CLI, DOT Deck restarts the daemon on this machine${versions} the version that came with this app. If agents or orchestration roles are running on it, you are shown each one and asked first; Keep current daemon leaves them running.`;
 }
+
+/** What the dialog says when only the resource collector beside a current CLI is offered, and the local daemon is older than the app (issue #2465). */
+function daemonAfterCollector(daemon: UpgradeTarget): string {
+  const offer = daemon.offer?.kind === "offered" ? daemon.offer : undefined;
+  const versions = offer ? `, which runs ${offer.from}, onto ${offer.to},` : " onto";
+  return `Upgrading the resource collector does not change the CLI or the daemon. After it, DOT Deck offers to restart the daemon on this machine${versions} the version that came with this app; Keep current daemon leaves its agents running.`;
+}
+
+/** What the dialog says after the resource collector alone, when the local daemon needs nothing (issue #2465). */
+export const COLLECTOR_LEAVES_DAEMON = "Upgrading the resource collector does not change the CLI or the daemon on this machine, so its agents keep running.";
 
 /** What the dialog says when the app itself is behind too, or was upgraded and waits for a relaunch (issue #1959). */
 export const APP_BEFORE_CLI = "DOT Deck itself is behind too, so it comes first, then the CLI, to keep the app, the CLI and the daemon on one release. Once DOT Deck is upgraded, relaunch it: it then restarts an older daemon here, asking first if agents run.";
@@ -70,6 +80,7 @@ export function upgradeCopies(check: SelfUpgradeCheck, entry: UpgradeEntry): Sel
 /** What the dialog says after the plans, about what follows them: nothing to say unless the CLI is covered. */
 function afterCopies(check: SelfUpgradeCheck, copies: readonly SelfCopy[], daemon: UpgradeTarget | undefined, entry: UpgradeEntry): string | undefined {
   if (!copies.includes("cli")) return undefined;
+  if (collectorOnly(check.cli ?? undefined)) return copies.includes("app") && appFirst(check) ? undefined : daemon ? daemonAfterCollector(daemon) : COLLECTOR_LEAVES_DAEMON;
   if (copies.includes("app") && appFirst(check)) return entry === "notice" ? CLI_AFTER_APP : APP_BEFORE_CLI;
   return daemon ? restartAfterCli(daemon) : CLI_LEAVES_DAEMON;
 }

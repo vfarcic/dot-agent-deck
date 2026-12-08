@@ -199,12 +199,13 @@ When the reason ends with `and it is still the daemon that was asked to restart`
 
 ## Upgrade the CLI and the daemon on this machine
 
-Three things on this machine can fall behind: the desktop app, the `dot-agent-deck` CLI on your `PATH` (which the TUI, your commands and agent hooks run), and the daemon. The Dashboard's **Local daemon** section offers **Upgrade** whenever the CLI or the daemon is behind; hovering it names everything it covers. When the app is behind, the Dashboard banner and the rail's upgrade button run this same upgrade ([Desktop App → Upgrade the app](index.md#upgrade-the-app)).
+Three things on this machine can fall behind: the desktop app, the `dot-agent-deck` CLI on your `PATH` (which the TUI, your commands and agent hooks run), and the daemon. The Dashboard's **Local daemon** section offers **Upgrade** whenever the CLI or the daemon is behind, or, on Linux, the resource collector beside a current CLI; hovering it names everything it covers. When the app is behind, the Dashboard banner and the rail's upgrade button run this same upgrade ([Desktop App → Upgrade the app](index.md#upgrade-the-app)).
 
 **Upgrade** goes through up to three steps, in order:
 
 1. **The app, when it is behind and can upgrade itself.** **Cancel** here ends everything. Once the app is replaced, the dialog offers the CLI if it is behind and ends with **Relaunch**; the relaunched app restarts an older daemon.
 2. **The CLI, when it is behind.** The dialog shows how it was installed and what upgrading does: `brew upgrade` for Homebrew, a checked download for a downloaded binary, or the command to run where the app cannot do it (for example, a Nix install). Upgrading the CLI does not restart the daemon, so agents keep running. Once it is installed, restart agents that were already running so they use the new hooks ([Upgrading → Your agents' hooks after an upgrade](../upgrading.md#your-agents-hooks-after-an-upgrade)); [What you see on each outcome](index.md#what-you-see-on-each-outcome) explains each result.
+   When the CLI is current but the [resource collector](../telemetry-resources.md) in its directory is behind, this step offers the collector alone, as **Upgrade the resource collector on this machine**: it is checked and replaced the same way, and the CLI and the daemon are left as they are ([Upgrading → The resource collector after an upgrade](../upgrading.md#the-resource-collector-after-an-upgrade)).
 3. **The daemon, when it runs an older release than the app.** It is [restarted onto the app's version](#restarting-the-daemon-onto-the-apps-version). After an upgraded CLI this starts on its own; otherwise it asks `Upgrade the daemon on this machine?` first.
 
 Upgrade a CLI that is behind rather than leaving it: a TUI started from it restarts the daemon onto its older version, and agent hooks may run its older copy.

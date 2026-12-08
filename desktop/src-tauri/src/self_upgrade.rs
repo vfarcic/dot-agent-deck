@@ -465,6 +465,7 @@ fn action_name(action: &PlanAction) -> &'static str {
         PlanAction::InstallDeb { .. } => "install-deb",
         PlanAction::SwapApp { .. } => "swap-app",
         PlanAction::ManualDownload { .. } => "manual-download",
+        PlanAction::UpgradeCollector { .. } => "upgrade-collector",
     }
 }
 
@@ -514,7 +515,12 @@ pub(crate) fn plan_dto(copy: SelfCopy, plan: &UpgradePlan) -> PlanDto {
         copy,
         label: plan.label().to_string(),
         headline: safe_display_text(plan.headline()),
-        current: safe_display_text(&plan.installation.version),
+        // The version the plan moves from: the collector's, for a plan
+        // that upgrades it on its own (issue #2465).
+        current: safe_display_text(match &plan.action {
+            PlanAction::UpgradeCollector { current, .. } => current,
+            _ => &plan.installation.version,
+        }),
         latest: safe_display_text(&plan.latest),
         action: action_name(&plan.action),
         actionable: plan.is_actionable(),
@@ -625,10 +631,11 @@ pub(crate) async fn desktop_self_upgrade_check(
     let (check_id, checked) = tauri::async_runtime::spawn_blocking(move || {
         let host = SystemHost { path };
         let options = options(ProvenanceCheck::detect(&host));
-        state.store(
-            check_id,
-            plan_copies(&running, cli.as_ref(), &releases, &options),
-        )
+        let mut checked = plan_copies(&running, cli.as_ref(), &releases, &options);
+        // Issue #2465: a release collector behind a current CLI is offered
+        // on its own, from the Local daemon section as the CLI would be.
+        checked.cli = checked.cli.map(|cli| collector::offer(&host, cli));
+        state.store(check_id, checked)
     })
     .await
     .map_err(|e| safe_display_text(e.to_string()))?;
@@ -2354,6 +2361,47 @@ mod tests {
             .filter_map(|line| line["text"].as_str())
             .collect();
         assert!(texts.contains(&agent_hooks::NOT_INSTALLED), "{answer}");
+    }
+
+    /// Issue #2465: a CLI that is current beside an older release collector
+    /// is offered for the collector alone. The webview gets the plan as
+    /// `upgrade-collector`, actionable, with the collector's own version as
+    /// `current` and the collector's question; the app-wide notice stays
+    /// quiet, since the app is current too.
+    #[cfg(unix)]
+    #[test]
+    fn self_upgrade_043_a_collector_behind_a_current_cli_is_offered_for_the_local_section() {
+        let collector = "/home/u/.local/bin/dot-agent-deck-collector";
+        let host = Fake::linux().exe(collector).answer(
+            &format!("{collector} --version"),
+            ok("dot-agent-deck-collector 0.45.0\n"),
+        );
+        let mut checked = checked_against(CURRENT);
+        assert_eq!(
+            checked.cli.as_ref().map(|cli| &cli.action),
+            Some(&PlanAction::UpToDate)
+        );
+        checked.cli = checked.cli.map(|cli| collector::offer(&host, cli));
+        let dto = first_check(&checked);
+        assert!(!dto.update_available);
+        let cli = dto.cli.expect("the CLI's plan rides along");
+        assert_eq!(cli.action, "upgrade-collector");
+        assert!(cli.actionable);
+        assert_eq!(cli.current, "0.45.0");
+        assert_eq!(cli.latest, CURRENT);
+        assert_eq!(
+            cli.headline,
+            format!(
+                "Resource collector (dot-agent-deck-collector): update available: v{CURRENT} (current: v0.45.0)"
+            )
+        );
+        assert_eq!(
+            cli.confirm_question.as_deref(),
+            Some(
+                format!("Upgrade the resource collector (dot-agent-deck-collector) to v{CURRENT}?")
+                    .as_str()
+            )
+        );
     }
 
     /// Issue #2064, on the real entry point: Upgrade on a CLI in a writable

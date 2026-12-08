@@ -9846,6 +9846,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the one-hour floor itself (`upgrade/upgrade-dialog/016`), a real suspend and resume.
 - **Platform coverage:** mac+linux.
 
+##### upgrade/tui-upgrade/006 — The badge offers a collector behind a current CLI, and the dialog upgrades it alone.
+- **Layer:** L2 (lane 1, real TUI under portable-pty as a copy reporting the release, fake release server serving both release scripts, an old collector script beside the running copy).
+- **Agent:** none.
+- **Asserts:** the footer shows `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1) · u to upgrade`; `u` opens the dialog asking `Upgrade the resource collector (dot-agent-deck-collector) to v<release>?`; after Down + Enter the collector file becomes the served collector, the dialog shows `Upgraded the resource collector`, the CLI is unchanged, and no `Quit the TUI and start it again` line appears (issue #2465).
+- **Does not assert:** the service restart (`upgrade/tui-upgrade/004`), the badge clearing after the next check, the desktop app (`local_upgrade_019`–`020`).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
 #### upgrade/cli-upgrade
 
 ##### upgrade/cli-upgrade/001 — `upgrade --check` prints the plan and changes nothing.
@@ -9930,6 +9937,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** exit 0; the collector is unchanged; `Downloaded and checked v<release> of the resource collector at <path>, which you cannot write to.`; a `sudo install -m 0755 … <path>` line with its `sha256sum -c -` check; and that a running collector keeps its old version until restarted once installed (issue #2064).
 - **Does not assert:** the desktop app's password prompt, which installs the CLI and leaves the same command for the collector. Prints `SKIP:` when run as root, which can write the folder.
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/013 — A collector behind a CLI that is already current is offered on its own and upgraded.
+- **Layer:** L2 (lane 1, real subprocess as a copy reporting the release, fake release server serving both release scripts under one `checksums.txt`, an old collector script beside the CLI).
+- **Agent:** none.
+- **Asserts:** exit 0; the collector is the served collector byte for byte and the CLI is unchanged; the plan's headline `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1)`, the question `Upgrade the resource collector (dot-agent-deck-collector) to v<release>? yes (--yes)`, `Upgraded the resource collector at <path> from v0.0.1 to v<release>.`, and no line about the daemon (issue #2465).
+- **Does not assert:** the staged (read-only folder) form and which plans `offer` leaves alone (`self_upgrade::collector` unit test `collector_010`), the service restart (`upgrade/cli-upgrade/009`, same code).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/014 — A collector step that failed is retried by the next upgrade.
+- **Layer:** L2 (lane 1, two real subprocesses: the first as an old copy against a release whose collector does not match its `checksums.txt`, the second as the current copy against one whose collector matches).
+- **Agent:** none.
+- **Asserts:** the first run exits non-zero, upgrades the CLI, leaves the collector byte for byte, says `The resource collector at <path> was not upgraded and stays on v0.0.1:` and `Fix the reason and upgrade again`, and never `Replace it by hand`; the second run exits 0, replaces the collector with the served one and says `Upgraded the resource collector at <path> from v0.0.1 to v<release>.` (issue #2465).
+- **Does not assert:** the TUI and desktop clients' retry (`upgrade/tui-upgrade/006`, desktop `local_upgrade_019`), other failure reasons (core unit tests).
 - **Platform coverage:** linux (prints `SKIP:` on macOS).
 
 ### Remote diagnostics (PRD #345)

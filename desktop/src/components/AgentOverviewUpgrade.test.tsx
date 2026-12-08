@@ -8,7 +8,7 @@ import type { DeckRuntimeState, DeckSnapshot } from "../types";
 import { AgentOverview } from "./AgentOverview";
 import { SelfUpgradeDialog } from "./SelfUpgradeDialog";
 import type { SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
-import { CLI_LEAVES_DAEMON } from "./LocalUpgradeFlow";
+import { CLI_LEAVES_DAEMON, COLLECTOR_LEAVES_DAEMON } from "./LocalUpgradeFlow";
 
 /**
  * PRD #1487 M5 — Upgrade on a deck's card on the agent dashboard (D9). The
@@ -426,6 +426,58 @@ describe("Upgrade on the Local daemon section (issue #1753)", () => {
     const button = within(group(FIXTURE_DAEMON_ID)).getByTestId("daemon-upgrade");
     expect(button).toHaveAccessibleName("Upgrade DOT Deck, the CLI and the daemon on this machine");
     expect(button).toHaveAttribute("title", `${behindAppHeadline} ${cliHeadline} Its daemon runs 0.43.0; this app is 0.44.0.`);
+  });
+
+  /* Issue #2465: the CLI is current, and the release resource collector beside it is behind. */
+  const collectorHeadline = "Resource collector (dot-agent-deck-collector): update available: v0.45.0 (current: v0.44.0)";
+  const collectorPlan: SelfUpgradePlan = {
+    ...cliPlan,
+    headline: collectorHeadline,
+    current: "0.44.0",
+    action: "upgrade-collector",
+    confirmQuestion: "Upgrade the resource collector (dot-agent-deck-collector) to v0.45.0?",
+    lines: [
+      { text: collectorHeadline, command: null },
+      { text: "dot-agent-deck CLI at /home/u/.local/bin/dot-agent-deck is up to date (v0.45.0), but the resource collector beside it, /home/u/.local/bin/dot-agent-deck-collector, runs v0.44.0. Upgrading it leaves the CLI as it is.", command: null },
+    ],
+  };
+  const collectorUpgraded: SelfUpgradeResult = { copy: "cli", ok: true, installed: false, relaunch: false, lines: [{ text: "Upgraded the resource collector at /home/u/.local/bin/dot-agent-deck-collector from v0.44.0 to v0.45.0.", command: null }] };
+
+  /** Scenario: The app and the CLI are current, but the resource collector beside the CLI is behind: the Local daemon section offers Upgrade, named for the collector, with the collector's notice on hover; the dialog says neither the CLI nor the daemon changes, and Upgrade runs the CLI's plan, which upgrades the collector alone; the daemon is never asked to restart. */
+  it("local_upgrade_019 offers a collector behind a current CLI on the Local daemon section", async () => {
+    const deck = runtime(createFixtureFleet("upgrade"));
+    const api = { ...selfApi(), run: vi.fn(async () => collectorUpgraded) };
+    render(<AgentOverview runtime={deck} onNavigate={vi.fn()} selfUpgrade={{ check: check(collectorPlan), api }} />);
+
+    const button = within(group(FIXTURE_DAEMON_ID)).getByTestId("daemon-upgrade");
+    expect(button).toHaveAccessibleName("Upgrade the resource collector on this machine");
+    expect(button).toHaveAttribute("title", collectorHeadline);
+    fireEvent.click(button);
+    expect(screen.getByTestId("self-upgrade-plan-cli")).toHaveTextContent(collectorHeadline);
+    expect(screen.getByTestId("self-upgrade-question")).toHaveTextContent("Upgrade the resource collector (dot-agent-deck-collector) to v0.45.0?");
+    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent(COLLECTOR_LEAVES_DAEMON);
+    fireEvent.click(screen.getByTestId("self-upgrade-start"));
+    expect(api.run).toHaveBeenCalledWith("cli", 9);
+    expect(await screen.findByTestId("self-upgrade-result-cli")).toHaveTextContent("Upgraded the resource collector");
+    fireEvent.click(screen.getByTestId("self-upgrade-close"));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(deck.upgradeDaemon).not.toHaveBeenCalled();
+  });
+
+  /** Scenario: The resource collector beside a current CLI is behind and the local daemon is older than the app: one Upgrade names both; the dialog says the collector changes neither the CLI nor the daemon and that the daemon's restart is offered after it, which then asks rather than starting on its own. */
+  it("local_upgrade_020 offers the daemon's restart after a collector, asking first", async () => {
+    const deck = runtime(olderLocal());
+    const api = { ...selfApi(), run: vi.fn(async () => collectorUpgraded) };
+    render(<AgentOverview runtime={deck} onNavigate={vi.fn()} selfUpgrade={{ check: check(collectorPlan), api }} />);
+
+    const button = within(group(FIXTURE_DAEMON_ID)).getByTestId("daemon-upgrade");
+    expect(button).toHaveAccessibleName("Upgrade the resource collector and the daemon on this machine");
+    fireEvent.click(button);
+    expect(screen.getByTestId("self-upgrade-then")).toHaveTextContent("After it, DOT Deck offers to restart the daemon on this machine, which runs 0.44.0, onto 0.45.0");
+    fireEvent.click(screen.getByTestId("self-upgrade-start"));
+    expect(await screen.findByTestId("self-upgrade-result-cli")).toHaveTextContent("Upgraded the resource collector");
+    fireEvent.click(screen.getByTestId("self-upgrade-close"));
+    expect(deck.upgradeDaemon).not.toHaveBeenCalled();
   });
 });
 

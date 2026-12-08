@@ -201,6 +201,7 @@ TUI:
 - **The desktop images are the web build, not a Tauri window.** It is the same UI for docs purposes; a native-window route is #953.
 - **The TUI images are the vt100 model of the screen, not a terminal emulator's rendering.** Colours, bold, dim, italic, underline, inverse and wide characters are carried over; blinking text, the cursor and images inside a pane are not.
 - **The TUI half is Unix-only** (see Prerequisites).
+- **`collector-upgrade`'s TUI image is Linux-only.** The resource collector is released for Linux alone, so on another host the TUI has no collector to offer; `LINUX_ONLY_TUI` in `xtask/screenshots/src/scenarios.rs` lists it, and the run prints a `note: skipping …` line instead of capturing it. Add a scene there when its TUI capture needs a Linux-only release asset.
 - **No real agent.** The TUI scenes run stand-in commands in their panes and describe them with synthetic hook events, and the desktop ones come from the fixture, so a screen that needs a real agent's own output is not reachable. Adding one would also need the redaction step above.
 - **`dashboard`'s `Last:` ages are seconds, not hours**, for the reason under [How the output is made deterministic](#how-the-output-is-made-deterministic).
 - **A missed capture second costs a whole scene.** The retry rebuilds the sandbox and reopens every pane (about ten seconds on a quiet box) rather than re-stamping the cards, for the reason under [How the output is made deterministic](#how-the-output-is-made-deterministic). Three misses in a row fail the run; rerun it.
