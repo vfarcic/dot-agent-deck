@@ -18,6 +18,8 @@ compile_error!(
 // crate calls it.
 mod agent_hook_config;
 pub mod agent_notice;
+pub mod agent_permission_prompt;
+pub mod agent_permissions;
 pub mod agent_pty;
 pub mod agent_registry;
 pub mod agent_restore;

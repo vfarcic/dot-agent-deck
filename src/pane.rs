@@ -711,6 +711,22 @@ pub trait PaneController: Send + Sync {
     {
         Ok(crate::daemon_client::GatedQuery::Unsupported)
     }
+    /// PRD #1886 part B: the person answered the attached daemon's "Let
+    /// agents stop the deck?" question `request_id`. Answers the stored
+    /// answer. [`GatedQuery::Unsupported`] when the daemon does not ask it,
+    /// which is also the default for a controller with no daemon behind it.
+    ///
+    /// [`GatedQuery::Unsupported`]: crate::daemon_client::GatedQuery::Unsupported
+    fn answer_agent_permission(
+        &self,
+        _request_id: &str,
+        _allow: bool,
+    ) -> Result<
+        crate::daemon_client::GatedQuery<crate::agent_permissions::AgentPermissionAnswer>,
+        String,
+    > {
+        Ok(crate::daemon_client::GatedQuery::Unsupported)
+    }
     fn name(&self) -> &str;
     fn is_available(&self) -> bool;
     fn as_any(&self) -> &dyn Any;

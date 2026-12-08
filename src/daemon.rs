@@ -1099,6 +1099,16 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                 crate::attach_recovery::endpoint_identity(&agent_path),
             ),
         ];
+        // PRD #1886 part B (design 7.5): the one-time confirmation's answers
+        // live in this run's own state root, keyed by the client endpoint as
+        // bound, so another daemon on the same root keeps its own.
+        pty_registry.permissions().install(
+            crate::agent_permissions::PermissionStore::new(
+                daemon_state_dir.clone(),
+                crate::agent_permissions::PermissionStore::deck_key(&path),
+            ),
+            event_tx.clone(),
+        );
         let mut supervisors = Vec::with_capacity(2);
         for (endpoint, at, listener) in [
             (crate::control_plane::EndpointClass::Client, path, listener),

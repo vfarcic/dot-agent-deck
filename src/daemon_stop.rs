@@ -133,6 +133,12 @@ pub enum StopError {
     /// Read [`CAP_STOP_DAEMON`] off a `Hello` first if you want to tell the two
     /// apart before spending a round trip on it.
     WireRejected(String),
+    /// PRD #1886: the daemon refused an agent caller's stop with one of its own
+    /// sentences for agents (each starts `Refused: `): the one-time
+    /// confirmation is pending or kept, or the caller could not be placed.
+    /// Printed as the daemon wrote it, on a line of its own, since it already
+    /// says what happened and what to do.
+    AgentRefused(String),
     /// Issue #1049, wire path only: the daemon accepted the connection but never
     /// answered within [`WIRE_STOP_REQUEST_TIMEOUT`].
     ///
@@ -202,6 +208,7 @@ impl std::fmt::Display for StopError {
             // the operator a second, subtly different account of one refusal.
             Self::Refused(refusal) => write!(f, "{}", refusal.summary),
             Self::WireRejected(msg) => write!(f, "daemon refused stop-daemon: {msg}"),
+            Self::AgentRefused(msg) => write!(f, "{msg}"),
             Self::WireTimedOut => write!(
                 f,
                 "daemon accepted the connection but did not answer stop-daemon within {}s;                  whether it saw the request is unknown — retrying is safe",
@@ -259,18 +266,23 @@ pub async fn run_daemon_stop(
     force: bool,
 ) -> Result<StopOutcome, StopError> {
     let asked = if force {
-        // PRD #1886 (design 6): `--force` asks too, so an agent in a deck pane
-        // is sent the daemon's own guarded stop rather than a signal. A
-        // `Hello` that fails leaves `--force` what it was, since a daemon that
-        // answers nothing must still be stoppable this way.
-        if let Ok(StopGuard::Agent { pid }) = ask_stop_guard(endpoint).await {
-            return stop_over_local_wire(endpoint, pid, true).await;
+        // PRD #1886 (design 7.4): `--force` asks too, so an agent in a deck
+        // pane is sent the daemon's own guarded stop rather than a signal,
+        // until the person let agents stop the deck; then `--force` is what it
+        // always was. A `Hello` that fails leaves `--force` what it was, since
+        // a daemon that answers nothing must still be stoppable this way.
+        match ask_stop_guard(endpoint).await {
+            Ok(StopGuard::Agent {
+                pid,
+                allowed: false,
+            }) => return stop_over_local_wire(endpoint, pid, true).await,
+            Ok(StopGuard::Agent { pid, allowed: true }) => Some(pid),
+            _ => None,
         }
-        None
     } else {
         match ask_stop_guard(endpoint).await? {
             StopGuard::NoDaemon => return Ok(StopOutcome::NoDaemonRunning),
-            StopGuard::Guarded { pid } | StopGuard::Agent { pid } => {
+            StopGuard::Guarded { pid } | StopGuard::Agent { pid, .. } => {
                 return stop_over_local_wire(endpoint, pid, false).await;
             }
             StopGuard::Older { pid } => Some(pid),
@@ -399,8 +411,9 @@ enum StopGuard {
     /// It answered and does not: an older daemon, this process.
     Older { pid: u32 },
     /// PRD #1886: it classed this caller as an agent in one of its panes, so
-    /// the stop is the daemon's to decide and is never a signal.
-    Agent { pid: u32 },
+    /// the stop is the daemon's to decide and is never a signal, unless the
+    /// person let agents stop the deck (`allowed`, design 7.4).
+    Agent { pid: u32, allowed: bool },
     /// None is running.
     NoDaemon,
 }
@@ -437,7 +450,12 @@ async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError
         return Err(unchecked(resp.error.unwrap_or_default()));
     }
     Ok(if resp.caller_class.as_deref() == Some("agent") {
-        StopGuard::Agent { pid }
+        let allowed = resp
+            .agent_permissions
+            .iter()
+            .flatten()
+            .any(|p| p.key == crate::control_plane::PermissionKey::StopDeck && p.allowed);
+        StopGuard::Agent { pid, allowed }
     } else if supports_wire_stop(resp.capabilities.as_deref()) {
         StopGuard::Guarded { pid }
     } else {
@@ -1553,6 +1571,13 @@ async fn request_wire_stop_on<R: tokio::io::AsyncRead + Unpin, W: tokio::io::Asy
         // variant` — see `StopError::WireRejected`.
         return Err(match resp.stop_refusal {
             Some(refusal) => StopError::Refused(Box::new(refusal)),
+            None if resp
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(AGENT_REFUSAL_PREFIX)) =>
+            {
+                StopError::AgentRefused(resp.error.unwrap_or_default())
+            }
             None => StopError::WireRejected(
                 resp.error
                     .unwrap_or_else(|| "stop-daemon failed with no reason given".into()),
@@ -1561,6 +1586,10 @@ async fn request_wire_stop_on<R: tokio::io::AsyncRead + Unpin, W: tokio::io::Asy
     }
     Ok(())
 }
+
+/// How every sentence the daemon refuses an agent caller with starts (design
+/// 3.2, 7.3).
+const AGENT_REFUSAL_PREFIX: &str = "Refused: ";
 
 /// What one confirmation probe established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

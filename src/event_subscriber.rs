@@ -187,7 +187,13 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
             // Reset backoff on a successful subscribe (and resync).
             delay = config.initial_delay;
             seed_hook_binary_notices(&client, &state).await;
-            seed_trust_requests(&client, &state).await;
+            // PRD #1886 part B: the "Let agents stop the deck?" question is
+            // seeded with the trust requests, from the same `Hello`, and a
+            // daemon that asks it is held a watch telling it this TUI can ask
+            // it, for as long as this stream is open.
+            let _permission_watch = seed_trust_requests(&client, &state)
+                .await
+                .then(|| AbortOnDrop(tokio::spawn(hold_agent_permission_watch(client.clone()))));
             // PRD #2119: keep the Generate / Update labels current while
             // this stream is open; dropped (and so stopped) with it.
             let _refresh = config.project_config_refresh.map(|every| {
@@ -251,6 +257,11 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     // changed. The render loop shows the review for one.
                     Ok(Some(BroadcastMsg::TrustRequests(list))) => {
                         state.write().await.apply_trust_requests(list);
+                    }
+                    // PRD #1886 part B: the one-time stop question was raised
+                    // or answered. The render loop shows or closes it.
+                    Ok(Some(BroadcastMsg::AgentPermissions(permissions))) => {
+                        state.write().await.apply_agent_permissions(permissions);
                     }
                     // Issue #1965: an orchestration role's agent exited. The
                     // render loop puts why on the role's card.
@@ -426,12 +437,34 @@ const HOOK_NOTICE_SEED_TIMEOUT: Duration = Duration::from_secs(2);
 /// its revision: after a reconnect it may be a restarted daemon counting from
 /// zero. A daemon that does not answer in time, or does not raise requests,
 /// leaves none shown.
-async fn seed_trust_requests(client: &DaemonClient, state: &SharedState) {
-    let list = match tokio::time::timeout(HOOK_NOTICE_SEED_TIMEOUT, client.trust_requests()).await {
-        Ok(Ok(list)) => list,
-        Ok(Err(_)) | Err(_) => None,
-    };
-    state.write().await.trust_requests = list;
+async fn seed_trust_requests(client: &DaemonClient, state: &SharedState) -> bool {
+    let (list, permissions) =
+        match tokio::time::timeout(HOOK_NOTICE_SEED_TIMEOUT, client.request_seeds()).await {
+            Ok(Ok(seeds)) => seeds,
+            Ok(Err(_)) | Err(_) => (None, None),
+        };
+    // PRD #1886 part B: the stop question's state rides the same `Hello` and
+    // is replaced the same way. Answers whether the daemon asks it at all.
+    let supported = permissions.is_some();
+    let mut state = state.write().await;
+    state.trust_requests = list;
+    state.agent_permissions = permissions;
+    supported
+}
+
+/// PRD #1886 part B: hold a watch on the daemon's agent permissions while the
+/// event stream that spawned this is open, so the daemon tells an agent that
+/// asks to stop it that the person has been asked. Opened again after the
+/// daemon closes it; ends when the daemon does not support it.
+async fn hold_agent_permission_watch(client: DaemonClient) {
+    loop {
+        match client.watch_agent_permissions().await {
+            Ok(crate::daemon_client::GatedQuery::Answered(mut watch)) => watch.closed().await,
+            Ok(crate::daemon_client::GatedQuery::Unsupported) => return,
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 async fn seed_hook_binary_notices(client: &DaemonClient, state: &SharedState) {

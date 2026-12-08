@@ -3447,6 +3447,15 @@ pub enum BroadcastMsg {
     /// [`crate::daemon_protocol::CAP_TRUST_REQUESTS`].
     #[serde(rename = "trust_requests")]
     TrustRequests(crate::daemon_protocol::TrustRequestList),
+    /// PRD #1886 (design 7.6): the one-time "Let agents stop the deck?"
+    /// question changed: raised by an agent's stop, or answered in a client.
+    /// Carries the whole state, which replaces what a client holds when its
+    /// revision is newer. Sent only to an event subscription that asked for
+    /// it (`agent_permissions`), which a client does only of a daemon that
+    /// advertises [`crate::daemon_protocol::CAP_AGENT_PERMISSIONS`]; an older
+    /// client reads the tag as [`Self::Unknown`] in any case.
+    #[serde(rename = "agent_permissions")]
+    AgentPermissions(crate::agent_permissions::AgentPermissionState),
     /// Issue #1965: an orchestration role's agent exited on its own, and this
     /// is how its pane ended and what it last showed. Sent once per exited
     /// generation, when its pane's reader has settled it, so a client can

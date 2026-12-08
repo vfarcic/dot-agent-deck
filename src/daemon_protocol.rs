@@ -992,6 +992,24 @@ pub const CAP_PROJECT_TRUST: &str = "project-trust";
 /// every platform: neither the raise nor the dispatch arm is `#[cfg]`-gated.
 pub const CAP_TRUST_REQUESTS: &str = "trust-requests";
 
+/// Capability string for PRD #1886 part B's one-time "Let agents stop the
+/// deck?" question (design 7.6): this daemon raises an
+/// [`crate::agent_permissions::AgentPermissionRequest`] when an agent in one of
+/// its panes asks to stop it, reports the pending ones and the stored answers
+/// on the `Hello` reply ([`AttachResponse::agent_permission_requests`],
+/// [`AttachResponse::agent_permissions`]) and in
+/// [`crate::event::BroadcastMsg::AgentPermissions`], and serves
+/// [`AttachRequest::AnswerAgentPermission`] and
+/// [`AttachRequest::WatchAgentPermissions`].
+///
+/// **A client shows the question only from a daemon that advertises this, and
+/// withholds both requests from one that does not** (CLAUDE.md rule 18, second
+/// rung), so no [`PROTOCOL_VERSION`] bump. Held by
+/// [`crate::daemon_client::DaemonClient::answer_agent_permission`] and
+/// [`crate::daemon_client::DaemonClient::watch_agent_permissions`]. Advertised
+/// on every platform: no arm is `#[cfg]`-gated.
+pub const CAP_AGENT_PERMISSIONS: &str = "agent-permissions";
+
 /// Capability string for issue #824's write of a project orchestration's role
 /// `command` and `agent` values into its `.dot-agent-deck.toml`:
 /// [`AttachRequest::SetProjectRoleCommands`].
@@ -1663,6 +1681,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_AGENT_PERMISSIONS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_LABEL_EVENTS,
@@ -1709,6 +1728,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_AGENT_PERMISSIONS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_LABEL_EVENTS,
@@ -2114,6 +2134,17 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // request are optional or capability-gated. Its fragment is
     // `changelog.d/1886.breaking.md`.
     "1886-client-only-requests-refused-from-agent-panes",
+    // PRD #1886 part B, at 12 without moving it. An agent's `StopDaemon`, its
+    // `KIND_SHUTDOWN` frame and its guarded `daemon stop --force` are no
+    // longer refused outright: the daemon raises the one-time "Let agents
+    // stop the deck?" question to the person (design 7), and serves or
+    // refuses by the answer it stores for good. Same request, same wire, new
+    // meaning: an older client in a newer daemon's pane is served once the
+    // person allows it, where part A refused it every time. The new request
+    // (`AnswerAgentPermission`, `WatchAgentPermissions`), the broadcast and the
+    // Hello fields are capability-gated (`agent-permissions`) or optional.
+    // Its fragment is `changelog.d/1886.breaking.md`.
+    "1886-agent-deck-stop-asks-the-person",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -4127,16 +4158,29 @@ pub enum AttachRequest {
     },
     /// PRD #1886 (design 7.5): a person's answer to the one-time "Let agents
     /// stop the deck?" question, for the pending request `request_id` names.
-    /// Client-only: refused from an agent caller on both endpoints. Part A
-    /// raises no question, so a client's answer is told the question is no
-    /// longer open and nothing is stored. Sent by no client until the daemon
-    /// advertises the `agent-permissions` capability, which part A does not,
-    /// so no [`PROTOCOL_VERSION`] bump.
+    /// Client-only: refused from an agent caller on both endpoints. Settled
+    /// atomically, first answer wins: the reply's
+    /// [`AttachResponse::agent_permission_answer`] carries the stored answer,
+    /// `already_answered` when another answer got there first; a request id
+    /// that names no open question is refused as no longer open. Sent only to
+    /// a daemon that advertises [`CAP_AGENT_PERMISSIONS`], so no
+    /// [`PROTOCOL_VERSION`] bump. `answered_in` (`tui`, `desktop`) is recorded
+    /// with the answer; additive.
     AnswerAgentPermission {
         request_id: String,
         key: crate::control_plane::PermissionKey,
         allow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_in: Option<String>,
     },
+    /// PRD #1886 part B (design 7.2): a current client (the TUI, the desktop
+    /// app) that can show the "Let agents stop the deck?" question holds this
+    /// connection open for as long as it is attached. The daemon answers an OK
+    /// `RESP` and then writes nothing; while one is open, an agent's refusal
+    /// says the person has been asked rather than that they will be. Client-only;
+    /// sent only to a daemon that advertises [`CAP_AGENT_PERMISSIONS`], so no
+    /// [`PROTOCOL_VERSION`] bump.
+    WatchAgentPermissions,
     /// PRD #1666 part 3 (Q35-14b, OQ10): the `e2e` build's control of an
     /// installed generation's arm page: `operation` `publish` or `withdraw`
     /// puts up or takes back its one test liability through the records and
@@ -5118,10 +5162,27 @@ pub struct AttachResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_class: Option<String>,
     /// PRD #1886 (design 7.4): the stored answers of the one-time
-    /// confirmation, on the `Hello` reply. Absent while unanswered, which reads
-    /// as "not allowed"; part A stores no answer, so it is always absent.
+    /// confirmation, on the `Hello` reply of both listeners. Absent while
+    /// unanswered, which reads as "not allowed".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_permissions: Option<Vec<crate::control_plane::AgentPermission>>,
+    /// PRD #1886 (design 7.5): the pending "Let agents stop the deck?"
+    /// questions, on a client's `Hello` reply from a daemon that advertises
+    /// [`CAP_AGENT_PERMISSIONS`]. Labels already bounded by the daemon; a
+    /// client bounds them again. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_requests: Option<Vec<crate::agent_permissions::AgentPermissionRequest>>,
+    /// PRD #1886: the revision of the state the two fields above describe, so
+    /// a client that also reads [`crate::event::BroadcastMsg::AgentPermissions`]
+    /// keeps the newer. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_revision: Option<u64>,
+    /// PRD #1886 (design 7.6): the reply to
+    /// [`AttachRequest::AnswerAgentPermission`]: the answer that is stored,
+    /// and whether another answer had already settled it. Additive and
+    /// optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_answer: Option<crate::agent_permissions::AgentPermissionAnswer>,
     /// PRD #1666 S3: this deck's id, the 8-character token in every inbox
     /// address and message id (`m-<deck>-…`), on the live daemon's `Hello`
     /// reply only. It is persisted in the daemon's state directory, so it is the
@@ -7784,9 +7845,31 @@ pub(crate) async fn stop_agent_steps(
 /// so the peer reads the refusal and then a clean end of stream rather than a
 /// reset.
 async fn refuse_agent_caller(
+    stream: IpcStream,
+    conn: &crate::control_plane::Connection,
+    request: &str,
+) -> io::Result<()> {
+    refuse_agent_caller_with(stream, conn, request, CLIENT_ONLY_REFUSED_FROM_AGENT).await
+}
+
+/// PRD #1886 part B (design 7.1): an agent caller's stop of the deck, decided
+/// by this daemon's [`crate::agent_permissions::AgentPermissions`]. The pane
+/// that asked is looked up before the hub's lock is taken.
+fn decide_agent_stop(
+    conn: &crate::control_plane::Connection,
+    registry: &Arc<AgentPtyRegistry>,
+) -> crate::agent_permissions::StopDecision {
+    let asker = crate::agent_permissions::Asker::of(&conn.caller, registry);
+    registry.permissions().decide_stop(&conn.caller, asker)
+}
+
+/// [`refuse_agent_caller`] with `text` in place of the standard refusal: the
+/// one-time confirmation's words for an agent's stop of the deck.
+async fn refuse_agent_caller_with(
     mut stream: IpcStream,
     conn: &crate::control_plane::Connection,
     request: &str,
+    text: &str,
 ) -> io::Result<()> {
     warn!(
         request,
@@ -7795,11 +7878,7 @@ async fn refuse_agent_caller(
         pane = conn.caller.log_pane(),
         "refused a client-only request from an agent caller"
     );
-    write_resp(
-        &mut stream,
-        &AttachResponse::err(CLIENT_ONLY_REFUSED_FROM_AGENT),
-    )
-    .await?;
+    write_resp(&mut stream, &AttachResponse::err(text)).await?;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _ = stream.shutdown().await;
     let mut sink = [0u8; 4096];
@@ -7867,12 +7946,14 @@ async fn handle_connection(
             );
             return Ok(());
         }
-        // PRD #1886 (design 3.3): judged by the class stored at accept. An
-        // agent caller's stop is the one-time confirmation's ground; until that
-        // exists (part B) it is refused with the standard refusal and nothing
-        // stops.
-        if conn.caller.is_agent() {
-            return refuse_agent_caller(stream, &conn, "shutdown-frame").await;
+        // PRD #1886 (design 3.3, 7.1): judged by the class stored at accept.
+        // An agent caller's stop is the one-time confirmation's ground: served
+        // only once the person let agents stop the deck.
+        if conn.caller.is_agent()
+            && let crate::agent_permissions::StopDecision::Refuse(text) =
+                decide_agent_stop(&conn, &registry)
+        {
+            return refuse_agent_caller_with(stream, &conn, "shutdown-frame", &text).await;
         }
         // PRD #1487: a stop wins over a restart under way or already accepted.
         // Once the daemon has committed to a restart it cannot stop instead, so
@@ -7946,12 +8027,25 @@ async fn handle_connection(
     };
     // PRD #1886 (design 3.1): an agent caller gets the agent set and nothing
     // else, decided by the class stored when the connection was accepted.
-    if conn.caller.is_agent() && !crate::control_plane::agent_access(&req).reaches_handler() {
-        let name = serde_json::to_value(&req)
-            .ok()
-            .and_then(|v| v.get("op").and_then(|op| op.as_str()).map(str::to_string))
-            .unwrap_or_else(|| "unknown".to_string());
-        return refuse_agent_caller(stream, &conn, &name).await;
+    if conn.caller.is_agent() {
+        let access = crate::control_plane::agent_access(&req);
+        let name = || {
+            serde_json::to_value(&req)
+                .ok()
+                .and_then(|v| v.get("op").and_then(|op| op.as_str()).map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+        // PRD #1886 part B (design 7.1): stopping the deck asks the person
+        // once, and is served afterwards only as they answered.
+        if access == crate::control_plane::AgentAccess::Consent {
+            if let crate::agent_permissions::StopDecision::Refuse(text) =
+                decide_agent_stop(&conn, &registry)
+            {
+                return refuse_agent_caller_with(stream, &conn, &name(), &text).await;
+            }
+        } else if !access.reaches_handler() {
+            return refuse_agent_caller(stream, &conn, &name()).await;
+        }
     }
 
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
@@ -8059,14 +8153,60 @@ async fn handle_connection(
     let prepare_spelling = req.prepare_spelling();
 
     match req {
-        // PRD #1886 (design 7.5): part A raises no question, so no answer has a
-        // pending request to settle. Refused to an agent caller by the gate.
-        AttachRequest::AnswerAgentPermission { .. } => {
-            write_resp(
-                &mut stream,
-                &AttachResponse::err(crate::control_plane::NO_OPEN_PERMISSION_QUESTION),
-            )
-            .await?;
+        // PRD #1886 part B (design 7.5): a person's answer, settled under the
+        // hub's lock and the store's file lock, first answer wins. Refused to
+        // an agent caller by the gate.
+        AttachRequest::AnswerAgentPermission {
+            request_id,
+            key,
+            allow,
+            answered_in,
+        } => {
+            let hub_registry = Arc::clone(&registry);
+            let answered_in = answered_in.unwrap_or_else(|| "client".to_string());
+            let (outcome, notices) = tokio::task::spawn_blocking(move || {
+                hub_registry
+                    .permissions()
+                    .answer(&request_id, key, allow, &answered_in)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            // Design 7.2 step 3: after the store is durable.
+            crate::agent_permissions::post_notices(Arc::downgrade(&registry), notices);
+            let resp = match outcome {
+                crate::agent_permissions::AnswerOutcome::Settled(answer) => {
+                    let mut resp = AttachResponse::ok();
+                    resp.agent_permission_answer = Some(answer);
+                    resp
+                }
+                crate::agent_permissions::AnswerOutcome::NotOpen(stored) => {
+                    let mut resp =
+                        AttachResponse::err(crate::control_plane::NO_OPEN_PERMISSION_QUESTION);
+                    resp.agent_permission_answer =
+                        stored.map(|allowed| crate::agent_permissions::AgentPermissionAnswer {
+                            allowed,
+                            already_answered: true,
+                        });
+                    resp
+                }
+                crate::agent_permissions::AnswerOutcome::Failed(reason) => {
+                    AttachResponse::err(reason)
+                }
+            };
+            write_resp(&mut stream, &resp).await?;
+        }
+        // PRD #1886 part B (design 7.2): a current client that can ask holds
+        // this open; counted while it is. Nothing is written after the OK.
+        AttachRequest::WatchAgentPermissions => {
+            let _asker = registry.permissions().asker();
+            write_resp(&mut stream, &AttachResponse::ok()).await?;
+            use tokio::io::AsyncReadExt;
+            let mut sink = [0u8; 256];
+            while let Ok(n) = stream.read(&mut sink).await {
+                if n == 0 {
+                    break;
+                }
+            }
         }
         AttachRequest::ListAgents => {
             #[cfg(feature = "e2e")]
@@ -9989,6 +10129,19 @@ async fn handle_connection(
             // PRD #1886 (design 7.4): who this connection's caller is, so a
             // current CLI's `daemon stop --force` can ask before it signals.
             resp.caller_class = Some(conn.caller.wire_name().to_string());
+            // PRD #1886 part B (design 7.4, 7.5): the stored answers on both
+            // listeners, for a current CLI's `--force` guard; the pending
+            // questions only for a client, which shows them.
+            if registry.permissions().is_installed() {
+                let permissions = registry.permissions().state();
+                if !permissions.permissions.is_empty() {
+                    resp.agent_permissions = Some(permissions.permissions);
+                }
+                if !conn.caller.is_agent() {
+                    resp.agent_permission_requests = Some(permissions.requests);
+                    resp.agent_permission_revision = Some(permissions.revision);
+                }
+            }
             write_resp(&mut stream, &resp).await?;
             // PRD #1589 (review on PR #1681): serve one more request on this
             // connection, so the verb a client gates on this reply reaches

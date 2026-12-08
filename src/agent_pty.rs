@@ -9795,6 +9795,9 @@ pub struct AgentPtyRegistry {
     inbox: std::sync::OnceLock<Arc<crate::inbox_hub::InboxHub>>,
     /// PRD #1889: see [`AgentPtyRegistry::work`].
     work: crate::work_tracking::WorkTracker,
+    /// PRD #1886 part B: the one-time "Let agents stop the deck?" question
+    /// and its answer, this daemon's own.
+    permissions: crate::agent_permissions::AgentPermissions,
     /// PRD #1790: see [`AgentPtyRegistry::auto_restore`].
     auto_restore: crate::auto_restore::AutoRestore,
     /// PRD #1790 (audit B1): see [`PaneForks`].
@@ -12391,6 +12394,7 @@ impl AgentPtyRegistry {
             turn_replies: crate::turn_reply::TurnReplyHub::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
+            permissions: crate::agent_permissions::AgentPermissions::default(),
             auto_restore: crate::auto_restore::AutoRestore::default(),
             pane_forks: Mutex::new(PaneForks::default()),
             #[cfg(test)]
@@ -12681,6 +12685,11 @@ impl AgentPtyRegistry {
     /// installs its run's journal ([`crate::work_tracking::WorkTracker::install`]).
     pub fn work(&self) -> &crate::work_tracking::WorkTracker {
         &self.work
+    }
+
+    /// PRD #1886 part B: this daemon's agent permissions (design 7).
+    pub fn permissions(&self) -> &crate::agent_permissions::AgentPermissions {
+        &self.permissions
     }
 
     /// PRD #1790: the automatic restore after this daemon's start

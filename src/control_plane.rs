@@ -206,8 +206,8 @@ pub enum AgentAccess {
     AllowedScoped,
     /// Passed to a handler that already refuses an agent with its own words.
     OwnRefusal,
-    /// Stopping the deck: the one-time confirmation's ground (design 7). Until
-    /// that exists (part B) it is refused with the standard refusal.
+    /// Stopping the deck: the one-time confirmation's ground (design 7),
+    /// decided by [`crate::agent_permissions::AgentPermissions::decide_stop`].
     Consent,
     /// Refused with [`crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT`].
     Refused,
@@ -289,7 +289,8 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::CancelTypedPress { .. }
         | AttachRequest::TypedPressStatus { .. }
         | AttachRequest::FleetControl { .. }
-        | AttachRequest::AnswerAgentPermission { .. } => Refused,
+        | AttachRequest::AnswerAgentPermission { .. }
+        | AttachRequest::WatchAgentPermissions => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,
     }
@@ -383,9 +384,9 @@ pub fn self_collision(hook: &Path, client: &Path) -> Option<std::io::Error> {
     ))
 }
 
-/// A stored answer the `Hello` reply reports to a client (design 7.4).
-/// Part A stores no answer, so the field it rides in is always absent, which
-/// reads as "not allowed".
+/// A stored answer the `Hello` reply reports to a client (design 7.4). The
+/// field it rides in is absent while unanswered, which reads as "not
+/// allowed".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPermission {
     pub key: PermissionKey,
@@ -401,8 +402,18 @@ pub enum PermissionKey {
     StopDeck,
 }
 
-/// The answer to an `AnswerAgentPermission` from a client while no question
-/// is open, which in part A is always: nothing asks yet.
+impl PermissionKey {
+    /// The key's spelling on the wire and in the answers file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PermissionKey::StopDeck => "stop-deck",
+        }
+    }
+}
+
+/// The answer to an `AnswerAgentPermission` from a client whose request id
+/// names no open question (answered in another client, a stale replay, or a
+/// question a restarted daemon no longer holds).
 pub const NO_OPEN_PERMISSION_QUESTION: &str =
     "That question is no longer open, so nothing was changed.";
 
