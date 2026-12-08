@@ -118,15 +118,29 @@ fn bind_via_staging<T>(endpoint: &Path, bind: &impl Fn(&Path) -> std::io::Result
         socket: dir.join("s"),
         dir,
     };
+    // Both mode changes below go through a descriptor on the staging directory,
+    // never through its path: the parent check above says nothing about the
+    // components above `parent`, and a path re-resolved through one another
+    // user can replace could point a `chmod` at any file this user owns. The
+    // descriptor is opened without following a link and must be a directory
+    // this user owns with no group or other bits, so the most a redirected
+    // open can reach is another private directory of ours, which gains
+    // nothing but its owner's own bits.
+    let Some(dir_fd) = open_private_dir(&staging.dir) else {
+        return Staged::Unavailable;
+    };
     // `mkdir` applied the ambient umask, which can only have narrowed `0o700`;
     // restate it so the owner can search the directory whatever the umask held.
-    if std::fs::set_permissions(&staging.dir, std::fs::Permissions::from_mode(0o700)).is_err() {
+    if dir_fd
+        .set_permissions(std::fs::Permissions::from_mode(0o700))
+        .is_err()
+    {
         return Staged::Unavailable;
     }
     let Ok(bound) = bind(&staging.socket) else {
         return Staged::Unavailable;
     };
-    if std::fs::set_permissions(&staging.socket, std::fs::Permissions::from_mode(0o600)).is_err() {
+    if chmod_socket_in(&dir_fd, 0o600).is_err() {
         return Staged::Unavailable;
     }
     match std::fs::hard_link(&staging.socket, endpoint) {
@@ -136,6 +150,56 @@ fn bind_via_staging<T>(endpoint: &Path, bind: &impl Fn(&Path) -> std::io::Result
         }
         Err(_) => Staged::Unavailable,
     }
+}
+
+/// Open `dir` as a directory without following a symlink at it, and keep it
+/// only if this user owns it and it grants group and other nothing.
+fn open_private_dir(dir: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    // SAFETY: `geteuid(2)` takes nothing and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    (meta.is_dir() && meta.uid() == euid && meta.mode() & 0o077 == 0).then_some(file)
+}
+
+/// Set the mode of the socket named `s` in the directory `dir_fd` holds,
+/// resolving that one name relative to the descriptor. It is refused unless
+/// that entry, not followed, is a socket this user owns.
+fn chmod_socket_in(dir_fd: &std::fs::File, mode: libc::mode_t) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let name = c"s";
+    // SAFETY: `stat` is plain old data, so all-zero is a valid value for
+    // `fstatat` to overwrite; `name` is a NUL-terminated literal and `dir_fd`
+    // stays open for both calls.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            dir_fd.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above for `geteuid`.
+    let euid = unsafe { libc::geteuid() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFSOCK || stat.st_uid != euid {
+        return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    }
+    // SAFETY: as above. The directory is this user's own with no group or
+    // other bits ([`open_private_dir`]), so nobody else can have swapped the
+    // socket checked above for anything else.
+    if unsafe { libc::fchmodat(dir_fd.as_raw_fd(), name.as_ptr(), mode, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Whether a directory of `mode` stops other users renaming the entries this
@@ -1500,6 +1564,47 @@ mod tests {
             1,
             "no staging left"
         );
+    }
+
+    /// The descriptor helpers behind the staging route's mode changes refuse
+    /// what a redirected path could hand them: a symlink, a directory others
+    /// may read, and a staging entry that is not a socket.
+    #[test]
+    fn the_staging_mode_changes_refuse_what_a_redirect_could_hand_them() {
+        let root = sandbox();
+        let private = root.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        chmod(&private, 0o700);
+        assert!(open_private_dir(&private).is_some());
+
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&private, &link).unwrap();
+        assert!(
+            open_private_dir(&link).is_none(),
+            "a symlink is not followed"
+        );
+
+        let readable = root.path().join("readable");
+        std::fs::create_dir(&readable).unwrap();
+        chmod(&readable, 0o750);
+        assert!(
+            open_private_dir(&readable).is_none(),
+            "group bits refuse it"
+        );
+
+        let fd = open_private_dir(&private).unwrap();
+        std::fs::write(private.join("s"), b"not a socket").unwrap();
+        chmod(&private.join("s"), 0o644);
+        assert!(
+            chmod_socket_in(&fd, 0o600).is_err(),
+            "a file is not a socket"
+        );
+        assert_eq!(mode_of(&private.join("s")), 0o644, "and is left alone");
+
+        std::fs::remove_file(private.join("s")).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(private.join("s")).unwrap();
+        chmod_socket_in(&fd, 0o600).expect("a socket of ours");
+        assert_eq!(mode_of(&private.join("s")), 0o600);
     }
 
     /// Every path `bind` is called with when binding `endpoint`, and the result.
