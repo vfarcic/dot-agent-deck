@@ -652,6 +652,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "agent-permission-small-window",
+        description: "The desktop's Let agents stop the deck? question in the smallest window the app allows, 1024 by 680, at zoom 3.0 (341 by 226 CSS pixels): the compact layout shows the deck, pane and folder lines and both choices whole, the choices after the lines rather than over them, with Keep it to me focused (PR #2733 audit P2).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "agent-permission-kept",
         description: "Right after Keep it to me (`k`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying stopping the deck stays with the user (PRD #1886).",
         clients: &[Client::Tui, Client::Desktop],

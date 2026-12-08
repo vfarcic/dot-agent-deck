@@ -1098,6 +1098,24 @@ desktopScenario("agent-permission-long-labels", async (page) => {
   await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeInViewport();
 });
 
+// PR #2733 audit P2 — the stop question in the smallest window the app allows,
+// 1024 by 680, at the largest zoom, 3.0: the page lays out in 341 by 226 CSS
+// pixels, as the webview's zoom divides the window by the level. The compact
+// layout shows the whole question, every identifying line and both choices,
+// with the choices after the lines rather than over them, so the keys answer.
+desktopScenario("agent-permission-small-window", async (page) => {
+  await page.setViewportSize({ width: 341, height: 226 });
+  const dialog = await armedStopQuestion(page);
+  await expect(dialog).toHaveAttribute("data-whole", "true");
+  await expect(dialog.getByTestId("agent-permission-too-small")).toHaveCount(0);
+  for (const id of ["agent-permission-deck", "agent-permission-pane", "agent-permission-folder"]) {
+    await expect(dialog.getByTestId(id)).toBeInViewport({ ratio: 1 });
+  }
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeFocused();
+});
+
 desktopScenario("agent-pane", async (page) => {
   await overview(page, "docs");
   await page.getByRole("row", { name: "Open Desktop implementation agent" }).click({ position: { x: 4, y: 4 } });
