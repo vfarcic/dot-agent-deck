@@ -27325,19 +27325,15 @@ mod spawn_tests {
             std::thread::sleep(Duration::from_millis(20));
             idle_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         }
-        assert_eq!(
-            idle_pgid,
-            Some(shell_pid),
-            "an idle shell should be its own foreground process group"
-        );
+        // Every assertion waits until after the force-kill at the end: a
+        // panic before it would leave `/bin/sh` and its 60 s job running.
 
         // Start a foreground job that keeps running, so it becomes the new
         // foreground pgid until it exits.
         let mut writer = pair.master.take_writer().expect("take_writer");
-        writer
+        let wrote = writer
             .write_all(b"sleep 60\n")
-            .expect("write sleep command");
-        writer.flush().expect("flush");
+            .and_then(|()| writer.flush());
 
         // Ten seconds, not two: on a loaded macOS runner `/bin/sh` once took
         // longer than two seconds to fork the job (main run 48152229111). The
@@ -27350,11 +27346,6 @@ mod spawn_tests {
             std::thread::sleep(Duration::from_millis(20));
             busy_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         }
-        assert_ne!(
-            busy_pgid,
-            Some(shell_pid),
-            "a running foreground child must not report the shell's own pgid"
-        );
 
         // A single-pid `child.kill()` (SIGHUP) only reaches `/bin/sh` itself,
         // not the still-running `sleep 60` foreground job it forked into its
@@ -27369,6 +27360,18 @@ mod spawn_tests {
         drop(pair.master);
         let group = crate::platform::proc::AgentProcessGroup::adopt(Some(shell_pid as u32));
         crate::platform::proc::force_kill_child_and_wait(&mut child, &group);
+
+        assert_eq!(
+            idle_pgid,
+            Some(shell_pid),
+            "an idle shell should be its own foreground process group"
+        );
+        wrote.expect("write sleep command");
+        assert_ne!(
+            busy_pgid,
+            Some(shell_pid),
+            "a running foreground child must not report the shell's own pgid"
+        );
     }
 
     /// PRD #370 M1, **superseded by PRD #386 M3 — kept as a documented boundary
