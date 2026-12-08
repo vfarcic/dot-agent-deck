@@ -476,7 +476,7 @@ fn command_lines_from_ps_output(stdout: &[u8]) -> std::collections::HashMap<i32,
 /// remove ~12 ms of fork/exec per tick and nothing else — while reading the same
 /// `/proc/<pid>/cmdline` files that made the sample stall in the first place, and
 /// costing two platform-specific implementations. It optimizes the half that was
-/// never the problem. See `prds/386-descendant-scan-shell-activity-signal.md`
+/// never the problem. See `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md`
 /// (M5) for the full numbers.
 pub fn process_table(roots: &[i32]) -> Option<Vec<super::ProcessInfo>> {
     let output = std::process::Command::new("ps")

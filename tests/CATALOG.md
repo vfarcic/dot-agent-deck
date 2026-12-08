@@ -1,7 +1,7 @@
 <!-- Source of truth for the harness Test-Case Catalog. Parsed by
      `cargo xtask linkage-check` and `cargo xtask docs` (PRD #77
      Decision 7 / Decision 30). Relocated here from
-     prds/77-tui-testing-harness.md so the tooling no longer depends on a
+     https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/77-tui-testing-harness.md so the tooling no longer depends on a
      PRD's location/lifecycle. Entry format: `##### <area>/<sub>/<NNN> — <headline>`
      followed by `- **Layer:** …` bullets; the `## Test Case Catalog`
      heading is the section the parser keys on — keep it. An ID heads
@@ -4004,7 +4004,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Layer:** L1.
 - **Agent:** none (the same real `sleep` grandchild `status/shell-activity/001` spawns and `setsid()`s — no agent involved).
 - **Asserts:** with the test's own pid named as the sample's root, `process_table(&[root_pid])` returns `CommandLine::Read` carrying the uniquely-marked full argv for the real `setsid()`'d grandchild; `CommandLine::NotSampled` for `mid`, a real child of the test in the test's OWN POSIX session (so the scoping is by session, not merely by descendancy); and `NotSampled` for every other row in the table, asserted by enumerating the rows that carry a command line and requiring the grandchild to be the only one. Also asserts `shell_tool_candidates()` reports exactly that one pid, since the scoping stops **at** the session boundary rather than descending past it — a process below the grandchild would inherit its session and must still not be read, which is what keeps a Bash-tool call's whole build tree out of the argv phase. Then, with **no** roots, `process_table(&[])` returns `NotSampled` for every row including the grandchild — which is what makes the previous claims a property of the roots rather than an accident of this process tree.
-- **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in `prds/386-descendant-scan-shell-activity-signal.md` (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
+- **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in [`prds/done/386-descendant-scan-shell-activity-signal.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md) (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
 - **Platform coverage:** mac+linux (real-process assertion; not run on Windows, where `process_table()` is unconditionally `None`).
 
 #### status/subagent
@@ -6824,7 +6824,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 
 ### Render contract (PRD #84)
 
-The rendering-contract reproducers for the PRD #84 (`prds/done/84-rendering-layer-rework.md`)
+The rendering-contract reproducers for the PRD #84 ([`prds/done/84-rendering-layer-rework.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/84-rendering-layer-rework.md))
 rework: one reproducer per known render-path defect, each the RED side of a TDD chain that
 goes GREEN at M4 (layout-driven PTY resize) or M5 (1:1 `TerminalWidget`). They target the
 `src/terminal_widget.rs` `min(area, screen)` col clamp + cursor-anchored row window (removed
@@ -9846,6 +9846,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the one-hour floor itself (`upgrade/upgrade-dialog/016`), a real suspend and resume.
 - **Platform coverage:** mac+linux.
 
+##### upgrade/tui-upgrade/006 — The badge offers a collector behind a current CLI, and the dialog upgrades it alone.
+- **Layer:** L2 (lane 1, real TUI under portable-pty as a copy reporting the release, fake release server serving both release scripts, an old collector script beside the running copy).
+- **Agent:** none.
+- **Asserts:** the footer shows `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1) · u to upgrade`; `u` opens the dialog asking `Upgrade the resource collector (dot-agent-deck-collector) to v<release>?`; after Down + Enter the collector file becomes the served collector, the dialog shows `Upgraded the resource collector`, the CLI is unchanged, and no `Quit the TUI and start it again` line appears (issue #2465).
+- **Does not assert:** the service restart (`upgrade/tui-upgrade/004`), the badge clearing after the next check, the desktop app (`local_upgrade_019`–`020`).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
 #### upgrade/cli-upgrade
 
 ##### upgrade/cli-upgrade/001 — `upgrade --check` prints the plan and changes nothing.
@@ -9930,6 +9937,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** exit 0; the collector is unchanged; `Downloaded and checked v<release> of the resource collector at <path>, which you cannot write to.`; a `sudo install -m 0755 … <path>` line with its `sha256sum -c -` check; and that a running collector keeps its old version until restarted once installed (issue #2064).
 - **Does not assert:** the desktop app's password prompt, which installs the CLI and leaves the same command for the collector. Prints `SKIP:` when run as root, which can write the folder.
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/013 — A collector behind a CLI that is already current is offered on its own and upgraded.
+- **Layer:** L2 (lane 1, real subprocess as a copy reporting the release, fake release server serving both release scripts under one `checksums.txt`, an old collector script beside the CLI).
+- **Agent:** none.
+- **Asserts:** exit 0; the collector is the served collector byte for byte and the CLI is unchanged; the plan's headline `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1)`, the question `Upgrade the resource collector (dot-agent-deck-collector) to v<release>? yes (--yes)`, `Upgraded the resource collector at <path> from v0.0.1 to v<release>.`, and no line about the daemon (issue #2465).
+- **Does not assert:** the staged (read-only folder) form and which plans `offer` leaves alone (`self_upgrade::collector` unit test `collector_010`), the service restart (`upgrade/cli-upgrade/009`, same code).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/014 — A collector step that failed is retried by the next upgrade.
+- **Layer:** L2 (lane 1, two real subprocesses: the first as an old copy against a release whose collector does not match its `checksums.txt`, the second as the current copy against one whose collector matches).
+- **Agent:** none.
+- **Asserts:** the first run exits non-zero, upgrades the CLI, leaves the collector byte for byte, says `The resource collector at <path> was not upgraded and stays on v0.0.1:` and `Fix the reason and upgrade again`, and never `Replace it by hand`; the second run exits 0, replaces the collector with the served one and says `Upgraded the resource collector at <path> from v0.0.1 to v<release>.` (issue #2465).
+- **Does not assert:** the TUI and desktop clients' retry (`upgrade/tui-upgrade/006`, desktop `local_upgrade_019`), other failure reasons (core unit tests).
 - **Platform coverage:** linux (prints `SKIP:` on macOS).
 
 ### Remote diagnostics (PRD #345)

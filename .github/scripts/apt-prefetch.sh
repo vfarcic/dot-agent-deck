@@ -111,8 +111,11 @@ for attempt in $(seq 1 "$attempts"); do
   if [ "$changed" = true ]; then
     # A failed refresh leaves the indexes already fetched, which the next
     # mirror serves the same files for, so it is no reason to stop retrying.
-    if ! sudo apt-get update -qq; then
-      echo "::warning::apt prefetch: apt-get update failed after the mirror change; retrying with the existing indexes."
+    # It gets the same limit as a download attempt, so a refresh that stalls
+    # on the new mirror cannot hold the script past its bound (Qodo on #2723);
+    # a timed-out refresh takes the same path as a failed one.
+    if ! sudo timeout --kill-after=30s "$limit" apt-get update -qq; then
+      echo "::warning::apt prefetch: apt-get update failed or timed out after the mirror change; retrying with the existing indexes."
     fi
   fi
 done

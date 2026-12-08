@@ -44,7 +44,9 @@ type SelfUpgradeAction =
   | "staged-install"
   | "install-deb"
   | "swap-app"
-  | "manual-download";
+  | "manual-download"
+  /* Issue #2465: the CLI is current, and the release resource collector beside it is behind. */
+  | "upgrade-collector";
 
 /** `PlanDto`: one copy's plan. */
 export interface SelfUpgradePlan {
@@ -158,4 +160,14 @@ export function nextOffer(check: SelfUpgradeCheck, done: readonly SelfCopy[], co
  */
 export function cliBehind(check: SelfUpgradeCheck | undefined): SelfUpgradePlan | undefined {
   return check?.cli && check.cli.action !== "up-to-date" ? check.cli : undefined;
+}
+
+/**
+ * Issue #2465 — whether the CLI's plan upgrades only the resource collector
+ * beside a CLI that is current: the CLI does not move, so neither its words
+ * ("the CLI") nor what follows a CLI upgrade (the daemon's restart onto it)
+ * apply.
+ */
+export function collectorOnly(plan: SelfUpgradePlan | undefined): boolean {
+  return plan?.action === "upgrade-collector";
 }

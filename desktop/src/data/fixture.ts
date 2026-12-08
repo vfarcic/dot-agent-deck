@@ -2867,12 +2867,46 @@ function fixtureSelfPlan(copy: SelfCopy, label: string, action: SelfUpgradePlan[
   };
 }
 
+/** Issue #2465 — where the `selfupgrade=collector` preview's collector sits. */
+const FIXTURE_COLLECTOR_PATH = "/home/dev/.local/bin/dot-agent-deck-collector";
+
+/**
+ * Issue #2465 — the CLI's plan when the downloaded CLI is current and the
+ * release resource collector beside it is behind, in the crate's words
+ * (`PlanAction::UpgradeCollector`).
+ */
+function fixtureCollectorPlan(): SelfUpgradePlan {
+  const latest = FIXTURE_SELF_LATEST_VERSION;
+  const current = FIXTURE_SELF_CURRENT_VERSION;
+  const headline = `Resource collector (dot-agent-deck-collector): update available: v${latest} (current: v${current})`;
+  return {
+    copy: "cli",
+    label: "dot-agent-deck CLI",
+    headline,
+    current,
+    latest,
+    action: "upgrade-collector",
+    actionable: true,
+    confirmQuestion: `Upgrade the resource collector (dot-agent-deck-collector) to v${latest}?`,
+    provenance: { checked: true, reason: null },
+    lines: [
+      headline,
+      `dot-agent-deck CLI at /home/dev/.local/bin/dot-agent-deck is up to date (v${latest}), but the resource collector beside it, ${FIXTURE_COLLECTOR_PATH}, runs v${current}. Upgrading it leaves the CLI as it is.`,
+      `Upgrading downloads \`dot-agent-deck-collector-linux-amd64\` from release v${latest}, checks it, replaces ${FIXTURE_COLLECTOR_PATH}, and restarts the dot-agent-deck-collector.service user service when it runs that file.`,
+      "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.",
+    ].map(line),
+  };
+}
+
 /**
  * Issue #1635 — the fixture's stand-in for `desktop_self_upgrade_check`: a Mac
  * whose app was installed from the `.dmg` into `/Applications` (the swap-app
  * plan) and whose `dot-agent-deck` CLI came from Homebrew, both one release
  * behind (`selfupgrade=1`), or, with `selfupgrade=cli`, only the CLI behind
- * an app that is current (issue #1753). Every sentence is the crate's `UpgradePlan` wording for that machine
+ * an app that is current (issue #1753), or, with `selfupgrade=collector`, a
+ * Linux machine whose downloaded CLI in `~/.local/bin` is current but whose
+ * release resource collector beside it is one release behind (issue #2465).
+ * Every sentence is the crate's `UpgradePlan` wording for that machine
  * (`src/self_upgrade/plan.rs`), so the `self-upgrade` docs screenshot reads as
  * the app does; the vitest suite does not pin them, the Rust tests do.
  *
@@ -2884,16 +2918,16 @@ function fixtureSelfPlan(copy: SelfCopy, label: string, action: SelfUpgradePlan[
  */
 export function fixtureSelfUpgradeApi(search: string = window.location.search): SelfUpgradeApi | undefined {
   const mode = new URLSearchParams(search).get("selfupgrade");
-  if (mode !== "1" && mode !== "cli") return undefined;
+  if (mode !== "1" && mode !== "cli" && mode !== "collector") return undefined;
   const latest = FIXTURE_SELF_LATEST_VERSION;
   const appHeadline = `DOT Deck (desktop app) is up to date (v${latest}).`;
-  const app: SelfUpgradePlan = mode === "cli"
+  const app: SelfUpgradePlan = mode === "cli" || mode === "collector"
     ? { copy: "app", label: "DOT Deck (desktop app)", headline: appHeadline, current: latest, latest, action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [line(appHeadline)] }
     : fixtureSelfPlan("app", "DOT Deck (desktop app)", "swap-app", [
       `DOT Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-alpha-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v${latest}.`,
       "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.",
     ]);
-  const cli = fixtureSelfPlan("cli", "dot-agent-deck CLI", "brew-upgrade", [
+  const cli = mode === "collector" ? fixtureCollectorPlan() : fixtureSelfPlan("cli", "dot-agent-deck CLI", "brew-upgrade", [
     "Installed with Homebrew (/opt/homebrew/Cellar/dot-agent-deck/0.46.0/bin/dot-agent-deck). Upgrading runs `brew update`, which refreshes Homebrew's copy of the tap, then `brew upgrade dot-agent-deck`, which installs the formula's latest release.",
   ]);
   /* The app-wide notice is about the app alone (issue #1753). */
@@ -2907,7 +2941,9 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
       relaunch: true,
       lines: [`Replaced /Applications/Agent Deck.app with v${latest}. Quit and reopen DOT Deck to run it.`, "Build provenance verified with `gh attestation verify`."].map(line),
     },
-    cli: { copy: "cli", ok: true, installed: true, relaunch: false, lines: [line(`\`brew upgrade dot-agent-deck\` finished; it now reports v${latest}.`)] },
+    cli: mode === "collector"
+      ? { copy: "cli", ok: true, installed: false, relaunch: false, lines: [`Upgraded the resource collector at ${FIXTURE_COLLECTOR_PATH} from v${FIXTURE_SELF_CURRENT_VERSION} to v${latest}.`, "Build provenance verified with `gh attestation verify`.", "Restarted the dot-agent-deck-collector.service user service, so it now runs v0.47.0."].map(line) }
+      : { copy: "cli", ok: true, installed: true, relaunch: false, lines: [line(`\`brew upgrade dot-agent-deck\` finished; it now reports v${latest}.`)] },
   };
   /* Once the CLI is upgraded, the next check finds it current, as the bridge's would. */
   const cliHeadline = `dot-agent-deck CLI is up to date (v${latest}).`;

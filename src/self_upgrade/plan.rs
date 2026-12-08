@@ -78,6 +78,10 @@ pub fn render_lines(items: &[PlanLine]) -> Vec<String> {
     items.iter().map(PlanLine::render).collect()
 }
 
+/// What every client calls the resource collector in a plan's headline and
+/// question (issue #2465).
+pub const COLLECTOR_LABEL: &str = "Resource collector (dot-agent-deck-collector)";
+
 /// What a client offers for one copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanAction {
@@ -119,6 +123,18 @@ pub enum PlanAction {
     },
     /// The app cannot be replaced from here; the user downloads `url`.
     ManualDownload { url: String },
+    /// The downloaded CLI is up to date, but the release resource collector
+    /// beside it, `target`, reports the older `current` (issue #2465):
+    /// download `asset`, verify it, and replace `target` when its folder is
+    /// `writable`, or stage it and show the command that installs it.
+    /// [`super::collector::offer`] sets it at check time, since finding it
+    /// runs the collector's `--version`; [`plan`] itself never does.
+    UpgradeCollector {
+        target: PathBuf,
+        current: String,
+        asset: String,
+        writable: bool,
+    },
 }
 
 /// A copy, the release it could move to, and what to offer.
@@ -636,6 +652,7 @@ impl UpgradePlan {
                 | PlanAction::StagedInstall { .. }
                 | PlanAction::InstallDeb { .. }
                 | PlanAction::SwapApp { .. }
+                | PlanAction::UpgradeCollector { .. }
         )
     }
 
@@ -649,7 +666,7 @@ impl UpgradePlan {
 
     /// The first line: the same words as the TUI's footer badge.
     pub fn headline(&self) -> String {
-        match self.action {
+        match &self.action {
             PlanAction::UpToDate
                 if crate::version::is_unknown_version(&self.installation.version) =>
             {
@@ -664,6 +681,10 @@ impl UpgradePlan {
                 self.label(),
                 self.installation.version
             ),
+            PlanAction::UpgradeCollector { current, .. } => format!(
+                "{COLLECTOR_LABEL}: update available: v{} (current: v{current})",
+                self.latest
+            ),
             _ => format!(
                 "{}: update available: v{} (current: v{})",
                 self.label(),
@@ -676,8 +697,14 @@ impl UpgradePlan {
     /// The question a client asks before acting, or `None` when there is
     /// nothing to confirm.
     pub fn confirm_question(&self) -> Option<String> {
+        let what = match self.action {
+            PlanAction::UpgradeCollector { .. } => {
+                "the resource collector (dot-agent-deck-collector)"
+            }
+            _ => self.label(),
+        };
         self.is_actionable()
-            .then(|| format!("Upgrade {} to v{}?", self.label(), self.latest))
+            .then(|| format!("Upgrade {what} to v{}?", self.latest))
     }
 
     /// The whole plan as the lines a terminal prints ([`Self::items`]
@@ -755,6 +782,25 @@ impl UpgradePlan {
                 lines.push(text(staged_install_line(asset, latest, pkexec.is_some())));
                 lines.push(text(self.provenance_line()));
             }
+            (_, PlanAction::UpgradeCollector { target, current, asset, writable }) => {
+                lines.push(text(format!(
+                    "{} at {exe} is up to date (v{}), but the resource collector beside it, {}, runs v{current}. Upgrading it leaves the CLI as it is.",
+                    self.label(),
+                    installation.version,
+                    target.display()
+                )));
+                lines.push(text(if *writable {
+                    format!(
+                        "Upgrading downloads `{asset}` from release v{latest}, checks it, replaces {}, and restarts the dot-agent-deck-collector.service user service when it runs that file.",
+                        target.display()
+                    )
+                } else {
+                    format!(
+                        "You cannot write to its folder. Upgrading downloads `{asset}` from release v{latest} and checks it. The command to install it, which checks the checksum again before `sudo`, is shown once the download is verified."
+                    )
+                }));
+                lines.push(text(self.provenance_line()));
+            }
             (_, PlanAction::SwapApp { app, asset, .. }) => {
                 lines.push(text(format!(
                     "DOT Deck at {}. Upgrading downloads `{asset}` from release v{latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v{latest}.",
@@ -821,7 +867,11 @@ impl UpgradePlan {
     /// under its usual question when agents are running. `None` for the
     /// desktop app and for a copy that is up to date.
     pub fn daemon_line(&self) -> Option<PlanLine> {
-        (self.installation.copy == CopyKind::Cli && self.action != PlanAction::UpToDate).then(|| {
+        let moves_cli = !matches!(
+            self.action,
+            PlanAction::UpToDate | PlanAction::UpgradeCollector { .. }
+        );
+        (self.installation.copy == CopyKind::Cli && moves_cli).then(|| {
             PlanLine::Text(
                 "Upgrading does not restart the daemon on this machine, so its agents keep running. The next time you start the TUI, it restarts a daemon running another version onto its own, asking first when agents are running on it.".to_string(),
             )
