@@ -345,6 +345,8 @@ mod tests {
                 "open_deck",
                 "close",
                 "open_settings",
+                "open_substrate_settings",
+                "test_substrate_connection",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",

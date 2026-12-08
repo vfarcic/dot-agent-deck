@@ -1602,3 +1602,64 @@ desktopScenario("agent-card-review-full-text", async (page) => {
   await expect(prompt).toHaveText("Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag");
   await expect(page.getByTestId("agent-card-confirm-send")).toBeVisible();
 });
+
+// PRD #2662 — connecting a deck to Agent Substrate. The values are the TUI
+// captures' (`SUBSTRATE_*` in tests/e2e_docs_screenshots.rs), so the two
+// clients' images show the same settings and the same check.
+const SUBSTRATE_CONTROL_API = "substrate.example.test:443";
+const SUBSTRATE_ROUTER = "router.example.test:443";
+const SUBSTRATE_KUBECONFIG = "/home/dev/.kube/config";
+const SUBSTRATE_IMAGE = "registry.example.test/agent:1";
+
+async function openSubstrateSettings(page: Page): Promise<Locator> {
+  await page.goto("/?fixture=1&state=docs");
+  await page.getByTestId("open-settings").click();
+  await page.getByTestId("settings-section-substrate").click();
+  const panel = page.getByTestId("settings-panel-substrate");
+  await expect(panel.getByTestId("substrate-row-size.disk")).toBeVisible();
+  return panel;
+}
+
+async function setSubstrate(panel: Locator, key: string, value: string): Promise<void> {
+  await panel.getByRole("button", { name: `Edit ${key}`, exact: true }).click();
+  await panel.getByLabel(`New value for ${key}`).fill(value);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByText(`Saved ${key}.`)).toBeVisible();
+}
+
+async function fillSubstrate(panel: Locator): Promise<void> {
+  await setSubstrate(panel, "control_api", SUBSTRATE_CONTROL_API);
+  await setSubstrate(panel, "router", SUBSTRATE_ROUTER);
+  await setSubstrate(panel, "kubeconfig", SUBSTRATE_KUBECONFIG);
+}
+
+desktopScenario("substrate-entry", async (page) => {
+  await page.goto("/?fixture=1&state=docs");
+  await page.getByTestId("open-settings").click();
+  await expect(page.getByTestId("settings-section-substrate")).toBeVisible();
+  await page.getByTestId("settings-section-substrate").hover();
+});
+
+desktopScenario("substrate-settings", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  await expect(panel.getByTestId("substrate-row-kubeconfig")).toContainText(SUBSTRATE_KUBECONFIG);
+});
+
+desktopScenario("substrate-edit", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+});
+
+desktopScenario("substrate-check", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
+  const report = panel.getByTestId("substrate-report");
+  await expect(report.getByTestId("substrate-piece-settings")).toContainText("Not set: image.");
+  await expect(report).toContainText("The deck cannot use Substrate yet");
+  await report.scrollIntoViewIfNeeded();
+});

@@ -1,4 +1,5 @@
 import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { fixtureSubstrateApi, tauriSubstrateApi, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -2260,6 +2261,12 @@ export interface DeckBridge {
    */
   testEndpoint(settings: DesktopSettingsDto, selection: string): Promise<EndpointTestReportDto>;
   /**
+   * PRD #2662 — one deck's Substrate settings, a change to one of them and the
+   * connection check, each asked of that deck's own daemon (`lib/substrate.ts`).
+   * Optional: a bridge without it offers no Substrate section controls.
+   */
+  readonly substrate?: SubstrateApi;
+  /**
    * Rename the stored deck `deck` — the row as the window shows it — to `name`
    * in the shared deck list (issue #1426), resolving with the settings as they
    * now are on disk.
@@ -3759,6 +3766,13 @@ const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "discon
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
   /**
+   * PRD #2662: an in-memory Substrate settings file per deck. `substrate=older`
+   * answers every deck as a daemon that predates the settings.
+   */
+  readonly substrate = fixtureSubstrateApi({
+    older: new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("substrate") === "older",
+  });
+  /**
    * PRD #1666 §6.4: the preview answers Retry and Cancel as a daemon that
    * applied them would, so a fixture tile listing deck messages shows the
    * buttons the docs describe. Nothing changes in the fixture's state.
@@ -5255,6 +5269,8 @@ export const CARD_CATALOG_DAEMON_REPLACED = "the deck's daemon was restarted sin
 
 export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
+  /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
+  readonly substrate = tauriSubstrateApi(() => this.getInvoke());
   /*
    * # Every per-agent map below is keyed by `boundAgentKey(target)`
    *

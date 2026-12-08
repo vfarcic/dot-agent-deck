@@ -293,6 +293,26 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "substrate-entry",
+        description: "Where the Substrate connection settings open: the TUI help naming `,`, and the desktop Settings with its Substrate section.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-settings",
+        description: "The Substrate connection settings with the control API, router and kubeconfig set and the image still unset.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-edit",
+        description: "Editing the image setting in the Substrate connection settings.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check",
+        description: "The Substrate connection check after the settings are filled in, with the missing image and kubeconfig failing.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],

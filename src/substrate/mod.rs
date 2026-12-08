@@ -24,3 +24,28 @@ pub mod control;
 pub mod kube;
 pub mod router;
 pub mod settings;
+
+/// What the desktop app and the TUI say when the deck they are attached to
+/// runs a daemon that predates the Substrate settings (it does not advertise
+/// `substrate-settings`). The CLI's own sentence is [`cli`]'s, since it also
+/// names the exit code's meaning.
+pub const OLDER_DAEMON: &str = "This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart), then open this again.";
+
+/// The connection check's last sentence when every piece passed, as the CLI,
+/// the TUI and the desktop app write it.
+pub const VERDICT_OK: &str = "The deck can reach Substrate.";
+
+/// The connection check's last sentence when a piece did not pass.
+pub const VERDICT_NOT_YET: &str =
+    "The deck cannot use Substrate yet: fix what failed above, then test again.";
+
+/// The mark a check line starts with, as the CLI, the TUI and the desktop app
+/// write it: `ok  `, `FAIL`, `skip` or `note`.
+pub fn piece_mark(state: check::PieceState) -> &'static str {
+    match state {
+        check::PieceState::Pass => "ok  ",
+        check::PieceState::Fail => "FAIL",
+        check::PieceState::Skipped => "skip",
+        check::PieceState::Info => "note",
+    }
+}

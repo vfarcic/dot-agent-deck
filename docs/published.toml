@@ -148,6 +148,11 @@ title = "Remote Recipes"
 description = "Bootstrap commands for a Linux or macOS host, the reverse-tunnel recipes, and reading remote doctor's output."
 
 [[page]]
+slug = "substrate"
+title = "Run Agents in Agent Substrate"
+description = "Connect a DOT Deck deck to an Agent Substrate cluster from the desktop app (Settings → Substrate), the TUI (,) or dot-agent-deck substrate show/set/test: what you bring, each setting, the connection check and how to fix each failing piece, and what the router identity reaches. Running agents in Substrate arrives in a following release."
+
+[[page]]
 slug = "keyboard-shortcuts"
 title = "Keyboard Shortcuts"
 description = "Every DOT Deck TUI keyboard shortcut and mouse action, the prompt-editing keys shared with the desktop app, and how to customize them in keybindings.toml."

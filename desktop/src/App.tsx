@@ -3320,6 +3320,7 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
     ...(features.showAgentProfiles ? [{ label: "Open agent profiles", hint: "Edit the command each role runs", icon: Bot, run: () => VOICE_ACTIONS.openAgentProfiles.run(voiceContext) }] : []),
     ...(features.showOrchestrations ? [{ label: "Activate an orchestration", hint: "Start a project's orchestration with its configured roles", icon: Network, run: () => VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext) }] : []),
     { label: "Open settings", hint: "Appearance and other app preferences", icon: Settings2, run: () => VOICE_ACTIONS.openSettings.run(voiceContext) },
+    { label: "Open Substrate settings", hint: "Connect this deck to Agent Substrate", icon: Settings2, run: () => VOICE_ACTIONS.openSubstrateSettings.run(voiceContext) },
     { label: evidenceOpen ? "Hide events drawer" : "Show events drawer", hint: "Toggle transition events", icon: PanelRight, run: () => VOICE_ACTIONS.toggleEvidenceDrawer.run(voiceContext) },
     ...snapshot.agents.map((agent, index) => ({ label: `Focus ${tileVoiceName(agent)}`, hint: `Shortcut ${index + 1}`, icon: SquareTerminal, run: () => VOICE_ACTIONS.focusAgent.run(voiceContext, { agentId: agent.id }) })),
     ...(mode === "fixture" ? [{ label: "Advance fixture", hint: "Move the deterministic loop one node", icon: Zap, run: () => VOICE_ACTIONS.advanceFixture.run(voiceContext) }] : []),
@@ -3697,9 +3698,22 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       return apply ? apply(() => runtimeRename(deck, name)) : runtimeRename(deck, name);
     };
   }, [runtimeRename, apply]);
+  // PRD #2662: the decks the Substrate panel offers — the ones the app shows.
+  const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deckName(deck.connection)}`).join("\u0001");
+  const substrateDecks = useMemo(
+    () =>
+      substrateDeckKey
+        .split("\u0001")
+        .map((row) => row.split("\u0000"))
+        .filter(([id]) => id)
+        .map(([id, label]) => ({ id, label })),
+    [substrateDeckKey],
+  );
   const settingsBridge = useMemo(
     () => ({
       testEndpoint: runtime.testEndpoint,
+      substrate: runtime.substrate,
+      substrateDecks,
       secretStatus: runtime.secretStatus,
       storeSecret: runtime.storeSecret,
       forgetSecret: runtime.forgetSecret,
@@ -3707,7 +3721,7 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       defaultDeckName,
       checkDeckName,
     }),
-    [runtime.testEndpoint, runtime.secretStatus, runtime.storeSecret, runtime.forgetSecret, renameDeck, defaultDeckName, checkDeckName],
+    [runtime.testEndpoint, runtime.substrate, substrateDecks, runtime.secretStatus, runtime.storeSecret, runtime.forgetSecret, renameDeck, defaultDeckName, checkDeckName],
   );
   return (
     <SettingsBridgeProvider value={settingsBridge}>

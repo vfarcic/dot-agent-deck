@@ -4,6 +4,7 @@ import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "
 import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
+import { requestSettingsSection, requestSubstrateTest } from "./settingsRequests";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -1508,6 +1509,47 @@ export const VOICE_ACTIONS = {
     voice: true,
     needs: ["openOverlay"],
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("settings"),
+  },
+
+  /* PRD #2662 — Settings opened on its Substrate section: the palette entry
+     and the `open_substrate_settings` row. It opens a sheet and changes no
+     setting. */
+  openSubstrateSettings: {
+    label: "Open Substrate settings",
+    voice: true,
+    needs: ["openOverlay"],
+    run: (context: Pick<VoiceActionContext, "openOverlay">) => {
+      requestSettingsSection("substrate");
+      context.openOverlay("settings");
+    },
+  },
+
+  /* PRD #2662 — the Substrate section's Test connection button and the
+     `test_substrate_connection` row. It reads; it changes nothing on the deck
+     or in the cluster. From voice it opens Settings on the Substrate section
+     first, and the check runs on the deck that section shows once it has read
+     that deck's settings. The button calls it with the sheet already open, so
+     it passes no `openOverlay`. */
+  testSubstrateConnection: {
+    label: "Test the Substrate connection",
+    voice: true,
+    needs: ["openOverlay"],
+    run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
+      requestSubstrateTest();
+      if (context.openOverlay) {
+        requestSettingsSection("substrate");
+        context.openOverlay("settings");
+      }
+    },
+  },
+
+  /* PRD #2662 — a Substrate setting's Edit button, which opens its value for
+     typing in place. */
+  editSubstrateSetting: {
+    label: "Edit a Substrate setting",
+    no_voice: "every value is free text a person types exactly — a host:port address, a file path on the deck's machine, a container image reference, a size such as 4Gi — and a transcription mangles exactly those (colons, slashes, dots, units), so a spoken edit would save a wrong address or path the check then fails on; the values are typed in the field, or set with `dot-agent-deck substrate set`",
+    needs: [],
+    run: (_context: unknown, target: { begin: () => void }) => target.begin(),
   },
 
   showRuns: {

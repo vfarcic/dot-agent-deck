@@ -1417,6 +1417,16 @@ mod tests {
                 // between that overlay and an agent pane is decided at dispatch.
                 ("close", "closeTopmost", vec![]),
                 ("open_settings", "openSettings", vec!["deck", "overview"]),
+                (
+                    "open_substrate_settings",
+                    "openSubstrateSettings",
+                    vec!["deck", "overview"]
+                ),
+                (
+                    "test_substrate_connection",
+                    "testSubstrateConnection",
+                    vec!["deck", "overview"]
+                ),
                 ("add_daemon", "addDaemon", vec!["deck", "overview"]),
                 (
                     "add_deck_with_agent",
@@ -2705,6 +2715,8 @@ mod tests {
                 "open_deck",
                 "close",
                 "open_settings",
+                "open_substrate_settings",
+                "test_substrate_connection",
                 "add_daemon",
                 "add_deck_with_agent",
                 "switch_deck",
@@ -2743,6 +2755,8 @@ mod tests {
                 "open_deck",
                 "close",
                 "open_settings",
+                "open_substrate_settings",
+                "test_substrate_connection",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",

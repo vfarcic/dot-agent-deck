@@ -406,6 +406,11 @@ pub enum UiMode {
     /// keyboard, so nothing typed reaches the new pane behind it; closing it
     /// returns to `UiState::antigravity_notice_resume`.
     AntigravityNotice,
+    /// PRD #2662: the "Substrate connection" form — the attached deck's
+    /// Substrate settings and the connection check, opened by the
+    /// `substrate_connection` key (default `,`). Its state lives in
+    /// `UiState::substrate` ([`substrate_view`]).
+    SubstrateConnection,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -2074,6 +2079,8 @@ struct UiState {
     /// overlay's view of it and the footer row's state
     /// ([`interrupted_work_view`]).
     interrupted: interrupted_work_view::InterruptedWork,
+    /// PRD #2662: the Substrate connection form ([`substrate_view`]).
+    substrate: substrate_view::SubstrateForm,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1885: saved orchestrations the startup restore held back because
@@ -3020,6 +3027,7 @@ impl UiState {
             last_focused_pane_id: None,
             restart_notice: None,
             interrupted: Default::default(),
+            substrate: Default::default(),
             trust_prompt: None,
             pending_trust_restores: std::collections::VecDeque::new(),
             declined_trust_restores: Vec::new(),
@@ -6849,6 +6857,10 @@ pub enum Action {
     HideInterruptedWork,
     /// PRD #1790 stage 2: a key or click in the interrupted work list.
     InterruptedWork(interrupted_work_view::Press),
+    /// PRD #2662: open the Substrate connection form (default `,`).
+    OpenSubstrateConnection,
+    /// PRD #2662: a key or click in the Substrate connection form.
+    Substrate(substrate_view::Press),
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
@@ -10760,6 +10772,10 @@ fn handle_normal_key(
     if pressed(KbAction::HostMetrics) {
         return Action::OpenHostMetrics;
     }
+    // PRD #2662: the Substrate connection form. Needs no card either.
+    if kb.matches(KbAction::SubstrateConnection, &key) {
+        return Action::OpenSubstrateConnection;
+    }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
     if kb.matches(KbAction::InboxAttention, &key) && total > 0 {
@@ -12666,6 +12682,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             // PRD #1258 M3: the host overlay's [Close] button lives
             // in `modal_button_rects`, like help's.
             | UiMode::HostMetrics
+            // PRD #2662: and the Substrate connection form's.
+            | UiMode::SubstrateConnection
             // PRD #1666 §6.4: so do the deck-messages picker's.
             | UiMode::InboxAttention
             // PRD #1666 part 2 (G-fix7d): and the restart
@@ -12718,6 +12736,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::NewPaneForm
         // PRD #1258 M3: the host overlay sits over the dashboard like help.
         | UiMode::HostMetrics
+        // PRD #2662: so does the Substrate connection form.
+        | UiMode::SubstrateConnection
         // Issue #142: the Schedules manager is a topmost modal as well.
         // The wheel over it belongs to ITS list (handled before this guard),
         // never to whatever pane the centered dialog happens to cover.
@@ -14637,6 +14657,8 @@ fn dispatch_action(
             interrupted_work_view::send_saved_task(ui, agent.as_deref());
         }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
+        Action::OpenSubstrateConnection => substrate_view::open(ui),
+        Action::Substrate(press) => substrate_view::press(ui, press),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -19395,6 +19417,7 @@ fn handle_key_event(
             UiMode::InboxAttention => handle_inbox_attention_key(key, ui, &kb),
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
+            UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -19689,6 +19712,11 @@ pub fn run_tui(
         .as_any()
         .downcast_ref::<EmbeddedPaneController>()
         .map(EmbeddedPaneController::last_command_reader);
+    // PRD #2662: so does the Substrate connection form.
+    ui.substrate.link = pane
+        .as_any()
+        .downcast_ref::<EmbeddedPaneController>()
+        .map(EmbeddedPaneController::daemon_link);
     // PRD #1258 M3: the host overlay asks the same daemon, on the same client.
     ui.host_metrics_reader = pane
         .as_any()
@@ -21015,6 +21043,8 @@ pub fn run_tui(
             // last pass is on screen in this one, not a 16 ms input poll later,
             // and its shown age starts from what the daemon reported.
             poll_host_metrics(&mut ui, std::time::Instant::now());
+            // PRD #2662: and the Substrate connection form's answers.
+            substrate_view::drain(&mut ui);
             // PRD #1885: a saved orchestration held back for approval asks now.
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
@@ -24293,6 +24323,9 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     }
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
+    }
+    if ui.mode == UiMode::SubstrateConnection {
+        ui.modal_button_rects = substrate_view::render(frame, area, &ui.substrate);
     }
     if ui.mode == UiMode::InboxAttention
         && let Some(dialog) = ui.inbox_attention.as_ref()
@@ -28142,6 +28175,16 @@ fn render_help_overlay(
         Line::from(""),
         Line::from("  Panes auto-saved continuously."),
         Line::from("  Restored automatically on launch."),
+        Line::from(""),
+        // PRD #2662: a command-mode key like the Dashboard ones, listed here
+        // because the left column is already as tall as a 120x40 terminal
+        // lets Help be.
+        Line::styled("  Deck settings (command mode)", cyan),
+        Line::from(""),
+        Line::from(format!(
+            "  {:<16}Substrate connection",
+            n(KbAction::SubstrateConnection)
+        )),
     ];
 
     let column_width: u16 = 50;
@@ -35191,6 +35234,24 @@ pub fn render_host_metrics_overlay_to_buffer(
         })
         .expect("TestBackend draw should succeed");
     terminal.backend().buffer().clone()
+}
+
+/// PRD #2662 L1 seam: the Substrate connection form as the live form draws
+/// it ([`substrate_view::render`]), over a form holding `settings`, `report`
+/// and `refusal`; `supported = false` draws what a daemon that predates the
+/// settings gets.
+#[doc(hidden)]
+pub fn render_substrate_connection_to_buffer(
+    settings: Option<&crate::substrate::settings::SubstrateSettingsView>,
+    report: Option<&crate::substrate::check::SubstrateTestReport>,
+    refusal: Option<&str>,
+    supported: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        substrate_view::render_seeded(frame, settings, report, refusal, supported);
+    })
 }
 
 /// PRD #1258 M3 L1 seam: start on an empty dashboard holding `report` as the
@@ -60937,6 +60998,10 @@ mod panic_teardown_tests;
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]
 mod interrupted_work_view;
+
+// PRD #2662: the Substrate connection form.
+#[path = "ui_substrate.rs"]
+mod substrate_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

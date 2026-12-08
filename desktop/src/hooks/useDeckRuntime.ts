@@ -919,6 +919,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),
     testEndpoint,
+    ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
     secretStatus,
     storeSecret,
     forgetSecret,

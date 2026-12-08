@@ -905,6 +905,16 @@ const TRUST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// render thread, before it counts the daemon as not re-arming.
 const DAEMON_REARM_FILE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// PRD #2662: the attached daemon's client and the runtime to ask it on, for a
+/// TUI view that sends its own requests off the render thread (the Substrate
+/// connection form). The client is the controller's own, so a TUI attached to
+/// a deck reaches that deck's daemon, wherever it runs.
+#[derive(Clone)]
+pub struct DaemonLink {
+    pub client: DaemonClient,
+    pub runtime: tokio::runtime::Handle,
+}
+
 pub type HostMetricsAnswer = Result<crate::daemon_client::HostMetricsReport, String>;
 
 /// PRD #1258 M3 — fetches the attached daemon's host sample for the TUI's host
@@ -1236,6 +1246,14 @@ impl EmbeddedPaneController {
     /// as one value, or `None` when this TUI has no pane for it.
     fn pane_attachment(&self, pane_id: &str) -> Option<PaneAttachment> {
         pane_attachment_in(&self.panes, pane_id)
+    }
+
+    /// PRD #2662: this controller's daemon client and runtime.
+    pub fn daemon_link(&self) -> DaemonLink {
+        DaemonLink {
+            client: self.client.clone(),
+            runtime: self.runtime.clone(),
+        }
     }
 
     pub fn host_metrics_reader(&self) -> HostMetricsReader {

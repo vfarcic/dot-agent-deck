@@ -8,7 +8,7 @@
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use crate::roles_cli::CliOutput;
 
-use super::check::{PieceState, SubstrateTestReport};
+use super::check::SubstrateTestReport;
 use super::settings::{SettingSource, SubstrateSettingsView};
 
 fn out(stdout: String, code: u8) -> CliOutput {
@@ -66,12 +66,7 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
 pub fn render_report(report: &SubstrateTestReport) -> String {
     let mut text = String::new();
     for piece in &report.pieces {
-        let mark = match piece.state {
-            PieceState::Pass => "ok  ",
-            PieceState::Fail => "FAIL",
-            PieceState::Skipped => "skip",
-            PieceState::Info => "note",
-        };
+        let mark = super::piece_mark(piece.state);
         text.push_str(&format!(
             "[{mark}] {}: {}\n",
             piece.id.label(),
@@ -82,10 +77,11 @@ pub fn render_report(report: &SubstrateTestReport) -> String {
         }
     }
     text.push_str(if report.ok {
-        "The deck can reach Substrate.\n"
+        super::VERDICT_OK
     } else {
-        "The deck cannot use Substrate yet: fix what failed above, then test again.\n"
+        super::VERDICT_NOT_YET
     });
+    text.push('\n');
     text
 }
 

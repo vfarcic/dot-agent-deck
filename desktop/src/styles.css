@@ -2731,3 +2731,34 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-cancel-press { align-self: center; }
 .fleet-delivery.is-queued .fleet-delivery-state { color: var(--ink-soft); }
 .fleet-updated-view-line { flex-basis: 100%; margin: 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+
+/* PRD #2662 — Settings → Substrate: the deck's settings as a table (key,
+   value, where the value comes from, Edit), the inline edit, and the
+   connection check's lines in the CLI's marks. */
+.substrate-panel code { font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.substrate-settings { width: 100%; border-collapse: collapse; font-size: var(--text-base); }
+.substrate-settings th, .substrate-settings td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+.substrate-settings thead th { color: var(--muted); font-size: var(--text-sm); font-weight: 650; }
+.substrate-settings tbody th { font-weight: 500; white-space: nowrap; }
+.substrate-settings td:nth-child(3) { white-space: nowrap; }
+.substrate-settings td:last-child { width: 1%; }
+.substrate-value { color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.substrate-value.is-muted { color: var(--muted); }
+.substrate-source { color: var(--muted); font-size: var(--text-sm); }
+.substrate-source.is-set { color: var(--teal); }
+.substrate-source.is-required { color: var(--red-ink); font-weight: 650; }
+/* The field takes the whole Value column, so a long address or image is
+   shown whole; Save and Cancel sit under it. */
+.substrate-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.substrate-edit .settings-input { flex: 1 1 100%; min-width: 16rem; }
+.substrate-refusal { margin-top: 6px; }
+.substrate-check-head { display: flex; align-items: center; gap: 10px; }
+.substrate-report ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
+.substrate-report li { color: var(--ink); }
+.substrate-report li.is-skipped { color: var(--muted); }
+.substrate-report li.is-fail .substrate-mark { color: var(--red-ink); }
+.substrate-report li.is-pass .substrate-mark { color: var(--teal); }
+.substrate-remedy { display: block; padding-left: 4.5ch; color: var(--ink); }
+.substrate-verdict { margin: 8px 0 0; font-weight: 650; }
+.substrate-verdict.is-ok { color: var(--teal); }
+.substrate-verdict.is-not-yet { color: var(--red-ink); }

@@ -3778,3 +3778,178 @@ fn docs_screenshot_saved_team_later_start() {
             && !grid.contains("was not started again")
     });
 }
+
+/// The values the Substrate scenes set, the same in both clients' images: the
+/// desktop's docs fixture (`fixtureSubstrateApi` in
+/// `desktop/src/lib/substrate.ts`) is driven to these by
+/// `desktop/screenshots/desktop.shot.ts`.
+const SUBSTRATE_CONTROL_API: &str = "substrate.example.test:443";
+const SUBSTRATE_ROUTER: &str = "router.example.test:443";
+const SUBSTRATE_KUBECONFIG: &str = "/home/dev/.kube/config";
+const SUBSTRATE_IMAGE: &str = "registry.example.test/agent:1";
+/// The settings file the images name, where a user's daemon keeps it.
+const SUBSTRATE_DISPLAY_FILE: &str = "/home/dev/.config/dot-agent-deck/substrate.toml";
+/// The deck id the images show in the default atespace: the desktop
+/// fixture's (`FIXTURE_ATESPACE`). A real id is eight characters too, so the
+/// swap moves nothing on screen.
+const SUBSTRATE_DISPLAY_DECK_ID: &str = "k7m2q4xa";
+
+const DOWN: &[u8] = b"\x1b[B";
+
+/// Open the Substrate connection form on a fresh deck.
+fn open_substrate_form() -> TuiDeck {
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("size.disk");
+    deck
+}
+
+/// Edit the selected row to `value` and wait for the daemon to store it.
+fn substrate_set_selected(deck: &TuiDeck, key: &str, value: &str) {
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(value.as_bytes());
+    deck.send_keys(b"\r");
+    deck.wait_for_string(&format!("Saved {key}."));
+}
+
+/// Set control_api, router and kubeconfig, leaving the required image unset;
+/// kubeconfig stays selected.
+fn substrate_fill(deck: &TuiDeck) {
+    substrate_set_selected(deck, "control_api", SUBSTRATE_CONTROL_API);
+    deck.send_keys(DOWN);
+    substrate_set_selected(deck, "router", SUBSTRATE_ROUTER);
+    deck.send_keys(DOWN);
+    substrate_set_selected(deck, "kubeconfig", SUBSTRATE_KUBECONFIG);
+}
+
+/// [`capture`] for the Substrate form, with the sandbox's settings file (when
+/// the frame shows it) and its random deck id swapped for the ones the images
+/// show, before the HTML becomes a published PNG.
+fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> bool) {
+    let (page, file, id) = deck.capture_screen_when(scenario, |screen| {
+        let grid = screen.contents();
+        if !ready(&grid) || STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)) {
+            return None;
+        }
+        let file = grid
+            .lines()
+            .map(str::trim)
+            .map(|line| line.trim_start_matches('│').trim_end_matches('│').trim())
+            .map(|line| line.trim_start_matches("Settings file:").trim())
+            .find(|line| line.starts_with('/') && line.ends_with("substrate.toml"))
+            .map(str::to_string);
+        let at = grid.find("dot-agent-deck-")? + "dot-agent-deck-".len();
+        let id: String = grid[at..].chars().take(8).collect();
+        let page = render_page(
+            screen,
+            &format!("{scenario} (TUI)"),
+            &RenderOptions::default(),
+        );
+        Some((page, file, id))
+    });
+    assert_eq!(
+        id.len(),
+        SUBSTRATE_DISPLAY_DECK_ID.len(),
+        "a deck id is eight characters"
+    );
+    // A form scrolled to a check's verdict no longer shows the file.
+    let page = match file {
+        Some(file) => {
+            let width = file.chars().count();
+            assert!(
+                SUBSTRATE_DISPLAY_FILE.len() <= width,
+                "the sandbox path is shorter than the shown one"
+            );
+            assert!(
+                page.contains(&file),
+                "the settings file is one run of text in the HTML"
+            );
+            page.replace(&file, &format!("{SUBSTRATE_DISPLAY_FILE:<width$}"))
+        }
+        None => page,
+    };
+    let page = page.replace(
+        &format!("dot-agent-deck-{id}"),
+        &format!("dot-agent-deck-{SUBSTRATE_DISPLAY_DECK_ID}"),
+    );
+    for leak in ["/var/tmp", "dad-tests-", "dad-e2e-", id.as_str()] {
+        assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
+    }
+    write_page(scenario, &page);
+}
+
+/// Scenario: Launch the deck and press `?` on the dashboard. Capture the help,
+/// whose Dashboard keys name `,` for the Substrate connection form.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_entry() {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"?");
+    capture(&deck, "substrate-entry", |grid| {
+        grid.lines()
+            .any(|line| line.contains("Substrate connection") && line.contains(','))
+    });
+}
+
+/// Scenario: Launch the deck, press `,` and set control_api, router and
+/// kubeconfig in the Substrate connection form. Capture the form showing each
+/// setting's value and whether it is set, a default or unset and required.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_settings() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    deck.send_keys(b"\x1b[A\x1b[A");
+    capture_substrate(&deck, "substrate-settings", |grid| {
+        grid.contains(SUBSTRATE_CONTROL_API)
+            && grid.contains(SUBSTRATE_ROUTER)
+            && grid.contains(SUBSTRATE_KUBECONFIG)
+            && grid.contains("› control_api")
+            && grid.contains("unset, required")
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings, select
+/// image and press Enter. Capture the form mid-edit with an image reference
+/// typed and the Save and Cancel buttons showing.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_edit() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    // kubeconfig is selected: four rows down to image.
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    capture_substrate(&deck, "substrate-edit", |grid| {
+        grid.contains(SUBSTRATE_IMAGE) && grid.contains("[Save Enter]")
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings and
+/// press `t`. Capture the connection check: the missing image and the
+/// kubeconfig fail with their remedies, the pieces after them are skipped,
+/// and the verdict says the deck cannot use Substrate yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    deck.send_keys(b"\x1b[A\x1b[A");
+    deck.send_keys(b"t");
+    capture_substrate(&deck, "substrate-check", |grid| {
+        grid.contains("[FAIL] Settings: Not set: image.")
+            && grid.contains("[FAIL] Kubeconfig")
+            && grid.contains("The deck cannot use Substrate yet")
+    });
+}

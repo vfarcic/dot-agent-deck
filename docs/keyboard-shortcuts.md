@@ -266,6 +266,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `upgrade_all_daemons` | `U` | Upgrade every remote daemon older than this TUI ([Upgrading a Remote](remote-upgrade.md#upgrade-every-remote-at-once)) |
 | `scroll_pane_up` / `scroll_pane_down` | `PageUp` / `PageDown` | Scroll the focused pane back / forward |
 | `host_metrics` | `m` | Open the Host of this deck overlay |
+| `substrate_connection` | `,` | Open the [Substrate connection](substrate.md#connect-a-deck-from-the-tui) form |
 | `restart_notice` / `dismiss_restart_notice` | `a` / `c` | Show / dismiss the restart notice |
 | `copy_mode` | `v` | Open copy mode |
 | `interrupted_work` / `hide_interrupted_work` | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide its row |

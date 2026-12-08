@@ -755,6 +755,8 @@ pub(crate) mod tests {
                 "open_deck".to_string(),
                 "close".to_string(),
                 "open_settings".to_string(),
+                "open_substrate_settings".to_string(),
+                "test_substrate_connection".to_string(),
                 "add_daemon".to_string(),
                 "add_deck_with_agent".to_string(),
                 "show_host_metrics".to_string(),

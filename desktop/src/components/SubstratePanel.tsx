@@ -1,0 +1,314 @@
+/**
+ * PRD #2662 — the Substrate section: connecting a deck to Agent Substrate.
+ *
+ * The settings belong to the deck's daemon and live in its `substrate.toml`,
+ * on the deck's own machine, so this panel reads and writes them through that
+ * daemon (`useSettingsBridge().substrate`) and keeps nothing in the settings
+ * document it is handed: it implements `SettingsPanelProps` and reads none of
+ * it. When the app shows several decks, a Deck row chooses whose settings are
+ * shown; each deck has its own.
+ *
+ * What it shows is what the TUI's Substrate connection form shows, in the same
+ * words: each setting with its value and where the value comes from (`set`,
+ * `default`, `unset`, and `required` for a required one that is missing), the
+ * daemon's own refusal when a value is refused, the connection check's lines
+ * with the CLI's marks, labels and remedies, and the daemon's sentence when the
+ * deck's daemon is too old for Substrate.
+ *
+ * Its controls: Edit (`VOICE_ACTIONS.editSubstrateSetting`, off voice with its
+ * reason) and Test connection (`VOICE_ACTIONS.testSubstrateConnection`, the
+ * `test_substrate_connection` row, which also runs a check asked for before the
+ * panel was on screen).
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, Pencil, PlugZap } from "lucide-react";
+import type { SettingsPanelProps } from "../lib/settingsContract";
+import { useSettingsBridge } from "../lib/settingsBridge";
+import { onSubstrateTest } from "../lib/settingsRequests";
+import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
+import { VOICE_ACTIONS } from "../lib/voiceActions";
+
+type Loaded =
+  | { state: "loading" }
+  | { state: "unsupported"; message: string }
+  | { state: "failed"; reason: string }
+  | { state: "ready"; view: SubstrateSettingsView };
+
+type Check = { state: "idle" } | { state: "running" } | { state: "failed"; reason: string } | { state: "done"; report: SubstrateReport };
+
+type Edit = { key: string; value: string; saving: boolean; refusal?: string };
+
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** The source column, in the TUI's words. */
+function sourceWords(entry: SubstrateEntry): string {
+  if (entry.source === "unset" && entry.required) return "unset, required";
+  return entry.source;
+}
+
+/** The value column for an entry not being edited. */
+function shownValue(entry: SubstrateEntry): string {
+  if (entry.value !== undefined) return entry.value;
+  return entry.source === "default" ? "decided when connecting" : "—";
+}
+
+export function SubstratePanel(_props: SettingsPanelProps) {
+  const bridge = useSettingsBridge();
+  const api = bridge?.substrate;
+  const decks = bridge?.substrateDecks ?? [];
+  const [deckId, setDeckId] = useState<string | undefined>(decks[0]?.id);
+  const deck = decks.find((choice) => choice.id === deckId) ?? decks[0];
+  const shownDeck = deck?.id;
+  const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
+  const [edit, setEdit] = useState<Edit | undefined>(undefined);
+  const [saved, setSaved] = useState<string | undefined>(undefined);
+  const [check, setCheck] = useState<Check>({ state: "idle" });
+  const [testAsked, setTestAsked] = useState(false);
+  /** Counts the deck choices, so an answer for an earlier deck is dropped. */
+  const generation = useRef(0);
+
+  useEffect(() => {
+    if (!api || !shownDeck) return;
+    const asked = ++generation.current;
+    setLoaded({ state: "loading" });
+    setEdit(undefined);
+    setSaved(undefined);
+    setCheck({ state: "idle" });
+    api.settings(shownDeck).then(
+      (reply) => {
+        if (asked !== generation.current) return;
+        setLoaded(reply.state === "unsupported" ? { state: "unsupported", message: reply.message } : { state: "ready", view: reply.answer });
+      },
+      (error: unknown) => {
+        if (asked === generation.current) setLoaded({ state: "failed", reason: reasonOf(error) });
+      },
+    );
+  }, [api, shownDeck]);
+
+  // A check asked for by voice before the panel was showing runs once the
+  // deck's settings are in.
+  useEffect(() => onSubstrateTest(() => setTestAsked(true)), []);
+
+  const runTest = useCallback(() => {
+    if (!api || !shownDeck) return;
+    const asked = generation.current;
+    setCheck({ state: "running" });
+    setSaved(undefined);
+    api.test(shownDeck).then(
+      (reply) => {
+        if (asked !== generation.current) return;
+        if (reply.state === "unsupported") setLoaded({ state: "unsupported", message: reply.message });
+        else setCheck({ state: "done", report: reply.answer });
+      },
+      (error: unknown) => {
+        if (asked === generation.current) setCheck({ state: "failed", reason: reasonOf(error) });
+      },
+    );
+  }, [api, shownDeck]);
+
+  useEffect(() => {
+    if (testAsked && loaded.state === "ready" && check.state !== "running" && edit === undefined) {
+      setTestAsked(false);
+      runTest();
+    }
+  }, [testAsked, loaded.state, check.state, edit, runTest]);
+
+  const save = () => {
+    if (!api || !shownDeck || !edit || edit.saving) return;
+    const asked = generation.current;
+    const { key, value } = edit;
+    setEdit({ ...edit, saving: true, refusal: undefined });
+    api.set(shownDeck, key, value).then(
+      (reply) => {
+        if (asked !== generation.current) return;
+        if (reply.state === "unsupported") {
+          setEdit(undefined);
+          setLoaded({ state: "unsupported", message: reply.message });
+          return;
+        }
+        const entry = reply.answer.entries.find((e) => e.key === key);
+        setSaved(entry?.source === "set" ? `Saved ${key}.` : `Cleared ${key}.`);
+        setEdit(undefined);
+        setLoaded({ state: "ready", view: reply.answer });
+        // What the check said was about the settings before the edit.
+        setCheck({ state: "idle" });
+      },
+      (error: unknown) => {
+        if (asked === generation.current) setEdit((current) => current && { ...current, saving: false, refusal: `${key} was not saved: ${reasonOf(error)}` });
+      },
+    );
+  };
+
+  const beginEdit = (entry: SubstrateEntry) => {
+    setSaved(undefined);
+    // Start from the stored value; a default is not stored, so saving an
+    // untouched edit does not pin it.
+    setEdit({ key: entry.key, value: entry.source === "set" ? (entry.value ?? "") : "", saving: false });
+  };
+
+  if (!api) {
+    return (
+      <div className="settings-body">
+        <p className="settings-hint">Substrate settings are read from a deck's daemon, which this window cannot reach.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="settings-body substrate-panel">
+      <p className="settings-hint">Connect a deck to Agent Substrate, a Kubernetes cluster that runs agents. These settings belong to the deck's daemon and are kept on the deck's machine.</p>
+      {decks.length > 1 ? (
+        <div className="settings-row">
+          <label htmlFor="substrate-deck">Deck</label>
+          <select id="substrate-deck" value={deck?.id ?? ""} onChange={(event) => setDeckId(event.target.value)}>
+            {decks.map((choice) => (
+              <option key={choice.id} value={choice.id}>{choice.label}</option>
+            ))}
+          </select>
+        </div>
+      ) : deck ? (
+        <div className="settings-row">
+          <span className="settings-row-label">Deck</span>
+          <p className="settings-value">{deck.label}</p>
+        </div>
+      ) : (
+        <p className="settings-hint">No deck is connected.</p>
+      )}
+
+      {loaded.state === "loading" && deck && <p className="settings-hint" role="status">Reading the deck's Substrate settings…</p>}
+      {loaded.state === "unsupported" && (
+        <p className="settings-error" role="alert" data-testid="substrate-older-daemon">
+          <AlertTriangle size={13} />
+          <span>{loaded.message}</span>
+        </p>
+      )}
+      {loaded.state === "failed" && (
+        <p className="settings-error" role="alert">
+          <AlertTriangle size={13} />
+          <span>{`The settings could not be read: ${loaded.reason}`}</span>
+        </p>
+      )}
+
+      {loaded.state === "ready" && (
+        <>
+          <p className="settings-hint">
+            Settings file: <code>{loaded.view.file}</code>
+          </p>
+          <table className="substrate-settings" data-testid="substrate-settings">
+            <thead>
+              <tr>
+                <th scope="col">Setting</th>
+                <th scope="col">Value</th>
+                <th scope="col">Source</th>
+                <th scope="col"><span className="overview-sr-only">Edit</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {loaded.view.entries.map((entry) => {
+                const editing = edit?.key === entry.key ? edit : undefined;
+                return (
+                  <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
+                    <th scope="row" title={entry.description}>
+                      <code>{entry.key}</code>
+                    </th>
+                    <td>
+                      {editing ? (
+                        <form
+                          className="substrate-edit"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            save();
+                          }}
+                        >
+                          <input
+                            className="settings-input"
+                            aria-label={`New value for ${entry.key}`}
+                            autoFocus
+                            value={editing.value}
+                            disabled={editing.saving}
+                            placeholder={entry.value}
+                            onChange={(event) => setEdit({ ...editing, value: event.target.value, refusal: undefined })}
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape") {
+                                event.stopPropagation();
+                                setEdit(undefined);
+                              }
+                            }}
+                          />
+                          <button type="submit" className="button" disabled={editing.saving}>{editing.saving ? "Saving…" : "Save"}</button>
+                          <button type="button" className="button secondary" onClick={() => setEdit(undefined)}>Cancel</button>
+                        </form>
+                      ) : (
+                        <span className={entry.source === "set" ? "substrate-value" : "substrate-value is-muted"}>{shownValue(entry)}</span>
+                      )}
+                      {editing?.refusal && (
+                        <p className="settings-error substrate-refusal" role="alert">
+                          <AlertTriangle size={13} />
+                          <span>{editing.refusal}</span>
+                        </p>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`substrate-source is-${entry.source}${entry.required && entry.source === "unset" ? " is-required" : ""}`}>{sourceWords(entry)}</span>
+                    </td>
+                    <td>
+                      {!editing && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`Edit ${entry.key}`}
+                          disabled={edit !== undefined || check.state === "running"}
+                          onClick={() => VOICE_ACTIONS.editSubstrateSetting.run(undefined, { begin: () => beginEdit(entry) })}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {loaded.view.problems.map((problem) => (
+            <p key={problem} className="settings-error" role="alert">
+              <AlertTriangle size={13} />
+              <span>{`Problem: ${problem}`}</span>
+            </p>
+          ))}
+          {saved && <p className="settings-hint" role="status">{saved}</p>}
+
+          <div className="substrate-check-head">
+            <button
+              type="button"
+              className="button"
+              disabled={check.state === "running" || edit !== undefined}
+              onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({})}
+            >
+              <PlugZap size={13} aria-hidden="true" />
+              {check.state === "running" ? "Testing…" : "Test connection"}
+            </button>
+          </div>
+          {check.state === "failed" && (
+            <p className="settings-error" role="alert">
+              <AlertTriangle size={13} />
+              <span>{`The check did not finish: ${check.reason}`}</span>
+            </p>
+          )}
+          {check.state === "done" && (
+            <div className="substrate-report" data-testid="substrate-report" role="status">
+              <ul>
+                {check.report.pieces.map((piece) => (
+                  <li key={piece.id} className={`is-${piece.state}`} data-testid={`substrate-piece-${piece.id}`}>
+                    <code className="substrate-mark">{`[${piece.mark}]`}</code> <strong>{`${piece.label}:`}</strong> {piece.message}
+                    {piece.remedy && <span className="substrate-remedy">{`→ ${piece.remedy}`}</span>}
+                  </li>
+                ))}
+              </ul>
+              <p className={check.report.ok ? "substrate-verdict is-ok" : "substrate-verdict is-not-yet"}>{check.report.verdict}</p>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

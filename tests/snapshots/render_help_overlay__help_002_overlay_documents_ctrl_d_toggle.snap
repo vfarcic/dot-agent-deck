@@ -41,9 +41,9 @@ expression: buf
    │  y / n              approve / deny permission       panes auto-saved continuously.                  │    
    │  s / ctrl+s         schedules manager               restored automatically on launch.               │    
    │  m / ctrl+m         host of this deck                                                               │    
-   │  i                  deck messages: retry or cancel                                                  │    
+   │  i                  deck messages: retry or cancel  deck settings (command mode)                    │    
    │  o                  open pull request                                                               │    
-   │  u / ctrl+u         upgrade (update badge)                                                          │    
+   │  u / ctrl+u         upgrade (update badge)          ,               substrate connection            │    
    │  u                  upgrade all daemons                                                             │    
    │  a / c              restart notice: list / dismiss                                                  │    
    │  i / x              interrupted work: list / hide                                                   │    

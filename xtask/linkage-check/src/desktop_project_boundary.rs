@@ -485,6 +485,20 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // project, no FORBIDDEN_SYMBOL or project-state literal, and no
     // `std::env::current_dir` — all zero for it.
     "submitted_prompt",
+    // PRD #2662, argued rather than added quietly, on `agent_cards`' terms.
+    // The desktop's Substrate settings name the WIRE types the daemon answers
+    // with — `settings::SubstrateSettingsView` and `check::SubstrateTestReport`
+    // with its `PieceId`/`PieceState` — and the words both clients show for
+    // them (`OLDER_DAEMON`, `piece_mark`, the two verdict sentences), so the
+    // TUI and the desktop say the same thing (CLAUDE.md rule 22) without a
+    // second copy to keep in step. The module also holds the daemon's settings
+    // store and its connection check, which read the USER config's
+    // `substrate.toml` and the kubeconfig it names (never a project's); the
+    // desktop's production code calls neither, and asks the daemon instead.
+    // Checked against this rule's lines: it resolves no project, names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "substrate",
     // PRD #1401, argued rather than added quietly. The desktop's Open in
     // browser hands the page to `system_browser::open_with_platform_opener`,
     // the same watched launch the TUI's `o` uses, so a platform opener that

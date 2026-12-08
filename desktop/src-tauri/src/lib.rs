@@ -56,6 +56,7 @@ mod selection_saves;
 mod self_upgrade;
 mod settings;
 mod star_prompt;
+mod substrate;
 mod terminal;
 mod trust_review;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
@@ -2183,6 +2184,61 @@ async fn fleet_control_answer(
 /// it (`FLEET_CONTROL_UNANSWERED` in `desktop/src/lib/bridge.ts`, whose test
 /// reads this line).
 const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
+
+/// PRD #2662: deck `deck_id`'s Substrate settings, read from its own daemon.
+/// `unsupported` (with the sentence to show) when that daemon does not
+/// advertise `substrate-settings`.
+#[tauri::command]
+async fn substrate_settings(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::settings(&daemon.client).await
+}
+
+/// PRD #2662: set Substrate setting `key` of deck `deck_id` to `value` (empty
+/// clears it) in that deck's daemon, answering the settings afterwards. A
+/// refusal is the daemon's reason, and nothing was written. The webview names
+/// no file: the daemon writes only its own `substrate.toml`.
+#[tauri::command]
+async fn substrate_set(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    key: String,
+    value: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::set(&daemon.client, &key, &value).await
+}
+
+/// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
+#[tauri::command]
+async fn substrate_test(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<crate::substrate::SubstrateReply<crate::substrate::SubstrateReportDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::test(&daemon.client).await
+}
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
@@ -8906,6 +8962,9 @@ pub fn run() {
             cancel_typed_press,
             typed_press_status,
             interrupted_work_list,
+            substrate_settings,
+            substrate_set,
+            substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,

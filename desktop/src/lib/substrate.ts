@@ -1,0 +1,270 @@
+/**
+ * PRD #2662 — connecting a deck to Agent Substrate, as the webview sees it.
+ *
+ * The settings belong to the deck's daemon (its `substrate.toml`, on the deck's
+ * own machine), so every call here names the deck and goes to its daemon
+ * through the Tauri commands `substrate_settings`, `substrate_set` and
+ * `substrate_test` (`src-tauri/src/substrate.rs`). Nothing is kept in
+ * `desktop.toml` or `localStorage`: a value lives in the daemon's file and
+ * nowhere else, and no setting holds a secret (each is an address, a path or a
+ * name).
+ *
+ * The words — each setting's description, the source words `set` / `default` /
+ * `unset`, the check's piece labels, marks and verdict, and the sentence for a
+ * daemon that predates the settings — all come from the daemon or the Rust
+ * bridge, so the TUI, the CLI and this app say the same thing.
+ */
+
+/** Where the value a deck uses for a setting came from. */
+export type SubstrateSource = "set" | "default" | "unset";
+
+export interface SubstrateEntry {
+  key: string;
+  /** The value in effect; absent when neither stored nor known before connecting. */
+  value?: string;
+  source: SubstrateSource;
+  required: boolean;
+  description: string;
+}
+
+export interface SubstrateSettingsView {
+  /** The settings file on the deck's machine. */
+  file: string;
+  entries: SubstrateEntry[];
+  /** Stored values the daemon refuses, as `key: reason`. */
+  problems: string[];
+}
+
+export type SubstratePieceState = "pass" | "fail" | "skipped" | "info";
+
+export interface SubstratePiece {
+  id: string;
+  /** The CLI's label: `Control API`, `Router identity's reach`. */
+  label: string;
+  /** The CLI's mark: `ok  `, `FAIL`, `skip` or `note`. */
+  mark: string;
+  state: SubstratePieceState;
+  message: string;
+  remedy?: string;
+}
+
+export interface SubstrateReport {
+  ok: boolean;
+  atespace: string;
+  pieces: SubstratePiece[];
+  /** The last sentence: the deck can reach Substrate, or it cannot yet. */
+  verdict: string;
+}
+
+/** A deck's answer, or that its daemon predates the settings (`message` says what to do). */
+export type SubstrateReply<T> = { state: "answered"; answer: T } | { state: "unsupported"; message: string };
+
+/** The three daemon verbs, per deck. A refusal rejects with the daemon's reason. */
+export interface SubstrateApi {
+  settings(deckId: string): Promise<SubstrateReply<SubstrateSettingsView>>;
+  set(deckId: string, key: string, value: string): Promise<SubstrateReply<SubstrateSettingsView>>;
+  test(deckId: string): Promise<SubstrateReply<SubstrateReport>>;
+}
+
+/** The decks the panel can choose from: the ones the app is showing. */
+export interface SubstrateDeckChoice {
+  id: string;
+  label: string;
+}
+
+const SOURCES: readonly SubstrateSource[] = ["set", "default", "unset"];
+const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info"];
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+
+function entryOf(value: unknown): SubstrateEntry | undefined {
+  if (!isRecord(value) || typeof value.key !== "string") return undefined;
+  const source = SOURCES.find((s) => s === value.source);
+  if (!source) return undefined;
+  return {
+    key: value.key,
+    value: typeof value.value === "string" ? value.value : undefined,
+    source,
+    required: value.required === true,
+    description: str(value.description),
+  };
+}
+
+/** A settings view from the wire, or a throw naming what was wrong with it. */
+export function normalizeSettingsView(value: unknown): SubstrateSettingsView {
+  if (!isRecord(value) || !Array.isArray(value.entries)) throw new Error("the deck answered no Substrate settings");
+  const entries = value.entries.map(entryOf).filter((e): e is SubstrateEntry => e !== undefined);
+  const problems = Array.isArray(value.problems) ? value.problems.filter((p): p is string => typeof p === "string") : [];
+  return { file: str(value.file), entries, problems };
+}
+
+function pieceOf(value: unknown): SubstratePiece | undefined {
+  if (!isRecord(value) || typeof value.id !== "string") return undefined;
+  const state = STATES.find((s) => s === value.state);
+  if (!state) return undefined;
+  return {
+    id: value.id,
+    label: str(value.label) || value.id,
+    mark: str(value.mark),
+    state,
+    message: str(value.message),
+    remedy: typeof value.remedy === "string" ? value.remedy : undefined,
+  };
+}
+
+/** A check report from the wire, or a throw. */
+export function normalizeReport(value: unknown): SubstrateReport {
+  if (!isRecord(value) || !Array.isArray(value.pieces)) throw new Error("the deck answered no connection report");
+  return {
+    ok: value.ok === true,
+    atespace: str(value.atespace),
+    pieces: value.pieces.map(pieceOf).filter((p): p is SubstratePiece => p !== undefined),
+    verdict: str(value.verdict),
+  };
+}
+
+/** A reply from the wire, with its answer normalized by `answer`. */
+export function normalizeReply<T>(value: unknown, answer: (value: unknown) => T): SubstrateReply<T> {
+  if (isRecord(value) && value.state === "unsupported") return { state: "unsupported", message: str(value.message) };
+  if (isRecord(value) && value.state === "answered") return { state: "answered", answer: answer(value.answer) };
+  throw new Error("the deck's answer could not be read");
+}
+
+type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+/** The live API, over the three Tauri commands. */
+export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {
+  return {
+    async settings(deckId) {
+      return normalizeReply(await (await invoke())<unknown>("substrate_settings", { deckId }), normalizeSettingsView);
+    },
+    async set(deckId, key, value) {
+      return normalizeReply(await (await invoke())<unknown>("substrate_set", { deckId, key, value }), normalizeSettingsView);
+    },
+    async test(deckId) {
+      return normalizeReply(await (await invoke())<unknown>("substrate_test", { deckId }), normalizeReport);
+    },
+  };
+}
+
+/** The keys in the order the daemon answers them, with the fixture's descriptions. */
+/** The fixture deck's atespace: the default a deck with id `k7m2q4xa` gets.
+ * The TUI's docs screenshots show their deck's random id as this one, so the
+ * two clients' images read the same. */
+const FIXTURE_ATESPACE = "dot-agent-deck-k7m2q4xa";
+
+const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]> = [
+  ["control_api", true, undefined, "The address (host:port) of Substrate's control API, as this deck's daemon reaches it."],
+  ["router", true, undefined, "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."],
+  ["kubeconfig", false, undefined, "The kubeconfig file on the daemon's machine that holds the cluster's credentials. Default: the daemon's KUBECONFIG, then ~/.kube/config."],
+  ["context", false, undefined, "The kubeconfig context to use. Default: the kubeconfig's current context."],
+  ["token_file", false, undefined, "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."],
+  ["atespace", false, FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."],
+  ["image", true, undefined, "The container image an agent runs in by default."],
+  ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
+  ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
+  ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi)."],
+];
+
+const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk"]);
+
+/** The fixture's subset of the daemon's validation, enough for the preview and the docs screenshots. */
+function fixtureRefusal(key: string, value: string): string | undefined {
+  if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
+  if ((key === "control_api" || key === "router") && value.includes("://")) return "give host:port, without a scheme such as https://";
+  if ((key === "control_api" || key === "router") && !/^[^\s:]+:\d+$/.test(value)) return `"${value}" is not host:port`;
+  if ((key === "size.memory" || key === "size.disk") && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return `"${value}" is not a usable size`;
+  if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU quantity`;
+  if (key === "image" && /\s/.test(value)) return "an image reference has no spaces";
+  return undefined;
+}
+
+/**
+ * The browser preview's API: an in-memory settings file per deck, the
+ * daemon's piece order and wording for a deck that is missing settings, and
+ * `older` decks (every deck, when `true`) answering as a daemon that predates
+ * the settings.
+ */
+export function fixtureSubstrateApi(options: { older?: boolean | ReadonlySet<string>; file?: string } = {}): SubstrateApi {
+  const stored = new Map<string, Map<string, string>>();
+  const file = options.file ?? "/home/dev/.config/dot-agent-deck/substrate.toml";
+  const OLDER = "This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart), then open this again.";
+  const of = (deckId: string) => {
+    let map = stored.get(deckId);
+    if (!map) stored.set(deckId, (map = new Map()));
+    return map;
+  };
+  const view = (deckId: string): SubstrateSettingsView => ({
+    file,
+    problems: [],
+    entries: FIXTURE_KEYS.map(([key, required, fallback, description]) => {
+      const value = of(deckId).get(key);
+      if (value !== undefined) return { key, value, source: "set", required, description };
+      if (DEFAULTED.has(key)) return { key, value: fallback, source: "default", required, description };
+      return { key, source: "unset", required, description };
+    }),
+  });
+  const older = (deckId: string) => (typeof options.older === "boolean" ? options.older : options.older?.has(deckId) ?? false);
+  return {
+    async settings(deckId) {
+      if (older(deckId)) return { state: "unsupported", message: OLDER };
+      return { state: "answered", answer: view(deckId) };
+    },
+    async set(deckId, key, value) {
+      if (older(deckId)) return { state: "unsupported", message: OLDER };
+      const trimmed = value.trim();
+      if (trimmed) {
+        const refusal = fixtureRefusal(key, trimmed);
+        if (refusal) throw new Error(refusal);
+        of(deckId).set(key, trimmed);
+      } else {
+        of(deckId).delete(key);
+      }
+      return { state: "answered", answer: view(deckId) };
+    },
+    async test(deckId) {
+      if (older(deckId)) return { state: "unsupported", message: OLDER };
+      const missing = ["control_api", "router", "image"].filter((key) => !of(deckId).has(key));
+      const settings: SubstratePiece = missing.length
+        ? {
+            id: "settings",
+            label: "Settings",
+            mark: "FAIL",
+            state: "fail",
+            message: `Not set: ${missing.join(", ")}.`,
+            remedy: `Set each one with \`dot-agent-deck substrate set <key> <value>\`, e.g. \`dot-agent-deck substrate set ${missing[0]} <value>\`.`,
+          }
+        : { id: "settings", label: "Settings", mark: "ok  ", state: "pass", message: "Every required setting is set." };
+      const kubeconfig: SubstratePiece = {
+        id: "kubeconfig",
+        label: "Kubeconfig",
+        mark: "FAIL",
+        state: "fail",
+        message: "there is no kubeconfig at /home/dev/.kube/config",
+        remedy: "Point the deck at a kubeconfig on the daemon's machine: `dot-agent-deck substrate set kubeconfig /path/to/kubeconfig`.",
+      };
+      const skipped = (id: string, label: string, why: string): SubstratePiece => ({ id, label, mark: "skip", state: "skipped", message: why });
+      const pieces: SubstratePiece[] = [
+        settings,
+        kubeconfig,
+        skipped("cluster", "Cluster", "Not checked: the kubeconfig is not usable."),
+        skipped("control_api", "Control API", "Not checked: the kubeconfig is not usable."),
+        skipped("atespace", "Atespace", "Not checked: the kubeconfig is not usable."),
+        skipped("router_identity", "Router identity", "Not checked: the kubeconfig is not usable."),
+        skipped("router", "Router", "Not checked: the kubeconfig is not usable."),
+        {
+          id: "router_scope",
+          label: "Router identity's reach",
+          mark: "note",
+          state: "info",
+          message: `The router identity (spiffe://cluster.local/ns/ate-system/sa/atenet-client) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity.`,
+        },
+      ];
+      return {
+        state: "answered",
+        answer: { ok: false, atespace: FIXTURE_ATESPACE, pieces, verdict: "The deck cannot use Substrate yet: fix what failed above, then test again." },
+      };
+    },
+  };
+}

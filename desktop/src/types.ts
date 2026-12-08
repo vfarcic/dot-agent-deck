@@ -2566,6 +2566,12 @@ export interface DeckRuntimeState {
     selection: string,
   ) => Promise<import("./lib/bridge").EndpointTestReportDto>;
   /**
+   * PRD #2662 — a deck's Substrate settings and connection check, asked of
+   * that deck's daemon. Optional: a render-only runtime offers no Substrate
+   * controls.
+   */
+  substrate?: import("./lib/substrate").SubstrateApi;
+  /**
    * Whether a credential is stored, without reading it (PRD #802 M4).
    *
    * There is deliberately no counterpart that READS one: PRD #803's rule is
