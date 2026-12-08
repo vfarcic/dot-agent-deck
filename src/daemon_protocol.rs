@@ -1728,6 +1728,12 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
 // Issue #801: the declared contract breaks, and how two builds compare them.
 // ---------------------------------------------------------------------------
 
+/// PRD #1886 (design 3.2): the one sentence a client-only request from an
+/// agent caller is refused with, on the client endpoint and on the agent
+/// endpoint alike, on the existing `KIND_RESP` error channel. It names no
+/// request kind, so one constant serves every refused kind.
+pub const CLIENT_ONLY_REFUSED_FROM_AGENT: &str = "Refused: this request came from an agent in a deck pane, and only the TUI, the desktop app or a terminal outside the deck can make it. Ask the person to do it there.";
+
 /// The TUI↔daemon **contract breaks this build declares**, appended to by the
 /// commit that makes each one.
 ///
@@ -2092,6 +2098,22 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // pairing misbehaves in a version-specific way. Listing it would only make
     // the desktop refuse every mixed-version connection. Its user-facing note
     // is in `changelog.d/1790.bugfix.md`.
+    //
+    // PRD #1886 part A, at 12 without moving it. An agent in a deck pane is
+    // refused every request outside the agent set (design 3.1) with
+    // `CLIENT_ONLY_REFUSED_FROM_AGENT`, on the client endpoint and on the new
+    // agent endpoint, as is a client-endpoint connection whose sender could
+    // not be placed; its `close` without a claim is refused; its `ListAgents`
+    // is answered with the directory projection rather than the full listing;
+    // and its pane's `DOT_AGENT_DECK_ATTACH_SOCKET` names the agent endpoint.
+    // Unlike PRD #1790's refusal above, the projection and the endpoint an
+    // agent pane is handed are what a NEWER daemon does with an unchanged
+    // request, so an older client in a newer daemon's pane is answered
+    // differently than an older daemon would answer it. Nothing on the wire
+    // moved: the refusal rides the existing error, and the new fields and
+    // request are optional or capability-gated. Its fragment is
+    // `changelog.d/1886.breaking.md`.
+    "1886-client-only-requests-refused-from-agent-panes",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -4103,6 +4125,18 @@ pub enum AttachRequest {
         values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
         request_id: String,
     },
+    /// PRD #1886 (design 7.5): a person's answer to the one-time "Let agents
+    /// stop the deck?" question, for the pending request `request_id` names.
+    /// Client-only: refused from an agent caller on both endpoints. Part A
+    /// raises no question, so a client's answer is told the question is no
+    /// longer open and nothing is stored. Sent by no client until the daemon
+    /// advertises the `agent-permissions` capability, which part A does not,
+    /// so no [`PROTOCOL_VERSION`] bump.
+    AnswerAgentPermission {
+        request_id: String,
+        key: crate::control_plane::PermissionKey,
+        allow: bool,
+    },
     /// PRD #1666 part 3 (Q35-14b, OQ10): the `e2e` build's control of an
     /// installed generation's arm page: `operation` `publish` or `withdraw`
     /// puts up or takes back its one test liability through the records and
@@ -5076,6 +5110,18 @@ pub struct AttachResponse {
     /// an older daemon's reply reads as, so no [`PROTOCOL_VERSION`] bump.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
+    /// PRD #1886 (design 7.4): who the daemon decided this connection's
+    /// caller is, on the `Hello` reply of both attach listeners: `"client"`
+    /// or `"agent"` (an agent pane, any caller on the agent endpoint, or a
+    /// caller the daemon could not place). Additive: a daemon that predates it
+    /// sends nothing, and a current CLI then behaves as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_class: Option<String>,
+    /// PRD #1886 (design 7.4): the stored answers of the one-time
+    /// confirmation, on the `Hello` reply. Absent while unanswered, which reads
+    /// as "not allowed"; part A stores no answer, so it is always absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permissions: Option<Vec<crate::control_plane::AgentPermission>>,
     /// PRD #1666 S3: this deck's id, the 8-character token in every inbox
     /// address and message id (`m-<deck>-…`), on the live daemon's `Hello`
     /// reply only. It is persisted in the daemon's state directory, so it is the
@@ -5632,6 +5678,66 @@ pub fn bind_attach_listener(path: &Path) -> io::Result<IpcListener> {
     IpcListener::bind(path)
 }
 
+/// PRD #1886 (design 4.6): bind a daemon's own attach endpoint (the client or
+/// the agent one) without ever replacing a live listener. An inode at `path`
+/// is probed first: one that accepts a connection belongs to a live listener,
+/// so the bind refuses with `AddrInUse` naming the path and leaves it alone;
+/// only one that refuses the connection (a stale inode) is unlinked. Callers
+/// hold the endpoint's lock across this ([`bind_endpoint_locked`]), so two
+/// daemons racing for one path cannot both pass the probe. On Windows the
+/// pipe is created as the first instance of its name, which fails while
+/// another server holds it.
+pub fn bind_endpoint_exclusive(path: &Path) -> io::Result<IpcListener> {
+    if crate::platform::ipc::stale_endpoint_artifact(
+        crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
+        path,
+    ) {
+        if endpoint_accepts(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!(
+                    "address already in use (AddrInUse): a live listener answers at {}; \
+                     refusing to replace it",
+                    path.display()
+                ),
+            ));
+        }
+        crate::platform::ipc::remove_stale_endpoint(
+            crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
+            path,
+        )?;
+    }
+    IpcListener::bind(path)
+}
+
+/// Whether a listener accepts connections at `path` now.
+#[cfg(unix)]
+fn endpoint_accepts(path: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+/// No inode to probe off Unix: the pipe's first-instance flag refuses a name
+/// another server holds.
+#[cfg(not(unix))]
+fn endpoint_accepts(_path: &Path) -> bool {
+    false
+}
+
+/// [`bind_endpoint_exclusive`] under the endpoint's own owner-only lock, in
+/// `lock_file`, held across the probe, the unlink and the bind.
+pub async fn bind_endpoint_locked(path: &Path, lock_file: &Path) -> io::Result<IpcListener> {
+    if let Some(parent) = lock_file.parent() {
+        crate::platform::fsperm::ensure_owner_only_dir(parent)?;
+    }
+    let lock = crate::platform::lock::acquire_spawn_lock(lock_file).await?;
+    let path = path.to_path_buf();
+    let bound = tokio::task::spawn_blocking(move || bind_endpoint_exclusive(&path))
+        .await
+        .map_err(io::Error::other)?;
+    drop(lock);
+    bound
+}
+
 /// Accept-loop half of the attach server. Runs until the listener errors out
 /// or the future is dropped. Pairs with `bind_attach_listener`.
 ///
@@ -5731,6 +5837,40 @@ pub async fn serve_attach_with_restart(
     worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
 ) -> io::Result<()> {
+    serve_attach_classified(
+        listener,
+        crate::control_plane::EndpointClass::Client,
+        registry,
+        event_tx,
+        client_count,
+        state,
+        shutdown,
+        scheduler,
+        reuse_registry,
+        worktree_registry,
+        restart,
+    )
+    .await
+}
+
+/// PRD #1886 (design 4.6): [`serve_attach_with_restart`] for a listener of
+/// the given, immutable class. Each accepted connection's caller is classified
+/// once, before its first frame is read ([`crate::request_origin::connection_of`]),
+/// and every frame on it is judged by that class.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_attach_classified(
+    listener: IpcListener,
+    endpoint: crate::control_plane::EndpointClass,
+    registry: Arc<AgentPtyRegistry>,
+    event_tx: broadcast::Sender<BroadcastMsg>,
+    client_count: Arc<std::sync::atomic::AtomicUsize>,
+    state: SharedState,
+    shutdown: Option<Arc<tokio::sync::Notify>>,
+    scheduler: Arc<crate::scheduler::Scheduler>,
+    reuse_registry: crate::spawn::ReuseRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
+    restart: Arc<crate::daemon_restart::RestartControl>,
+) -> io::Result<()> {
     use std::sync::atomic::Ordering;
     use tokio::sync::Notify;
     // Issue #454: this is one of the two seams that first hold BOTH the
@@ -5810,6 +5950,10 @@ pub async fn serve_attach_with_restart(
                         counter: counter.clone(),
                         notify: notify.clone(),
                     };
+                    // PRD #1886 (design 2.1): who is calling, decided once,
+                    // here, before the first frame is read.
+                    let conn =
+                        crate::request_origin::connection_of(&stream, &registry, endpoint).await;
                     if let Err(e) = handle_connection(
                         stream,
                         registry,
@@ -5822,6 +5966,7 @@ pub async fn serve_attach_with_restart(
                         restart,
                         host_metrics,
                         None,
+                        conn,
                     )
                     .await
                     {
@@ -7632,6 +7777,47 @@ pub(crate) async fn stop_agent_steps(
     }
 }
 
+/// PRD #1886 (design 3.2): refuse a request from an agent caller with
+/// [`CLIENT_ONLY_REFUSED_FROM_AGENT`] on the `KIND_RESP` error channel, log it
+/// once, and end the connection. The write side is shut first and what the
+/// peer already sent (an `AttachStream`'s input frame) is drained for a moment,
+/// so the peer reads the refusal and then a clean end of stream rather than a
+/// reset.
+async fn refuse_agent_caller(
+    mut stream: IpcStream,
+    conn: &crate::control_plane::Connection,
+    request: &str,
+) -> io::Result<()> {
+    warn!(
+        request,
+        endpoint = conn.endpoint.log_name(),
+        class = %conn.caller.log_name(),
+        pane = conn.caller.log_pane(),
+        "refused a client-only request from an agent caller"
+    );
+    write_resp(
+        &mut stream,
+        &AttachResponse::err(CLIENT_ONLY_REFUSED_FROM_AGENT),
+    )
+    .await?;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = stream.shutdown().await;
+    let mut sink = [0u8; 4096];
+    let _ = tokio::time::timeout(REFUSAL_DRAIN, async {
+        while let Ok(n) = stream.read(&mut sink).await {
+            if n == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+    Ok(())
+}
+
+/// How long [`refuse_agent_caller`] waits for the peer to close after a
+/// refusal, discarding what it sends meanwhile.
+const REFUSAL_DRAIN: Duration = Duration::from_secs(2);
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     mut stream: IpcStream,
@@ -7645,6 +7831,7 @@ async fn handle_connection(
     restart: Arc<crate::daemon_restart::RestartControl>,
     host_metrics: Arc<crate::host_metrics::HostMetricsCache>,
     follow_on_frame: Option<(u8, Vec<u8>)>,
+    conn: crate::control_plane::Connection,
 ) -> io::Result<()> {
     // PRD #1589: `follow_on_frame` is a `Hello` follow-on's frame, already read
     // under [`FOLLOW_ON_READ_TIMEOUT`]; it is served as a fresh connection's
@@ -7679,6 +7866,13 @@ async fn handle_connection(
                 "KIND_SHUTDOWN rejected — frame is contractually header-only"
             );
             return Ok(());
+        }
+        // PRD #1886 (design 3.3): judged by the class stored at accept. An
+        // agent caller's stop is the one-time confirmation's ground; until that
+        // exists (part B) it is refused with the standard refusal and nothing
+        // stops.
+        if conn.caller.is_agent() {
+            return refuse_agent_caller(stream, &conn, "shutdown-frame").await;
         }
         // PRD #1487: a stop wins over a restart under way or already accepted.
         // Once the daemon has committed to a restart it cannot stop instead, so
@@ -7750,6 +7944,15 @@ async fn handle_connection(
             return Ok(());
         }
     };
+    // PRD #1886 (design 3.1): an agent caller gets the agent set and nothing
+    // else, decided by the class stored when the connection was accepted.
+    if conn.caller.is_agent() && !crate::control_plane::agent_access(&req).reaches_handler() {
+        let name = serde_json::to_value(&req)
+            .ok()
+            .and_then(|v| v.get("op").and_then(|op| op.as_str()).map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string());
+        return refuse_agent_caller(stream, &conn, &name).await;
+    }
 
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
     // REQUIRED token, so it is normalised into the base shape and an explicit
@@ -7856,10 +8059,28 @@ async fn handle_connection(
     let prepare_spelling = req.prepare_spelling();
 
     match req {
+        // PRD #1886 (design 7.5): part A raises no question, so no answer has a
+        // pending request to settle. Refused to an agent caller by the gate.
+        AttachRequest::AnswerAgentPermission { .. } => {
+            write_resp(
+                &mut stream,
+                &AttachResponse::err(crate::control_plane::NO_OPEN_PERMISSION_QUESTION),
+            )
+            .await?;
+        }
         AttachRequest::ListAgents => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("list-agents");
             let mut records = registry.agent_records();
+            // PRD #1886 (design 5.4): an agent caller gets the directory
+            // projection, built from an allowlist, with none of the enrichment
+            // below and never the ended roles' last screens.
+            if conn.caller.is_agent() {
+                let orchestration_roles = state.read().await.live_orchestration_roles(&registry);
+                let resp = crate::control_plane::agent_directory(&records, orchestration_roles);
+                write_resp(&mut stream, &resp).await?;
+                return Ok(());
+            }
             // PRD #162: enrich each registry record with the daemon's live,
             // event-derived session state so a reconnecting TUI restores the
             // real status / agent type / active tool / tool count / prompt
@@ -8628,6 +8849,9 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            let agent_type_for_kind = agent_type.clone();
+            let tab_membership_for_kind = tab_membership.clone();
+            let authored = authoring_kind.is_some() || client_seeded_kind.is_some();
             let opts = SpawnOptions {
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
@@ -8644,6 +8868,18 @@ async fn handle_connection(
                 // pane work, minted by the spawn), or a role of its
                 // orchestration's work.
                 work_id: None,
+                // PRD #1886 (design 2.3): decided here, before the fork, from
+                // what this start names; an agent caller cannot reach this arm
+                // (`StartAgent` is refused to it), and would get an agent pane.
+                pane_kind: Some(if conn.caller.is_agent() {
+                    crate::control_plane::PaneKind::Agent
+                } else {
+                    crate::control_plane::PaneKind::for_client_start(
+                        agent_type_for_kind.as_ref(),
+                        tab_membership_for_kind.as_ref(),
+                        authored,
+                    )
+                }),
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
@@ -9129,6 +9365,7 @@ async fn handle_connection(
             let report = crate::close_agents::handle_close_agents(
                 selector,
                 caller,
+                conn.caller.is_agent(),
                 force,
                 dry_run,
                 keep_worktree,
@@ -9749,6 +9986,9 @@ async fn handle_connection(
             // Issue #2330: the requests pending now, so a client that attaches
             // after a refusal shows it.
             resp.trust_requests = crate::trust_requests::list();
+            // PRD #1886 (design 7.4): who this connection's caller is, so a
+            // current CLI's `daemon stop --force` can ask before it signals.
+            resp.caller_class = Some(conn.caller.wire_name().to_string());
             write_resp(&mut stream, &resp).await?;
             // PRD #1589 (review on PR #1681): serve one more request on this
             // connection, so the verb a client gates on this reply reaches
@@ -9788,6 +10028,7 @@ async fn handle_connection(
                     restart,
                     host_metrics,
                     Some(frame),
+                    conn,
                 ))
                 .await;
             }

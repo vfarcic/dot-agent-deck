@@ -154,11 +154,24 @@ pub async fn supervise<S, F, L, LF>(
     let mut listener = listener;
     let mut restarts: Vec<Instant> = Vec::new();
     loop {
+        // PRD #1886 (design 4.6): the inode this listener was bound to, so a
+        // path that is removed or replaced under a live server is noticed and
+        // listened on again, with the class the `serve` closure carries.
+        let bound = endpoint_identity(&path);
         let mut server = AbortOnDrop(tokio::spawn(serve(listener)));
-        match (&mut server.0).await {
-            Ok(Ok(())) => error!("attach protocol server stopped"),
-            Ok(Err(e)) => error!("attach protocol server error: {e}"),
-            Err(e) => error!("attach protocol server failed: {e}"),
+        tokio::select! {
+            ended = &mut server.0 => match ended {
+                Ok(Ok(())) => error!("attach protocol server stopped"),
+                Ok(Err(e)) => error!("attach protocol server error: {e}"),
+                Err(e) => error!("attach protocol server failed: {e}"),
+            },
+            () = endpoint_lost(&path, bound) => {
+                warn!(
+                    "the attach endpoint {} was removed or replaced; listening there again",
+                    path.display()
+                );
+                drop(server);
+            }
         }
         let now = Instant::now();
         restarts.retain(|at| now.duration_since(*at) < RESTART_WINDOW);
@@ -178,6 +191,54 @@ pub async fn supervise<S, F, L, LF>(
                 lost().await;
                 return;
             }
+        }
+    }
+}
+
+/// How often a supervised endpoint's path is checked against the inode it was
+/// bound to.
+const ENDPOINT_CHECK_EVERY: Duration = Duration::from_millis(250);
+
+/// PRD #1886 (design 4.6): at exit, remove the endpoint at `path` only when
+/// it is still the inode `bound` this daemon bound there, so a daemon exiting
+/// late leaves a successor's socket alone.
+pub fn unlink_if_ours(path: &Path, bound: Option<(u64, u64)>) {
+    if bound.is_some()
+        && endpoint_identity(path) == bound
+        && let Err(e) = std::fs::remove_file(path)
+    {
+        warn!(
+            "could not remove the attach endpoint {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// The device and inode at `path`, where it is a filesystem endpoint.
+#[cfg(unix)]
+pub(crate) fn endpoint_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// A pipe name has no inode to lose.
+#[cfg(not(unix))]
+pub(crate) fn endpoint_identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Resolves once `path` no longer names the inode `bound` (removed, or
+/// replaced by another); never when the bind's inode was not read.
+async fn endpoint_lost(path: &Path, bound: Option<(u64, u64)>) {
+    let Some(bound) = bound else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(ENDPOINT_CHECK_EVERY).await;
+        if endpoint_identity(path) != Some(bound) {
+            return;
         }
     }
 }
@@ -239,11 +300,27 @@ async fn bind_under_spawn_lock(path: &Path, state_dir: &Path) -> io::Result<IpcL
     if let Err(e) = &lock {
         warn!("binding the attach listener without the spawn lock: {e}");
     }
+    // PRD #1886 (design 4.6): the endpoint's own lock, then the same
+    // probe-before-unlink rule startup binds with, so a recovery never
+    // replaces another daemon's live listener.
+    let endpoint_lock = match crate::platform::lock::acquire_spawn_lock_within(
+        &crate::daemon::endpoint_lock_path(path, None),
+        wait,
+    )
+    .await
+    {
+        Ok(lock) => Some(lock),
+        Err(e) => {
+            warn!("binding the attach listener without its endpoint lock: {e:?}");
+            None
+        }
+    };
     let path = path.to_path_buf();
     let bound =
-        tokio::task::spawn_blocking(move || crate::daemon_protocol::bind_attach_listener(&path))
+        tokio::task::spawn_blocking(move || crate::daemon_protocol::bind_endpoint_exclusive(&path))
             .await
             .map_err(io::Error::other)?;
+    drop(endpoint_lock);
     drop(lock);
     bound
 }
@@ -281,6 +358,45 @@ pub async fn stop_after_attach_lost(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #1886 (design 4.6): the watch notices a supervised endpoint's path
+    /// removed, and one replaced by another inode.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_endpoint_removed_or_replaced_is_noticed() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let wait = Duration::from_secs(10);
+        std::fs::write(&path, b"").unwrap();
+        let bound = endpoint_identity(&path);
+        assert!(bound.is_some());
+        // Unchanged: not lost.
+        assert!(
+            tokio::time::timeout(ENDPOINT_CHECK_EVERY * 3, endpoint_lost(&path, bound))
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(&path).unwrap();
+        tokio::time::timeout(wait, endpoint_lost(&path, bound))
+            .await
+            .expect("a removed endpoint is lost");
+        // Another inode renamed over the path: both exist at once, so their
+        // inode numbers differ.
+        std::fs::write(&path, b"").unwrap();
+        let bound = endpoint_identity(&path);
+        let other = root.path().join("other");
+        std::fs::write(&other, b"").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        tokio::time::timeout(wait, endpoint_lost(&path, bound))
+            .await
+            .expect("a replaced endpoint is lost");
+        // An identity never read is never lost.
+        assert!(
+            tokio::time::timeout(ENDPOINT_CHECK_EVERY * 3, endpoint_lost(&path, None))
+                .await
+                .is_err()
+        );
+    }
 
     fn os_error(code: i32) -> io::Error {
         io::Error::from_raw_os_error(code)

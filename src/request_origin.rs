@@ -132,7 +132,11 @@
 //! a person. The pane's job object, which every process the pane starts
 //! joins, is what could stand in there; it is not consulted today.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use crate::control_plane::{
+    CallerClass, Connection, EndpointClass, UnsupportedReason, UnverifiedReason,
+};
 
 /// Where a request on the attach socket came from, as far as the kernel and
 /// the process table say.
@@ -175,6 +179,14 @@ pub struct PaneProcesses {
     /// the records above say. The daemon's process itself is not one of its
     /// descendants. `None` checks the records alone.
     pub daemon: Option<u32>,
+    /// PRD #1886 (design 2.1): the leaders, running or ended, of panes the
+    /// daemon started as a person's plain shell
+    /// ([`crate::control_plane::PaneKind::PersonShell`]). Every other leader
+    /// a walk matches is an agent's pane, a leader the registry has no record
+    /// of included.
+    pub person_shells: HashSet<u32>,
+    /// PRD #1886: the pane id of each running leader, for the refusal log.
+    pub pane_ids: HashMap<u32, String>,
 }
 
 impl PaneProcesses {
@@ -223,30 +235,163 @@ pub const PLATFORM: Lookups = Lookups {
 /// [`Origin::Unknown`].
 const MAX_DEPTH: usize = crate::platform::proc::MAX_ANCESTRY_DEPTH;
 
+/// Where the process walk placed a sender (PRD #1886, design 2.1 and 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// The walk reached the top of the tree without meeting a pane.
+    Person,
+    /// The sender runs in a pane. `leader` is the pane process or session
+    /// leader the walk matched, or, when it matched by descending from the
+    /// daemon, the daemon's child on the way (a pane not published yet).
+    Pane { leader: Option<u32> },
+    /// The walk could not finish on a host where it normally does: refused
+    /// client-only requests.
+    Unverified(UnverifiedReason),
+    /// The walk cannot work on this host or platform at all: admitted.
+    Unsupported(UnsupportedReason),
+}
+
+impl Placement {
+    /// The PRD #1790 answer the person-only verbs read: anything but a
+    /// person or a pane is [`Origin::Unknown`] there, as before.
+    pub fn origin(self) -> Origin {
+        match self {
+            Placement::Person => Origin::Person,
+            Placement::Pane { .. } => Origin::Pane,
+            Placement::Unverified(_) | Placement::Unsupported(_) => Origin::Unknown,
+        }
+    }
+}
+
+/// What the daemon learned about its host once, at startup (design 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Host {
+    /// The platform has parent lookups and the daemon could read its own
+    /// process entry with them.
+    pub parent_lookups: bool,
+    /// `/proc` hides other users' processes (`hidepid` or `subset=pid`).
+    pub hides_other_users: bool,
+}
+
+impl Host {
+    /// A host where the walk works and nothing is hidden: what
+    /// [`classify_with`] assumes.
+    pub const WALKABLE: Host = Host {
+        parent_lookups: true,
+        hides_other_users: false,
+    };
+
+    /// This host, probed once per process: the compile-time
+    /// [`crate::platform::proc::ANCESTRY_LOOKUP`], a self-probe of the
+    /// daemon's own entry, and on Linux `/proc/self/mountinfo`. Recorded
+    /// before the first accept ([`init_host`]); no request or environment
+    /// variable sets it.
+    pub fn current() -> Host {
+        static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
+        *HOST.get_or_init(|| Host {
+            parent_lookups: crate::platform::proc::ANCESTRY_LOOKUP
+                && crate::platform::proc::parent_pid_of(std::process::id()).is_some(),
+            hides_other_users: proc_hides_other_users(),
+        })
+    }
+}
+
+/// Record [`Host::current`] now, before the daemon accepts its first
+/// connection, so no request can race the probe.
+pub fn init_host() {
+    let host = Host::current();
+    if !host.parent_lookups {
+        tracing::warn!(
+            "this daemon cannot read process ancestry here, so every attach caller is served \
+             as a person (agents in deck panes are not told apart on this host)"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_hides_other_users() -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .map(|text| mountinfo_hides_other_users(&text))
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proc_hides_other_users() -> bool {
+    false
+}
+
+/// Whether `/proc/self/mountinfo`'s text mounts `/proc` with `hidepid=1`,
+/// `hidepid=2`, `hidepid=invisible`, `hidepid=noaccess` or `subset=pid`
+/// (design 2.2). The last `/proc` mount listed is the one in effect.
+pub fn mountinfo_hides_other_users(mountinfo: &str) -> bool {
+    let mut hides = false;
+    for line in mountinfo.lines() {
+        // `<id> <parent> <maj:min> <root> <mount point> <mount opts>
+        //  [optional fields…] - <fstype> <source> <super opts>`
+        let Some((before, after)) = line.split_once(" - ") else {
+            continue;
+        };
+        let fields: Vec<&str> = before.split_whitespace().collect();
+        let tail: Vec<&str> = after.split_whitespace().collect();
+        if fields.get(4) != Some(&"/proc") || tail.first() != Some(&"proc") {
+            continue;
+        }
+        let options = fields
+            .get(5)
+            .into_iter()
+            .chain(tail.get(2))
+            .flat_map(|opts| opts.split(','));
+        hides = options.into_iter().any(|option| {
+            matches!(
+                option,
+                "hidepid=1" | "hidepid=2" | "hidepid=invisible" | "hidepid=noaccess" | "subset=pid"
+            )
+        });
+    }
+    hides
+}
+
 /// Classify the sender `peer` (the pid the kernel reported for the socket,
 /// `None` when it could not) against `panes`, the processes this daemon runs
 /// in its panes.
 pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups) -> Origin {
+    place_with(peer, panes, lookups, Host::WALKABLE).origin()
+}
+
+/// PRD #1886 (design 2.1): [`classify_with`], saying which pane, and telling
+/// apart why a walk that cannot finish did not (design 2.2).
+pub fn place_with(
+    peer: Option<u32>,
+    panes: &PaneProcesses,
+    lookups: &Lookups,
+    host: Host,
+) -> Placement {
+    if !host.parent_lookups {
+        return Placement::Unsupported(UnsupportedReason::NoParentLookups);
+    }
     let Some(peer) = peer else {
-        return Origin::Unknown;
+        return Placement::Unverified(UnverifiedReason::PeerCredentialsUnavailable);
     };
     let mut current = peer;
+    let mut below = None;
     for _ in 0..MAX_DEPTH {
         if panes.live.contains(&current) {
-            return Origin::Pane;
+            return Placement::Pane {
+                leader: Some(current),
+            };
         }
         // Every pane process is the daemon's child: a sender below the
         // daemon is in a pane, published or not, closing or not.
         if current != peer && panes.daemon == Some(current) {
-            return Origin::Pane;
+            return Placement::Pane { leader: below };
         }
         // A pane's process leads its session, so the session id is that
         // process's pid; a member that left the pane's process tree (its
         // parent exited) still carries it, as does a member that outlived
         // the pane's process.
         let session = (lookups.session_of)(current);
-        if session.is_some_and(|sid| panes.is_pane_session(sid)) {
-            return Origin::Pane;
+        if let Some(sid) = session.filter(|sid| panes.is_pane_session(*sid)) {
+            return Placement::Pane { leader: Some(sid) };
         }
         // PRD #1790 (audit B1, round 4): a session led by the daemon's own
         // child is a pane's, recorded or not. The leader keeps the daemon as
@@ -257,20 +402,59 @@ pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups
             && sid != daemon
             && (lookups.parent_of)(sid) == Some(daemon)
         {
-            return Origin::Pane;
+            return Placement::Pane { leader: Some(sid) };
         }
         if current <= 1 {
-            return Origin::Person;
+            return Placement::Person;
         }
         let Some(parent) = (lookups.parent_of)(current) else {
-            return Origin::Unknown;
+            // PRD #1886 (design 2.2): the peer runs as the user, so its own
+            // entry is visible even where other users' are hidden: a missing
+            // peer is one that has gone. A missing ancestor is hidden on a
+            // host that hides processes, and gone on one that does not.
+            return if current == peer {
+                Placement::Unverified(UnverifiedReason::PeerGone)
+            } else if host.hides_other_users {
+                Placement::Unsupported(UnsupportedReason::HiddenAncestor)
+            } else {
+                Placement::Unverified(UnverifiedReason::AncestorGone)
+            };
         };
         if parent == current {
-            return Origin::Person;
+            return Placement::Person;
         }
+        below = Some(current);
         current = parent;
     }
-    Origin::Unknown
+    Placement::Unverified(UnverifiedReason::TooDeep)
+}
+
+/// PRD #1886 (design 2.1, table): the caller class of a connection accepted on
+/// `endpoint`, whose sender the walk placed at `placement` against `panes`.
+pub fn caller_class(
+    endpoint: EndpointClass,
+    placement: Placement,
+    panes: &PaneProcesses,
+) -> CallerClass {
+    let pane_of = |leader: Option<u32>| leader.and_then(|pid| panes.pane_ids.get(&pid).cloned());
+    match (endpoint, placement) {
+        (EndpointClass::Agent, Placement::Pane { leader }) => CallerClass::AgentPane {
+            pane_id: pane_of(leader),
+        },
+        (EndpointClass::Agent, _) => CallerClass::AgentPane { pane_id: None },
+        (EndpointClass::Client, Placement::Person) => CallerClass::Client,
+        (EndpointClass::Client, Placement::Pane { leader }) => {
+            if leader.is_some_and(|pid| panes.person_shells.contains(&pid)) {
+                CallerClass::Client
+            } else {
+                CallerClass::AgentPane {
+                    pane_id: pane_of(leader),
+                }
+            }
+        }
+        (EndpointClass::Client, Placement::Unverified(why)) => CallerClass::Unverified { why },
+        (EndpointClass::Client, Placement::Unsupported(_)) => CallerClass::Client,
+    }
 }
 
 /// [`classify_with`] for the process on the other end of `stream`, against
@@ -297,6 +481,145 @@ pub async fn of_stream_off_worker(
     tokio::task::spawn_blocking(move || of_peer(peer, &registry))
         .await
         .unwrap_or(Origin::Unknown)
+}
+
+/// PRD #1886 (design 2.1): who is calling on an attach connection just
+/// accepted on `endpoint`, decided once, before its first frame is read. The
+/// peer's pid (and, on Linux 6.5 and later, a reference to the exact peer
+/// process, `SO_PEERPIDFD`) is taken from the socket now; the walk runs off
+/// the async worker. A peer whose process reference says it has exited by
+/// the time the walk ends is gone, whatever its pid now names, so a pid
+/// reissued in the accept window is not followed. A walk that panics or is
+/// cancelled reads as gone too.
+pub async fn connection_of(
+    stream: &crate::platform::ipc::IpcStream,
+    registry: &std::sync::Arc<crate::agent_pty::AgentPtyRegistry>,
+    endpoint: EndpointClass,
+) -> Connection {
+    let peer = crate::platform::peercred::peer_pid(stream).ok();
+    let reference = PeerReference::of(stream);
+    let registry = std::sync::Arc::clone(registry);
+    let placed = tokio::task::spawn_blocking(move || {
+        let mut last = PaneProcesses::default();
+        let placement = place_registry(peer, &registry, &mut last);
+        let placement = if reference.exited() {
+            Placement::Unverified(UnverifiedReason::PeerGone)
+        } else {
+            placement
+        };
+        (placement, last)
+    })
+    .await;
+    let (placement, panes) = placed.unwrap_or((
+        Placement::Unverified(UnverifiedReason::PeerGone),
+        PaneProcesses::default(),
+    ));
+    let caller = caller_class(endpoint, placement, &panes);
+    match (&caller, placement) {
+        (CallerClass::Unverified { why }, _) => tracing::warn!(
+            endpoint = endpoint.log_name(),
+            reason = why.log_name(),
+            ?peer,
+            "attach caller could not be placed; it gets the agent set only"
+        ),
+        (CallerClass::Client, Placement::Unsupported(reason)) => {
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    ?reason,
+                    "attach callers cannot be placed on this host; they are served as people"
+                );
+            }
+        }
+        _ => {}
+    }
+    Connection { endpoint, caller }
+}
+
+/// [`place_settled`] for `peer` against `registry`'s panes, on this host,
+/// leaving the snapshot the answer was judged against in `last`.
+fn place_registry(
+    peer: Option<u32>,
+    registry: &crate::agent_pty::AgentPtyRegistry,
+    last: &mut PaneProcesses,
+) -> Placement {
+    let mut snapshot = || {
+        let panes = registry.pane_process_ids();
+        *last = panes.clone();
+        panes
+    };
+    #[cfg(feature = "e2e")]
+    if let Some(lookups) = test_lookups::get(registry) {
+        return place_settled(peer, &mut snapshot, &lookups, Host::current());
+    }
+    place_settled(peer, &mut snapshot, &PLATFORM, Host::current())
+}
+
+/// A reference to the exact process on the other end of a socket, where the
+/// kernel offers one (Linux 6.5 and later, `SO_PEERPIDFD`), so the daemon can
+/// tell that process exited even after its pid number was issued again.
+struct PeerReference {
+    #[cfg(target_os = "linux")]
+    pidfd: Option<std::os::fd::OwnedFd>,
+}
+
+impl PeerReference {
+    #[cfg(target_os = "linux")]
+    fn of(stream: &crate::platform::ipc::IpcStream) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        /// `SO_PEERPIDFD` from `<asm-generic/socket.h>`.
+        const SO_PEERPIDFD: libc::c_int = 77;
+        let mut fd: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `fd` is a stack `c_int` that outlives the call and `len`
+        // is its size; the kernel writes at most `len` bytes. The socket is
+        // the caller's and open for the call. An older kernel answers
+        // ENOPROTOOPT, which leaves no reference.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                SO_PEERPIDFD,
+                &mut fd as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        let pidfd = (rc == 0 && fd >= 0).then(|| {
+            // SAFETY: the kernel just handed this process a new pidfd, which
+            // nothing else owns.
+            unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
+        });
+        Self { pidfd }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn of(_stream: &crate::platform::ipc::IpcStream) -> Self {
+        Self {}
+    }
+
+    /// Whether the referenced process has exited. A pidfd reads as readable
+    /// once its process exits. `false` where there is no reference.
+    #[cfg(target_os = "linux")]
+    fn exited(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let Some(pidfd) = &self.pidfd else {
+            return false;
+        };
+        let mut poll = libc::pollfd {
+            fd: pidfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid `pollfd` on the stack, a zero timeout.
+        let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+        ready > 0 && poll.revents & libc::POLLIN != 0
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn exited(&self) -> bool {
+        false
+    }
 }
 
 /// [`classify_settled`] for the sender `peer` against the processes
@@ -377,22 +700,33 @@ const SETTLE_ATTEMPTS: usize = 4;
 /// rechecked: the others already refuse.
 pub fn classify_settled(
     peer: Option<u32>,
-    mut snapshot: impl FnMut() -> PaneProcesses,
+    snapshot: impl FnMut() -> PaneProcesses,
     lookups: &Lookups,
 ) -> Origin {
+    place_settled(peer, snapshot, lookups, Host::WALKABLE).origin()
+}
+
+/// PRD #1886: [`classify_settled`] answering a [`Placement`]. A walk whose
+/// later snapshots keep adding panes is [`UnverifiedReason::Unsettled`].
+pub fn place_settled(
+    peer: Option<u32>,
+    mut snapshot: impl FnMut() -> PaneProcesses,
+    lookups: &Lookups,
+    host: Host,
+) -> Placement {
     let mut panes = snapshot();
     for _ in 0..SETTLE_ATTEMPTS {
-        let origin = classify_with(peer, &panes, lookups);
-        if !origin.is_person() {
-            return origin;
+        let placement = place_with(peer, &panes, lookups, host);
+        if placement != Placement::Person {
+            return placement;
         }
         let after = snapshot();
         if panes.covers(&after) {
-            return origin;
+            return placement;
         }
         panes = after;
     }
-    Origin::Unknown
+    Placement::Unverified(UnverifiedReason::Unsettled)
 }
 
 #[cfg(test)]
@@ -676,5 +1010,206 @@ mod tests {
         } else {
             assert_eq!(origin, Origin::Unknown);
         }
+    }
+
+    // PRD #1886 (design 2.2): every row of the "walk cannot finish" table,
+    // against the fixture tree above. 910's parent, 911, has no entry.
+    fn hidden_table(pid: u32) -> Option<(u32, u32)> {
+        match pid {
+            910 => Some((911, 910)),
+            _ => table(pid),
+        }
+    }
+
+    const HIDDEN: Lookups = Lookups {
+        session_of: |pid| hidden_table(pid).map(|(_, sid)| sid),
+        parent_of: |pid| hidden_table(pid).map(|(parent, _)| parent),
+    };
+
+    const HIDING: Host = Host {
+        parent_lookups: true,
+        hides_other_users: true,
+    };
+
+    #[test]
+    fn place_with_names_every_row_of_the_design_table() {
+        let panes = panes();
+        // Reached the top: a person; in a pane: that pane's leader.
+        assert_eq!(
+            place_with(Some(101), &panes, &LOOKUPS, Host::WALKABLE),
+            Placement::Person
+        );
+        assert_eq!(
+            place_with(Some(602), &panes, &LOOKUPS, Host::WALKABLE),
+            Placement::Pane { leader: Some(600) }
+        );
+        // No peer credentials.
+        assert_eq!(
+            place_with(None, &panes, &LOOKUPS, Host::WALKABLE),
+            Placement::Unverified(UnverifiedReason::PeerCredentialsUnavailable)
+        );
+        // The peer's own entry is missing: it has gone, on either host.
+        for host in [Host::WALKABLE, HIDING] {
+            assert_eq!(
+                place_with(Some(900), &panes, &HIDDEN, host),
+                Placement::Unverified(UnverifiedReason::PeerGone),
+                "{host:?}"
+            );
+        }
+        // An ancestor's entry is missing: gone where nothing is hidden,
+        // hidden where the host hides other users' processes.
+        assert_eq!(
+            place_with(Some(910), &panes, &HIDDEN, Host::WALKABLE),
+            Placement::Unverified(UnverifiedReason::AncestorGone)
+        );
+        assert_eq!(
+            place_with(Some(910), &panes, &HIDDEN, HIDING),
+            Placement::Unsupported(UnsupportedReason::HiddenAncestor)
+        );
+        // A walk that never ends.
+        let looping = Lookups {
+            session_of: |_| None,
+            parent_of: |pid| Some(pid + 1),
+        };
+        assert_eq!(
+            place_with(Some(10), &panes, &looping, Host::WALKABLE),
+            Placement::Unverified(UnverifiedReason::TooDeep)
+        );
+        // A platform with no parent lookups never walks.
+        let blind = Host {
+            parent_lookups: false,
+            hides_other_users: false,
+        };
+        assert_eq!(
+            place_with(Some(602), &panes, &LOOKUPS, blind),
+            Placement::Unsupported(UnsupportedReason::NoParentLookups)
+        );
+        // Every row keeps the PRD #1790 answer the person-only verbs read.
+        assert_eq!(
+            Placement::Unverified(UnverifiedReason::PeerGone).origin(),
+            Origin::Unknown
+        );
+        assert_eq!(
+            Placement::Unsupported(UnsupportedReason::HiddenAncestor).origin(),
+            Origin::Unknown
+        );
+    }
+
+    #[test]
+    fn place_settled_says_unsettled_when_the_panes_keep_changing() {
+        let mut n = 0;
+        let placement = place_settled(
+            Some(101),
+            || {
+                n += 1;
+                PaneProcesses::running([10_000 + n])
+            },
+            &LOOKUPS,
+            Host::WALKABLE,
+        );
+        assert_eq!(
+            placement,
+            Placement::Unverified(UnverifiedReason::Unsettled)
+        );
+    }
+
+    #[test]
+    fn caller_class_follows_the_endpoint_and_the_pane_kind() {
+        let mut panes = PaneProcesses::running([600]);
+        panes.pane_ids.insert(600, "7".into());
+        let pane = Placement::Pane { leader: Some(600) };
+        // An agent pane: an agent on either endpoint, naming its pane.
+        for endpoint in [EndpointClass::Client, EndpointClass::Agent] {
+            assert_eq!(
+                caller_class(endpoint, pane, &panes),
+                CallerClass::AgentPane {
+                    pane_id: Some("7".into())
+                }
+            );
+        }
+        // A person's shell pane: a client on the client endpoint only.
+        let mut shells = panes.clone();
+        shells.person_shells.insert(600);
+        assert_eq!(
+            caller_class(EndpointClass::Client, pane, &shells),
+            CallerClass::Client
+        );
+        assert!(caller_class(EndpointClass::Agent, pane, &shells).is_agent());
+        // A pane the registry has no record of yet is an agent's.
+        assert!(
+            caller_class(
+                EndpointClass::Client,
+                Placement::Pane { leader: None },
+                &panes
+            )
+            .is_agent()
+        );
+        // A person, or a host the walk cannot work on: a client there.
+        assert_eq!(
+            caller_class(EndpointClass::Client, Placement::Person, &panes),
+            CallerClass::Client
+        );
+        assert_eq!(
+            caller_class(
+                EndpointClass::Client,
+                Placement::Unsupported(UnsupportedReason::HiddenAncestor),
+                &panes
+            ),
+            CallerClass::Client
+        );
+        // A walk that could not finish: unverified on the client endpoint,
+        // an agent on the agent endpoint, whatever the walk says.
+        let unverified = Placement::Unverified(UnverifiedReason::AncestorGone);
+        assert_eq!(
+            caller_class(EndpointClass::Client, unverified, &panes),
+            CallerClass::Unverified {
+                why: UnverifiedReason::AncestorGone
+            }
+        );
+        for placement in [Placement::Person, unverified] {
+            assert!(caller_class(EndpointClass::Agent, placement, &panes).is_agent());
+        }
+    }
+
+    const MOUNTINFO_PLAIN: &str = "\
+22 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+25 1 0:23 / /sys rw,nosuid shared:7 - sysfs sysfs rw
+";
+
+    #[test]
+    fn mountinfo_parser_reads_the_proc_mount_options() {
+        assert!(!mountinfo_hides_other_users(MOUNTINFO_PLAIN));
+        assert!(!mountinfo_hides_other_users(""));
+        // hidepid in its numeric and named forms, and subset=pid, in either
+        // the per-mount or the superblock options.
+        for option in [
+            "hidepid=1",
+            "hidepid=2",
+            "hidepid=invisible",
+            "hidepid=noaccess",
+            "subset=pid",
+        ] {
+            let superblock =
+                format!("22 1 0:21 / /proc rw,nosuid shared:12 - proc proc rw,{option}\n");
+            assert!(mountinfo_hides_other_users(&superblock), "{option}");
+            let per_mount = format!("22 1 0:21 / /proc rw,{option} shared:12 - proc proc rw\n");
+            assert!(mountinfo_hides_other_users(&per_mount), "{option}");
+        }
+        // hidepid=0 hides nothing; neither does a proc mounted elsewhere, nor
+        // another filesystem at /proc's options.
+        assert!(!mountinfo_hides_other_users(
+            "22 1 0:21 / /proc rw - proc proc rw,hidepid=0\n"
+        ));
+        assert!(!mountinfo_hides_other_users(
+            "40 30 0:50 / /run/container/proc rw - proc proc rw,hidepid=2\n"
+        ));
+        assert!(!mountinfo_hides_other_users(
+            "22 1 0:21 / /sys rw - sysfs sysfs rw,hidepid=2\n"
+        ));
+        // The last mount at /proc is the one in effect.
+        let remounted = format!("{MOUNTINFO_PLAIN}60 1 0:70 / /proc rw - proc proc rw,hidepid=2\n");
+        assert!(mountinfo_hides_other_users(&remounted));
+        let unmasked = format!("60 1 0:70 / /proc rw - proc proc rw,hidepid=2\n{MOUNTINFO_PLAIN}");
+        assert!(!mountinfo_hides_other_users(&unmasked));
     }
 }

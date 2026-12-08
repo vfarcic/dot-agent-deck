@@ -2783,6 +2783,16 @@ async fn start(
         // A fresh pane work: the agent comes back as a dashboard pane of its
         // own, which every client shows through the ordinary events.
         work_id: None,
+        // PRD #1886 (design 2.3): the kind the pane was spawned with, or, for
+        // a record an older daemon wrote without one, the kind its frozen
+        // spawn-time fields give; the new launch record keeps it.
+        pane_kind: Some(record.pane_kind.unwrap_or_else(|| {
+            crate::control_plane::PaneKind::migrate(
+                record.agent_type.as_ref(),
+                tab_membership.as_ref(),
+                fresh_item.kind != crate::interrupted_work::ItemKind::Agent,
+            )
+        })),
     };
     // Round 6 (B1): the fence goes on disk before the agent can exist, as
     // wide as this start could need: the conversations it is asked into or
@@ -5111,6 +5121,7 @@ mod tests {
             ..JournalRead::default()
         };
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5251,6 +5262,7 @@ mod tests {
         };
         let sessions = Sessions::of(&read);
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5325,6 +5337,7 @@ mod tests {
         };
         let sessions = Sessions::of(&read);
         let record = |agent_type: Option<AgentType>| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5600,6 +5613,7 @@ mod tests {
         start: Option<u64>,
     ) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: AttemptId::parse(attempt).unwrap(),
@@ -6007,6 +6021,7 @@ mod tests {
     /// folder `team`, working in `cwd`.
     fn team_record(attempt: &AttemptId, cwd: &str, instance: &str, team: &str) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: attempt.clone(),
@@ -6409,6 +6424,7 @@ mod tests {
         let newer = AttemptId::parse("r-live/2").expect("an attempt id");
         let ended = AttemptId::parse("r-live/3").expect("an attempt id");
         let record = |attempt: &AttemptId, cwd: &str| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: attempt.clone(),

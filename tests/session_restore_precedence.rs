@@ -85,6 +85,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         orchestration: None,
     };
     let launch = LaunchRecord {
+        pane_kind: None,
         v: dot_agent_deck::launch_records::SCHEMA_VERSION,
         work: WorkId::parse(work).unwrap(),
         attempt: AttemptId::parse(attempt).unwrap(),

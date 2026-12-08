@@ -1,0 +1,653 @@
+//! What an agent can reach on the deck's control plane (PRD #1886, part A).
+//!
+//! The design is `docs/develop/agent-control-plane.md`; the section numbers
+//! below are that page's.
+//!
+//! - [`PaneKind`]: whether the daemon started a pane as an agent's or as a
+//!   person's plain shell, fixed at spawn from the path that started it
+//!   (section 2.3) and never inferred from the mutable display type.
+//! - [`EndpointClass`]: which of the two attach listeners a connection came
+//!   in on, fixed when the listener is bound (section 4.6).
+//! - [`CallerClass`]: who is calling on one attach connection, decided once
+//!   when the connection is accepted (section 2.1).
+//! - [`agent_access`]: what an agent caller may ask, one exhaustive `match`
+//!   over [`AttachRequest`] (section 3.1).
+//! - [`agent_directory`]: the `ListAgents` reply an agent caller gets, built
+//!   from an allowlist (section 5.4).
+//! - [`agent_endpoint_for`]: the agent endpoint's path, derived from the
+//!   client endpoint's (section 4.3).
+//!
+//! This is cooperative containment, not agent-proof authorization (section
+//! 2.5): it holds for an agent exactly as far as its processes stay in the
+//! pane the deck put them in.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent_pty::{AgentRecord, TabMembership};
+use crate::daemon_protocol::{AttachRequest, AttachResponse};
+use crate::event::AgentType;
+
+/// What kind of pane the daemon started (design 2.3).
+///
+/// Decided by the daemon at the spawn site, before the fork, from the path
+/// that started the pane, stored on the pane's record and in its launch
+/// record, and replayed by every later spawn of that pane (a respawn, a start
+/// over, a restore). Never read from [`AgentRecord::agent_type`], which a hook
+/// can change after the spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaneKind {
+    /// An agent's pane: its callers get the agent set only.
+    Agent,
+    /// A person's plain shell pane: its callers are the person.
+    PersonShell,
+}
+
+impl PaneKind {
+    /// The kind of a pane a client (the TUI, the desktop app, a CLI outside
+    /// the deck) starts with `StartAgent` / `StartPreparedAgent`: a person's
+    /// shell only when it names no recognised agent and carries no
+    /// orchestration seat and no authoring kind. Every other spawn path forces
+    /// [`PaneKind::Agent`].
+    pub fn for_client_start(
+        agent_type: Option<&AgentType>,
+        tab_membership: Option<&TabMembership>,
+        authoring: bool,
+    ) -> Self {
+        let names_agent = agent_type.is_some_and(|t| *t != AgentType::None);
+        let orchestration = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
+        if names_agent || orchestration || authoring {
+            PaneKind::Agent
+        } else {
+            PaneKind::PersonShell
+        }
+    }
+
+    /// The one-time migration of a launch record an older daemon wrote with no
+    /// kind (design 2.3): classified from its frozen spawn-time fields only,
+    /// as [`PaneKind::Agent`] unless every one of them says "a person's
+    /// shell". `dispatched` is whether the record served a dispatched unit or
+    /// a scheduled fire, which the deck starts only as agents.
+    pub fn migrate(
+        agent_type: Option<&AgentType>,
+        tab_membership: Option<&TabMembership>,
+        dispatched: bool,
+    ) -> Self {
+        if dispatched {
+            return PaneKind::Agent;
+        }
+        Self::for_client_start(agent_type, tab_membership, false)
+    }
+}
+
+/// Which attach listener a connection was accepted on (design 4.6). Fixed
+/// when the listener is bound; nothing derives it from a path afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointClass {
+    /// The endpoint the TUI and the desktop app use.
+    Client,
+    /// The endpoint agent panes are handed: it serves the agent set only.
+    Agent,
+}
+
+impl EndpointClass {
+    /// The name the refusal log uses.
+    pub fn log_name(self) -> &'static str {
+        match self {
+            EndpointClass::Client => "client",
+            EndpointClass::Agent => "agent",
+        }
+    }
+}
+
+/// Why the process walk could not place a client-endpoint caller, in the
+/// cases that refuse it client-only requests (design 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnverifiedReason {
+    /// The connecting process was gone (or unreadable) when the daemon looked.
+    PeerGone,
+    /// The kernel reported no peer credentials.
+    PeerCredentialsUnavailable,
+    /// An ancestor's entry disappeared during the walk on a host that does not
+    /// hide other users' processes.
+    AncestorGone,
+    /// The walk did not reach the top within its bound.
+    TooDeep,
+    /// New panes kept starting while the walk was rechecked.
+    Unsettled,
+}
+
+impl UnverifiedReason {
+    /// The name the refusal log uses.
+    pub fn log_name(self) -> &'static str {
+        match self {
+            UnverifiedReason::PeerGone => "peer-gone",
+            UnverifiedReason::PeerCredentialsUnavailable => "peer-credentials-unavailable",
+            UnverifiedReason::AncestorGone => "ancestor-gone",
+            UnverifiedReason::TooDeep => "too-deep",
+            UnverifiedReason::Unsettled => "unsettled",
+        }
+    }
+}
+
+/// Why the process walk cannot work on this host or platform, in the cases
+/// that admit a client-endpoint caller as a person (design 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedReason {
+    /// The platform has no parent lookups, or the daemon cannot read its own
+    /// process entry.
+    NoParentLookups,
+    /// A host that hides other users' processes, and the walk stopped at an
+    /// ancestor of the peer.
+    HiddenAncestor,
+}
+
+/// Who is calling on one attach connection (design 2.1), decided when the
+/// connection was accepted and kept for every frame on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallerClass {
+    /// A person: the TUI, the desktop app, a terminal outside the deck, or a
+    /// person's own plain shell pane.
+    Client,
+    /// A process in an agent's pane, or any caller on the agent endpoint.
+    /// `pane_id` names the pane when the walk found it.
+    AgentPane { pane_id: Option<String> },
+    /// A client-endpoint caller the walk could not place: treated as an agent
+    /// with no pane.
+    Unverified { why: UnverifiedReason },
+}
+
+impl CallerClass {
+    /// Whether the caller gets the agent set only.
+    pub fn is_agent(&self) -> bool {
+        !matches!(self, CallerClass::Client)
+    }
+
+    /// The value of `Hello`'s additive `caller_class` field (design 7.4).
+    pub fn wire_name(&self) -> &'static str {
+        if self.is_agent() { "agent" } else { "client" }
+    }
+
+    /// The class name the refusal log uses.
+    pub fn log_name(&self) -> String {
+        match self {
+            CallerClass::Client => "client".to_string(),
+            CallerClass::AgentPane { .. } => "agent_pane".to_string(),
+            CallerClass::Unverified { why } => format!("unverified ({})", why.log_name()),
+        }
+    }
+
+    /// The pane the refusal log names.
+    pub fn log_pane(&self) -> &str {
+        match self {
+            CallerClass::AgentPane {
+                pane_id: Some(pane),
+            } => pane,
+            _ => "unknown",
+        }
+    }
+}
+
+/// One accepted attach connection's endpoint and caller, fixed at accept.
+#[derive(Debug, Clone)]
+pub struct Connection {
+    pub endpoint: EndpointClass,
+    pub caller: CallerClass,
+}
+
+/// What an agent caller may ask (design 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentAccess {
+    /// Served exactly as for a person.
+    Allowed,
+    /// Served with the scoping of design section 5.
+    AllowedScoped,
+    /// Passed to a handler that already refuses an agent with its own words.
+    OwnRefusal,
+    /// Stopping the deck: the one-time confirmation's ground (design 7). Until
+    /// that exists (part B) it is refused with the standard refusal.
+    Consent,
+    /// Refused with [`crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT`].
+    Refused,
+}
+
+impl AgentAccess {
+    /// Whether the gate lets the request through to its handler.
+    pub fn reaches_handler(self) -> bool {
+        matches!(
+            self,
+            AgentAccess::Allowed | AgentAccess::AllowedScoped | AgentAccess::OwnRefusal
+        )
+    }
+}
+
+/// What an agent caller may ask, per request kind (design 3.1). Exhaustive
+/// with no wildcard arm: a new [`AttachRequest`] variant does not compile
+/// until someone classifies it here.
+pub fn agent_access(request: &AttachRequest) -> AgentAccess {
+    use AgentAccess::*;
+    match request {
+        AttachRequest::Hello { .. }
+        | AttachRequest::AddressedMessage { .. }
+        | AttachRequest::AgentCardCatalog
+        | AttachRequest::ListInterruptedWork { .. }
+        | AttachRequest::ShowInterrupted { .. }
+        | AttachRequest::ReloadSchedules => Allowed,
+        AttachRequest::ListAgents | AttachRequest::CloseAgents { .. } => AllowedScoped,
+        AttachRequest::ReclaimInterrupted { .. }
+        | AttachRequest::DismissInterrupted { .. }
+        | AttachRequest::RestoreInterrupted { .. }
+        | AttachRequest::StartOverInterrupted { .. }
+        | AttachRequest::SendSavedTask { .. } => OwnRefusal,
+        AttachRequest::StopDaemon { .. } => Consent,
+        AttachRequest::StartAgent { .. }
+        | AttachRequest::StopAgent { .. }
+        | AttachRequest::ListOutcomes
+        | AttachRequest::AttachStream { .. }
+        | AttachRequest::Snapshot { .. }
+        | AttachRequest::Resize { .. }
+        | AttachRequest::SetAgentLabel { .. }
+        | AttachRequest::SubscribeEvents { .. }
+        | AttachRequest::SubscribeEventsWithSnapshot { .. }
+        | AttachRequest::SubscribeTurnReplies { .. }
+        | AttachRequest::RunNow { .. }
+        | AttachRequest::DispatchWorktreeClosePreview { .. }
+        | AttachRequest::ListProjects { .. }
+        | AttachRequest::ResolveProject { .. }
+        | AttachRequest::PrepareOrchestration { .. }
+        | AttachRequest::PrepareWorkflow { .. }
+        | AttachRequest::StartPreparedAgent { .. }
+        | AttachRequest::FocusGained { .. }
+        | AttachRequest::AnswerQuestion { .. }
+        | AttachRequest::RecordOrchestratorContext { .. }
+        | AttachRequest::ListDirectories { .. }
+        | AttachRequest::NewAgentOptions { .. }
+        | AttachRequest::SeedLastCommand { .. }
+        | AttachRequest::ProjectTrustState { .. }
+        | AttachRequest::ApproveProjectTrust { .. }
+        | AttachRequest::SetProjectRoleCommands { .. }
+        | AttachRequest::DenyTrustRequest { .. }
+        | AttachRequest::PostMessage { .. }
+        | AttachRequest::GenerateConfig { .. }
+        | AttachRequest::InboxRetry { .. }
+        | AttachRequest::InboxCancel { .. }
+        | AttachRequest::ListInbox { .. }
+        | AttachRequest::RestartDaemon { .. }
+        | AttachRequest::HostMetrics
+        | AttachRequest::ListAgentCards
+        | AttachRequest::InvokeCardAction { .. }
+        | AttachRequest::InvokeCardActionBatch { .. }
+        | AttachRequest::CardCatalogEdit { .. }
+        | AttachRequest::AgentOpened { .. }
+        | AttachRequest::ListFleetViews
+        | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::SendFleetViewMessage { .. }
+        | AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. }
+        | AttachRequest::TypedPressStatus { .. }
+        | AttachRequest::FleetControl { .. }
+        | AttachRequest::AnswerAgentPermission { .. } => Refused,
+        #[cfg(feature = "e2e")]
+        AttachRequest::E2eComposerControl { .. } => Refused,
+    }
+}
+
+/// The `ListAgents` reply an agent caller gets (design 5.4): a fresh
+/// response that names each allowlisted field, never the person's reply with
+/// fields removed, so a field added to [`AttachResponse`] or [`AgentRecord`]
+/// later stays out of an agent's reply until someone adds it here. Carries no
+/// live session, no screen text (no ended roles) and no other enrichment.
+pub fn agent_directory(
+    records: &[AgentRecord],
+    orchestration_roles: Vec<crate::state::OrchestrationRoleRecord>,
+) -> AttachResponse {
+    let records = records.iter().map(directory_record).collect();
+    AttachResponse {
+        ok: true,
+        agent_records: Some(records),
+        orchestration_roles: Some(orchestration_roles),
+        ..AttachResponse::default()
+    }
+}
+
+/// One record of [`agent_directory`]. Every field is named, so a field added
+/// to [`AgentRecord`] fails to compile here until it is classified.
+fn directory_record(record: &AgentRecord) -> AgentRecord {
+    AgentRecord {
+        // Allowlisted: identity, name, folder, seat.
+        id: record.id.clone(),
+        pane_id_env: record.pane_id_env.clone(),
+        display_name: record.display_name.clone(),
+        cwd: record.cwd.clone(),
+        tab_membership: record.tab_membership.clone(),
+        // Everything else is left empty.
+        agent_type: None,
+        rows: 0,
+        cols: 0,
+        live: None,
+        spawned_at_ms: None,
+        cli_name: None,
+        prompt_keys: None,
+        crashed: None,
+        orchestrator_context_path: None,
+        authoring_kind: None,
+        inbox: None,
+        input_held: None,
+        input_discarded: None,
+        project_config_exists: None,
+        restore_warning: None,
+    }
+}
+
+/// The agent endpoint's path for a client endpoint at `client` (design 4.3):
+/// the file name with `-agent` before the extension
+/// (`dot-agent-deck-attach.sock` → `dot-agent-deck-attach-agent.sock`), and
+/// appended where there is none (a Windows pipe name).
+pub fn agent_endpoint_for(client: &Path) -> PathBuf {
+    let stem = client
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = match client.extension() {
+        Some(extension) => format!("{stem}-agent.{}", extension.to_string_lossy()),
+        None => format!("{stem}-agent"),
+    };
+    client.with_file_name(name)
+}
+
+/// Why a daemon's endpoints cannot be bound together, before anything is
+/// unlinked (design 4.6): its derived agent path equals its own client path
+/// or its hook path. The message names the path and says "address already in
+/// use", the kind a live collision fails with too.
+pub fn self_collision(hook: &Path, client: &Path) -> Option<std::io::Error> {
+    let agent = agent_endpoint_for(client);
+    let clash = if agent == client {
+        Some("its own client endpoint")
+    } else if agent == hook {
+        Some("its own hook socket")
+    } else if client == hook {
+        Some("its own hook socket (the client endpoint)")
+    } else {
+        None
+    }?;
+    Some(std::io::Error::new(
+        std::io::ErrorKind::AddrInUse,
+        format!(
+            "address already in use (AddrInUse): the agent endpoint {} would be {clash}; \
+             start the daemon with another attach socket path",
+            agent.display()
+        ),
+    ))
+}
+
+/// A stored answer the `Hello` reply reports to a client (design 7.4).
+/// Part A stores no answer, so the field it rides in is always absent, which
+/// reads as "not allowed".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPermission {
+    pub key: PermissionKey,
+    pub allowed: bool,
+}
+
+/// The behaviours the one-time confirmation can gate (design 7.1). Closed:
+/// an unknown spelling fails to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionKey {
+    /// An agent stopping the deck it runs in.
+    StopDeck,
+}
+
+/// The answer to an `AnswerAgentPermission` from a client while no question
+/// is open, which in part A is always: nothing asks yet.
+pub const NO_OPEN_PERMISSION_QUESTION: &str =
+    "That question is no longer open, so nothing was changed.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn full_record() -> AgentRecord {
+        serde_json::from_value(json!({
+            "id": "7",
+            "pane_id_env": "pane-7",
+            "display_name": "worker",
+            "cwd": "/work",
+            "tab_membership": {"kind":"orchestration","name":"team","role_index":1,
+                "role_name":"worker","is_start_role":false,"orchestration_cwd":"/work",
+                "display_title":"Team","orchestration_id":"team-1"},
+            "agent_type": "claude_code",
+            "rows": 40,
+            "cols": 120,
+            "spawned_at_ms": 5,
+            "cli_name": "claude",
+            "crashed": true,
+            "orchestrator_context_path": "/ctx",
+            "authoring_kind": "dispatcher",
+            "project_config_exists": true,
+            "restore_warning": "careful",
+        }))
+        .unwrap()
+    }
+
+    /// The JSON of the projection carries exactly the allowlisted keys, so a
+    /// field added to either struct later fails here until it is classified.
+    #[test]
+    fn the_agent_directory_carries_exactly_the_allowlisted_keys() {
+        let role = crate::state::OrchestrationRoleRecord {
+            pane_id: "pane-0".into(),
+            role: "orchestrator".into(),
+            orchestration: "team".into(),
+            is_orchestrator: true,
+        };
+        let reply = serde_json::to_value(agent_directory(&[full_record()], vec![role])).unwrap();
+        let keys: Vec<&str> = reply
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut keys = keys;
+        keys.sort_unstable();
+        assert_eq!(keys, ["agent_records", "ok", "orchestration_roles"]);
+        let record = &reply["agent_records"][0];
+        let mut record_keys: Vec<&str> = record
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        record_keys.sort_unstable();
+        assert_eq!(
+            record_keys,
+            ["cwd", "display_name", "id", "pane_id_env", "tab_membership"]
+        );
+        assert_eq!(record["tab_membership"]["orchestration_id"], "team-1");
+        let role = &reply["orchestration_roles"][0];
+        let mut role_keys: Vec<&str> = role
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        role_keys.sort_unstable();
+        assert_eq!(
+            role_keys,
+            ["is_orchestrator", "orchestration", "pane_id", "role"]
+        );
+        // Not one byte of the excluded values survives.
+        let text = reply.to_string();
+        for excluded in ["claude", "/ctx", "careful", "dispatcher"] {
+            assert!(!text.contains(excluded), "{excluded} leaked: {text}");
+        }
+    }
+
+    fn request(value: Value) -> AttachRequest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// A few dangerous kinds and the whole agent set, pinned. The exhaustive
+    /// match keeps every other kind classified at compile time.
+    #[test]
+    fn agent_access_pins_the_dangerous_kinds_and_the_agent_set() {
+        for refused in [
+            json!({"op":"stop-agent","id":"1"}),
+            json!({"op":"attach-stream","id":"1"}),
+            json!({"op":"snapshot","id":"1"}),
+            json!({"op":"list-inbox","bodies":true}),
+            json!({"op":"run-now","name":"x"}),
+            json!({"op":"restart-daemon","expected_version":"x"}),
+            json!({"op":"start-agent","command":"sh","cwd":"/"}),
+            json!({"op":"answer-agent-permission","request_id":"r","key":"stop-deck","allow":true}),
+        ] {
+            assert_eq!(
+                agent_access(&request(refused.clone())),
+                AgentAccess::Refused,
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            agent_access(&request(json!({"op":"stop-daemon","force":true}))),
+            AgentAccess::Consent
+        );
+        assert!(!AgentAccess::Consent.reaches_handler());
+        for allowed in [
+            json!({"op":"hello","client_version":1}),
+            json!({"op":"reload-schedules"}),
+            json!({"op":"agent-card-catalog"}),
+        ] {
+            assert_eq!(agent_access(&request(allowed)), AgentAccess::Allowed);
+        }
+        assert_eq!(
+            agent_access(&request(json!({"op":"list-agents"}))),
+            AgentAccess::AllowedScoped
+        );
+    }
+
+    #[test]
+    fn an_unknown_permission_key_fails_to_parse() {
+        let error = serde_json::from_value::<AttachRequest>(
+            json!({"op":"answer-agent-permission","request_id":"r","key":"stop-everything","allow":true}),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("stop-everything"), "{error}");
+    }
+
+    #[test]
+    fn the_agent_endpoint_is_the_client_name_with_agent_before_the_extension() {
+        assert_eq!(
+            agent_endpoint_for(Path::new("/run/user/1000/dot-agent-deck-attach.sock")),
+            Path::new("/run/user/1000/dot-agent-deck-attach-agent.sock")
+        );
+        assert_eq!(
+            agent_endpoint_for(Path::new("/tmp/client")),
+            Path::new("/tmp/client-agent")
+        );
+    }
+
+    #[test]
+    fn a_daemon_whose_agent_path_is_its_hook_or_client_path_refuses() {
+        let error = self_collision(Path::new("/s/self-agent.sock"), Path::new("/s/self.sock"))
+            .expect("the hook socket is the derived agent path");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(error.to_string().contains("/s/self-agent.sock"), "{error}");
+        assert!(self_collision(Path::new("/s/hook.sock"), Path::new("/s/attach.sock")).is_none());
+        assert!(self_collision(Path::new("/s/a.sock"), Path::new("/s/a.sock")).is_some());
+    }
+
+    #[test]
+    fn a_client_start_is_a_person_shell_only_without_agent_seat_or_authoring() {
+        let seat = TabMembership::Orchestration {
+            name: "t".into(),
+            role_index: 0,
+            role_name: "o".into(),
+            is_start_role: true,
+            orchestration_cwd: None,
+            display_title: None,
+            orchestration_id: None,
+        };
+        assert_eq!(
+            PaneKind::for_client_start(None, None, false),
+            PaneKind::PersonShell
+        );
+        assert_eq!(
+            PaneKind::for_client_start(Some(&AgentType::None), None, false),
+            PaneKind::PersonShell
+        );
+        assert_eq!(
+            PaneKind::for_client_start(Some(&AgentType::ClaudeCode), None, false),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            PaneKind::for_client_start(None, Some(&seat), false),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            PaneKind::for_client_start(None, None, true),
+            PaneKind::Agent
+        );
+    }
+
+    /// Kindless records (an older daemon's) are agents unless every frozen
+    /// field says a person's shell; a stored kind round-trips.
+    #[test]
+    fn a_kindless_record_migrates_from_its_frozen_fields() {
+        assert_eq!(PaneKind::migrate(None, None, false), PaneKind::PersonShell);
+        assert_eq!(PaneKind::migrate(None, None, true), PaneKind::Agent);
+        assert_eq!(
+            PaneKind::migrate(Some(&AgentType::Codex), None, false),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            serde_json::to_value(PaneKind::PersonShell).unwrap(),
+            json!("person-shell")
+        );
+        assert_eq!(
+            serde_json::from_value::<PaneKind>(json!("agent")).unwrap(),
+            PaneKind::Agent
+        );
+    }
+
+    #[test]
+    fn the_caller_class_reports_agent_for_every_restricted_caller() {
+        assert_eq!(CallerClass::Client.wire_name(), "client");
+        assert_eq!(
+            CallerClass::AgentPane { pane_id: None }.wire_name(),
+            "agent"
+        );
+        assert_eq!(
+            CallerClass::Unverified {
+                why: UnverifiedReason::PeerGone
+            }
+            .wire_name(),
+            "agent"
+        );
+    }
+
+    /// PRD #1886 (design 4.6): a live listener at the path is never replaced;
+    /// a stale inode is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exclusive_bind_keeps_a_live_listener_and_replaces_a_stale_one() {
+        use std::os::unix::fs::MetadataExt;
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let live = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        let before = std::fs::metadata(&path).unwrap().ino();
+        let err = crate::daemon_protocol::bind_endpoint_exclusive(&path)
+            .err()
+            .expect("a live listener is not replaced");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(err.to_string().contains(path.to_str().unwrap()), "{err}");
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), before);
+        // Closed, the inode is stale: the next bind takes the path and
+        // accepts there (the filesystem may hand the new inode the old number).
+        drop(live);
+        let _rebound = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+    }
+}

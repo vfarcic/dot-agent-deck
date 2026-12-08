@@ -1838,6 +1838,7 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
     let journal = tracker.journal().unwrap();
     let work = tracker.mint().unwrap();
     let record = crate::launch_records::LaunchRecord {
+        pane_kind: None,
         v: crate::launch_records::SCHEMA_VERSION,
         work: work.clone(),
         attempt: AttemptId::new("r9", 1).unwrap(),
@@ -2567,6 +2568,7 @@ fn pending_cleanup_reads_real_held_free_and_missing_run_locks() {
     crate::launch_records::write(
         state.path(),
         &crate::launch_records::LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work,
             attempt: AttemptId::new("run1", 1).unwrap(),

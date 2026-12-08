@@ -259,11 +259,20 @@ pub async fn run_daemon_stop(
     force: bool,
 ) -> Result<StopOutcome, StopError> {
     let asked = if force {
+        // PRD #1886 (design 6): `--force` asks too, so an agent in a deck pane
+        // is sent the daemon's own guarded stop rather than a signal. A
+        // `Hello` that fails leaves `--force` what it was, since a daemon that
+        // answers nothing must still be stoppable this way.
+        if let Ok(StopGuard::Agent { pid }) = ask_stop_guard(endpoint).await {
+            return stop_over_local_wire(endpoint, pid, true).await;
+        }
         None
     } else {
         match ask_stop_guard(endpoint).await? {
             StopGuard::NoDaemon => return Ok(StopOutcome::NoDaemonRunning),
-            StopGuard::Guarded { pid } => return stop_over_local_wire(endpoint, pid).await,
+            StopGuard::Guarded { pid } | StopGuard::Agent { pid } => {
+                return stop_over_local_wire(endpoint, pid, false).await;
+            }
             StopGuard::Older { pid } => Some(pid),
         }
     };
@@ -389,6 +398,9 @@ enum StopGuard {
     Guarded { pid: u32 },
     /// It answered and does not: an older daemon, this process.
     Older { pid: u32 },
+    /// PRD #1886: it classed this caller as an agent in one of its panes, so
+    /// the stop is the daemon's to decide and is never a signal.
+    Agent { pid: u32 },
     /// None is running.
     NoDaemon,
 }
@@ -424,7 +436,9 @@ async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError
     if !resp.ok {
         return Err(unchecked(resp.error.unwrap_or_default()));
     }
-    Ok(if supports_wire_stop(resp.capabilities.as_deref()) {
+    Ok(if resp.caller_class.as_deref() == Some("agent") {
+        StopGuard::Agent { pid }
+    } else if supports_wire_stop(resp.capabilities.as_deref()) {
         StopGuard::Guarded { pid }
     } else {
         StopGuard::Older { pid }
@@ -441,6 +455,7 @@ async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError
 async fn stop_over_local_wire(
     endpoint: &LocalEndpoint,
     probed: u32,
+    force: bool,
 ) -> Result<StopOutcome, StopError> {
     let Some(stream) = connect_daemon(endpoint.path()).await? else {
         return Ok(StopOutcome::NoDaemonRunning);
@@ -451,7 +466,7 @@ async fn stop_over_local_wire(
             "another daemon took over while the stop was being decided".into(),
         ));
     }
-    match request_wire_stop(stream, false, WIRE_STOP_REQUEST_TIMEOUT).await {
+    match request_wire_stop(stream, force, WIRE_STOP_REQUEST_TIMEOUT).await {
         Ok(()) => {}
         Err(StopError::Refused(refusal)) => return Err(local_refusal(endpoint, *refusal).await),
         Err(e) => return Err(e),
@@ -2279,7 +2294,7 @@ mod local_stop_tests {
             _ => None,
         });
         let probed = std::process::id() + 1;
-        let stopped = stop_over_local_wire(&daemon.endpoint, probed).await;
+        let stopped = stop_over_local_wire(&daemon.endpoint, probed, false).await;
         assert!(
             matches!(stopped, Err(StopError::Unchecked(_))),
             "{stopped:?}"

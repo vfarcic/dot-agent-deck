@@ -1716,6 +1716,7 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
             crate::launch_records::write(
                 state.path(),
                 &LaunchRecord {
+                    pane_kind: None,
                     v: SCHEMA_VERSION,
                     work,
                     attempt: AttemptId::new(RUN, agent).unwrap(),
