@@ -20579,3 +20579,21 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** Ctrl+n and Space open a new-agent form with Run in: Local / Substrate; Tab reaches Command then Run in, Right selects Substrate and Enter starts through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
 - **Does not assert:** the desktop form, real Substrate provisioning or a real agent.
 - **Platform coverage:** mac+linux.
+
+#### substrate/kind
+
+##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.
+- **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the KinD cluster (`DAD_SUBSTRATE_KIND_KUBECONFIG`) or its agent image, as in CI.
+- **Agent:** shell, in an actor from the deck's agent image on the KinD cluster `scripts/substrate-kind.sh up` creates.
+- **Asserts:** a daemon with complete settings offers Substrate; a start with Run in: Substrate creates the template and actor, the agent's first line and a typed line come back through the router, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
+- **Does not assert:** a real agent or the Anthropic key's route (`substrate/live/001`), either client's form (`substrate/pane/001`), reconnecting across a cut (`substrate/host/003`), or a cluster other than KinD.
+- **Platform coverage:** linux (Docker Engine; the script refuses Docker Desktop).
+
+#### substrate/live
+
+##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_substrate_live.rs`); needs the KinD cluster, its agent image and `ANTHROPIC_API_KEY`.
+- **Agent:** Claude Code (Haiku), interactive, in an actor; the key reaches the model through Substrate's egress gateway from a Kubernetes Secret, and the actor holds only a placeholder.
+- **Asserts:** the TUI's New agent form starts Claude Code with Run in: Substrate; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
+- **Does not assert:** the desktop app, delegation or mail between agents, suspend, or an agent other than Claude Code.
+- **Platform coverage:** linux (Docker Engine).

@@ -333,6 +333,21 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-run-in",
+        description: "The New agent form of a deck that offers Substrate, with Run in: Substrate chosen before starting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-pane",
+        description: "An agent started with Run in: Substrate at work, its card and pane wearing the Substrate badge.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-reconnecting",
+        description: "The same agent while the deck reconnects to its sandbox: the badge reads Substrate · reconnecting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],

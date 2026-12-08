@@ -11,6 +11,10 @@ scripts/substrate-kind.sh up       # create the cluster, install Substrate, expo
 scripts/substrate-kind.sh status   # is it up, did this script create it, and what are its addresses
 scripts/substrate-kind.sh env      # print the env file
 scripts/substrate-kind.sh atespace team-b   # create another atespace
+scripts/substrate-kind.sh image    # rebuild the agent image from this checkout and record its digest
+scripts/substrate-kind.sh workerpool        # (re)create the WorkerPool agents run on
+scripts/substrate-kind.sh secret   # opt-in: this shell's ANTHROPIC_API_KEY into a Secret in the cluster
+scripts/substrate-kind.sh secret-delete     # delete that Secret and its grant again
 scripts/substrate-kind.sh down     # delete the cluster (tools and checkout stay as a cache)
 scripts/substrate-kind.sh down --purge      # also delete the tools and the Substrate checkout
 scripts/substrate-kind.sh claim    # record a cluster an earlier version of this script created
@@ -28,12 +32,8 @@ dot-agent-deck substrate set router "$DAD_SUBSTRATE_KIND_ROUTER"
 dot-agent-deck substrate set kubeconfig "$DAD_SUBSTRATE_KIND_KUBECONFIG"
 dot-agent-deck substrate set context "$DAD_SUBSTRATE_KIND_CONTEXT"
 dot-agent-deck substrate set atespace "$DAD_SUBSTRATE_KIND_ATESPACE"
-# The image must be pinned by digest. Name an image you pushed to the cluster's local registry;
-# the registry's address follows KIND_REGISTRY_PORT (an env file from an older up lacks it).
-image_name='counter'
-registry="${DAD_SUBSTRATE_KIND_REGISTRY:-localhost:${KIND_REGISTRY_PORT:-5001}}"
-digest="$(crane digest "${registry}/${image_name}")"
-dot-agent-deck substrate set image "${registry}/${image_name}@${digest}"
+# The deck's agent image, which up (or image) built and pushed, pinned by its digest.
+dot-agent-deck substrate set image "$DAD_SUBSTRATE_KIND_IMAGE"
 dot-agent-deck substrate test
 ```
 
@@ -43,6 +43,19 @@ The KinD-backed test, `substrate/check/003` (`tests/e2e_substrate_check.rs`), do
 DAD_SUBSTRATE_KIND_KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-2662" \
   cargo test-e2e check_003_substrate_test_passes_every_piece_against_kind
 ```
+
+Two more KinD tests run an agent in an actor, from the image `up` built:
+
+- `substrate/kind/001` (`tests/e2e_substrate_kind.rs`, lane 1): a shell agent, reached through the router, echoes a typed line, and stopping it deletes its actor. It prints `SKIP:` without the cluster or without `DAD_SUBSTRATE_KIND_IMAGE` in the env file.
+- `substrate/live/001` (`tests/e2e_substrate_live.rs`, lane 2): Claude Code on Haiku in an actor, driven through the TUI, writes a sentinel file in the actor. It runs `secret` itself and `secret-delete` when it ends, pass or fail, so the key is in the cluster only while the test runs.
+
+```sh
+export DAD_SUBSTRATE_KIND_KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-2662"
+cargo test-e2e kind_001
+DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo test-e2e-live live_001
+```
+
+**Rebuild the image after changing the agent host** (`src/agent_host/`, or anything it links): the actor runs the deck binary baked into the image, not the one cargo just built, so `scripts/substrate-kind.sh image` is what puts the change in the cluster. A first build compiles the deck in Docker and takes several minutes. The daemon side (`src/substrate/`, `src/agent_link/`) runs from cargo's build and needs no rebuild.
 
 ## What it sets up
 
@@ -58,7 +71,10 @@ DAD_SUBSTRATE_KIND_KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-266
 | Control API | NodePort 30443 on the node's address, plus a NetworkPolicy admitting it from any source (Substrate otherwise admits the control API only from namespaces labelled `ate.dev/api-access=true`) |
 | Router | NodePort 30844 on the node's address, to the router's CONNECT-TLS listener |
 | Atespace | `dad-kind` (`DAD_SUBSTRATE_ATESPACE` overrides it) |
-| Env file | `.substrate-kind/substrate-kind-<cluster>.env`: the kubeconfig path, context, both addresses and the atespace; no secret |
+| Agent image | `localhost:5001/dot-agent-deck-agent`, built from `images/agent/Dockerfile` (the deck binary compiled from this checkout, Claude Code, and the tools an agent uses), recorded by digest as `DAD_SUBSTRATE_KIND_IMAGE` |
+| WorkerPool | `dad-workers/dot-agent-deck`: two gVisor workers from the worker image the counter demo leaves behind, each limited to 2 CPU and 3Gi, so one actor of the tests' size (1 CPU, 2Gi) fits on each. It has no `workerSelector` to match: Substrate v1.0.1 schedules a template without one on any worker |
+| Anthropic key (opt-in) | `secret` writes the Secret `dad-secrets/anthropic` (key `api-key`) from the shell's `ANTHROPIC_API_KEY` through a pipe, and the credential provider's namespace policy (`ate-system/k8s-credential-provider-namespace-policy`) that lets the atespace resolve it; the env file records only its name, as `DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET`. `secret-delete` removes both |
+| Env file | `.substrate-kind/substrate-kind-<cluster>.env`: the kubeconfig path, context, both addresses, the atespace, the agent image and, while `secret` holds one, the Secret's name; no secret |
 
 `.substrate-kind/` is gitignored and disk-backed. Never move it, or `DAD_SUBSTRATE_KIND_DIR`, to `/tmp` or another tmpfs (CLAUDE.md rule 14); the script refuses a tmpfs. Docker keeps the node image and the local registry's data in its own storage.
 
@@ -81,3 +97,5 @@ The M1 spike hit three things in Substrate's installer, and the script handles e
 - **The exposure is development-only.** A real cluster's operator decides how the daemon reaches the control API and the router; the NodePorts and the open NetworkPolicy here are for a cluster on the developer's own machine. The control API still requires TLS and a token, and the router a client certificate.
 - **The control API token** is minted through the kubeconfig for Substrate's shared `ate-client` service account, which Substrate's default install makes a bootstrap owner, so it is an editor of every atespace. The deck reports which principal it authenticated as, and says how far that one reaches; a user narrows it with `token_file` (`docs/substrate.md`, "The control API token").
 - **Moving the pin** means changing `SUBSTRATE_COMMIT` and `SUBSTRATE_VERSION` in the script, and kind and kubectl with them when Substrate's own pins move, then regenerating the deck's control API client with `scripts/substrate-proto-gen.sh`, which compiles Substrate's `ateapi.proto` with a Rust protobuf compiler (there is no `protoc` on the box) and rewrites `src/substrate/ateapi_v1.rs`. Measure the router's answer again too: the check accepts only the status the pinned router answers its `CONNECT` for a missing actor once it has accepted the identity (`ACCEPTED_STATUS` in `src/substrate/router.rs`, `200` for v1.0.1, measured against this cluster on 2026-12-08), so run `substrate/check/003` against the new version and read its `router` line.
+- **A crashed template stays crashed.** When the agent host does not answer its wakeup probe, the template's golden actor fails and `kubectl ate get actor-templates -a dad-kind` shows an error; every actor from that template then fails too. The deck names a template by its image digest and a hash of its spec, so a rebuilt image or a change to the spec gets a fresh template; a crash with neither changed (a worker that was not ready, say) keeps the broken one, so delete it (`kubectl ate delete actor-template <name> -a dad-kind`) before trying again. `kubectl ate` here is `go run ./cmd/kubectl-ate --kubeconfig ../kubeconfig-dad-substrate-2662 --context kind-dad-substrate-2662` from `.substrate-kind/src`.
+- **A test that is killed leaves its actor.** Stopping the agent, or the daemon, deletes it; a test interrupted before that leaves an actor named `p<pane>-<8 hex>`. List them with `kubectl ate get actors -a dad-kind` and delete them by name.

@@ -150,7 +150,7 @@ description = "Bootstrap commands for a Linux or macOS host, the reverse-tunnel 
 [[page]]
 slug = "substrate"
 title = "Run Agents in Agent Substrate"
-description = "Connect a deck in DOT Deck to an Agent Substrate cluster from the desktop app (Settings → Substrate), the TUI (,) or dot-agent-deck substrate show/set/test: what you bring, each setting, the connection check and how to fix each failing piece, and what the router identity reaches. Running agents in Substrate arrives in a following release."
+description = "Connect a deck in DOT Deck to an Agent Substrate cluster from the desktop app (Settings → Substrate), the TUI (,) or dot-agent-deck substrate show/set/test: what you bring, each setting, the connection check and how to fix each failing piece, and what the router identity reaches; then run an agent in Substrate with Run in: Substrate in the New agent form, the Substrate badge and its starting and reconnecting states, the Anthropic key through Substrate's gateway, and what does not work in Substrate yet."
 
 [[page]]
 slug = "keyboard-shortcuts"

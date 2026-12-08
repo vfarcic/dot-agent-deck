@@ -1720,3 +1720,37 @@ desktopScenario("substrate-check-router-fail", async (page) => {
   await expect(report).toContainText("The deck cannot use Substrate yet");
   await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
 });
+
+// PRD #2662 M2 — the New agent dialog of a deck that offers Substrate
+// (`substrate=1`), with Run in: Substrate chosen and nothing started yet.
+desktopScenario("substrate-run-in", async (page) => {
+  await projectInNewAgent(page, "&substrate=1");
+  const substrate = page.getByTestId("new-agent-run-in-substrate");
+  await substrate.click();
+  await expect(substrate).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "false");
+  await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
+});
+
+// Start the dialog's agent with Run in: Substrate on a deck whose fixture
+// reports its link as `state` (`1` for connected), and wait for its pane.
+async function startInSubstrate(page: Page, state: string): Promise<void> {
+  await projectInNewAgent(page, `&substrate=${state}`);
+  await page.getByTestId("new-agent-run-in-substrate").click();
+  await page.getByTestId("new-agent-start").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.locator(".xterm-screen canvas").first()).toBeVisible();
+}
+
+// The started agent's pane, wearing the Substrate badge while it works.
+desktopScenario("substrate-pane", async (page) => {
+  await startInSubstrate(page, "1");
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+});
+
+// The same pane while the deck reconnects to the agent's sandbox.
+desktopScenario("substrate-reconnecting", async (page) => {
+  await startInSubstrate(page, "reconnecting");
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · reconnecting");
+});

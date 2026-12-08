@@ -1,6 +1,6 @@
 # Run Agents in Agent Substrate
 
-DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that runs AI coding agents in their own sandboxes. This release connects a deck and checks the connection; running the deck's agents in Substrate arrives in a following release, and until then every agent still runs on the deck's own machine. Open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate show`.
+DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that runs AI coding agents in their own sandboxes. Connect a deck once, then choose **Run in: Substrate** in the **New agent** form to run that agent in the cluster instead of on the deck's machine, while you work with it from its pane as usual. To connect, open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate show`.
 
 ## What you bring
 
@@ -66,6 +66,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `token_file` | no | a token minted through the kubeconfig for Substrate's `ate-client` service account (see [The control API token](#the-control-api-token)) | A file on the deck's machine holding a control API token with the editor role on the atespace. |
 | `atespace` | no | `dot-agent-deck-<deck id>` | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
 | `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
+| `anthropic_key_secret` | no | — | The Kubernetes Secret holding the Anthropic API key for Claude Code agents in Substrate, as `namespace/secret/key`. It names the Secret; the key itself is never in the settings (see [Run an agent in Substrate](#run-an-agent-in-substrate)). |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Each agent's disk by default. |
@@ -76,7 +77,11 @@ When `kubeconfig` is unset and the daemon's `KUBECONFIG` names several files, th
 
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. It stops after about 100 seconds: a piece still running then fails and says so, and the pieces after it are skipped. The CLI, the TUI and the desktop app wait up to two minutes for it, and up to 15 seconds for reading or saving a setting; when the deck's daemon does not answer in that time, they say so. For a setting they say the change was not confirmed, since it may or may not have been saved; the TUI and the desktop app then close the edit and read the settings again, so the form shows what the deck has stored, and the CLI asks you to run `dot-agent-deck substrate show`. In the cluster, it gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again; if that delete fails, or the check runs out of time before the delete is confirmed, the Router identity line fails and names the request, with the command to delete it.
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. It stops after about 100 seconds: a piece still running then fails and says so, and the pieces after it are skipped. The CLI, the TUI and the desktop app wait up to two minutes for it, and up to 15 seconds for reading or saving a setting; when the deck's daemon does not answer in that time, they say so.
+
+For a setting, the clients say the change was not confirmed, since it may or may not have been saved; the TUI and the desktop app then close the edit and read the settings again, so the form shows what the deck has stored, and the CLI asks you to run `dot-agent-deck substrate show`.
+
+In the cluster, the check gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again; if that delete fails, or the check runs out of time before the delete is confirmed, the Router identity line fails and names the request, with the command to delete it.
 
 ```text
 [ok  ] Settings: Every required setting is set.
@@ -100,6 +105,40 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. A pass proves the deck's identity and its route to the router, not that any agent is reachable. | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. Any other answer, such as a server error, fails this line and names what the router said. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow.
+
+## Run an agent in Substrate
+
+Once a deck's connection check passes, its **New agent** form offers **Run in**, with **Local** (the deck's own machine, the default) and **Substrate**. Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.*` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
+
+- **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
+- **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
+
+The **Run in** row shows only when the deck's settings are complete and its daemon is current, and only with **Mode** at **No mode**: an orchestration or an authoring mode always runs on the deck's machine. A scheduled agent's form has no **Run in** row.
+
+The agent's card and its pane's border carry a badge that says where it runs:
+
+| Badge | Means |
+| --- | --- |
+| `Substrate · starting` | The deck is creating the agent's sandbox and waiting for it to come up. The first agent from a new image or size takes longest, up to a few minutes; later ones start faster. |
+| `Substrate` | The agent is running in Substrate and the deck is connected to it. |
+| `Substrate · reconnecting` | The deck lost its connection to the sandbox and is reconnecting. The agent keeps working; what you type waits and is delivered once, and its output arrives when the connection is back. If the deck was away long enough for the agent to write a lot, the pane says that part of the output was cut. |
+| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted. Stop the agent and start a new one. |
+
+**Claude Code needs the Anthropic key in the cluster, not on the deck.** Put the key in a Kubernetes Secret, allow Substrate's credential provider to read it for the deck's atespace (its `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, described in Substrate's docs), and run `dot-agent-deck substrate set anthropic_key_secret <namespace>/<secret>/<key>`. The deck gives the sandbox only a placeholder, and Substrate's gateway puts the real key on the agent's requests to `api.anthropic.com` on their way out of the sandbox, so the agent never holds it. Claude Code is the only agent the deck sets up for Substrate in this release, and its card shows its status as a local agent's does.
+
+**What happens to the agent when a client or the deck goes away:**
+
+- Closing the TUI or the desktop app, or detaching from the deck, leaves the agent running; attach again to find it.
+- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, including the files it wrote.
+- Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. The daemon waits a few seconds for the deletes; a sandbox it could not delete in that time, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
+
+**What does not work in Substrate yet:**
+
+- Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
+- Delegation, mail and the doorbell between agents, so an orchestration's roles run on the deck's machine.
+- Suspending an idle agent to free the cluster.
+- Choosing where each role of an orchestration runs.
+- Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.
 
 ## The control API token
 

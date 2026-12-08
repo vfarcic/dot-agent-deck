@@ -339,8 +339,48 @@ fn capture_unless(
             assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
         }
     }
+    if SANDBOX_PATH_SCENES.contains(&scenario) {
+        page = scrub_sandbox_paths(&page);
+        for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"] {
+            assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
+        }
+    }
     write_page(scenario, &page);
     true
+}
+
+/// The scenes whose frame shows the harness's sandbox path outside a field
+/// [`capture_unless`] rewrites by name: the form's Dir and the status line's
+/// "Created agent … in <dir>".
+const SANDBOX_PATH_SCENES: &[&str] = &[
+    "substrate-run-in",
+    "substrate-pane",
+    "substrate-reconnecting",
+];
+
+/// Every sandbox path in a rendered page, from its root to the end of its
+/// run of text, replaced by the docs project's path padded to the same width,
+/// so no cell moves.
+fn scrub_sandbox_paths(page: &str) -> String {
+    const DISPLAY: &str = "/home/dev/demo-project";
+    let mut out = String::with_capacity(page.len());
+    let mut rest = page;
+    while let Some(at) = rest.find("/var/tmp/dad-e2e-") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| c == '<' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let width = tail[..end].chars().count();
+        assert!(
+            DISPLAY.len() <= width,
+            "a sandbox path is narrower than the shown one"
+        );
+        out.push_str(&format!("{DISPLAY:<width$}"));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Write a rendered frame as `<scenario>-tui.html`.
@@ -4110,5 +4150,132 @@ fn docs_screenshot_substrate_check_router_fail() {
             && grid.contains("[FAIL] Router: The router at router.example.test:443 did not confirm")
             && grid.contains("[ok  ] Router identity:")
             && grid.contains("The deck cannot use Substrate yet")
+    });
+}
+
+/// What the Substrate scenes' agent runs, on the deck's direct test host (the
+/// same agent host an actor runs, without a cluster): a stand-in that prints
+/// a line of work for each line typed to it and reports itself working.
+const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
+                                  printf 'Ready for a task.\\n'\n\
+                                  while IFS= read -r line; do\n\
+                                  printf '> %s\\nReading tests/checkout_test.rs\\nRunning cargo test checkout\\n' \"$line\"\n\
+                                  \"$DOT_AGENT_DECK_EXE\" agent-event --type running\n\
+                                  done\n";
+
+/// The New agent form of a deck that offers Substrate, through the direct
+/// test host, with the stand-in typed as its command and Run in: Substrate
+/// chosen; nothing started yet.
+fn substrate_form() -> TuiDeck {
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder
+            .with_launch_subdir(DOCS_PROJECT_DIR)
+            .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+    });
+    deck.wait_for_string("No active agents");
+    std::fs::write(
+        deck.workdir().join(DOCS_PROJECT_DIR).join("agent.sh"),
+        SUBSTRATE_STAND_IN,
+    )
+    .expect("write the stand-in");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("Run in:");
+    // Mode, Name, Command, Run in: Right picks Substrate.
+    deck.send_keys(b"\t\t");
+    deck.send_keys(b"sh agent.sh");
+    deck.send_keys(b"\t\x1b[C");
+    // The flip has no text of its own to wait for.
+    std::thread::sleep(Duration::from_millis(500));
+    deck
+}
+
+/// Whether the form shows its Run in row. The chosen value is drawn
+/// reversed, which the grid's text does not carry; [`substrate_form`] waits
+/// for the key to land before a capture.
+fn run_in_substrate_chosen(grid: &str) -> bool {
+    grid.lines()
+        .any(|line| line.contains("Run in:") && line.contains("[Substrate]"))
+}
+
+/// Scenario: Open the New agent form on a deck that offers Substrate, type a
+/// command and choose Run in: Substrate with Right. Capture the form before
+/// it starts anything.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_run_in() {
+    html_dir();
+    let deck = substrate_form();
+    capture(&deck, "substrate-run-in", |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains("sh agent.sh")
+            && run_in_substrate_chosen(grid)
+    });
+}
+
+/// Start the form's agent and give it a task, so its card reads Thinking.
+fn substrate_working(deck: &TuiDeck) {
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Ready for a task.");
+    deck.send_keys(b"Fix the flaky checkout test\r");
+    deck.wait_for_string("Running cargo test checkout");
+}
+
+/// Scenario: Start the stand-in with Run in: Substrate and type it a task.
+/// Capture the deck with the agent's pane open and its card wearing the
+/// Substrate badge while it works.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_pane() {
+    html_dir();
+    let deck = substrate_form();
+    substrate_working(&deck);
+    capture(&deck, "substrate-pane", |grid| {
+        grid.contains("Running cargo test checkout")
+            && grid.contains("Thinking")
+            && grid.contains("Substrate")
+            && !grid.contains("reconnecting")
+            && !grid.contains("starting")
+    });
+}
+
+/// Scenario: Start the stand-in with Run in: Substrate, type it a task, then
+/// cut the link to its host and hold it down. Capture the card and the pane's
+/// border reading `Substrate · reconnecting`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_reconnecting() {
+    html_dir();
+    let deck = substrate_form();
+    substrate_working(&deck);
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records
+        .first()
+        .and_then(|r| r.pane_id_env.clone())
+        .expect("the agent's pane id");
+    let pointer = deck
+        .home_dir()
+        .parent()
+        .expect("the sandbox root")
+        .join("state/sd")
+        .join(format!("{pane}.current"));
+    assert!(
+        common::wait_for_path(&pointer, Duration::from_secs(20)),
+        "the direct host's pointer: {}",
+        pointer.display()
+    );
+    let host = PathBuf::from(
+        std::fs::read_to_string(&pointer)
+            .expect("read the host pointer")
+            .trim(),
+    );
+    std::fs::write(
+        host.join(dot_agent_deck::agent_host::E2E_DROP_LINK_FILE),
+        "cut",
+    )
+    .expect("cut the link");
+    capture(&deck, "substrate-reconnecting", |grid| {
+        grid.contains("Substrate · reconnecting") && grid.contains("Running cargo test checkout")
     });
 }
