@@ -363,6 +363,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "collector-upgrade",
+        description: "The TUI as a current v0.47.0 CLI whose release resource collector beside it is one release behind: the footer's badge naming the collector, and the upgrade dialog it opens with the collector's own plan at its question, saying the CLI is left as it is (issue #2465).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "local-collector-upgrade",
+        description: "The desktop Dashboard with the app and a downloaded Linux CLI current and the release resource collector beside the CLI one release behind: no app-wide banner, Upgrade the resource collector on the Local daemon section, and the dialog it opens with the collector's plan at its question (issue #2465).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "settings-voice",
         description: "Desktop Voice settings.",
         clients: &[Client::Desktop],
