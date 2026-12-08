@@ -208,7 +208,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/consent-render/002 — Hostile labels leave the warning and choices visible at narrow width.
 - **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), shared hostile-label fixture, 60-column insta snapshot.
 - **Agent:** none.
-- **Asserts:** unsafe controls and direction characters disappear, labels stay quoted on single rows, and the complete warning, both choices and key hints remain visible with a long folder.
+- **Asserts:** unsafe controls and direction characters disappear, cut labels end with an ellipsis inside their quotes on single rows, and the complete warning, both choices and key hints remain visible with a long folder.
 - **Does not assert:** daemon label transport (consent/009 and consent-tui/003 cover it).
 - **Platform coverage:** all.
 
@@ -222,7 +222,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/consent-render/004 — A terminal too small for the whole question shows a notice instead.
 - **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
 - **Agent:** none.
-- **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable.
+- **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable; at every width from 32 to 60 columns, coder and a long pane name with a long folder show whole labels or nonempty prefixes ending with an ellipsis inside their quotes, with both choices and the pane sentence's suffix visible, and coder stays whole where it fits.
 - **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
 - **Platform coverage:** all.
 

@@ -48,6 +48,13 @@ fn shown(buffer: &Buffer) -> String {
     )
 }
 
+fn is_whole_or_ellipsized_label(label: &str, name: &str) -> bool {
+    label == name
+        || label
+            .strip_suffix('…')
+            .is_some_and(|prefix| !prefix.is_empty() && prefix != name && name.starts_with(prefix))
+}
+
 /// Scenario: Draw the stop-deck question at a normal terminal width, first with the default Keep choice and then with Let agents focused. Both frames show the warning, pane, folder and keyboard hints, and the snapshot records which button is visibly highlighted.
 #[spec("control-plane/consent-render/001")]
 #[test]
@@ -61,7 +68,7 @@ fn control_plane_consent_render_001_default_and_allow_focus() {
     insta::assert_snapshot!("stop_deck_allow", allow);
 }
 
-/// Scenario: Draw the question in a narrow terminal with the shared hostile pane and folder fixture and a folder near the wire limit. The labels stay quoted on single rows, control and direction characters disappear, and the warning, both choices and keyboard hints remain visible.
+/// Scenario: Draw the question in a narrow terminal with the shared hostile pane and folder fixture and a folder near the wire limit. Cut labels end with an ellipsis inside their quotes, control and direction characters disappear, and the warning, both choices and keyboard hints remain visible.
 #[spec("control-plane/consent-render/002")]
 #[test]
 fn control_plane_consent_render_002_hostile_labels_at_narrow_width() {
@@ -105,7 +112,21 @@ fn control_plane_consent_render_002_hostile_labels_at_narrow_width() {
     }
     for prefix in ["An agent in pane “", "Folder: “"] {
         let row = screen.lines().find(|line| line.contains(prefix)).unwrap();
-        assert!(row.split_once(prefix).unwrap().1.contains('”'), "{row}");
+        let label = row.split_once(prefix).unwrap().1.split_once('”').unwrap().0;
+        assert!(
+            label.ends_with('…'),
+            "a cut hostile label must end with an ellipsis inside its quotes: {row}"
+        );
+        let clean_name = if prefix.starts_with("Folder:") {
+            format!(
+                "{}{}",
+                fixture["clean_folder_prefix"].as_str().unwrap(),
+                "x".repeat(4000)
+            )
+        } else {
+            fixture["clean_pane"].as_str().unwrap().to_owned()
+        };
+        assert!(is_whole_or_ellipsized_label(label, &clean_name), "{row}");
     }
     insta::assert_snapshot!("stop_deck_hostile_narrow", screen);
 }
@@ -142,14 +163,14 @@ fn control_plane_consent_render_003_short_terminal_keeps_choices_and_hints() {
     insta::assert_snapshot!("stop_deck_short_terminal", short);
 }
 
-/// Scenario: Draw the stop-deck question in terminals too small to show it whole: 40 columns by 3 rows, 80 by 5, and 30 columns wide (where a stacked choice no longer fits). Each shows an "enlarge the terminal to answer" notice instead of a partial question, with no choice drawn, and reports that it is not answerable; at the smallest sizes that fit everything (80 by 6, and 40 by 8 with the choices stacked), and at every width from 32 to 52 columns, the whole question is drawn and reported answerable, the pane's name always drawn from its first character: under 48 columns, where the sentence leaves no room for it, whole on a `Pane: “coder”` row of its own.
+/// Scenario: Draw the stop-deck question in terminals too small to show it whole, then at the smallest sizes that fit: the former show an enlarge notice without choices, and the latter show an answerable question. At every width from 32 to 60 columns, draw coder and a long pane name with a long folder: each label is whole or starts at its first character and ends with an ellipsis inside its quotes, and the choices remain visible.
 #[spec("control-plane/consent-render/004")]
 #[test]
 fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerable() {
-    let request = request("coder", "/work/demo-project");
+    let short_request = request("coder", "/work/demo-project");
     for (width, height) in [(40u16, 3u16), (80, 5), (30, 40), (40, 7)] {
         let (buffer, answerable) =
-            render_to_buffer_answerable(&request, Choice::default(), width, height);
+            render_to_buffer_answerable(&short_request, Choice::default(), width, height);
         let screen = shown(&buffer);
         assert!(!answerable, "{width}x{height}:\n{screen}");
         // Wrapped at narrow widths: its first words are on the first row.
@@ -162,7 +183,7 @@ fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerab
     }
     for (width, height) in [(80u16, 6u16), (40, 8)] {
         let (buffer, answerable) =
-            render_to_buffer_answerable(&request, Choice::default(), width, height);
+            render_to_buffer_answerable(&short_request, Choice::default(), width, height);
         let screen = shown(&buffer);
         assert!(answerable, "{width}x{height}:\n{screen}");
         assert!(!screen.contains(TOO_SMALL), "{screen}");
@@ -171,32 +192,56 @@ fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerab
         assert!(screen.contains("Folder: “"), "{screen}");
         assert!(screen.contains("coder"), "{width}x{height}:\n{screen}");
     }
-    // PR #2733 review M4: at every width marked answerable, the pane's name
-    // is drawn from its first character, never as empty quotes; the sentence
-    // form starts at 48 columns and holds the whole of "coder" from 52.
-    for width in 32u16..=52 {
-        let (buffer, answerable) =
-            render_to_buffer_answerable(&request, Choice::default(), width, 16);
-        let screen = shown(&buffer);
-        assert!(answerable, "{width}x16:\n{screen}");
-        assert!(!screen.contains("“”"), "{width}x16:\n{screen}");
-        assert!(screen.contains("Folder: “/"), "{width}x16:\n{screen}");
-        if width < 48 {
-            assert!(screen.contains("Pane: “coder”"), "{width}x16:\n{screen}");
+    let long_folder = format!("/work/{}", "demo-project-".repeat(20));
+    let long_pane = format!("coder-{}", "agent-".repeat(20));
+    let mut failures = Vec::new();
+    for pane in ["coder", long_pane.as_str()] {
+        let request = request(pane, &long_folder);
+        for width in 32u16..=60 {
+            let (buffer, answerable) =
+                render_to_buffer_answerable(&request, Choice::default(), width, 16);
+            let screen = shown(&buffer);
+            assert!(answerable, "{width}x16:\n{screen}");
             assert!(
-                !screen.contains("An agent in pane"),
+                screen.contains("[ Keep it to me ]"),
                 "{width}x16:\n{screen}"
             );
-        } else {
-            let name = &"coder"[..(usize::from(width) - 47).min(5)];
             assert!(
-                screen.contains(&format!(
-                    "An agent in pane “{name}” asked to stop the deck."
-                )),
+                screen.contains("[ Let agents stop the deck ]"),
                 "{width}x16:\n{screen}"
             );
+            for (kind, name, prefixes) in [
+                ("pane", pane, &["An agent in pane “", "Pane: “"][..]),
+                ("folder", long_folder.as_str(), &["Folder: “"][..]),
+            ] {
+                let (row, label) = screen
+                    .lines()
+                    .find_map(|row| {
+                        prefixes.iter().find_map(|prefix| {
+                            let (_, rest) = row.split_once(prefix)?;
+                            let (label, _) = rest.split_once('”')?;
+                            Some((row, label))
+                        })
+                    })
+                    .unwrap_or_else(|| panic!("missing quoted {kind} at {width}x16:\n{screen}"));
+                if !is_whole_or_ellipsized_label(label, name) {
+                    failures.push(format!(
+                        "{width} columns: cut {kind} must end with an ellipsis inside its quotes: {row}"
+                    ));
+                }
+                if row.contains("An agent in pane “") {
+                    assert!(
+                        row.contains(&format!("“{label}” asked to stop the deck.")),
+                        "the label and ellipsis must leave room for the sentence: {row}"
+                    );
+                }
+                if pane == "coder" && kind == "pane" && (row.contains("Pane: “") || width >= 52) {
+                    assert_eq!(label, pane, "a label that fits stays whole: {row}");
+                }
+            }
         }
     }
-    let (notice, _) = render_to_buffer_answerable(&request, Choice::default(), 40, 4);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let (notice, _) = render_to_buffer_answerable(&short_request, Choice::default(), 40, 4);
     insta::assert_snapshot!("stop_deck_too_small", shown(&notice));
 }
