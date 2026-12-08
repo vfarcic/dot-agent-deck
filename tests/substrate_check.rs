@@ -1,0 +1,253 @@
+//! PRD #2662: the Substrate connection check's verdicts, through its pure
+//! API: what each failure is reported as (state, message, remedy), how the
+//! report orders and totals its pieces, and how the router's answers and TLS
+//! failures are classified. No cluster is involved.
+
+use dot_agent_deck::substrate::check::{
+    AtespaceFinding, CheckPiece, PieceId, PieceState, SubstrateTestReport, atespace_piece,
+    control_failure, identity_failure, kube_failure, router_piece, scope_piece, settings_piece,
+};
+use dot_agent_deck::substrate::cluster::IdentityError;
+use dot_agent_deck::substrate::control::{ControlError, classify_status};
+use dot_agent_deck::substrate::kube::KubeError;
+use dot_agent_deck::substrate::router::{RouterProbe, classify_response, classify_tls_error};
+use dot_agent_deck::substrate::settings::SubstrateSettings;
+use spec::spec;
+
+dot_agent_deck_test_harness::link!();
+
+fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
+    assert_eq!(piece.id, id, "{piece:?}");
+    assert_eq!(piece.state, PieceState::Fail, "{piece:?}");
+    assert!(
+        piece.message.contains(message),
+        "message {:?} lacks {message:?}",
+        piece.message
+    );
+    let r = piece.remedy.as_deref().expect("a failure carries a remedy");
+    assert!(r.contains(remedy), "remedy {r:?} lacks {remedy:?}");
+}
+
+/// Scenario: feed each kind of failure the check can meet — missing
+/// settings, an unusable kubeconfig, a refused credential, missing RBAC for
+/// the router identity, a control API that refuses the token, a missing
+/// atespace, a viewer-only atespace, a router that refuses the identity —
+/// and see each reported as a failed piece naming what is wrong and what to
+/// do, while the router's reach is always a plain statement.
+#[spec("substrate/check/001")]
+#[test]
+fn check_001_each_failure_names_its_piece_and_remedy() {
+    let empty = settings_piece(&SubstrateSettings::default());
+    failed(
+        &empty,
+        PieceId::Settings,
+        "Not set: control_api, router, image.",
+        "dot-agent-deck substrate set control_api",
+    );
+    assert_eq!(empty.missing, vec!["control_api", "router", "image"]);
+    let mut complete = SubstrateSettings::default();
+    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", "img")] {
+        complete.apply(k, v).unwrap();
+    }
+    assert_eq!(settings_piece(&complete).state, PieceState::Pass);
+
+    failed(
+        &kube_failure(
+            PieceId::Kubeconfig,
+            &KubeError::KubeconfigMissing("there is no kubeconfig at /x".into()),
+        ),
+        PieceId::Kubeconfig,
+        "/x",
+        "substrate set kubeconfig",
+    );
+    failed(
+        &kube_failure(PieceId::Cluster, &KubeError::Unauthorized("refused".into())),
+        PieceId::Cluster,
+        "refused",
+        "log in again",
+    );
+    failed(
+        &identity_failure(&IdentityError::Kube(KubeError::Forbidden(
+            "forbidden".into(),
+        ))),
+        PieceId::RouterIdentity,
+        "forbidden",
+        "podcertificaterequests in the ate-system namespace",
+    );
+    failed(
+        &identity_failure(&IdentityError::NoApi),
+        PieceId::RouterIdentity,
+        "PodCertificateRequest",
+        "Kubernetes version",
+    );
+    failed(
+        &control_failure(&ControlError::Unauthenticated("bad token".into()), "h:1"),
+        PieceId::ControlApi,
+        "refused the token",
+        "token_file",
+    );
+    failed(
+        &control_failure(&ControlError::Unreachable("refused".into()), "h:1"),
+        PieceId::ControlApi,
+        "h:1",
+        "substrate set control_api",
+    );
+    let who = "system:serviceaccount:ate-system:ate-client";
+    failed(
+        &atespace_piece(
+            "team-a",
+            who,
+            &AtespaceFinding::Failed(ControlError::NotFound("nope".into())),
+        ),
+        PieceId::Atespace,
+        "no atespace team-a",
+        "kubectl ate create atespace team-a",
+    );
+    failed(
+        &atespace_piece(
+            "team-a",
+            who,
+            &AtespaceFinding::Found {
+                actors: 0,
+                editor: false,
+            },
+        ),
+        PieceId::Atespace,
+        "lacks the editor role",
+        "grant system:serviceaccount:ate-system:ate-client the editor role",
+    );
+    let editor = atespace_piece(
+        "team-a",
+        who,
+        &AtespaceFinding::Found {
+            actors: 1,
+            editor: true,
+        },
+    );
+    assert_eq!(editor.state, PieceState::Pass);
+    assert!(editor.message.contains("1 actor now"), "{}", editor.message);
+    failed(
+        &router_piece("r:1", &RouterProbe::IdentityRefused("403".into())),
+        PieceId::Router,
+        "refused the deck's identity",
+        "spiffe://cluster.local/ns/ate-system/sa/atenet-client",
+    );
+    let accepted = router_piece(
+        "r:1",
+        &RouterProbe::Accepted {
+            status: 404,
+            message: "actor not found".into(),
+        },
+    );
+    assert_eq!(accepted.state, PieceState::Pass);
+
+    let scope = scope_piece("team-a");
+    assert_eq!(scope.state, PieceState::Info);
+    assert!(
+        scope.message.contains("every actor in the cluster") && scope.message.contains("team-a")
+    );
+    assert!(scope.remedy.is_none());
+
+    // gRPC codes map onto the failures above.
+    assert!(matches!(
+        classify_status(tonic::Code::Unauthenticated, "x"),
+        ControlError::Unauthenticated(_)
+    ));
+    assert!(matches!(
+        classify_status(tonic::Code::NotFound, "x"),
+        ControlError::NotFound(_)
+    ));
+    assert!(matches!(
+        classify_status(
+            tonic::Code::Unavailable,
+            "invalid peer certificate: UnknownIssuer"
+        ),
+        ControlError::Tls(_)
+    ));
+    assert!(matches!(
+        classify_status(tonic::Code::Unavailable, "connection refused"),
+        ControlError::Unreachable(_)
+    ));
+}
+
+/// Scenario: build a report from pieces given out of order, one of them
+/// skipped, and see it ordered as the check reaches them and not ok; a
+/// report of passes plus the reach statement is ok; the JSON names each piece
+/// by its stable id; and the router's HTTP answers and TLS failures are
+/// classified as accepted, identity refused or not trusted.
+#[spec("substrate/check/002")]
+#[test]
+fn check_002_report_order_totals_and_router_classification() {
+    let pieces = vec![
+        scope_piece("a"),
+        CheckPiece::skipped(PieceId::Router, "Not checked: router is not set."),
+        settings_piece(&SubstrateSettings::default()),
+    ];
+    let report = SubstrateTestReport::from_pieces("a".into(), pieces);
+    let ids: Vec<PieceId> = report.pieces.iter().map(|p| p.id).collect();
+    assert_eq!(
+        ids,
+        vec![PieceId::Settings, PieceId::Router, PieceId::RouterScope]
+    );
+    assert!(!report.ok);
+
+    let mut complete = SubstrateSettings::default();
+    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", "img")] {
+        complete.apply(k, v).unwrap();
+    }
+    let good = SubstrateTestReport::from_pieces(
+        "a".into(),
+        vec![settings_piece(&complete), scope_piece("a")],
+    );
+    assert!(good.ok);
+    let json = serde_json::to_value(&good).unwrap();
+    assert_eq!(json["pieces"][0]["id"], "settings");
+    assert_eq!(json["pieces"][0]["state"], "pass");
+    assert_eq!(json["pieces"][1]["id"], "router_scope");
+    assert_eq!(json["pieces"][1]["state"], "info");
+    let ids: Vec<&str> = PieceId::ALL.iter().map(|p| p.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "settings",
+            "kubeconfig",
+            "cluster",
+            "control_api",
+            "atespace",
+            "router_identity",
+            "router",
+            "router_scope"
+        ]
+    );
+
+    assert_eq!(
+        classify_response("HTTP/1.1 404 Not Found\r\ncontent-length: 15\r\n\r\nactor not found"),
+        RouterProbe::Accepted {
+            status: 404,
+            message: "actor not found".into()
+        }
+    );
+    assert_eq!(
+        classify_response("HTTP/1.1 503 Service Unavailable\r\n\r\n"),
+        RouterProbe::Accepted {
+            status: 503,
+            message: "Service Unavailable".into()
+        }
+    );
+    assert!(matches!(
+        classify_response("HTTP/1.1 403 Forbidden\r\n\r\nno"),
+        RouterProbe::IdentityRefused(_)
+    ));
+    assert!(matches!(
+        classify_response("SSH-2.0-OpenSSH"),
+        RouterProbe::Unexpected(_)
+    ));
+    assert!(matches!(
+        classify_tls_error("received fatal alert: CertificateRequired"),
+        RouterProbe::IdentityRefused(_)
+    ));
+    assert!(matches!(
+        classify_tls_error("invalid peer certificate: UnknownIssuer"),
+        RouterProbe::Tls(_)
+    ));
+}

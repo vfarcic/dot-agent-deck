@@ -20442,3 +20442,53 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Asserts:** Haiku runs a script in the foreground that writes a unique start marker and sleeps 20 s; once the marker appears, an Escape written through the attach input path interrupts it and Claude shows `Interrupted`; a reply request typed into the pane starts the next turn, after which the script's own operation (selected by the script's name in its program, word or commands) exports while the run is open, marked `deck.operation.end=interrupted`, ending within 5 s of the Escape; no operation is marked `run_end`; the script's finish marker is absent.
 - **Does not assert:** which hooks Claude Code fired (measured by hand on 2.1.322: none for the interrupted call), the card's status after the interrupt (it stays Working until the next turn, since Claude Code fires no `Stop` for an interrupted turn), or a deck message delivered after the interrupt (the deck holds it while the card is Working).
 - **Platform coverage:** linux (lane 2 runs on a developer's machine).
+
+## Test Case Catalog — Agent Substrate (PRD #2662)
+
+Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `substrate.toml`, the `substrate` command group and the connection check. The KinD-backed case needs the developer cluster from `scripts/substrate-kind.sh` (`docs/develop/substrate-kind.md`) and prints `SKIP:` without it.
+
+#### substrate/settings
+
+##### substrate/settings/001 — Settings round-trip through the file, keeping what the deck does not own.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** setting every key on a file that holds a comment and an unknown key keeps both and parses back to exactly what was set, `[size]` keys included; clearing a key (empty or blank value) removes it, and clearing the last `[size]` key drops the table.
+- **Does not assert:** the lock or the atomic write around the edit (`config::write_config_atomically`'s own tests), or the daemon verbs that call it (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/002 — The deck's atespace and size have defaults; the required settings are named.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** the default atespace is `dot-agent-deck-<deck id>` and is a valid atespace name; an empty file shows it, the size defaults (2 CPU, 4Gi, 20Gi) and a kubeconfig decided when connecting as defaults, and control_api, router and image as required and unset; a set atespace wins, `~/` expands against the daemon's home, and CPU resolves to millicores and memory to bytes.
+- **Does not assert:** the daemon reading its deck id (`substrate/check/003` runs against a real daemon).
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/003 — Invalid settings are refused with a reason and change nothing.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** an address with a scheme or without a port, a relative path, a pasted kubeconfig, an atespace that is not a short name, an image with a space, a zero or unparseable CPU, a size with an unknown unit and an unknown key are each refused naming why, leaving the settings unchanged; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it.
+- **Does not assert:** how a client renders the refusal.
+- **Platform coverage:** mac+linux.
+
+#### substrate/check
+
+##### substrate/check/001 — Each failure of the connection check names its piece and a remedy.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** missing settings are named in the `settings` piece with the `substrate set` remedy; a missing kubeconfig, refused credentials, missing RBAC for the router identity, no PodCertificateRequest API, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
+- **Does not assert:** a real cluster's answers (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/002 — The report orders and totals its pieces, and the router's answers are classified.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** pieces given out of order come back in the order the check reaches them; a skipped or failed piece makes the report not ok while an information piece does not; the JSON names each piece by its stable id and state; a router `404` or `503` about the test actor is an accepted identity, a `403` a refused one, a non-HTTP answer unexpected; a TLS `CertificateRequired` alert is a refused identity and an unknown issuer an untrusted router.
+- **Does not assert:** the router's real answer (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/003 — `substrate test` passes every piece against the KinD Substrate cluster.
+- **Layer:** L2 CLI against a real daemon, lane 1 (`tests/e2e_substrate_check.rs`); needs the cluster from `scripts/substrate-kind.sh up`, named by `DAD_SUBSTRATE_KIND_KUBECONFIG`, and prints `SKIP:` and returns without it (so CI, which has no cluster, passes it without running it).
+- **Agent:** none.
+- **Asserts:** against an isolated daemon, `substrate show` reports the unset required settings; `substrate set` stores the cluster's control API and router addresses, kubeconfig, context, the KinD atespace and an image; `substrate test --json` exits 0 with every piece `pass` (and `router_scope` `info`), the control API authenticating as the minted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
+- **Does not assert:** a cluster other than KinD, an exec-plugin kubeconfig, a token file, starting any actor (M2), or either client's form (a later task).
+- **Platform coverage:** linux (a developer's machine with the KinD cluster).

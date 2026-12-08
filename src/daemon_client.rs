@@ -5430,6 +5430,105 @@ impl DaemonClient {
             .map(|(rd, wr, _)| CardCatalogEditConnection { rd, wr }))
     }
 
+    /// PRD #2662: send one Substrate request on a connection whose `Hello`
+    /// advertised [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`],
+    /// answering [`GatedQuery::Unsupported`] without sending anything when
+    /// the daemon does not. Every failure after the request's first byte is
+    /// [`ClientError::Unanswered`]: a set may have been written whatever
+    /// became of the reply.
+    async fn substrate_request(
+        &self,
+        req: &AttachRequest,
+        what: &str,
+    ) -> Result<GatedQuery<AttachResponse>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, req)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| format!("{what} failed")),
+            ));
+        }
+        Ok(GatedQuery::Answered(resp))
+    }
+
+    /// PRD #2662: the daemon's Substrate settings. **Withheld unless the
+    /// daemon advertises [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    pub async fn substrate_settings(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
+        match self
+            .substrate_request(&AttachRequest::GetSubstrateSettings, "substrate-settings")
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => resp
+                .substrate_settings
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| {
+                    ClientError::Malformed("the daemon answered no Substrate settings".into())
+                }),
+        }
+    }
+
+    /// PRD #2662: set one Substrate setting in the daemon's own settings
+    /// (`value` empty clears it), answering the settings after the write. A
+    /// refused value is [`ClientError::Server`] with the daemon's reason,
+    /// nothing written. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    pub async fn set_substrate_setting(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
+        let req = AttachRequest::SetSubstrateSetting {
+            key: key.to_string(),
+            value: value.to_string(),
+        };
+        match self
+            .substrate_request(&req, "set-substrate-setting")
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => resp
+                .substrate_settings
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| {
+                    ClientError::Unanswered("the daemon answered no Substrate settings".into())
+                }),
+        }
+    }
+
+    /// PRD #2662: run the Substrate connection check on the daemon's
+    /// machine. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    pub async fn test_substrate_connection(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::check::SubstrateTestReport>, ClientError> {
+        match self
+            .substrate_request(
+                &AttachRequest::TestSubstrateConnection,
+                "test-substrate-connection",
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => {
+                resp.substrate_test
+                    .map(GatedQuery::Answered)
+                    .ok_or_else(|| {
+                        ClientError::Malformed("the daemon answered no connection report".into())
+                    })
+            }
+        }
+    }
+
     /// Stop agent `id`. On a gated handle the request goes only to a daemon
     /// admitted on its own connection (PRD #1666 part 2): agent ids are a
     /// per-daemon counter, so a replacement the client would refuse may hold an

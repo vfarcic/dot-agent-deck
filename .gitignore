@@ -40,3 +40,7 @@ __pycache__/
 # differ per worktree. Never belonged in the repo; committed by accident in an
 # agent's `git add -A` after a `devbox run`, which is what prompted this entry.
 .devbox/
+
+# scripts/substrate-kind.sh's tools, Substrate checkout, kubeconfig and env
+# file (PRD #2662). Disk-backed on purpose: never move it to /tmp.
+/.substrate-kind/

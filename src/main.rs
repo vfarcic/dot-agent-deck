@@ -390,6 +390,18 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
+    /// Connect this deck to an Agent Substrate cluster, which can run its
+    /// agents: `show` prints the settings, `set` changes one, `test` checks
+    /// the connection piece by piece. The settings belong to the deck's
+    /// daemon, which reaches the cluster from its own machine.
+    ///
+    /// Exit status: 0 done (for `test`: every piece passed); 1 refused, or a
+    /// piece failed; 2 the running daemon does not support Substrate; 3 no
+    /// deck daemon is running.
+    Substrate {
+        #[command(subcommand)]
+        action: SubstrateAction,
+    },
     /// The fleet view: a dispatcher's picture of the work it runs and of what
     /// needs the user. `catalog` prints the components a view may use;
     /// `send` sends this dispatcher's view to the deck.
@@ -1104,6 +1116,40 @@ enum FleetAction {
         /// The view: a JSON array of A2UI v1.0 messages (`-` for stdin).
         #[arg(long, value_name = "PATH")]
         file: String,
+    },
+}
+
+/// PRD #2662: `dot-agent-deck substrate …`. See [`dot_agent_deck::substrate::cli`].
+#[derive(Subcommand)]
+enum SubstrateAction {
+    /// Print each Substrate setting with its value, and whether it is set,
+    /// a default, or missing.
+    Show {
+        /// Print the settings as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set one setting; an empty value clears it. Keys: control_api, router,
+    /// kubeconfig, context, token_file, atespace, image, size.cpu,
+    /// size.memory, size.disk. Paths are on the daemon's machine; no key
+    /// holds a secret.
+    Set {
+        /// The setting to change.
+        key: String,
+        /// Its new value, or "" to clear it.
+        value: String,
+        /// Print the settings after the change as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check the connection from the daemon's machine: settings, kubeconfig,
+    /// cluster, control API, atespace, router identity and router, each with
+    /// what to do when it fails. Creates no actors; the certificate request
+    /// it makes for the router identity is deleted when it is done.
+    Test {
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -2496,6 +2542,7 @@ fn main() -> ExitCode {
             run_work_done(pane_id, task, done, task_id)
         }
         Some(Commands::Card { action }) => run_card_cli(action),
+        Some(Commands::Substrate { action }) => run_substrate_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::SendSavedTask { agent_id }) => run_send_saved_task_cli(agent_id),
@@ -4903,6 +4950,21 @@ fn run_card_cli(action: CardAction) -> ExitCode {
             })
         }
     };
+    print_cli_output(output)
+}
+
+/// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.
+fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
+    use dot_agent_deck::substrate::cli;
+    let output = run_card_attach(move |client| async move {
+        match action {
+            SubstrateAction::Show { json } => cli::run_show(&client, json).await,
+            SubstrateAction::Set { key, value, json } => {
+                cli::run_set(&client, &key, &value, json).await
+            }
+            SubstrateAction::Test { json } => cli::run_test(&client, json).await,
+        }
+    });
     print_cli_output(output)
 }
 

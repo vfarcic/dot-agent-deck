@@ -1,0 +1,236 @@
+//! PRD #2662: reaching Substrate's router with the deck's router identity.
+//!
+//! The router's CONNECT-TLS listener takes TLS 1.3 with a client certificate
+//! (the identity from [`super::cluster::request_router_identity`]), verified
+//! against the install's allowed SPIFFE IDs, and then an HTTP `CONNECT` naming
+//! the actor in an `Ate-Target-Actor: <atespace>/<actor>` header. The
+//! connection check sends one `CONNECT` for an actor that does not exist: an
+//! answer from the router about that actor proves the identity was accepted
+//! and the route works, without starting anything.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+use super::cluster::RouterIdentity;
+
+/// The actor name the check asks the router for. It is never created.
+pub const PROBE_ACTOR: &str = "dot-agent-deck-connection-check";
+
+/// How long the router probe may take, end to end.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What the router said to the probe, classified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouterProbe {
+    /// The router accepted the identity and answered about the actor (it
+    /// does not exist, or it answered the tunnel): `status` and its message.
+    Accepted { status: u16, message: String },
+    /// The router refused the identity, at the TLS handshake or with a 401
+    /// or 403.
+    IdentityRefused(String),
+    /// Nothing answered at the address.
+    Unreachable(String),
+    /// TLS failed for a reason other than the identity: the router's
+    /// certificate was not trusted, or the protocol did not match.
+    Tls(String),
+    /// The router answered something this deck cannot read.
+    Unexpected(String),
+}
+
+/// A rustls client config for `server_name` trusting `ca_pem`, presenting
+/// `identity` when given. TLS 1.3 only, as Substrate's own client.
+pub fn tls_config(
+    ca_pem: &[u8],
+    identity: Option<&RouterIdentity>,
+) -> Result<rustls::ClientConfig, String> {
+    use rustls::pki_types::{
+        CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject as _,
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(ca_pem) {
+        let cert = cert.map_err(|_| "the cluster's CA bundle is not valid PEM".to_string())?;
+        roots
+            .add(cert)
+            .map_err(|e| format!("the cluster's CA bundle holds an unusable certificate: {e}"))?;
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| format!("TLS setup failed: {e}"))?
+        .with_root_certificates(roots);
+    Ok(match identity {
+        Some(id) => builder
+            .with_client_auth_cert(
+                id.chain
+                    .iter()
+                    .map(|c| CertificateDer::from(c.clone()))
+                    .collect(),
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(id.key_pkcs8.clone())),
+            )
+            .map_err(|e| format!("the router identity could not be used: {e}"))?,
+        None => builder.with_no_client_auth(),
+    })
+}
+
+/// Open TLS to the router at `address` and send the probe `CONNECT` for
+/// [`PROBE_ACTOR`] in `atespace`.
+pub async fn probe(
+    address: &str,
+    server_name: &str,
+    config: rustls::ClientConfig,
+    atespace: &str,
+) -> RouterProbe {
+    match tokio::time::timeout(
+        PROBE_TIMEOUT,
+        probe_inner(address, server_name, config, atespace),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => RouterProbe::Unreachable(format!(
+            "the router at {address} did not answer within {}s",
+            PROBE_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+async fn probe_inner(
+    address: &str,
+    server_name: &str,
+    config: rustls::ClientConfig,
+    atespace: &str,
+) -> RouterProbe {
+    let tcp = match tokio::net::TcpStream::connect(address).await {
+        Ok(tcp) => tcp,
+        Err(e) => return RouterProbe::Unreachable(format!("{address} did not answer: {e}")),
+    };
+    let name = match rustls::pki_types::ServerName::try_from(server_name.to_string()) {
+        Ok(name) => name,
+        Err(_) => return RouterProbe::Tls(format!("{server_name} is not a server name")),
+    };
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+    let mut tls = match connector.connect(name, tcp).await {
+        Ok(tls) => tls,
+        Err(e) => return classify_tls_error(&e.to_string()),
+    };
+    let target = format!("{PROBE_ACTOR}:80");
+    let request = format!(
+        "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nAte-Target-Actor: {atespace}/{PROBE_ACTOR}\r\n\r\n"
+    );
+    if let Err(e) = tls.write_all(request.as_bytes()).await {
+        // TLS 1.3 sends the server's verdict on the client certificate after
+        // the handshake, so a refused identity surfaces on the first write
+        // or read.
+        return classify_tls_error(&e.to_string());
+    }
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        match tls.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= 8192 || response_complete(&buf) {
+                    break;
+                }
+            }
+            Err(e) => {
+                if buf.is_empty() {
+                    return classify_tls_error(&e.to_string());
+                }
+                break;
+            }
+        }
+    }
+    if buf.is_empty() {
+        return RouterProbe::IdentityRefused(
+            "the router closed the connection without answering; it may not allow this identity"
+                .into(),
+        );
+    }
+    classify_response(&String::from_utf8_lossy(&buf))
+}
+
+/// Whether `buf` holds a whole HTTP response head and, when it declares a
+/// length, its body.
+fn response_complete(buf: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(buf);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let length = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<usize>().ok())?
+    });
+    match length {
+        Some(n) => body.len() >= n,
+        None => true,
+    }
+}
+
+/// Classify the router's answer to the probe. Pure.
+pub fn classify_response(text: &str) -> RouterProbe {
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text, ""));
+    let status_line = head.lines().next().unwrap_or("");
+    let mut parts = status_line.splitn(3, ' ');
+    let (Some(proto), Some(code)) = (parts.next(), parts.next()) else {
+        return RouterProbe::Unexpected("the router's answer was not HTTP".into());
+    };
+    let Ok(status) = code.parse::<u16>() else {
+        return RouterProbe::Unexpected(format!("the router answered {status_line:?}"));
+    };
+    if !proto.starts_with("HTTP/") {
+        return RouterProbe::Unexpected("the router's answer was not HTTP".into());
+    }
+    let reason = parts.next().unwrap_or("").trim();
+    let message: String = body
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let message = if message.is_empty() {
+        reason.to_string()
+    } else {
+        message
+    };
+    match status {
+        401 | 403 => {
+            RouterProbe::IdentityRefused(format!("the router answered {status}: {message}"))
+        }
+        _ => RouterProbe::Accepted { status, message },
+    }
+}
+
+/// Classify a TLS failure's text. Pure.
+pub fn classify_tls_error(text: &str) -> RouterProbe {
+    let lower = text.to_ascii_lowercase();
+    let short: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
+    if lower.contains("certificaterequired")
+        || lower.contains("certificate required")
+        || lower.contains("badcertificate")
+        || lower.contains("bad certificate")
+        || lower.contains("unknownca")
+        || lower.contains("unknown ca")
+        || lower.contains("accessdenied")
+        || lower.contains("access denied")
+        || lower.contains("certificateunknown")
+    {
+        RouterProbe::IdentityRefused(format!("the router refused this identity at TLS: {short}"))
+    } else if lower.contains("invalid peer certificate") || lower.contains("unknownissuer") {
+        RouterProbe::Tls(format!("the router's certificate was not trusted: {short}"))
+    } else if lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("eof")
+    {
+        RouterProbe::IdentityRefused(format!(
+            "the router closed the connection during TLS ({short}); it may not allow this identity"
+        ))
+    } else {
+        RouterProbe::Tls(format!("TLS to the router failed: {short}"))
+    }
+}

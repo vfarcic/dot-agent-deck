@@ -1400,6 +1400,19 @@ pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
 /// every platform: none of the three arms is `#[cfg]`-gated.
 pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 
+/// Capability string for PRD #2662's Substrate connection:
+/// [`AttachRequest::GetSubstrateSettings`],
+/// [`AttachRequest::SetSubstrateSetting`] and
+/// [`AttachRequest::TestSubstrateConnection`], which read and change the
+/// daemon's own `substrate.toml` and run the connection check from the
+/// daemon's machine. Withheld by
+/// [`crate::daemon_client::DaemonClient::substrate_settings`] and its
+/// siblings unless the `Hello` on the same connection named this, so no
+/// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing, and a client
+/// says the deck cannot use Substrate. Advertised on every platform: none of
+/// the three arms is `#[cfg]`-gated.
+pub const CAP_SUBSTRATE_SETTINGS: &str = "substrate-settings";
+
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
 /// set aside because their recipient was gone. Sent only by
@@ -1680,6 +1693,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_SUBSTRATE_SETTINGS,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1722,6 +1736,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_SUBSTRATE_SETTINGS,
 ];
 
 // ---------------------------------------------------------------------------
@@ -3965,6 +3980,30 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edit: Option<crate::card_catalog::CatalogActionEdit>,
     },
+    /// PRD #2662: the daemon's Substrate settings (`substrate.toml` beside
+    /// its own `config.toml`), each key with its value in effect and where it
+    /// came from. Reads only. The reply rides back on
+    /// [`AttachResponse::substrate_settings`]. **Withheld unless the daemon
+    /// advertises [`CAP_SUBSTRATE_SETTINGS`]** on the connection that carries
+    /// it, so no [`PROTOCOL_VERSION`] bump.
+    GetSubstrateSettings,
+    /// PRD #2662: set one Substrate setting in the daemon's own
+    /// `substrate.toml` (`value` empty clears it), validated first and written
+    /// atomically under the config lock. A refused value is `ok: false` with
+    /// the reason, nothing written; a request from an agent's pane is refused
+    /// (a person configures the deck). The reply is the settings after the
+    /// write, on [`AttachResponse::substrate_settings`]. **Withheld unless the
+    /// daemon advertises [`CAP_SUBSTRATE_SETTINGS`].**
+    SetSubstrateSetting {
+        key: String,
+        value: String,
+    },
+    /// PRD #2662: run the Substrate connection check from the daemon's
+    /// machine with its stored settings, answering each piece's state on
+    /// [`AttachResponse::substrate_test`]. Creates no actors; the
+    /// PodCertificateRequest it makes is deleted when it is done.
+    /// **Withheld unless the daemon advertises [`CAP_SUBSTRATE_SETTINGS`].**
+    TestSubstrateConnection,
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -5240,6 +5279,15 @@ pub struct AttachResponse {
     /// request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_start_over: Option<crate::interrupted_work::StartOverOutcome>,
+    /// PRD #2662: the answer to [`AttachRequest::GetSubstrateSettings`] and
+    /// [`AttachRequest::SetSubstrateSetting`]. Additive and optional; the
+    /// requests are capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate_settings: Option<crate::substrate::settings::SubstrateSettingsView>,
+    /// PRD #2662: the answer to [`AttachRequest::TestSubstrateConnection`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate_test: Option<crate::substrate::check::SubstrateTestReport>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -7632,6 +7680,19 @@ pub(crate) async fn stop_agent_steps(
     }
 }
 
+/// PRD #2662: the daemon's Substrate settings as a client sees them, for the
+/// deck `deck`. A file that cannot be read answers the empty settings with
+/// the reason among its problems.
+fn substrate_settings_view(deck: &str) -> crate::substrate::settings::SubstrateSettingsView {
+    use crate::substrate::settings;
+    let path = settings::settings_path();
+    let (stored, problems) = match settings::load_from(&path) {
+        Ok(stored) => (stored, Vec::new()),
+        Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
+    };
+    settings::view(&stored, &path, deck, problems)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     mut stream: IpcStream,
@@ -9530,6 +9591,66 @@ async fn handle_connection(
             let resp = AttachResponse {
                 card_action: Some(result),
                 ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::GetSubstrateSettings => {
+            let deck = registry.inbox().deck().to_string();
+            let resp = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
+                .await
+                .map(|view| AttachResponse {
+                    substrate_settings: Some(view),
+                    ..AttachResponse::ok()
+                })
+                .unwrap_or_else(|_| {
+                    AttachResponse::err("reading the Substrate settings did not finish")
+                });
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::SetSubstrateSetting { key, value } => {
+            let resp = if from_agent_or_pane(None, &stream, &registry).await {
+                AttachResponse::err(
+                    "an agent cannot change the deck's Substrate settings; a person sets them from \
+                     the desktop app, the TUI or the dot-agent-deck substrate command",
+                )
+            } else {
+                let deck = registry.inbox().deck().to_string();
+                let edit = crate::substrate::settings::SubstrateSettingEdit { key, value };
+                let result = tokio::task::spawn_blocking(move || {
+                    let path = crate::substrate::settings::settings_path();
+                    crate::substrate::settings::edit_at(&path, &edit)
+                        .map(|_| substrate_settings_view(&deck))
+                })
+                .await;
+                match result {
+                    Ok(Ok(view)) => AttachResponse {
+                        substrate_settings: Some(view),
+                        ..AttachResponse::ok()
+                    },
+                    Ok(Err(reason)) => AttachResponse::err(reason),
+                    Err(_) => AttachResponse::err("the Substrate setting was not saved"),
+                }
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TestSubstrateConnection => {
+            let deck = registry.inbox().deck().to_string();
+            let path = crate::substrate::settings::settings_path();
+            let resp = match tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path)
+            })
+            .await
+            {
+                Ok(Ok(settings)) => {
+                    let env = crate::substrate::check::CheckEnv::from_process();
+                    let report = crate::substrate::check::run(&settings, &deck, &env).await;
+                    AttachResponse {
+                        substrate_test: Some(report),
+                        ..AttachResponse::ok()
+                    }
+                }
+                Ok(Err(reason)) => AttachResponse::err(reason),
+                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
             };
             write_resp(&mut stream, &resp).await?
         }

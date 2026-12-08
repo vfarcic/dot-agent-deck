@@ -1,0 +1,607 @@
+//! PRD #2662: the deck's connection to Agent Substrate, as the daemon stores
+//! it in `substrate.toml` beside its own `config.toml`.
+//!
+//! The file belongs to the daemon: clients read and change it through the
+//! attach protocol ([`crate::daemon_protocol::AttachRequest::GetSubstrateSettings`]
+//! and [`crate::daemon_protocol::AttachRequest::SetSubstrateSetting`]), never by
+//! editing it, so a deck on another machine is configured the same way as the
+//! local one. It holds addresses, names and paths: **never key material**. The
+//! cluster credentials stay in the kubeconfig the `kubeconfig` key points at
+//! (and the optional `token_file`), on the daemon's host.
+//!
+//! ```toml
+//! control_api = "172.18.0.2:30443"
+//! router = "172.18.0.2:30844"
+//! kubeconfig = "/home/me/.kube/config"
+//! context = "kind-dad-substrate-2662"
+//! atespace = "dot-agent-deck-abcdefgh"
+//! image = "registry.example.com/deck-agent:1"
+//!
+//! [size]
+//! cpu = "2"
+//! memory = "4Gi"
+//! disk = "20Gi"
+//! ```
+//!
+//! One atespace holds one deck's actors (the design agreed on 2026-12-08), so
+//! the default atespace is named from the deck's own id ([`default_atespace`]).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The file's name, beside the daemon's `config.toml`.
+pub const SETTINGS_FILE: &str = "substrate.toml";
+
+/// The default CPU of an agent's actor.
+pub const DEFAULT_CPU: &str = "2";
+/// The default memory of an agent's actor.
+pub const DEFAULT_MEMORY: &str = "4Gi";
+/// The default disk of an agent's actor.
+pub const DEFAULT_DISK: &str = "20Gi";
+
+/// The prefix of a deck's default atespace; the deck id follows it.
+pub const ATESPACE_PREFIX: &str = "dot-agent-deck-";
+
+/// Every key a client may read or set, in the order `substrate show` prints
+/// them.
+pub const KEYS: &[&str] = &[
+    "control_api",
+    "router",
+    "kubeconfig",
+    "context",
+    "token_file",
+    "atespace",
+    "image",
+    "size.cpu",
+    "size.memory",
+    "size.disk",
+];
+
+/// The keys a connection needs before the check can pass. `image` is among
+/// them: nothing can start in Substrate without one, and the deck ships no
+/// default image yet.
+pub const REQUIRED: &[&str] = &["control_api", "router", "image"];
+
+/// One sentence per key, for `substrate show` and the clients' forms.
+pub fn describe(key: &str) -> &'static str {
+    match key {
+        "control_api" => {
+            "The address (host:port) of Substrate's control API, as this deck's daemon reaches it."
+        }
+        "router" => {
+            "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."
+        }
+        "kubeconfig" => {
+            "The kubeconfig file on the daemon's machine that holds the cluster's credentials. Default: the daemon's KUBECONFIG, then ~/.kube/config."
+        }
+        "context" => "The kubeconfig context to use. Default: the kubeconfig's current context.",
+        "token_file" => {
+            "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."
+        }
+        "atespace" => {
+            "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."
+        }
+        "image" => "The container image an agent runs in by default.",
+        "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
+        "size.memory" => "The memory of each agent by default (4Gi).",
+        "size.disk" => "The disk of each agent by default (20Gi).",
+        _ => "",
+    }
+}
+
+/// What the file holds. Every field is optional; [`Resolved`] applies the
+/// defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstrateSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_api: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kubeconfig: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atespace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
+    pub size: SizeSettings,
+}
+
+/// The `[size]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizeSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<String>,
+}
+
+impl SizeSettings {
+    fn is_empty(&self) -> bool {
+        self.cpu.is_none() && self.memory.is_none() && self.disk.is_none()
+    }
+}
+
+impl SubstrateSettings {
+    /// The stored value of `key`, or `None` when it is unset or not a key.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        match key {
+            "control_api" => self.control_api.as_deref(),
+            "router" => self.router.as_deref(),
+            "kubeconfig" => self.kubeconfig.as_deref(),
+            "context" => self.context.as_deref(),
+            "token_file" => self.token_file.as_deref(),
+            "atespace" => self.atespace.as_deref(),
+            "image" => self.image.as_deref(),
+            "size.cpu" => self.size.cpu.as_deref(),
+            "size.memory" => self.size.memory.as_deref(),
+            "size.disk" => self.size.disk.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn slot(&mut self, key: &str) -> Option<&mut Option<String>> {
+        Some(match key {
+            "control_api" => &mut self.control_api,
+            "router" => &mut self.router,
+            "kubeconfig" => &mut self.kubeconfig,
+            "context" => &mut self.context,
+            "token_file" => &mut self.token_file,
+            "atespace" => &mut self.atespace,
+            "image" => &mut self.image,
+            "size.cpu" => &mut self.size.cpu,
+            "size.memory" => &mut self.size.memory,
+            "size.disk" => &mut self.size.disk,
+            _ => return None,
+        })
+    }
+
+    /// Set `key` to `value` after [`validate_value`], or clear it when
+    /// `value` is empty (after trimming). Answers why it was refused.
+    pub fn apply(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        let normalized = if value.is_empty() {
+            None
+        } else {
+            Some(validate_value(key, value)?)
+        };
+        let slot = self.slot(key).ok_or_else(|| unknown_key(key))?;
+        *slot = normalized;
+        Ok(())
+    }
+
+    /// The required keys that are not set, in [`REQUIRED`]'s order.
+    pub fn missing_required(&self) -> Vec<&'static str> {
+        REQUIRED
+            .iter()
+            .copied()
+            .filter(|key| self.get(key).is_none())
+            .collect()
+    }
+
+    /// Each stored value that [`validate_value`] refuses (a hand edit, or a
+    /// newer deck's format), as `key: reason`.
+    pub fn problems(&self) -> Vec<String> {
+        KEYS.iter()
+            .filter_map(|key| {
+                let value = self.get(key)?;
+                validate_value(key, value)
+                    .err()
+                    .map(|why| format!("{key}: {why}"))
+            })
+            .collect()
+    }
+}
+
+fn unknown_key(key: &str) -> String {
+    format!(
+        "unknown Substrate setting {key:?}; the settings are: {}",
+        KEYS.join(", ")
+    )
+}
+
+/// The default atespace of the deck whose id is `deck_id`.
+pub fn default_atespace(deck_id: &str) -> String {
+    format!("{ATESPACE_PREFIX}{deck_id}")
+}
+
+/// `value` as `key` stores it, or why it is refused. Values are trimmed by
+/// the caller; this refuses anything with a control character, which also
+/// keeps a pasted kubeconfig (its newlines) out of the `kubeconfig` key.
+pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
+    if value.chars().any(char::is_control) {
+        return Err("it contains a control character or a line break".into());
+    }
+    match key {
+        "control_api" | "router" => validate_address(value).map(|()| value.to_string()),
+        "kubeconfig" | "token_file" => validate_path(value).map(|()| value.to_string()),
+        "context" => Ok(value.to_string()),
+        "atespace" => validate_atespace(value).map(|()| value.to_string()),
+        "image" => {
+            if value.chars().any(char::is_whitespace) {
+                Err("an image reference has no spaces".into())
+            } else {
+                Ok(value.to_string())
+            }
+        }
+        "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
+        "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
+        _ => Err(unknown_key(key)),
+    }
+}
+
+/// `host:port`, with an IPv6 host in brackets. A scheme is refused rather
+/// than guessed at: both endpoints are TLS, and the deck adds it.
+pub fn validate_address(value: &str) -> Result<(), String> {
+    if value.contains("://") {
+        return Err("give host:port, without a scheme such as https://".into());
+    }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let (host, rest) = rest
+            .split_once(']')
+            .ok_or("an IPv6 address needs its closing ]")?;
+        let port = rest.strip_prefix(':').ok_or("give host:port")?;
+        (host, port)
+    } else {
+        value.rsplit_once(':').ok_or("give host:port")?
+    };
+    if host.is_empty() || host.contains(['/', ' ']) {
+        return Err("the host part is missing or not a host name".into());
+    }
+    match port.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(()),
+        _ => Err(format!("{port:?} is not a port (1-65535)")),
+    }
+}
+
+/// An absolute path, or one starting at the daemon user's home (`~/`). A
+/// relative path would be read against wherever the daemon happened to start.
+pub fn validate_path(value: &str) -> Result<(), String> {
+    if value.starts_with("~/") || Path::new(value).is_absolute() {
+        Ok(())
+    } else {
+        Err("give an absolute path, or one starting with ~/".into())
+    }
+}
+
+/// A Kubernetes short name, the form Substrate requires of an atespace:
+/// lowercase letters, digits and `-`, starting and ending with a letter or
+/// digit, at most 63 characters.
+pub fn validate_atespace(value: &str) -> Result<(), String> {
+    let ok_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let bytes = value.chars();
+    if value.is_empty() || value.len() > 63 {
+        return Err("an atespace name has 1 to 63 characters".into());
+    }
+    if !bytes.clone().all(|c| ok_char(c) || c == '-')
+        || !value.starts_with(ok_char)
+        || !value.ends_with(ok_char)
+    {
+        return Err(
+            "an atespace name has only lowercase letters, digits and -, and starts and ends with a letter or digit"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// CPU as Kubernetes writes it — cores (`2`, `1.5`) or millicores (`500m`) —
+/// in millicores, the unit Substrate's API takes.
+pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
+    let refuse =
+        || format!("{value:?} is not a CPU amount: give cores (2, 1.5) or millicores (500m)");
+    let millicores = if let Some(milli) = value.strip_suffix('m') {
+        milli.parse::<i64>().map_err(|_| refuse())?
+    } else {
+        let cores = value.parse::<f64>().map_err(|_| refuse())?;
+        if !cores.is_finite() {
+            return Err(refuse());
+        }
+        (cores * 1000.0).round() as i64
+    };
+    if millicores <= 0 {
+        return Err(format!("{value:?} is not more than zero"));
+    }
+    Ok(millicores)
+}
+
+/// Memory or disk as Kubernetes writes it (`4Gi`, `512Mi`, `1G`, or plain
+/// bytes), in bytes, the unit Substrate's API takes.
+pub fn parse_bytes(value: &str) -> Result<i64, String> {
+    let refuse = || format!("{value:?} is not a size: give it as 4Gi, 512Mi, 20Gi or similar");
+    const UNITS: &[(&str, i64)] = &[
+        ("Ki", 1 << 10),
+        ("Mi", 1 << 20),
+        ("Gi", 1 << 30),
+        ("Ti", 1 << 40),
+        ("K", 1_000),
+        ("k", 1_000),
+        ("M", 1_000_000),
+        ("G", 1_000_000_000),
+        ("T", 1_000_000_000_000),
+    ];
+    let (number, multiplier) = UNITS
+        .iter()
+        .find_map(|(suffix, m)| value.strip_suffix(suffix).map(|n| (n, *m)))
+        .unwrap_or((value, 1));
+    let amount = number.parse::<f64>().map_err(|_| refuse())?;
+    if !amount.is_finite() {
+        return Err(refuse());
+    }
+    let bytes = amount * multiplier as f64;
+    if bytes < 1.0 || bytes > i64::MAX as f64 {
+        return Err(format!("{value:?} is not a usable size"));
+    }
+    Ok(bytes.round() as i64)
+}
+
+/// Where the value a client sees for a key came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingSource {
+    /// Stored in the file.
+    Set,
+    /// Not stored; the deck's default applies.
+    Default,
+    /// Not stored, and there is no default.
+    Unset,
+}
+
+/// One key as a client shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingEntry {
+    pub key: String,
+    /// The value in effect: the stored one, else the default. `None` when
+    /// neither exists, or when the default is decided at connection time (the
+    /// kubeconfig's lookup, the kubeconfig's current context, a minted token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    pub source: SettingSource,
+    pub required: bool,
+    pub description: String,
+}
+
+/// The settings as the daemon answers them to a client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstrateSettingsView {
+    /// The settings file on the daemon's machine.
+    pub file: String,
+    pub entries: Vec<SettingEntry>,
+    /// Stored values the daemon refuses, as `key: reason`, and a file it
+    /// could not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+}
+
+impl SubstrateSettingsView {
+    /// The entry for `key`.
+    pub fn entry(&self, key: &str) -> Option<&SettingEntry> {
+        self.entries.iter().find(|e| e.key == key)
+    }
+}
+
+/// A change a client asks for: `value` empty clears the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstrateSettingEdit {
+    pub key: String,
+    pub value: String,
+}
+
+/// The default a key takes when it is unset, where the deck knows it before
+/// connecting.
+fn default_for(key: &str, deck_id: &str) -> Option<String> {
+    match key {
+        "atespace" => Some(default_atespace(deck_id)),
+        "size.cpu" => Some(DEFAULT_CPU.into()),
+        "size.memory" => Some(DEFAULT_MEMORY.into()),
+        "size.disk" => Some(DEFAULT_DISK.into()),
+        _ => None,
+    }
+}
+
+/// Whether an unset `key` still has a default, decided by the deck either
+/// now ([`default_for`]) or when it connects (the kubeconfig lookup, its
+/// current context, a minted token).
+fn has_default(key: &str) -> bool {
+    matches!(
+        key,
+        "kubeconfig"
+            | "context"
+            | "token_file"
+            | "atespace"
+            | "size.cpu"
+            | "size.memory"
+            | "size.disk"
+    )
+}
+
+/// The view a client is answered for `settings` stored in `file`.
+pub fn view(
+    settings: &SubstrateSettings,
+    file: &Path,
+    deck_id: &str,
+    mut problems: Vec<String>,
+) -> SubstrateSettingsView {
+    problems.extend(settings.problems());
+    let entries = KEYS
+        .iter()
+        .map(|key| {
+            let (value, source) = match settings.get(key) {
+                Some(value) => (Some(value.to_string()), SettingSource::Set),
+                None if has_default(key) => (default_for(key, deck_id), SettingSource::Default),
+                None => (None, SettingSource::Unset),
+            };
+            SettingEntry {
+                key: (*key).to_string(),
+                value,
+                source,
+                required: REQUIRED.contains(key),
+                description: describe(key).to_string(),
+            }
+        })
+        .collect();
+    SubstrateSettingsView {
+        file: file.display().to_string(),
+        entries,
+        problems,
+    }
+}
+
+/// The settings with every default applied, as the connection check and
+/// (later) the Substrate backend use them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub control_api: Option<String>,
+    pub router: Option<String>,
+    /// `None`: the standard lookup (the daemon's `KUBECONFIG`, then
+    /// `~/.kube/config`).
+    pub kubeconfig: Option<PathBuf>,
+    pub context: Option<String>,
+    pub token_file: Option<PathBuf>,
+    pub atespace: String,
+    pub image: Option<String>,
+    pub cpu_millicores: i64,
+    pub memory_bytes: i64,
+    pub disk_bytes: i64,
+}
+
+/// `settings` with its defaults applied, `~/` expanded against `home`. A
+/// stored value that does not validate is treated as unset here; the check
+/// reports it through [`SubstrateSettings::problems`].
+pub fn resolve(settings: &SubstrateSettings, deck_id: &str, home: Option<&Path>) -> Resolved {
+    let valid = |key: &str| {
+        settings
+            .get(key)
+            .filter(|v| validate_value(key, v).is_ok())
+            .map(str::to_string)
+    };
+    let expand = |value: String| -> PathBuf {
+        match (value.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(value),
+        }
+    };
+    let cpu = valid("size.cpu").unwrap_or_else(|| DEFAULT_CPU.into());
+    let memory = valid("size.memory").unwrap_or_else(|| DEFAULT_MEMORY.into());
+    let disk = valid("size.disk").unwrap_or_else(|| DEFAULT_DISK.into());
+    Resolved {
+        control_api: valid("control_api"),
+        router: valid("router"),
+        kubeconfig: valid("kubeconfig").map(expand),
+        context: valid("context"),
+        token_file: valid("token_file").map(expand),
+        atespace: valid("atespace").unwrap_or_else(|| default_atespace(deck_id)),
+        image: valid("image"),
+        cpu_millicores: parse_cpu_millicores(&cpu).unwrap_or(2000),
+        memory_bytes: parse_bytes(&memory).unwrap_or(4 << 30),
+        disk_bytes: parse_bytes(&disk).unwrap_or(20 << 30),
+    }
+}
+
+/// The settings file of the daemon whose `config.toml` is
+/// [`crate::config::user_config_path`]: beside it, so a sandbox that moves the
+/// config (`DOT_AGENT_DECK_CONFIG`) moves this too.
+pub fn settings_path() -> PathBuf {
+    crate::config::user_config_path().with_file_name(SETTINGS_FILE)
+}
+
+/// Parse a settings file's text. Keys this build does not know are ignored
+/// here (and kept by [`edit_at`]).
+pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
+    toml::from_str(text).map_err(|e| format!("it is not a valid settings file: {}", e.message()))
+}
+
+/// Read the settings at `path`. A missing file is the empty settings.
+pub fn load_from(path: &Path) -> Result<SubstrateSettings, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text).map_err(|why| format!("{}: {why}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SubstrateSettings::default()),
+        Err(e) => Err(format!("{} could not be read: {e}", path.display())),
+    }
+}
+
+/// `text` (a settings file, possibly empty) with `edit` applied, keeping
+/// every other key and comment as it was. Pure: [`edit_at`] does the I/O.
+pub fn apply_edit_to_text(text: &str, edit: &SubstrateSettingEdit) -> Result<String, String> {
+    let mut check = parse(text)?;
+    check.apply(&edit.key, &edit.value)?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| format!("it is not valid TOML: {}", e.message()))?;
+    let new_value = check.get(&edit.key).map(str::to_string);
+    let (table, field) = match edit.key.split_once('.') {
+        Some((table, field)) => (Some(table), field),
+        None => (None, edit.key.as_str()),
+    };
+    let target: &mut toml_edit::Table = match table {
+        None => doc.as_table_mut(),
+        Some(name) => {
+            if !doc.contains_key(name) {
+                doc.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+            }
+            doc[name]
+                .as_table_mut()
+                .ok_or_else(|| format!("[{name}] in the settings file is not a table"))?
+        }
+    };
+    match new_value {
+        Some(value) => {
+            target.insert(field, toml_edit::value(value));
+        }
+        None => {
+            target.remove(field);
+        }
+    }
+    if let Some(name) = table
+        && doc
+            .get(name)
+            .and_then(toml_edit::Item::as_table)
+            .is_some_and(toml_edit::Table::is_empty)
+    {
+        doc.remove(name);
+    }
+    Ok(doc.to_string())
+}
+
+/// Apply `edit` to the settings file at `path`: validated first, then under
+/// the lock the daemon's other config writers take, written atomically.
+/// Nothing is written when the edit is refused.
+pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSettings, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("{} could not be created: {e}", parent.display()))?;
+    }
+    let _locked = match crate::config::lock_config_edit(path, crate::config::CONFIG_LOCK_WAIT) {
+        Ok(file) => Some(file),
+        Err(
+            crate::config::ConfigLockProblem::Busy(why)
+            | crate::config::ConfigLockProblem::Unsafe(why),
+        ) => return Err(format!("{} was not saved: {why}", path.display())),
+        Err(crate::config::ConfigLockProblem::Unavailable(_)) => None,
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    let updated = apply_edit_to_text(&text, edit).map_err(|why| {
+        if why.starts_with("unknown Substrate setting") || !why.starts_with("it is") {
+            why
+        } else {
+            format!(
+                "{} was not saved: {why}; fix it by hand first",
+                path.display()
+            )
+        }
+    })?;
+    crate::config::write_config_atomically(path, updated.as_bytes())
+        .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
+    parse(&updated)
+}
