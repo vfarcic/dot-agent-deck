@@ -81,32 +81,51 @@ fn cols(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
+/// The columns between the quotes of `prefix` + quoted label + `suffix` in a
+/// row of `width` columns.
+fn label_room(prefix: &str, suffix: &str, width: usize) -> usize {
+    width.saturating_sub(cols(prefix) + cols(suffix) + cols("“”"))
+}
+
+/// The columns one character takes on a terminal.
+fn char_cols(c: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
 /// `prefix` + quoted `label` + `suffix`, the label cut (never wrapped) by
 /// display width, so the whole row fits `width` columns even when the label
-/// is wide (CJK, emoji) and the closing quote and suffix stay on screen.
+/// is wide (CJK, emoji) and the closing quote and suffix stay on screen. A
+/// label that fits is drawn whole; a cut one ends with `…` inside the quotes,
+/// the ellipsis counted in the width (PR #2733), as the desktop app does.
 fn quoted_row(prefix: &str, label: &str, suffix: &str, width: usize) -> String {
-    let fixed = cols(prefix) + cols(suffix) + cols("“”");
-    let room = width.saturating_sub(fixed);
+    let room = label_room(prefix, suffix, width);
+    if cols(label) <= room {
+        return format!("{prefix}“{label}”{suffix}");
+    }
+    let room = room.saturating_sub(cols("…"));
     let mut cut = String::new();
     let mut used = 0;
     for c in label.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        let w = char_cols(c);
         if used + w > room {
             break;
         }
         used += w;
         cut.push(c);
     }
-    format!("{prefix}“{cut}”{suffix}")
+    format!("{prefix}“{cut}…”{suffix}")
 }
 
-/// Whether `prefix` + quoted `label` + `suffix` fits `width` columns with at
-/// least the label's first character drawn (all of an empty label).
+/// Whether [`quoted_row`] draws at least the label's first character in
+/// `width` columns: the whole label where it fits (an empty one included),
+/// otherwise its first character followed by `…`.
 fn label_starts(prefix: &str, label: &str, suffix: &str, width: usize) -> bool {
-    let first = label.chars().next().map_or(0, |c| {
-        unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
-    });
-    cols(prefix) + cols(suffix) + cols("“”") + first <= width
+    let room = label_room(prefix, suffix, width);
+    if cols(label) <= room {
+        return true;
+    }
+    let first = label.chars().next().map_or(0, char_cols);
+    first + cols("…") <= room
 }
 
 /// The pane row's sentence, around the quoted pane name.
@@ -177,10 +196,11 @@ fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let pane = pane_label(&request.pane_name);
     let folder = folder_label(&request.folder);
-    // PR #2733 review M4: where the sentence leaves no room for the first
-    // character of the pane's name (under 48 columns for a name that starts
-    // with a one-column character, under 49 for a two-column one), the name
-    // gets a row of its own, `Pane: “…”`, rather than showing as empty quotes.
+    // PR #2733 review M4: where the sentence leaves no room for the pane's
+    // name whole, nor for its first character and `…` (under 49 columns for a
+    // name that starts with a one-column character and is cut, under 50 for a
+    // two-column one), the name gets a row of its own, `Pane: “…”`, rather
+    // than showing as empty quotes.
     let sentence = label_starts(PANE_PREFIX, &pane, PANE_SUFFIX, width);
     let pane_row = if sentence {
         quoted_row(PANE_PREFIX, &pane, PANE_SUFFIX, width)

@@ -11,8 +11,8 @@ expression: screen
 
 
 ┌ Let agents stop the deck? ───────────────────────────────┐
-│ An agent in pane “agent<b>bold<” asked to stop the deck. │
-│ Folder: “/srv/<b>bold</b> **md** \x1b[31m/xxxxxxxxxxxxx” │
+│ An agent in pane “agent<b>bold…” asked to stop the deck. │
+│ Folder: “/srv/<b>bold</b> **md** \x1b[31m/xxxxxxxxxxxx…” │
 │                                                          │
 │ Stopping the deck stops every agent it runs. DOT Deck    │
 │ now leaves this to you, in the TUI, the desktop app or a │
