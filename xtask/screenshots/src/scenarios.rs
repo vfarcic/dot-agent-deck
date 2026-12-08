@@ -178,6 +178,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "table-row-menu",
+        description: "The desktop Table view with the last row of a daemon's section open on its ⋯ menu: Show card and the card's main action, both in full (issue #2379).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "agent-cards-select-edit-menu",
         description: "The desktop selection bar with a card ticked on each of two daemons: Edit card actions open on its menu naming both daemons (PR #2491, 2026-11-25).",
         clients: &[Client::Desktop],

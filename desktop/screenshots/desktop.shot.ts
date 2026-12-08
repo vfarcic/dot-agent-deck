@@ -236,6 +236,24 @@ desktopScenario("agent-cards-select-edit-menu", async (page) => {
   await edit.hover();
 }, { hover: true });
 
+// Issue #2379 — a Table row's ⋯ menu, opened on the LAST row of a daemon's
+// section, where the section's foot used to cut it off: Show card and the
+// card's main action under it, both in full and on top of whatever lies below.
+desktopScenario("table-row-menu", async (page) => {
+  await overview(page, "docs-fleet", "&cards=fleet");
+  await page.getByTestId("overview-mode-table").click();
+  const section = page.getByTestId("daemon-group").last();
+  const row = section.getByTestId("overview-row-menu").last();
+  await row.click();
+  const primary = page.getByTestId("overview-row-primary");
+  await expect(primary).toBeInViewport({ ratio: 1 });
+  // In the viewport is not on top: a clipped item is still "in the viewport".
+  expect(await primary.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  })).toBe(true);
+});
+
 // PR #2491 review J7 — the Card panel scenes are shots of an agent at work,
 // so they wait until its terminal has PAINTED its transcript: the DOM
 // renderer's row holding `line` is in the window, every one of its text runs

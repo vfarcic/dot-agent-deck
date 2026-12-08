@@ -1025,10 +1025,10 @@ const DOCS_TYPED_CARD_PRESS = {
 export function docsAgentCards(): AgentCardsSnapshot {
   const entries: AgentCardEntry[] = [
     docsCard("1", "Plan / architecture", {
-      status: "idle", needs_you: true, needs_you_reasons: ["done"], group: DOCS_CARDS_TEAM,
+      status: "idle", needs_you: true, needs_you_reasons: ["waiting"], group: DOCS_CARDS_TEAM,
       rollup: { total: 2, worst: "working", counts: { working: 2 }, needs_you: 1 },
       relations: { orchestration: { id: "docs-checkout", label: "checkout-retry", role: "planner", is_orchestrator: true } },
-      report: { source: "agent", status: "done", summary: "Retry design is written up and ready for the builder.", published_at: DOCS_REPORTED_AT, revision: 3 },
+      report: { source: "agent", status: "waiting", summary: "Retry design is written up and ready for the builder.", published_at: DOCS_REPORTED_AT, revision: 3 },
       fields: [{ name: "next-step", label: "Next step", description: "What you will do next, or what you are waiting for.", type: "text", icon: "arrow-right", placement: "card", custom: false, source: "agent", value: "Waiting for your go-ahead" }],
       actions: [docsCardAction("go-ahead", { label: "Go ahead", prompt: "Go ahead.", prompt_source: "catalog", icon: "play" }), ...docsDeckActions()],
       primary_action_id: "go-ahead",
@@ -1137,7 +1137,7 @@ export function fleetAgentCards(deckId: string): AgentCardsSnapshot | undefined 
   });
   const entries = [
     card("1", "API implementation", { agent_type: "codex", status: "working" }),
-    card("2", "API review", { status: "idle", needs_you: true, needs_you_reasons: ["done"] }),
+    card("2", "API review", { status: "idle", needs_you: true, needs_you_reasons: ["waiting"] }),
   ];
   return { deckId: FIXTURE_REMOTE_DAEMON_ID, instanceId: instance, revision: 3, entries, catalogErrors: [], tree: true, batch: true, catalogEdit: true };
 }
