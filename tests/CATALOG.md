@@ -10594,11 +10594,11 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 #### antigravity/live
 
-##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible Working and Idle status.
+##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible tool activity and Idle status.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
 - **Agent:** real interactive `agy`, default `gemini-4-hydrogen-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
-- **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt and goes Working then Idle.
-- **Does not assert:** the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
+- **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt, a nonzero completed-tool count in its bottom border, and final Idle status.
+- **Does not assert:** catching a transient Working title between grid polls, the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
 
 ##### antigravity/live/002 — A real Antigravity worker receives a delegated task and reports completion.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
