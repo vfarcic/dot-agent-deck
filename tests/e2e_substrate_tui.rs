@@ -13,6 +13,25 @@ fn row<'a>(grid: &'a str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("the form must show the {key} row:\n{grid}"))
 }
 
+fn select_setting(deck: &TuiDeck, key: &str) {
+    // The form fits in this PTY; allow a screenful of moves to find the label.
+    for _ in 0..deck.snapshot_grid().lines().count() {
+        let grid = deck.snapshot_grid();
+        if row(&grid, key).contains('›') {
+            return;
+        }
+        let selected = grid
+            .lines()
+            .find(|line| line.contains('›'))
+            .unwrap_or_else(|| panic!("the form must show a selected setting:\n{grid}"));
+        deck.send_keys(b"\x1b[B");
+        deck.wait_until_grid("Down moves the selected setting", |grid| {
+            !grid.lines().any(|line| line == selected)
+        });
+    }
+    panic!("did not select {key}:\n{}", deck.snapshot_grid());
+}
+
 fn says_set(line: &str) -> bool {
     line.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| word == "set")
@@ -24,7 +43,7 @@ fn settings(deck: &TuiDeck) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("daemon settings JSON")
 }
 
-/// Scenario: Open Substrate connection from an empty dashboard, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see missing settings, a missing kubeconfig path with a remedy, skipped dependent pieces and router-scope information, then close the form and verify that the daemon saved only the accepted image.
+/// Scenario: Open Substrate connection from an empty dashboard, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see missing settings, a missing kubeconfig path with a remedy, skipped dependent pieces and router-scope information, then close the form and verify that the daemon saved only the accepted image.
 #[spec("substrate/tui/001")]
 #[test]
 fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
@@ -81,8 +100,7 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
         "{grid}"
     );
 
-    // The form starts on control_api, in the same row order as substrate show.
-    deck.send_keys(b"\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B");
+    select_setting(&deck, "image");
     let pinned_image = concat!(
         "registry.example.test/agent:tui@sha256:",
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -130,8 +148,9 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
         "the refused edit must preserve the saved image row:\n{grid}"
     );
 
-    // size.memory is two rows below image; Ctrl+u clears the inline buffer.
-    deck.send_keys(b"\x1b[B\x1b[B\r\x15lots\r");
+    select_setting(&deck, "size.memory");
+    // Ctrl+u clears the inline buffer.
+    deck.send_keys(b"\r\x15lots\r");
     let refusal = dot_agent_deck::substrate::settings::validate_value("size.memory", "lots")
         .expect_err("fixture is invalid");
     deck.wait_for_string(&refusal);
