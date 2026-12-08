@@ -1652,7 +1652,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const readPager = useCallback((): VoicePager | undefined => (
     dialogLayerUp() ? pagerLayers.current.dialog : pagerLayers.current.screen
   ), [dialogLayerUp]);
-  const dispatchVoice = useCallback((outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>, declaredDirectories?: VoiceDirectoriesDto, declaredNewAgent?: VoiceNewAgentDto, declaredTrustReview?: string) => {
+  const dispatchVoice = useCallback((outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>, declaredDirectories?: VoiceDirectoriesDto, declaredNewAgent?: VoiceNewAgentDto, declaredTrustReview?: string, declaredAgentPermission?: string) => {
     const previous = view;
     /*
       One target for every entry, built from the outcome's own resolved params —
@@ -1800,9 +1800,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       remindStarLater: () => chooseShownStarPrompt("later"),
       dismissStarPrompt: () => chooseShownStarPrompt("dismiss"),
       /* PRD #1886 part B — the stop-deck question's answers, while it is
-         showing; with none showing each answers that it is not. */
-      keepDeckStopToMe: () => answerShownAgentPermission(false),
-      letAgentsStopDeck: () => answerShownAgentPermission(true),
+         showing; with none showing each answers that it is not. Bound to the
+         question that was on screen when the words were DECLARED (its deck
+         and id): one another client answered meanwhile, replaced by the next
+         deck's, is not answered (PRD #1886 review, Qodo 1 / Greptile P1). */
+      keepDeckStopToMe: () => answerShownAgentPermission(false, declaredAgentPermission),
+      letAgentsStopDeck: () => answerShownAgentPermission(true, declaredAgentPermission),
       /* PRD #211 — the Antigravity notice's buttons, while it is showing;
          with none showing each answers that it is not. */
       openAntigravityIssues: () => chooseShownAntigravityNotice("open"),

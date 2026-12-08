@@ -10,11 +10,13 @@ import {
   AGENT_PERMISSION_KEEP,
   AGENT_PERMISSION_KEYS_ARM_MS,
   AGENT_PERMISSION_TITLE,
+  AGENT_PERMISSION_CHANGED,
   answerShownAgentPermission,
   FOLDER_BUDGET,
   labelLine,
   NO_AGENT_PERMISSION_QUESTION,
   PANE_NAME_BUDGET,
+  shownAgentPermissionToken,
 } from "../lib/agentPermissions";
 import type { AgentPermissionRequest, DeckFleet } from "../types";
 import { AgentPermissionDialog, AgentPermissionGate, pendingAgentPermission } from "./AgentPermissionDialog";
@@ -81,13 +83,13 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
 
   /** Scenario: speak an answer with no question on screen, then with one. Without one the app says nothing is asking; with one the answer reaches the dialog. */
   it("is answered by voice only while it shows", () => {
-    expect(answerShownAgentPermission(true)).toBe(NO_AGENT_PERMISSION_QUESTION);
+    expect(answerShownAgentPermission(true, undefined)).toBe(NO_AGENT_PERMISSION_QUESTION);
     const onAnswer = vi.fn();
     const { unmount } = render(<AgentPermissionDialog request={request()} onAnswer={onAnswer} onDismiss={vi.fn()} />);
-    expect(answerShownAgentPermission(true)).toBeUndefined();
+    expect(answerShownAgentPermission(true, shownAgentPermissionToken())).toBeUndefined();
     expect(onAnswer).toHaveBeenCalledWith(true);
     unmount();
-    expect(answerShownAgentPermission(false)).toBe(NO_AGENT_PERMISSION_QUESTION);
+    expect(answerShownAgentPermission(false, undefined)).toBe(NO_AGENT_PERMISSION_QUESTION);
   });
 
   /** Scenario: a fleet with an answered deck, a disconnected deck and a connected deck asking. Only the connected, unanswered deck's question is pending. */
@@ -167,7 +169,7 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     const { unmount } = render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
     expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
     expect(screen.getByTestId("agent-permission-pane").textContent).toBe("An agent in pane “coder” asked to stop the deck.");
-    await act(async () => { expect(answerShownAgentPermission(false)).toBeUndefined(); });
+    await act(async () => { expect(answerShownAgentPermission(false, shownAgentPermissionToken())).toBeUndefined(); });
     expect(answer).toHaveBeenLastCalledWith("a", "aa".repeat(16), false);
     unmount();
     answer.mockClear();
@@ -177,6 +179,35 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     });
     expect(answer).toHaveBeenCalledWith("a", "aa".repeat(16), false);
     expect(answer).not.toHaveBeenCalledWith("b", expect.anything(), expect.anything());
+  });
+
+  /** Scenario: two decks ask; the user starts saying "let agents" while the first deck's question shows. Before the words are worked out another client answers that deck and the second deck's question takes its place. The spoken answer is refused with a sentence saying the question changed, and the second deck is not answered (PRD #1886 review, Qodo 1 / Greptile P1). */
+  it("refuses a spoken answer when the question changed after the words were spoken", async () => {
+    const answer = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const runtime = { answerAgentPermission: answer };
+    const { rerender, unmount } = render(<AgentPermissionGate runtime={runtime} fleet={twoDecks()} onNotice={vi.fn()} />);
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
+    const declared = shownAgentPermissionToken();
+    expect(declared).toBeDefined();
+    /* Another client answers deck a: its snapshot drops the question, and deck b's shows. */
+    const answeredElsewhere = twoDecks(2, 1);
+    (answeredElsewhere[0].connection as { agentPermissions?: unknown }).agentPermissions = { revision: 2, requests: [], stopDeckAllowed: false };
+    rerender(<AgentPermissionGate runtime={runtime} fleet={answeredElsewhere} onNotice={vi.fn()} />);
+    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “lab” (dev@lab-b)");
+    let refused: string | undefined;
+    await act(async () => { refused = answerShownAgentPermission(true, declared); });
+    expect(refused).toBe(AGENT_PERMISSION_CHANGED);
+    expect(answer).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    /* Words spoken with no question on screen answer the one that appeared since with nothing either. */
+    await act(async () => { refused = answerShownAgentPermission(true, undefined); });
+    expect(refused).toBe(AGENT_PERMISSION_CHANGED);
+    expect(answer).not.toHaveBeenCalled();
+    /* Words spoken against the question now on screen answer it, on its own deck. */
+    await act(async () => { refused = answerShownAgentPermission(false, shownAgentPermissionToken()); });
+    expect(refused).toBeUndefined();
+    expect(answer).toHaveBeenCalledWith("b", "bb".repeat(16), false);
+    unmount();
   });
 
   /** Scenario: the question opens while the user is typing a key every 300 ms for over a second, `a` among them, then pauses. Nothing is answered while they type, a keyboard press of a button is refused too, and after a full quiet period `a` answers (audit A3). */
@@ -196,6 +227,21 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(dialog).toHaveAttribute("data-keys-ready", "true");
     fireEvent.keyDown(window, { key: "a" });
     expect(onAnswer).toHaveBeenCalledWith(true);
+  });
+
+  /** Scenario: read the dialog's stylesheet for a short window. The choices never shrink, and the warning is what gives way, down to a single scrollable line, before the dialog itself has to scroll; the TUI's prompt cuts its warning the same way (PRD #1886 review, Qodo 4; jsdom lays nothing out, so the rules are what is checked). */
+  it("lets the warning give way before the choices in a short window", () => {
+    const css = readFileSync(resolve("src/styles.css"), "utf8").split("\n");
+    const rule = (selector: string) => css.find((line) => line.startsWith(`${selector} {`)) ?? "";
+    expect(rule(".confirm-dialog.agent-permission-dialog > *")).toContain("flex-shrink: 0");
+    const body = rule(".confirm-dialog.agent-permission-dialog > #agent-permission-body");
+    expect(body).toContain("flex-shrink: 1");
+    expect(body).toContain("overflow-y: auto");
+    expect(body).toContain("min-height: 1.5em");
+    render(<AgentPermissionDialog request={request()} onAnswer={vi.fn()} onDismiss={vi.fn()} />);
+    const choices = screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }).parentElement;
+    expect(choices?.parentElement).toBe(screen.getByRole("alertdialog"));
+    expect(choices).toHaveClass("agent-permission-choices");
   });
 
   /** Scenario: open the dialog for a deck, pane and folder at the length it shows. Each label is a single-line row of its own, outside the warning and the choices, and the stylesheet keeps those rows to one line with an ellipsis (audit A5; jsdom lays nothing out, so the screenshot scenario `agent-permission-long-labels` shows the drawn result). */

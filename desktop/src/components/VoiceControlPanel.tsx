@@ -99,6 +99,7 @@ import { desktopFeaturesOf, type AgentTarget, type DeckFleet, type DeckRuntimeSt
 import { agentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { AGENT_GONE_AFTER_RESTART } from "../lib/agentIdentity";
 import { shownReviewToken } from "../lib/projectTrust";
+import { shownAgentPermissionToken } from "../lib/agentPermissions";
 import { shownInterruptedToken } from "../lib/interruptedWork";
 
 /**
@@ -1167,6 +1168,14 @@ type VoiceContext = {
    */
   trustReview?: string;
   /**
+   * PRD #1886 review (Qodo 1 / Greptile P1): the "Let agents stop the deck?"
+   * question on screen, as its token (`shownAgentPermissionToken`: its deck
+   * and its id there), or `undefined` with none. The declared token rides to
+   * the dispatch, so a spoken answer answers the question it was spoken
+   * against, or nothing.
+   */
+  agentPermission?: string;
+  /**
    * PRD #1790 stage 2 (auditor 2): the "Interrupted work" dialog on screen,
    * as its token (`shownInterruptedToken`), or `undefined` with none. An
    * answer that acts on the dialog is refused when it moved.
@@ -1625,7 +1634,7 @@ interface VoiceControlPanelProps {
    * cases stay distinguishable: one is a report the surface must correct, the
    * other is an ordinary command with no Undo beside it.
    */
-  onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>, declaredDirectories?: VoiceDirectoriesDto, declaredNewAgent?: VoiceNewAgentDto, declaredTrustReview?: string) => { undo?: () => void } | undefined;
+  onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>, declaredDirectories?: VoiceDirectoriesDto, declaredNewAgent?: VoiceNewAgentDto, declaredTrustReview?: string, declaredAgentPermission?: string) => { undo?: () => void } | undefined;
   /**
    * What the New agent dialog's directory browser is showing right now, or
    * `undefined` when it is showing nothing (PRD #1223).
@@ -2331,6 +2340,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       .filter(({ connection }) => connection.deckId !== undefined && connection.status === "connected")
       .map(({ connection }) => [connection.deckId as string, connection.incarnation])),
     trustReview: shownReviewToken(),
+    agentPermission: shownAgentPermissionToken(),
     interrupted: shownInterruptedToken(),
   }), []);
   /** Take the numbered list on screen as the one heard, with the context it stands in. */
@@ -2355,7 +2365,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     try {
       /* G-fix7: every agent the outcome names, bound to the process that
          listed it at the declaration (the gate above held it there). */
-      return onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, declared.trustReview);
+      return onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, declared.trustReview, declared.agentPermission);
     } finally {
       dispatching.current = outer;
       /* PR #1451 round 3, change 4 — what voice just did may have changed the
@@ -3650,7 +3660,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          agent, as it is for a single command, instead of compared with
          itself. */
       const switched = chain.steps.slice(0, index).some((earlier) => earlier.action === "switch_deck");
-      const judgedOn: VoiceContext = index === 0 ? declared : { ...now, screen: step.screen, deck: switched ? now.deck : declared.deck, newAgent: declared.newAgent, instance: declared.instance, generation: declared.generation, trustReview: declared.trustReview, incarnations: declared.incarnations };
+      const judgedOn: VoiceContext = index === 0 ? declared : { ...now, screen: step.screen, deck: switched ? now.deck : declared.deck, newAgent: declared.newAgent, instance: declared.instance, generation: declared.generation, trustReview: declared.trustReview, agentPermission: declared.agentPermission, incarnations: declared.incarnations };
       const lost = dispatchLost(judgedOn, now, step.params, step.invoke);
       if (lost) {
         stop(index, lost.why);

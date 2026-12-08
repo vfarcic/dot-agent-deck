@@ -21,6 +21,7 @@ export const AGENT_PERMISSION_KEYS_ARM_MS = 400;
 
 export const NO_AGENT_PERMISSION_QUESTION = "Nothing was answered: no deck is asking whether agents may stop it.";
 export const AGENT_PERMISSION_COVERED = "Nothing was answered: something is open over the question.";
+export const AGENT_PERMISSION_CHANGED = "Nothing was answered: the question on screen changed after you spoke. Read it, then answer again.";
 
 /** The status line after the user answered, the TUI's. */
 export function answeredMessage(allowed: boolean): string {
@@ -80,17 +81,34 @@ export function deckLine(name: string, address?: string): string {
   return address && address !== name ? `Deck: “${name}” (${address})` : `Deck: “${name}”`;
 }
 
-/** The question on screen, as the voice surface reaches it. */
-type PublishedAgentPermission = { answer: (allow: boolean) => string | undefined };
+/**
+ * The question on screen, as the voice surface reaches it: `token` names the
+ * deck and the question there (PRD #1886 review, Qodo 1 / Greptile P1).
+ */
+type PublishedAgentPermission = { token: string; answer: (allow: boolean) => string | undefined };
 
 let published: PublishedAgentPermission | undefined;
 
 /**
- * A spoken answer: give it to the question on screen, or say why not. With
- * no question showing it answers nothing and says so.
+ * The identity of the question on screen, its deck and its id there, or
+ * `undefined` with none. The voice surface reads it when an utterance is
+ * DECLARED, so the answer goes to the question the user was looking at.
  */
-export function answerShownAgentPermission(allow: boolean): string | undefined {
+export function shownAgentPermissionToken(): string | undefined {
+  return published?.token;
+}
+
+/**
+ * A spoken answer: give it to the question on screen when that is the one
+ * `declared` names (read when the words were declared), or say why not. With
+ * no question showing it answers nothing and says so; with another question
+ * showing than the one declared (another client answered the first, and the
+ * next deck's took its place), or one that appeared after the words were
+ * spoken, it answers nothing and says the question changed.
+ */
+export function answerShownAgentPermission(allow: boolean, declared: string | undefined): string | undefined {
   if (!published) return NO_AGENT_PERMISSION_QUESTION;
+  if (declared !== published.token) return AGENT_PERMISSION_CHANGED;
   return published.answer(allow);
 }
 

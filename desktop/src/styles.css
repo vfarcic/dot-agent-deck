@@ -1242,7 +1242,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .confirm-dialog.agent-permission-dialog > * { flex-shrink: 0; }
 .agent-permission-dialog .agent-permission-labels { width: 100%; margin: 7px 0 10px; }
 .confirm-dialog.agent-permission-dialog p.agent-permission-label { margin: 0 auto 2px; max-width: 100%; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
-.confirm-dialog.agent-permission-dialog > #agent-permission-body { min-height: 3em; flex-shrink: 1; overflow-y: auto; }
+.confirm-dialog.agent-permission-dialog > #agent-permission-body { min-height: 1.5em; flex-shrink: 1; overflow-y: auto; }
 .agent-permission-dialog .agent-permission-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; }
 .agent-permission-dialog .button kbd { padding: 0 4px; border: 1px solid currentColor; border-radius: 3px; font: inherit; opacity: .7; }
 /* PRD #1487 M5 — the Upgrade / Replace daemon dialog: the confirm card, plus its stages and stop lists. */

@@ -131,7 +131,7 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
   }, [answer, key, onNotice, pending]);
 
   if (!shown || !pending) return null;
-  return <AgentPermissionDialog key={key} request={pending.request} deck={pending.deck} onAnswer={(allow) => choose(allow ? "allow" : "keep")} onDismiss={() => choose("later")} />;
+  return <AgentPermissionDialog key={key} token={key} request={pending.request} deck={pending.deck} onAnswer={(allow) => choose(allow ? "allow" : "keep")} onDismiss={() => choose("later")} />;
 }
 
 /**
@@ -148,7 +148,7 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
  * `let_agents_stop_deck` rows, which answer only while this dialog is on
  * screen and nothing is drawn over it.
  */
-export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { request: AgentPermissionRequest; deck?: AskingDeck; onAnswer: (allow: boolean) => void; onDismiss: () => void }) {
+export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismiss }: { request: AgentPermissionRequest; deck?: AskingDeck; token?: string; onAnswer: (allow: boolean) => void; onDismiss: () => void }) {
   const [inVoicePeer, setInVoicePeer] = useState<boolean>();
   const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
   const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, onDismiss);
@@ -161,14 +161,19 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
 
   /* Voice's two answers, published while the dialog is on screen. A LAYOUT
      effect, so they are published in the commit that draws the dialog and
-     taken back in the one that removes it. */
+     taken back in the one that removes it. The token is the deck and the
+     question (the gate's key), so a spoken answer is refused when another
+     question took this one's place after the words were spoken (PRD #1886
+     review, Qodo 1 / Greptile P1); a dialog shown alone names its request. */
+  const published = token ?? request.requestId;
   useLayoutEffect(() => publishAgentPermission({
+    token: published,
     answer: (allow) => {
       if (overlayAbove(ref.current)) return AGENT_PERMISSION_COVERED;
       onAnswer(allow);
       return undefined;
     },
-  }), [onAnswer, ref]);
+  }), [onAnswer, published, ref]);
 
   /* The keys answer only after a pause as long as the TUI's arm delay, each
      key held back before then starting the wait again (audit A3): it opens on
