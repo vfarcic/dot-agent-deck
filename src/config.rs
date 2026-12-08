@@ -3026,6 +3026,10 @@ pub struct StarPromptState {
     /// where the state lives, not part of it.
     #[serde(skip)]
     path: Option<PathBuf>,
+    /// How long a save waits for the other client's lock;
+    /// [`STAR_PROMPT_LOCK_WAIT`] when `None`. Not serialised either.
+    #[serde(skip)]
+    lock_wait: Option<std::time::Duration>,
 }
 
 /// What the file at a path holds: a state, nothing yet, or something that
@@ -3077,6 +3081,16 @@ impl StarPromptState {
 
     fn path(&self) -> PathBuf {
         self.path.clone().unwrap_or_else(star_prompt_path)
+    }
+
+    /// The same state, waiting at most `wait` for the other client's lock
+    /// on each save instead of [`STAR_PROMPT_LOCK_WAIT`]: a racing test
+    /// checks that no update is lost, not how fast many-way contention
+    /// clears on a loaded machine (issue #2726).
+    #[cfg(test)]
+    fn with_lock_wait(mut self, wait: std::time::Duration) -> Self {
+        self.lock_wait = Some(wait);
+        self
     }
 
     /// Write the state to its file.
@@ -3133,7 +3147,7 @@ impl StarPromptState {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create star prompt directory: {e}"))?;
         }
-        let _lock = lock_star_prompt(&path)?;
+        let _lock = lock_star_prompt(&path, self.lock_wait.unwrap_or(STAR_PROMPT_LOCK_WAIT))?;
         self.refresh();
         change(self);
         self.save()
@@ -3188,23 +3202,27 @@ const STAR_PROMPT_LOCK_POLL: std::time::Duration = std::time::Duration::from_mil
 /// symlinked state file's target — so two clients reaching one file by
 /// different paths take one lock (Qodo, PR #2321).
 ///
-/// Only the other client still holding the lock after
-/// [`STAR_PROMPT_LOCK_WAIT`] is an error, and nothing is saved then. A sidecar
+/// Only the other client still holding the lock after `wait` (outside the
+/// racing tests, [`STAR_PROMPT_LOCK_WAIT`]) is an error, and nothing is saved then. A sidecar
 /// that cannot be opened, or a filesystem that cannot lock (`Unsupported`, or
 /// an NFS home without a lock daemon's `ENOLCK`), goes ahead unlocked: the
 /// update is still made against a fresh read, and refusing there would count
 /// no launch and save no choice at all (Qodo, PR #2321).
-fn lock_star_prompt(path: &Path) -> Result<Option<std::fs::File>, String> {
-    lock_reminder_state(path, "star-prompt-state.json", "star prompt state")
+fn lock_star_prompt(
+    path: &Path,
+    wait: std::time::Duration,
+) -> Result<Option<std::fs::File>, String> {
+    lock_reminder_state(path, "star-prompt-state.json", "star prompt state", wait)
 }
 
 /// The lock [`lock_star_prompt`] describes, for any reminder state shared by
 /// the two clients: `default_name` names the sidecar when `path` has no file
-/// name, and `what` names the state in the error.
+/// name, `what` names the state in the error, and `wait` bounds the wait.
 fn lock_reminder_state(
     path: &Path,
     default_name: &str,
     what: &str,
+    wait: std::time::Duration,
 ) -> Result<Option<std::fs::File>, String> {
     let target = resolve_symlink_chain(path);
     let name = target
@@ -3219,7 +3237,7 @@ fn lock_reminder_state(
     let Ok(file) = options.open(&lock_path) else {
         return Ok(None);
     };
-    let deadline = std::time::Instant::now() + STAR_PROMPT_LOCK_WAIT;
+    let deadline = std::time::Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
@@ -3422,6 +3440,8 @@ pub struct AntigravityNoticeSession {
     unsaved: Option<AntigravityNoticePending>,
     /// Whether a problem was already handed to the caller to say.
     problem_said: bool,
+    /// How long a save waits for the other client's lock.
+    lock_wait: std::time::Duration,
 }
 
 impl AntigravityNoticeSession {
@@ -3431,7 +3451,17 @@ impl AntigravityNoticeSession {
             path,
             unsaved: None,
             problem_said: false,
+            lock_wait: STAR_PROMPT_LOCK_WAIT,
         }
+    }
+
+    /// The same session, waiting at most `wait` for the other client's lock
+    /// on each save: a racing test checks that no start is lost, not how
+    /// fast many-way contention clears on a loaded machine (issue #2726).
+    #[cfg(test)]
+    fn with_lock_wait(mut self, wait: std::time::Duration) -> Self {
+        self.lock_wait = wait;
+        self
     }
 
     /// The state file this session reads and writes.
@@ -3474,6 +3504,7 @@ impl AntigravityNoticeSession {
             &path,
             "antigravity-notice-state.json",
             "Antigravity notice state",
+            self.lock_wait,
         );
         let (read, unreadable) = AntigravityNoticeState::load_from(&path);
         let mut state = read.clone();
@@ -6456,6 +6487,11 @@ command = "vim"
         }
     }
 
+    /// How long a racing test's clients wait for the lock: long enough that
+    /// seventeen of them queued on a loaded machine never run out, so the
+    /// tests fail on a lost update rather than on the deadline (issue #2726).
+    const RACING_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
     /// PRD #211: starts racing on the shared file lose no count and no
     /// dismissal, under the lock the star reminder uses.
     #[test]
@@ -6467,15 +6503,17 @@ command = "vim"
         for _ in 0..16 {
             let (path, start) = (path.clone(), start.clone());
             threads.push(std::thread::spawn(move || {
+                let mut session = notice_session(&path).with_lock_wait(RACING_LOCK_WAIT);
                 start.wait();
-                notice_start(&path).show
+                session.record_start().show
             }));
         }
         let dismiss = {
             let (path, start) = (path.clone(), start.clone());
             std::thread::spawn(move || {
+                let mut session = notice_session(&path).with_lock_wait(RACING_LOCK_WAIT);
                 start.wait();
-                assert_eq!(notice_session(&path).dismiss_permanently(), None);
+                assert_eq!(session.dismiss_permanently(), None);
             })
         };
         let shown = threads
@@ -6603,9 +6641,14 @@ command = "vim"
     /// PRD #211: the lock the other client holds while it saves, so a
     /// session's save at `path` fails until it is dropped.
     fn hold_notice_lock(path: &Path) -> std::fs::File {
-        lock_reminder_state(path, "antigravity-notice-state.json", "test")
-            .unwrap()
-            .expect("this filesystem cannot lock")
+        lock_reminder_state(
+            path,
+            "antigravity-notice-state.json",
+            "test",
+            STAR_PROMPT_LOCK_WAIT,
+        )
+        .unwrap()
+        .expect("this filesystem cannot lock")
     }
 
     /// PRD #211: several starts this session could not save are all added to
@@ -6881,7 +6924,7 @@ command = "vim"
         for _ in 0..16 {
             let (path, start) = (path.clone(), start.clone());
             threads.push(std::thread::spawn(move || {
-                let mut client = StarPromptState::load_from(&path);
+                let mut client = StarPromptState::load_from(&path).with_lock_wait(RACING_LOCK_WAIT);
                 start.wait();
                 client.increment_and_check();
                 client.snooze().unwrap();
@@ -6890,7 +6933,7 @@ command = "vim"
         {
             let (path, start) = (path.clone(), start.clone());
             threads.push(std::thread::spawn(move || {
-                let mut client = StarPromptState::load_from(&path);
+                let mut client = StarPromptState::load_from(&path).with_lock_wait(RACING_LOCK_WAIT);
                 start.wait();
                 client.dismiss_permanently().unwrap();
             }));
@@ -6945,16 +6988,20 @@ command = "vim"
         std::fs::write(&target, "{}").unwrap();
         let link = dir.path().join("link.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let held = lock_star_prompt(&target)
+        let held = lock_star_prompt(&target, STAR_PROMPT_LOCK_WAIT)
             .unwrap()
             .expect("the lock is taken");
         assert!(dir.path().join("real").join(".star.json.lock").exists());
         assert!(!dir.path().join(".link.json.lock").exists());
         // Held through the real path, the link's lock is the same one: taking
         // it from another handle waits the whole bound and is refused.
-        assert!(lock_star_prompt(&link).is_err());
+        assert!(lock_star_prompt(&link, STAR_PROMPT_LOCK_WAIT).is_err());
         drop(held);
-        assert!(lock_star_prompt(&link).unwrap().is_some());
+        assert!(
+            lock_star_prompt(&link, STAR_PROMPT_LOCK_WAIT)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// PRD #2174 (Qodo, PR #2321): a symlinked state file — kept with
