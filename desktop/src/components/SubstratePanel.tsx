@@ -13,7 +13,10 @@
  * as in the TUI: the daemon may already have written it. A save's answer
  * changes only the edit that sent it. A save that got no answer in time is
  * not called refused: as in the TUI, the panel says it was not confirmed,
- * closes the edit and reads the stored settings again.
+ * closes the edit and reads the stored settings again, and says so still if
+ * that reading fails. A save that never left the app (the deck could not be
+ * reached, or the request was too big) is refused as not sent, and the edit
+ * stays open.
  *
  * What it shows is what the TUI's Substrate connection form shows, in the same
  * words: each setting with its value and where the value comes from (`set`,
@@ -77,6 +80,12 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
   const saveRound = useRef(0);
+  /**
+   * The save round the settings shown are known to be at least as new as: a
+   * reading asked for before a later save's answer was shown is dropped,
+   * whether it read the settings or failed to, as in the TUI.
+   */
+  const viewRound = useRef(0);
 
   useEffect(() => {
     if (!api || !shownDeck) return;
@@ -90,6 +99,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     // another deck drops it. (On the first reading this runs before the
     // listener below, so a request kept for the section still arrives.)
     setTestAsked(false);
+    viewRound.current = saveRound.current;
     api.settings(shownDeck).then(
       (reply) => {
         if (asked !== generation.current) return;
@@ -159,13 +169,16 @@ export function SubstratePanel(_props: SettingsPanelProps) {
           setUnconfirmed(reply.message);
           setEdit(undefined);
           setCheck({ state: "idle" });
+          // Read after this save: dropped once a later save's answer is shown.
+          const readable = () => asked === generation.current && round >= viewRound.current;
           api.settings(shownDeck).then(
             (stored) => {
-              if (asked !== generation.current) return;
+              if (!readable()) return;
+              viewRound.current = round;
               setLoaded(stored.state === "unsupported" ? { state: "unsupported", message: stored.message } : { state: "ready", view: stored.answer });
             },
             (error: unknown) => {
-              if (asked === generation.current) setLoaded({ state: "failed", reason: reasonOf(error) });
+              if (readable()) setLoaded({ state: "failed", reason: reasonOf(error) });
             },
           );
           return;
@@ -173,6 +186,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
         const entry = reply.answer.entries.find((e) => e.key === key);
         setSaved(entry?.source === "set" ? `Saved ${key}.` : `Cleared ${key}.`);
         setEdit(undefined);
+        viewRound.current = round;
         setLoaded({ state: "ready", view: reply.answer });
         // What the check said was about the settings before the edit.
         setCheck({ state: "idle" });
@@ -225,6 +239,13 @@ export function SubstratePanel(_props: SettingsPanelProps) {
         <p className="settings-error" role="alert" data-testid="substrate-older-daemon">
           <AlertTriangle size={13} />
           <span>{loaded.message}</span>
+        </p>
+      )}
+      {/* A save that may have been written stays in view when the settings could not be read back after it. */}
+      {loaded.state === "failed" && unconfirmed && (
+        <p className="settings-error" role="alert" data-testid="substrate-unconfirmed">
+          <AlertTriangle size={13} />
+          <span>{unconfirmed}</span>
         </p>
       )}
       {loaded.state === "failed" && (

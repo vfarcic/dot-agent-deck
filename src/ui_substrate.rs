@@ -72,7 +72,11 @@ enum Status {
 
 /// A daemon answer, tagged with the opening it was asked for.
 enum Answer {
-    Loaded(Result<GatedQuery<SubstrateSettingsView>, String>),
+    /// The settings, read when save number `round` was the latest sent.
+    Loaded {
+        round: u64,
+        result: Result<GatedQuery<SubstrateSettingsView>, String>,
+    },
     /// The answer to save number `round`.
     Saved {
         round: u64,
@@ -86,17 +90,7 @@ enum Answer {
     },
 }
 
-/// Why a save has no answer the form can show.
-#[derive(Debug)]
-enum SaveFailure {
-    /// Nothing was saved: the daemon refused it in its own words, or could
-    /// not be reached at all.
-    Refused(String),
-    /// The request went out, or may have, and no readable answer came back:
-    /// it may or may not have been saved. The form says so and reads the
-    /// stored settings again.
-    Unconfirmed(String),
-}
+use crate::substrate::SaveFailure;
 
 /// The form's state, kept on `UiState` while the TUI runs.
 pub(super) struct SubstrateForm {
@@ -111,6 +105,10 @@ pub(super) struct SubstrateForm {
     /// Counts the saves sent; a save's answer changes the edit only when it
     /// answers the latest.
     save_round: u64,
+    /// The save round the settings shown are known to be at least as new
+    /// as: a reading asked for before a later save's answer was shown is
+    /// dropped, whether it read the settings or failed to (PR #2732 review).
+    view_round: u64,
     tx: mpsc::Sender<(u64, Answer)>,
     rx: mpsc::Receiver<(u64, Answer)>,
     status: Status,
@@ -148,6 +146,7 @@ impl Default for SubstrateForm {
             generation: 0,
             check_round: 0,
             save_round: 0,
+            view_round: 0,
             tx,
             rx,
             status: Status::Loading,
@@ -229,29 +228,13 @@ impl SubstrateForm {
 
 type BoxedAsk = std::pin::Pin<Box<dyn std::future::Future<Output = Answer> + Send>>;
 
-/// The daemon's refusal in its own words, or why it could not be asked.
+/// The daemon's refusal in its own words, or the client's error, worded as
+/// the desktop app's bridge words it (a reading that was sent and went
+/// unanswered did reach the daemon, so no "could not reach" is added).
 fn reason(error: ClientError) -> String {
     match error {
         ClientError::Server(reason) => reason,
-        other => format!("could not reach the deck's daemon: {other}"),
-    }
-}
-
-/// A save's answer within `timeout`, a failure classified by whether the
-/// daemon may have written it ([`crate::substrate::save_unconfirmed`]).
-async fn bounded_save<T>(
-    timeout: Duration,
-    future: impl std::future::Future<Output = Result<T, ClientError>>,
-) -> Result<T, SaveFailure> {
-    match tokio::time::timeout(timeout, future).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) if crate::substrate::save_unconfirmed(&error) => {
-            Err(SaveFailure::Unconfirmed(error.to_string()))
-        }
-        Ok(Err(error)) => Err(SaveFailure::Refused(reason(error))),
-        Err(_) => Err(SaveFailure::Unconfirmed(
-            crate::substrate::save_not_answered(timeout),
-        )),
+        other => other.to_string(),
     }
 }
 
@@ -267,12 +250,16 @@ async fn bounded<T>(
     }
 }
 
-/// Ask the attached daemon for its settings again, keeping what the form
-/// shows until they arrive.
+/// Ask the attached daemon for its settings, tagged with the latest save
+/// sent; until they arrive the form keeps what it shows.
 fn reload(form: &SubstrateForm) {
-    form.send(|client| {
+    let round = form.save_round;
+    form.send(move |client| {
         Box::pin(async move {
-            Answer::Loaded(bounded(SETTINGS_TIMEOUT, client.substrate_settings()).await)
+            Answer::Loaded {
+                round,
+                result: bounded(SETTINGS_TIMEOUT, client.substrate_settings()).await,
+            }
         })
     });
 }
@@ -292,17 +279,14 @@ pub(super) fn open(ui: &mut UiState) {
     form.saving = false;
     form.testing = false;
     form.scroll = 0;
+    form.view_round = form.save_round;
     ui.mode = UiMode::SubstrateConnection;
     if ui.substrate.link.is_none() {
         // No daemon behind the controller: say so rather than spin.
         ui.substrate.status = Status::Failed("this TUI is not attached to a deck".into());
         return;
     }
-    ui.substrate.send(|client| {
-        Box::pin(async move {
-            Answer::Loaded(bounded(SETTINGS_TIMEOUT, client.substrate_settings()).await)
-        })
-    });
+    reload(&ui.substrate);
 }
 
 /// Apply every answer that arrived since the last frame.
@@ -313,12 +297,22 @@ pub(super) fn drain(ui: &mut UiState) {
             continue;
         }
         match answer {
-            Answer::Loaded(Ok(GatedQuery::Answered(view))) => {
+            // Read before a later save's answer was shown: older than what
+            // the form shows, whatever it says.
+            Answer::Loaded { round, .. } if round < form.view_round => {}
+            Answer::Loaded {
+                round,
+                result: Ok(GatedQuery::Answered(view)),
+            } => {
                 form.selected = form.selected.min(view.entries.len().saturating_sub(1));
                 form.settings = Some(view);
                 form.status = Status::Ready;
+                form.view_round = round;
             }
-            Answer::Loaded(Ok(GatedQuery::Unsupported))
+            Answer::Loaded {
+                result: Ok(GatedQuery::Unsupported),
+                ..
+            }
             | Answer::Saved {
                 result: Ok(GatedQuery::Unsupported),
                 ..
@@ -332,13 +326,15 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.saving = false;
                 form.testing = false;
             }
-            Answer::Loaded(Err(why)) => form.status = Status::Failed(why),
+            Answer::Loaded {
+                result: Err(why), ..
+            } => form.status = Status::Failed(why),
             // An answer to an earlier save does not touch the edit open now.
             Answer::Saved { round, .. } if round != form.save_round => {}
             Answer::Saved {
+                round,
                 key,
                 result: Ok(GatedQuery::Answered(view)),
-                ..
             } => {
                 let cleared = view
                     .entry(&key)
@@ -349,6 +345,8 @@ pub(super) fn drain(ui: &mut UiState) {
                     format!("Saved {key}.")
                 });
                 form.settings = Some(view);
+                form.status = Status::Ready;
+                form.view_round = round;
                 form.editing = None;
                 form.refusal = None;
                 form.saving = false;
@@ -367,14 +365,30 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.refusal = Some(format!("{key} was not saved: {why}"));
                 form.saving = false;
             }
+            // Nothing left the TUI: nothing was saved, and the edit stays
+            // open to save again, as in the desktop app.
+            Answer::Saved {
+                key,
+                result: Err(SaveFailure::NotSent(error)),
+                ..
+            } => {
+                form.refusal = Some(crate::substrate::save_not_sent_sentence(
+                    &key,
+                    &crate::substrate::save_failure_why(&error),
+                ));
+                form.saving = false;
+            }
             // The daemon may have written it: say so, close the edit and
             // show the stored settings, as the desktop app does.
             Answer::Saved {
                 key,
-                result: Err(SaveFailure::Unconfirmed(why)),
+                result: Err(SaveFailure::Unconfirmed(error)),
                 ..
             } => {
-                form.refusal = Some(crate::substrate::save_unconfirmed_sentence(&key, &why));
+                form.refusal = Some(crate::substrate::save_unconfirmed_sentence(
+                    &key,
+                    &crate::substrate::save_failure_why(&error),
+                ));
                 form.editing = None;
                 form.saving = false;
                 form.saved = None;
@@ -534,7 +548,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             form.send(move |client| {
                 Box::pin(async move {
                     let result =
-                        bounded_save(SETTINGS_TIMEOUT, client.set_substrate_setting(&key, &value))
+                        crate::substrate::save_within(&client, &key, &value, SETTINGS_TIMEOUT)
                             .await;
                     Answer::Saved { round, key, result }
                 })
@@ -623,6 +637,14 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             return (lines, 0);
         }
         (Status::Failed(why), _) => {
+            // The last save's outcome stays in view when the settings could
+            // not be read back after it (PR #2732 review): an unconfirmed
+            // save may have been written all the same.
+            if let Some(refusal) = &form.refusal {
+                for line in wrapped("  ", "  ", refusal, width) {
+                    lines.push(Line::styled(line, Style::default().fg(Color::Red)));
+                }
+            }
             for line in wrapped(
                 "  ",
                 "  ",
@@ -1054,37 +1076,195 @@ mod tests {
     }
 
     /// The daemon writes the change and its answer misses the deadline: the
-    /// save is unconfirmed, not refused, and says it may have been saved.
+    /// save is unconfirmed, not refused. A capability exchange that stalls
+    /// before anything is sent is not sent (PR #2732 review).
     #[tokio::test]
     async fn a_save_whose_answer_misses_the_deadline_is_unconfirmed() {
+        use crate::substrate::save_staged;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let committed = Arc::new(AtomicBool::new(false));
-        let daemon = {
+        let late = save_staged(Duration::from_millis(20), async { Ok(Some(())) }, |()| {
             let committed = committed.clone();
             async move {
                 committed.store(true, Ordering::SeqCst);
                 std::future::pending::<Result<(), ClientError>>().await
             }
-        };
-        let late = bounded_save(Duration::from_millis(20), daemon).await;
-        assert!(committed.load(Ordering::SeqCst));
-        assert!(
-            matches!(&late, Err(SaveFailure::Unconfirmed(why)) if why == "the deck did not answer within 0s"),
-            "{late:?}"
-        );
-        let cut = bounded_save(Duration::from_secs(1), async {
-            Err::<(), _>(ClientError::Unanswered("the connection broke".into()))
         })
         .await;
-        assert!(matches!(cut, Err(SaveFailure::Unconfirmed(_))), "{cut:?}");
-        let refused = bounded_save(Duration::from_secs(1), async {
+        assert!(committed.load(Ordering::SeqCst));
+        assert!(
+            matches!(&late, Err(SaveFailure::Unconfirmed(error)) if crate::substrate::save_failure_why(error) == "the deck did not answer within 0s"),
+            "{late:?}"
+        );
+        let stalled = save_staged(
+            Duration::from_millis(20),
+            std::future::pending::<Result<Option<()>, ClientError>>(),
+            |()| async { Ok::<(), ClientError>(()) },
+        )
+        .await;
+        assert!(
+            matches!(stalled, Err(SaveFailure::NotSent(ClientError::TimedOut(_)))),
+            "{stalled:?}"
+        );
+        let refused = save_staged(Duration::from_secs(1), async { Ok(Some(())) }, |()| async {
             Err::<(), _>(ClientError::Server("not a size".into()))
         })
         .await;
         assert!(
             matches!(&refused, Err(SaveFailure::Refused(why)) if why == "not a size"),
             "{refused:?}"
+        );
+    }
+
+    /// A save that never left the TUI (the capability exchange ran out of
+    /// time) says it was not sent and keeps the edit open to save again
+    /// (PR #2732 review).
+    #[test]
+    fn a_save_that_was_not_sent_keeps_the_edit_open() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.substrate.editing = Some("img@sha256:1".into());
+        ui.substrate.saving = true;
+        ui.substrate.save_round = 1;
+        let generation = ui.substrate.generation;
+        ui.substrate
+            .tx
+            .send((
+                generation,
+                Answer::Saved {
+                    round: 1,
+                    key: "image".into(),
+                    result: Err(SaveFailure::NotSent(ClientError::TimedOut(
+                        Duration::from_secs(15),
+                    ))),
+                },
+            ))
+            .unwrap();
+        drain(&mut ui);
+        assert_eq!(ui.substrate.editing.as_deref(), Some("img@sha256:1"));
+        assert!(!ui.substrate.saving);
+        assert_eq!(
+            ui.substrate.refusal.as_deref(),
+            Some(
+                "image was not saved: it was not sent to the deck (the deck did not answer within 15s). The edit is still open: save it again."
+            )
+        );
+    }
+
+    /// A reading of the settings asked for after an unconfirmed save, which
+    /// arrives once a second save's answer is shown, is older than it and is
+    /// dropped, whether it read the settings or failed (PR #2732 review).
+    #[test]
+    fn a_reading_after_an_unconfirmed_save_does_not_hide_a_later_save() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        let generation = ui.substrate.generation;
+        let stored = |image: &str| {
+            settings::view(
+                &SubstrateSettings {
+                    image: Some(image.into()),
+                    ..SubstrateSettings::default()
+                },
+                std::path::Path::new("/cfg/substrate.toml"),
+                "unit",
+                vec![],
+            )
+        };
+        // Save 1 is unconfirmed; the form reads the settings again, tagged 1.
+        ui.substrate.save_round = 2;
+        ui.substrate.editing = Some("img@sha256:2".into());
+        ui.substrate.saving = true;
+        // Save 2 is answered with the newer value.
+        ui.substrate
+            .tx
+            .send((
+                generation,
+                Answer::Saved {
+                    round: 2,
+                    key: "image".into(),
+                    result: Ok(GatedQuery::Answered(stored("img@sha256:2"))),
+                },
+            ))
+            .unwrap();
+        // Then the reading asked for after save 1 arrives, read before it.
+        for result in [
+            Ok(GatedQuery::Answered(stored("img@sha256:1"))),
+            Err("the deck did not answer in time".to_string()),
+        ] {
+            ui.substrate
+                .tx
+                .send((generation, Answer::Loaded { round: 1, result }))
+                .unwrap();
+        }
+        drain(&mut ui);
+        assert_eq!(ui.substrate.status, Status::Ready);
+        let shown = ui.substrate.settings.as_ref().unwrap();
+        assert_eq!(
+            shown.entry("image").and_then(|e| e.value.as_deref()),
+            Some("img@sha256:2")
+        );
+        assert_eq!(ui.substrate.saved.as_deref(), Some("Saved image."));
+        // A reading asked for after save 2 is shown.
+        ui.substrate
+            .tx
+            .send((
+                generation,
+                Answer::Loaded {
+                    round: 2,
+                    result: Ok(GatedQuery::Answered(stored("img@sha256:3"))),
+                },
+            ))
+            .unwrap();
+        drain(&mut ui);
+        let shown = ui.substrate.settings.as_ref().unwrap();
+        assert_eq!(
+            shown.entry("image").and_then(|e| e.value.as_deref()),
+            Some("img@sha256:3")
+        );
+    }
+
+    /// A save whose reply was lost, then a reading of the settings that
+    /// fails: the form says both, that the save may have been written and
+    /// that the settings could not be read (PR #2732 review).
+    #[test]
+    fn an_unconfirmed_save_stays_in_view_when_the_reading_after_it_fails() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.substrate.editing = Some("img@sha256:1".into());
+        ui.substrate.saving = true;
+        ui.substrate.save_round = 1;
+        let generation = ui.substrate.generation;
+        for answer in [
+            Answer::Saved {
+                round: 1,
+                key: "image".into(),
+                result: Err(SaveFailure::Unconfirmed(ClientError::Unanswered(
+                    "the connection broke".into(),
+                ))),
+            },
+            Answer::Loaded {
+                round: 1,
+                result: Err("the deck did not answer in time".into()),
+            },
+        ] {
+            ui.substrate.tx.send((generation, answer)).unwrap();
+        }
+        drain(&mut ui);
+        // Wide enough that no sentence wraps.
+        let (lines, _) = body_lines_with_rows(&ui.substrate, 400);
+        let text: String = lines.iter().map(|line| line.to_string() + "\n").collect();
+        assert!(text.contains("image was not confirmed:"), "{text}");
+        assert!(text.contains("may or may not have been saved"), "{text}");
+        assert!(
+            text.contains("The settings could not be read: the deck did not answer in time"),
+            "{text}"
         );
     }
 
@@ -1109,9 +1289,9 @@ mod tests {
                 Answer::Saved {
                     round,
                     key: "image".into(),
-                    result: Err(SaveFailure::Unconfirmed(
-                        "the deck did not answer within 15s".into(),
-                    )),
+                    result: Err(SaveFailure::Unconfirmed(ClientError::TimedOut(
+                        Duration::from_secs(15),
+                    ))),
                 },
             ))
             .unwrap();
@@ -1305,7 +1485,12 @@ mod tests {
         let generation = ui.substrate.generation;
         for result in [
             Err(SaveFailure::Refused("refused".to_string())),
-            Err(SaveFailure::Unconfirmed("no answer".to_string())),
+            Err(SaveFailure::Unconfirmed(ClientError::Unanswered(
+                "no answer".to_string(),
+            ))),
+            Err(SaveFailure::NotSent(ClientError::TimedOut(
+                Duration::from_secs(1),
+            ))),
             Ok(GatedQuery::Answered(view)),
         ] {
             ui.substrate

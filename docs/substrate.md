@@ -76,7 +76,11 @@ When `kubeconfig` is unset and the daemon's `KUBECONFIG` names several files, th
 
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. It stops after about 100 seconds: a piece still running then fails and says so, and the pieces after it are skipped. The CLI, the TUI and the desktop app wait up to two minutes for it, and up to 15 seconds for reading or saving a setting; when the deck's daemon does not answer in that time, they say so. For a setting they say the change was not confirmed, since it may or may not have been saved; the TUI and the desktop app then close the edit and read the settings again, so the form shows what the deck has stored, and the CLI asks you to run `dot-agent-deck substrate show`. In the cluster, it gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again; if that delete fails, or the check runs out of time before the delete is confirmed, the Router identity line fails and names the request, with the command to delete it.
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. It stops after about 100 seconds: a piece still running then fails and says so, and the pieces after it are skipped. The desktop app, the TUI and the CLI wait up to two minutes for it.
+
+Reading or saving a setting waits up to 15 seconds. When a change could not be sent to the deck at all, the desktop app, the TUI and the CLI say it was not saved, and the desktop app and the TUI keep your edit open so you can save it again. When it was sent and no answer came back, they say the change was not confirmed, since it may or may not have been saved. The desktop app and the TUI then close the edit and read the settings again, so the form shows what the deck has stored; if that reading fails too, they show both messages. The CLI asks you to run `dot-agent-deck substrate show`.
+
+In the cluster, the check gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again. If that delete fails, or the check cannot confirm the request is gone before it stops, the Router identity line fails and names the request, with the command to delete it.
 
 ```text
 [ok  ] Settings: Every required setting is set.

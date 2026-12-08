@@ -155,7 +155,7 @@ pub async fn run_set_within(
     as_json: bool,
     timeout: Duration,
 ) -> CliOutput {
-    match within(timeout, client.set_substrate_setting(key, value)).await {
+    match super::save_within(client, key, value, timeout).await {
         Ok(GatedQuery::Answered(view)) => out(
             if as_json {
                 json(&view)
@@ -173,7 +173,37 @@ pub async fn run_set_within(
             0,
         ),
         Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
-        Err(e) => client_error(e, true),
+        Err(super::SaveFailure::Refused(reason)) => err(reason, 1),
+        Err(super::SaveFailure::NotSent(e)) => not_sent(e),
+        Err(super::SaveFailure::Unconfirmed(e)) => client_error(e, true),
+    }
+}
+
+/// A `set` that never left this command (PR #2732 review): nothing was
+/// saved. Exit 3 when no daemon could be reached, as for every subcommand;
+/// otherwise exit 1, saying the change was not sent.
+fn not_sent(error: ClientError) -> CliOutput {
+    // An `InvalidInput` I/O error is the request refused before connecting
+    // (over the frame limit), not an unreachable daemon.
+    let unreachable = match &error {
+        ClientError::SocketMissing(_) => true,
+        ClientError::Io(io) => io.kind() != std::io::ErrorKind::InvalidInput,
+        _ => false,
+    };
+    if unreachable {
+        return client_error(error, false);
+    }
+    match error {
+        ClientError::TimedOut(_) => err(
+            format!(
+                "The deck's daemon did not answer: {error}. The change was not sent, so it was not saved; try again."
+            ),
+            1,
+        ),
+        other => err(
+            format!("The change was not sent to the deck's daemon ({other}), so it was not saved."),
+            1,
+        ),
     }
 }
 
@@ -236,8 +266,79 @@ mod tests {
                     "{output:?}"
                 );
             }
+            // It never answered the capability exchange: the change was
+            // never sent (PR #2732 review).
             let set = run_set_within(&client, "image", "img:1", as_json, wait).await;
-            assert!(set.stderr.contains("was not confirmed"), "{set:?}");
+            assert!(
+                set.stderr
+                    .contains("The change was not sent, so it was not saved"),
+                "{set:?}"
+            );
+            assert!(!set.stderr.contains("was not confirmed"), "{set:?}");
         }
+    }
+
+    /// A daemon that answers the capability exchange, reads the change and
+    /// never answers it: the change may have been written, so `set` says it
+    /// was not confirmed. A value too big to send is not sent at all, and no
+    /// daemon is asked (PR #2732 review).
+    #[tokio::test]
+    async fn a_change_sent_and_unanswered_is_unconfirmed_and_one_too_big_is_not_sent() {
+        use crate::daemon_protocol::{
+            AttachResponse, CAP_HELLO_FOLLOW_ON, CAP_SUBSTRATE_SETTINGS, PROTOCOL_VERSION,
+            read_frame, write_resp,
+        };
+        let dir = crate::test_temp::tempdir().unwrap();
+        let socket = dir.path().join("attach.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let seen_tx = seen_tx.clone();
+                let (_, hello) = read_frame(&mut conn).await.unwrap().unwrap();
+                let hello: serde_json::Value = serde_json::from_slice(&hello).unwrap();
+                assert_eq!(hello["op"], "hello");
+                write_resp(
+                    &mut conn,
+                    &AttachResponse {
+                        capabilities: Some(vec![
+                            CAP_SUBSTRATE_SETTINGS.to_string(),
+                            CAP_HELLO_FOLLOW_ON.to_string(),
+                        ]),
+                        ..AttachResponse::hello(PROTOCOL_VERSION)
+                    },
+                )
+                .await
+                .unwrap();
+                let (_, request) = read_frame(&mut conn).await.unwrap().unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+                seen_tx
+                    .send(request["op"].as_str().unwrap().to_string())
+                    .unwrap();
+                held.push(conn);
+            }
+        });
+        let client = DaemonClient::new(socket);
+        let set =
+            run_set_within(&client, "image", "img:1", false, Duration::from_millis(500)).await;
+        assert_eq!(set.code, 1, "{set:?}");
+        assert!(set.stderr.contains("was not confirmed"), "{set:?}");
+        assert_eq!(
+            seen_rx.recv().await.as_deref(),
+            Some("set-substrate-setting")
+        );
+
+        let huge = "x".repeat(crate::daemon_protocol::MAX_FRAME_LEN + 1);
+        let too_big = run_set_within(&client, "image", &huge, false, Duration::from_secs(5)).await;
+        assert_eq!(too_big.code, 1, "{too_big:?}");
+        assert!(
+            too_big
+                .stderr
+                .contains("The change was not sent to the deck's daemon")
+                && too_big.stderr.contains("over the"),
+            "{too_big:?}"
+        );
+        assert!(seen_rx.try_recv().is_err(), "nothing reached the daemon");
     }
 }
