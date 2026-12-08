@@ -178,8 +178,10 @@ fn stop_host(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+// This module exists only in the `e2e` build, so its tests sit in a module
+// named `e2e_only…`, which the lane-1 shard filter selects.
 #[cfg(test)]
-mod tests {
+mod e2e_only_tests {
     use super::*;
 
     #[test]

@@ -395,6 +395,8 @@ mod tests {
     /// `substrate/stream/001`: frames pushed on both ends while the link is
     /// cut mid-stream, twice, and reconnected each time, arrive exactly
     /// once and in order, and both logs drain once acknowledged.
+    ///
+    /// Scenario: Two session ends exchange numbered frames in both directions while the test cuts the link twice mid-stream and reconnects it. Every frame arrives once, in order, on the other end, and both ends' logs are empty once each side has acknowledged what it received.
     #[spec("substrate/stream/001")]
     #[tokio::test]
     async fn stream_001_exactly_once_across_cuts() {
