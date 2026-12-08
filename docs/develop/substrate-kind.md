@@ -2,7 +2,7 @@
 
 PRD #2662 makes the deck a client of [Agent Substrate](https://github.com/agent-substrate/substrate). `scripts/substrate-kind.sh` gives a developer a local KinD cluster with Substrate installed, pinned to the version the deck is tested against, and the details the deck needs to reach it. Nothing in CI runs it, and the deck never installs Substrate for a user: a user brings a cluster.
 
-**Linux with Docker Engine only.** The script writes the KinD node's address on the `kind` Docker network as the control API's and the router's address, and only Docker Engine on Linux routes that network to the host. Docker Desktop (macOS, and Docker Desktop on Linux or Windows) keeps it inside its own VM, where the deck's daemon cannot reach it, so `up` and `atespace` refuse another OS, and an active Docker engine that is Docker Desktop, is not Linux or is not on a local socket (a `tcp://` or `ssh://` `DOCKER_HOST` or context), before they create or change anything. `up` also refuses, before writing the env file, a node address this machine cannot open a connection to.
+**Linux with Docker Engine only.** The script writes the KinD node's address on the `kind` Docker network as the control API's and the router's address, and only Docker Engine on Linux routes that network to the host. Docker Desktop (macOS, and Docker Desktop on Linux or Windows) keeps it inside its own VM, where the deck's daemon cannot reach it, so `up` and `atespace` refuse another OS, and an active Docker engine that is Docker Desktop, is not Linux or is not on a local socket (a `tcp://` or `ssh://` `DOCKER_HOST` or context), before they create or change anything. The engine checked is the one the Docker CLI itself resolves (`docker context inspect`), so its own precedence between `DOCKER_HOST`, `DOCKER_CONTEXT` and `docker context use` decides; Docker 29 uses `DOCKER_HOST` whenever it is set. `up` also refuses, before writing the env file, a node address this machine cannot open a connection to.
 
 ## Use it
 
@@ -29,12 +29,17 @@ dot-agent-deck substrate set kubeconfig "$DAD_SUBSTRATE_KIND_KUBECONFIG"
 dot-agent-deck substrate set context "$DAD_SUBSTRATE_KIND_CONTEXT"
 dot-agent-deck substrate set atespace "$DAD_SUBSTRATE_KIND_ATESPACE"
 # The image must be pinned by digest. Name an image you pushed to the cluster's local registry;
-# the registry's address follows KIND_REGISTRY_PORT (an env file from an older up lacks it).
+# DAD_SUBSTRATE_KIND_REGISTRY is its address (an env file from an older up lacks it).
 image_name='counter'
 registry="${DAD_SUBSTRATE_KIND_REGISTRY:-localhost:${KIND_REGISTRY_PORT:-5001}}"
-digest="$(crane digest "${registry}/${image_name}")"
-dot-agent-deck substrate set image "${registry}/${image_name}@${digest}"
-dot-agent-deck substrate test
+# docker buildx comes with Docker Engine, which the script already requires.
+if digest="$(docker buildx imagetools inspect "${registry}/${image_name}" --format '{{.Manifest.Digest}}')" &&
+  [[ "${digest}" == sha256:* ]]; then
+  dot-agent-deck substrate set image "${registry}/${image_name}@${digest}"
+  dot-agent-deck substrate test
+else
+  echo "no digest for ${registry}/${image_name}: push it to the local registry first" >&2
+fi
 ```
 
 The KinD-backed test, `substrate/check/003` (`tests/e2e_substrate_check.rs`), does the same against an isolated daemon. It runs only when `DAD_SUBSTRATE_KIND_KUBECONFIG` names the cluster's kubeconfig, and prints `SKIP:` otherwise:
@@ -77,7 +82,7 @@ The M1 spike hit three things in Substrate's installer, and the script handles e
 - **It acts only on a cluster it created.** `up` writes `.substrate-kind/owner-<cluster>` right after it creates a cluster, naming the cluster's node container. `up`, `down` and `atespace` refuse a cluster of that name without a matching record, whether another tool made it or it was deleted and recreated since, rather than installing into it or deleting it; `status` says which it is. A cluster an earlier version of the script created, before it kept records, is adopted with `claim`, which requires the script's env file for that cluster and the `dad-api-nodeport` Service it labels `created-by=dot-agent-deck-substrate-kind`. An `up` interrupted before the record was written leaves a cluster the script refuses: delete it with `kind delete cluster --name <cluster>`.
 - **It does not let Substrate's script replace someone else's registry.** Substrate's `hack/create-kind-cluster.sh` deletes and recreates a running `kind-registry` that is not on its port, without checking whose it is. Before creating a cluster, `up` refuses when a `kind-registry` exists that Substrate's script did not label (`created-by=agent-substrate`), or that serves another port than `KIND_REGISTRY_PORT`.
 
-- **The local registry is shared.** Substrate's script names it `kind-registry` on port 5001 (`KIND_REGISTRY_PORT` moves the port), whatever the cluster is called, so two Substrate KinD clusters on one machine share it. `down` deletes it only when no KinD cluster is left and this script's `up` created it (`.substrate-kind/owner-registry` names it); a registry that was there before is left alone.
+- **The local registry is shared.** Substrate's script names it `kind-registry` on port 5001 (`KIND_REGISTRY_PORT` moves the port when `up` creates a cluster), whatever the cluster is called, so two Substrate KinD clusters on one machine share it. A cluster `up` reuses keeps the port it was created with, read from the cluster's `kube-public/local-registry-hosting` ConfigMap, and the env file names that port; `up` refuses a `KIND_REGISTRY_PORT` naming another port before it changes anything. `down` deletes it only when no KinD cluster is left and this script's `up` created it (`.substrate-kind/owner-registry` names it); a registry that was there before is left alone.
 - **The exposure is development-only.** A real cluster's operator decides how the daemon reaches the control API and the router; the NodePorts and the open NetworkPolicy here are for a cluster on the developer's own machine. The control API still requires TLS and a token, and the router a client certificate.
 - **The control API token** is minted through the kubeconfig for Substrate's shared `ate-client` service account, which Substrate's default install makes a bootstrap owner, so it is an editor of every atespace. The deck reports which principal it authenticated as, and says how far that one reaches; a user narrows it with `token_file` (`docs/substrate.md`, "The control API token").
 - **Moving the pin** means changing `SUBSTRATE_COMMIT` and `SUBSTRATE_VERSION` in the script, and kind and kubectl with them when Substrate's own pins move, then regenerating the deck's control API client with `scripts/substrate-proto-gen.sh`, which compiles Substrate's `ateapi.proto` with a Rust protobuf compiler (there is no `protoc` on the box) and rewrites `src/substrate/ateapi_v1.rs`. Measure the router's answer again too: the check accepts only the status the pinned router answers its `CONNECT` for a missing actor once it has accepted the identity (`ACCEPTED_STATUS` in `src/substrate/router.rs`, `200` for v1.0.1, measured against this cluster on 2026-12-08), so run `substrate/check/003` against the new version and read its `router` line.

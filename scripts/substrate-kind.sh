@@ -48,7 +48,10 @@
 #                                be disk-backed: never /tmp or a tmpfs
 #                                (CLAUDE.md rule 14).
 #   DAD_SUBSTRATE_ATESPACE       the atespace `up` creates (default: dad-kind)
-#   KIND_REGISTRY_PORT           the local registry's port (default: 5001)
+#   KIND_REGISTRY_PORT           the local registry's port when up creates a
+#                                cluster (default: 5001). A cluster up reuses
+#                                keeps the port it was created with, and up
+#                                refuses a KIND_REGISTRY_PORT naming another.
 #
 # Requirements on this machine: docker, go (Substrate's installer builds its
 # images from source with ko), git and curl. kind and kubectl are downloaded,
@@ -106,6 +109,8 @@ ENV_FILE="${DIR}/substrate-kind-${CLUSTER}.env"
 OWNER_FILE="${DIR}/owner-${CLUSTER}"
 REGISTRY_OWNER_FILE="${DIR}/owner-registry"
 REGISTRY="kind-registry"
+# Until up reads the port an existing cluster was created with
+# (cluster_registry_port), which wins over this default.
 REGISTRY_PORT="${KIND_REGISTRY_PORT:-5001}"
 CONTEXT="kind-${CLUSTER}"
 
@@ -135,7 +140,12 @@ refuse_unsupported_docker() {
   esac
   [[ "${ostype}" == "linux" ]] ||
     die "the active Docker engine runs ${ostype:-an unknown OS}, not Linux; this script needs a local Docker Engine on Linux (docs/develop/substrate-kind.md)"
-  endpoint="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)}"
+  # The endpoint of the context the Docker CLI resolves itself, so its own
+  # precedence between DOCKER_HOST, DOCKER_CONTEXT and `docker context use`
+  # decides which engine is checked, and that is the engine up and atespace
+  # would change. (Docker 29 resolves the default context from DOCKER_HOST
+  # whenever DOCKER_HOST is set, whatever DOCKER_CONTEXT names.)
+  endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
   case "${endpoint}" in
     unix://*) ;;
     *)
@@ -286,6 +296,30 @@ guard_registry() {
   fi
 }
 
+# The registry port the cluster was created with, as Substrate's
+# create-kind-cluster.sh documents it in kube-public/local-registry-hosting
+# (host: "localhost:<port>"), or nothing when it cannot be read.
+cluster_registry_port() {
+  kubectl --context "${CONTEXT}" -n kube-public get configmap local-registry-hosting \
+    -o jsonpath='{.data.localRegistryHosting\.v1}' 2>/dev/null |
+    sed -n 's/^host: *"\{0,1\}localhost:\([0-9][0-9]*\)"\{0,1\} *$/\1/p' | head -n 1
+}
+
+# A reused cluster keeps the registry port it was created with: the env file
+# names that port, and an explicit KIND_REGISTRY_PORT naming another is
+# refused before anything in the cluster changes.
+adopt_registry_port() {
+  local configured
+  configured="$(cluster_registry_port || true)"
+  [[ -n "${configured}" ]] ||
+    die "could not read the registry port ${CLUSTER} was created with (kube-public/local-registry-hosting); nothing was changed. Recreate it with '$0 down' and '$0 up'."
+  if [[ -n "${KIND_REGISTRY_PORT:-}" && "${KIND_REGISTRY_PORT}" != "${configured}" ]]; then
+    die "${CLUSTER} was created with its registry on port ${configured}, and KIND_REGISTRY_PORT is ${KIND_REGISTRY_PORT}; nothing was changed. Unset KIND_REGISTRY_PORT, or set it to ${configured}, to reuse this cluster; or recreate it on the new port with '$0 down' and '$0 up'."
+  fi
+  REGISTRY_PORT="${configured}"
+  export KIND_REGISTRY_PORT="${configured}"
+}
+
 node_ip() {
   docker inspect -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}' \
     "${CLUSTER}-control-plane"
@@ -412,6 +446,8 @@ cmd_up() {
     owned || die "$(not_owned_message "install into")"
     log "cluster ${CLUSTER} exists and this script created it; refreshing its kubeconfig"
     kind export kubeconfig --name "${CLUSTER}" >/dev/null
+    adopt_registry_port
+    log "reusing ${CLUSTER} with its registry on port ${REGISTRY_PORT}"
   else
     guard_registry
     local registry_before
