@@ -1752,7 +1752,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
 /// agent caller is refused with, on the client endpoint and on the agent
 /// endpoint alike, on the existing `KIND_RESP` error channel. It names no
 /// request kind, so one constant serves every refused kind.
-pub const CLIENT_ONLY_REFUSED_FROM_AGENT: &str = "Refused: this request came from an agent in a deck pane, and only the TUI, the desktop app or a terminal outside the deck can make it. Ask the person to do it there.";
+pub const CLIENT_ONLY_REFUSED_FROM_AGENT: &str = "Refused: this request came from an agent in a deck pane, and it is left to the person, from the TUI, the desktop app or their own terminal. Ask the person to do it there.";
 
 /// The TUI↔daemon **contract breaks this build declares**, appended to by the
 /// commit that makes each one.
@@ -5769,6 +5769,17 @@ pub fn bind_attach_listener(path: &Path) -> io::Result<IpcListener> {
 /// pipe is created as the first instance of its name, which fails while
 /// another server holds it.
 pub fn bind_endpoint_exclusive(path: &Path) -> io::Result<IpcListener> {
+    bind_endpoint_exclusive_after_probe(path, || {})
+}
+
+/// [`bind_endpoint_exclusive`], calling `after_probe` once a stale inode at
+/// `path` has been probed and found stale, before it is unlinked. A test
+/// pauses there to race another binder against the unlink (PRD #1886
+/// re-review N2); production passes nothing.
+pub(crate) fn bind_endpoint_exclusive_after_probe(
+    path: &Path,
+    after_probe: impl FnOnce(),
+) -> io::Result<IpcListener> {
     if crate::platform::ipc::stale_endpoint_artifact(
         crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
         path,
@@ -5783,6 +5794,7 @@ pub fn bind_endpoint_exclusive(path: &Path) -> io::Result<IpcListener> {
                 ),
             ));
         }
+        after_probe();
         crate::platform::ipc::remove_stale_endpoint(
             crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
             path,
@@ -5812,11 +5824,16 @@ pub async fn bind_endpoint_locked(path: &Path, lock_file: &Path) -> io::Result<I
     }
     let lock = crate::platform::lock::acquire_spawn_lock(lock_file).await?;
     let path = path.to_path_buf();
-    let bound = tokio::task::spawn_blocking(move || bind_endpoint_exclusive(&path))
-        .await
-        .map_err(io::Error::other)?;
-    drop(lock);
-    bound
+    // The lock goes into the blocking job, so a caller cancelled mid-bind
+    // cannot let another binder in while the probe, unlink and bind go on
+    // (PRD #1886 re-review N2).
+    tokio::task::spawn_blocking(move || {
+        let bound = bind_endpoint_exclusive(&path);
+        drop(lock);
+        bound
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 /// Accept-loop half of the attach server. Runs until the listener errors out

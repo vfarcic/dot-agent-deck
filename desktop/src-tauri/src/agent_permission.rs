@@ -98,14 +98,38 @@ pub(crate) fn desktop_declare_agent_permission_dialog(
 /// `hold_agent_permission_watch` waits the same).
 const WATCH_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Hold this deck's agent-permission watch for as long as the returned task
+/// The task holding one deck's agent-permission watch, aborted when this is
+/// dropped.
+///
+/// PRD #1886 re-review N1: [`hold_watch`] loops until the deck says it has no
+/// such watch, so a bare `JoinHandle` dropped with its deck watcher (the deck
+/// was removed, or its watcher superseded, and the watcher task aborted
+/// mid-await) detached the task, which then held a `WatchAgentPermissions`
+/// connection to that deck for good: the deck went on believing a client
+/// could ask its question. Dropping this guard ends the task, and the watch
+/// connection with it, on every path out of the watcher, an abort included.
+#[must_use = "dropping the guard ends the watch at once"]
+pub(crate) struct WatchGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Run `task` until the returned guard is dropped.
+fn spawn_guarded(task: impl std::future::Future<Output = ()> + Send + 'static) -> WatchGuard {
+    WatchGuard(tokio::spawn(task))
+}
+
+/// Hold this deck's agent-permission watch for as long as the returned guard
 /// lives: while one is held, an agent's attempt to stop the deck waits for
 /// the person's answer instead of being refused outright. A watch that fails
 /// to open, or that the deck closes, is opened again after
 /// [`WATCH_RETRY_AFTER`], as the TUI's is (PRD #1886 review R8); the task ends
-/// on a deck that predates the question.
-pub(crate) fn hold_watch(client: std::sync::Arc<DaemonClient>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(hold_open(
+/// on a deck that predates the question, and when the guard is dropped.
+pub(crate) fn hold_watch(client: std::sync::Arc<DaemonClient>) -> WatchGuard {
+    spawn_guarded(hold_open(
         move || {
             let client = client.clone();
             async move {
@@ -194,6 +218,52 @@ mod tests {
         .await
         .expect("the hold ends on a deck without the question");
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 5);
+    }
+
+    /// Re-review N1: dropping the guard ends a hold that would otherwise run
+    /// for good, and with it the watch it holds open — as happens when the
+    /// deck watcher holding the guard is aborted (deck removed or superseded).
+    #[tokio::test]
+    async fn dropping_the_guard_ends_the_watch() {
+        /// Signals when the held watch is dropped, as a watch connection
+        /// closes when the task holding it ends.
+        struct Closes(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for Closes {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let (opened_tx, opened_rx) = tokio::sync::oneshot::channel::<()>();
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut opened_tx = Some(opened_tx);
+        let mut closed_tx = Some(closed_tx);
+        let guard = spawn_guarded(hold_open(
+            move || {
+                let held = Closes(closed_tx.take());
+                if let Some(tx) = opened_tx.take() {
+                    let _ = tx.send(());
+                }
+                async move {
+                    // Never closes on its own: only the guard can end it.
+                    Opened::Held(async move {
+                        let _held = held;
+                        std::future::pending::<()>().await
+                    })
+                }
+            },
+            std::time::Duration::from_millis(1),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(10), opened_rx)
+            .await
+            .expect("the watch opens")
+            .expect("the opener reports");
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(10), closed_rx)
+            .await
+            .expect("dropping the guard ends the held watch")
+            .expect("the held watch was dropped, not leaked");
     }
 
     /// A request id the deck could not have minted is refused before any deck

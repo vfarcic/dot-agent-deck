@@ -1276,7 +1276,8 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             let (events, reader) = spawn_event_reader(subscription);
             // PRD #1886: while this deck's events are watched, the app can
             // show its "Let agents stop the deck?" question, so the deck is
-            // told someone may answer it. Aborted with the subscription below.
+            // told someone may answer it. Ended with the subscription below,
+            // or when this watcher is aborted, since dropping the guard ends it.
             let permission_watch = crate::agent_permission::hold_watch(daemon.client.clone());
             let ended = watch_one_subscription(
                 &app,
@@ -1295,7 +1296,7 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // and the daemon connection with it, rather than lingering until
             // the next event on a deck that may send none (PR #2378 review).
             drop(reader);
-            permission_watch.abort();
+            drop(permission_watch);
             // PRD #2374: the webview asked for cards while this subscription
             // ran without their doorbells. The link is healthy, so it is kept
             // and the watcher re-subscribes at once, with them.

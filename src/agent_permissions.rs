@@ -60,7 +60,7 @@ pub const MAX_WAITING_CALLERS_PER_PERMISSION: usize = 64;
 
 /// The refusal while the question is open and a current client is attached
 /// to ask it (design 7.3).
-pub const STOP_PENDING: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it, and DOT Deck has asked them in the TUI and the desktop app. You will get a deck message with their answer; nothing was stopped.";
+pub const STOP_PENDING: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it, and DOT Deck has asked them in the TUI or the desktop app they have open. You will get a deck message with their answer; nothing was stopped.";
 
 /// The refusal while the question is open and no current client is attached
 /// to ask it.
