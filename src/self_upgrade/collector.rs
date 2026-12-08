@@ -273,16 +273,18 @@ pub fn offer(host: &dyn Host, mut plan: UpgradePlan) -> UpgradePlan {
     if plan.action != PlanAction::UpToDate
         || plan.installation.copy != CopyKind::Cli
         || crate::version::is_unknown_version(&plan.installation.version)
+        // A CLI newer than the release the check read (a build ahead of the
+        // last release, or a release list that is behind) is not matched by
+        // that release's collector, so nothing is offered.
+        || super::is_newer(&plan.latest, &plan.installation.version)
     {
         return plan;
     }
     let Some(platform) = plan.installation.platform.filter(|p| p.is_linux()) else {
         return plan;
     };
-    let (cli, mode) = match &plan.installation.method {
-        InstallMethod::DownloadedWritable { binary } => (binary.clone(), Mode::Replace),
-        InstallMethod::DownloadedNonWritable { binary } => (binary.clone(), Mode::Stage),
-        _ => return plan,
+    let Some((cli, mode)) = downloaded_cli(&plan) else {
+        return plan;
     };
     if let Ok(Finding::Behind {
         path,
@@ -301,6 +303,16 @@ pub fn offer(host: &dyn Host, mut plan: UpgradePlan) -> UpgradePlan {
     plan
 }
 
+/// The downloaded CLI `plan` is for, and whether the user can write to its
+/// folder.
+fn downloaded_cli(plan: &UpgradePlan) -> Option<(PathBuf, Mode)> {
+    match &plan.installation.method {
+        InstallMethod::DownloadedWritable { binary } => Some((binary.clone(), Mode::Replace)),
+        InstallMethod::DownloadedNonWritable { binary } => Some((binary.clone(), Mode::Stage)),
+        _ => None,
+    }
+}
+
 /// Carry out a [`PlanAction::UpgradeCollector`] plan the user confirmed:
 /// upgrade that collector to the plan's release with the same checks as
 /// [`after_upgrade`], restarting its user service when it runs that file.
@@ -311,32 +323,66 @@ pub(crate) async fn upgrade_alone(
     source: &ReleaseSource,
     staging_root: &Path,
 ) -> Report {
-    let PlanAction::UpgradeCollector {
-        target,
-        current,
-        asset,
-        writable,
-    } = &plan.action
-    else {
+    if !matches!(plan.action, PlanAction::UpgradeCollector { .. }) {
         return Report::failed("the plan does not offer the collector");
+    }
+    let (Some(platform), Some((cli, mode))) = (
+        plan.installation.platform.filter(|p| p.is_linux()),
+        downloaded_cli(plan),
+    ) else {
+        return Report::failed("the plan names no downloaded CLI on Linux");
     };
-    let mode = if *writable {
-        Mode::Replace
-    } else {
-        Mode::Stage
-    };
-    upgrade(
-        host,
-        plan,
-        source,
-        staging_root,
-        target,
-        current,
-        mode,
-        asset,
-        Step::Alone,
-    )
-    .await
+    // Look again rather than trust the check: the collector may have been
+    // upgraded, replaced or removed since the offer was made, and a newer
+    // one must not be replaced by this release's.
+    match look_beside(host, plan, platform, &cli, mode) {
+        Ok(Finding::Behind {
+            path,
+            version,
+            mode,
+            asset,
+        }) => {
+            upgrade(
+                host,
+                plan,
+                source,
+                staging_root,
+                &path,
+                &version,
+                mode,
+                asset,
+                Step::Alone,
+            )
+            .await
+        }
+        Ok(Finding::NotApplicable) => Report::failed("the plan names no downloaded CLI on Linux"),
+        Ok(finding) => not_upgraded(finding),
+        Err(error) => Report::failed(&error.to_string()),
+    }
+}
+
+/// What a collector step says about a collector it did not upgrade, for every
+/// [`Finding`] other than [`Finding::Behind`], which callers upgrade.
+fn not_upgraded(finding: Finding) -> Report {
+    match finding {
+        Finding::NotApplicable | Finding::Behind { .. } => Report::said(Vec::new()),
+        Finding::Absent { cli_dir } => Report::said(vec![PlanLine::Text(format!(
+            "No resource collector ({COLLECTOR_BINARY}) is in {}, so none was upgraded.",
+            cli_dir.display()
+        ))]),
+        Finding::LeftAlone { path, why } => Report::said(vec![PlanLine::Text(format!(
+            "The resource collector at {} was left as it is: {why}. Upgrade it the way you installed it.",
+            path.display()
+        ))]),
+        Finding::NoVersion { path } => Report::said(vec![PlanLine::Text(format!(
+            "The resource collector at {} does not report a release version, so it was left as it is.",
+            path.display()
+        ))]),
+        Finding::NotOlder { path, version } => Report::said(vec![PlanLine::Text(format!(
+            "The resource collector at {} already runs v{version}, so it was left as it is.",
+            path.display()
+        ))]),
+    }
 }
 
 /// Whether the collector is upgraded after the CLI, or on its own.
@@ -401,23 +447,6 @@ pub async fn after_upgrade(
         | Finding::Behind { path, .. } => path.clone(),
     };
     let mut report = match finding {
-        Finding::NotApplicable => unreachable!("returned above"),
-        Finding::Absent { cli_dir } => Report::said(vec![PlanLine::Text(format!(
-            "No resource collector ({COLLECTOR_BINARY}) is in {}, so none was upgraded.",
-            cli_dir.display()
-        ))]),
-        Finding::LeftAlone { path, why } => Report::said(vec![PlanLine::Text(format!(
-            "The resource collector at {} was left as it is: {why}. Upgrade it the way you installed it.",
-            path.display()
-        ))]),
-        Finding::NoVersion { path } => Report::said(vec![PlanLine::Text(format!(
-            "The resource collector at {} does not report a release version, so it was left as it is.",
-            path.display()
-        ))]),
-        Finding::NotOlder { path, version } => Report::said(vec![PlanLine::Text(format!(
-            "The resource collector at {} already runs v{version}, so it was left as it is.",
-            path.display()
-        ))]),
         Finding::Behind {
             path,
             version,
@@ -437,6 +466,7 @@ pub async fn after_upgrade(
             )
             .await
         }
+        other => not_upgraded(other),
     };
     if let Some((path, version)) = elsewhere(host, &beside) {
         report.lines.push(elsewhere_line(&path, version.as_deref()));
@@ -1446,6 +1476,65 @@ mod tests {
         let mut unknown = in_writable_folder();
         unknown.installation.version = "0.49.5+unknown".into();
         assert_eq!(offer(&host, unknown.clone()), unknown);
+        // A CLI ahead of the release the check read is not matched by that
+        // release's collector, so nothing is offered.
+        let mut ahead = in_writable_folder();
+        ahead.installation.version = "0.49.6".into();
+        assert_eq!(offer(&host, ahead.clone()), ahead);
+    }
+
+    /// Issue #2465: the collector's own upgrade looks at the collector again
+    /// before it downloads anything, so an offer made before the collector
+    /// was upgraded some other way does not replace it with an older release,
+    /// and one that went away is not put back.
+    #[test]
+    fn collector_011_an_offer_that_went_stale_changes_nothing() {
+        let mut checked = cli_plan(Platform::LinuxAmd64, PlanAction::UpToDate);
+        checked.installation.version = "0.49.5".into();
+        checked.installation.method = InstallMethod::DownloadedWritable {
+            binary: PathBuf::from(CLI),
+        };
+        let offered = offer(&collector_at(FakeHost::new(), BESIDE, "0.49.3"), checked);
+        assert!(
+            matches!(offered.action, PlanAction::UpgradeCollector { .. }),
+            "{:?}",
+            offered.action
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let staging_root = dir.path().join("upgrade");
+        // Nothing is served: a download would fail the step.
+        let source = ReleaseSource {
+            api_url: String::new(),
+            list_url: String::new(),
+            download_base: "http://127.0.0.1:9".into(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |host: &FakeHost| {
+            runtime.block_on(crate::self_upgrade::execute::execute(
+                host,
+                &offered,
+                &source,
+                &staging_root,
+            ))
+        };
+
+        let newer = run(&collector_at(FakeHost::new(), BESIDE, "0.49.6")).unwrap();
+        assert!(newer.upgraded(), "nothing failed: {newer:?}");
+        assert_eq!(
+            texts(&newer.items()),
+            [format!(
+                "The resource collector at {BESIDE} already runs v0.49.6, so it was left as it is."
+            )]
+        );
+
+        let gone = run(&FakeHost::new()).unwrap();
+        assert!(
+            texts(&gone.items())[0].starts_with("No resource collector"),
+            "{gone:?}"
+        );
     }
 
     /// A staging root an upgrade accepts: a private directory of the user's.
