@@ -10,7 +10,7 @@ user-invocable: true
 
 You are helping update an existing Product Requirements Document (PRD) based on implementation work completed. This command analyzes git commits and code changes, enhanced by conversation context, to track PRD completion progress and propose evidence-based updates.
 
-**Where the PRD lives.** Since issue #1591 a new PRD is its GitHub issue — the body is the PRD, the comments are its record — and an older PRD keeps its `prds/<n>-*.md` file. `bash .claude/skills/prd-start/prd-source.sh <n>` says which, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) is how to read and write the issue case. **For an issue PRD the progress update itself needs no commit**: the checkboxes are ticked in the body and the progress note is a comment; only the implementation work is committed, on its branch.
+**Where the PRD lives.** A PRD is its GitHub issue — the body is the PRD, the comments are its record (issue #1591). `bash .claude/skills/prd-start/prd-source.sh <n>` says whether an issue is a PRD to work on, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) is how to read and write it. **The progress update itself needs no commit**: the checkboxes are ticked in the body and the progress note is a comment; only the implementation work is committed, on its branch.
 
 ## Process Overview
 
@@ -30,17 +30,17 @@ You are helping update an existing Product Requirements Document (PRD) based on 
 
 1. **Current Work Context**: Look for recent conversation about specific PRD work, features, or issues
 2. **Git Branch Analysis**: Check current git branch for PRD indicators (feature/prd-*, issue numbers)
-3. **Recent File Activity**: Identify recently modified PRD files in `prds/` directory (older PRDs), or the PRD issue the branch or recent commits name
+3. **Recent Activity**: Identify the PRD issue the branch or recent commits name
 4. **Todo List Context**: Check if TodoWrite tool shows PRD-specific tasks in progress
 
 **Detection Priority Order:**
-- If conversation explicitly mentions "PRD #X" or specific PRD file → Use that PRD
+- If conversation explicitly mentions "PRD #X" → Use that PRD
 - If git branch contains PRD reference (e.g., "feature/prd-12-*") → Use PRD #12  
 - If TodoWrite shows PRD-specific tasks → Use that PRD context
-- If only one PRD file recently modified → Use that PRD
+- If recent commits name only one PRD → Use that PRD
 - If multiple PRDs possible → Ask user to clarify
 
-**Then locate it:** `bash .claude/skills/prd-start/prd-source.sh [issue-id]`. `SOURCE=file` → the PRD is the file it names, as before. `SOURCE=issue` → the PRD is the issue body (`gh issue view [issue-id]`), and its earlier progress is in the collaborator comments ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `SOURCE=none` → there is no PRD to update: say why (`REASON=`) and stop.
+**Then locate it:** `bash .claude/skills/prd-start/prd-source.sh [issue-id]`. `SOURCE=issue` → the PRD is the issue body (`gh issue view [issue-id]`), and its earlier progress is in the collaborator comments ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `SOURCE=none` → there is no PRD to update: say why (`REASON=`) and stop.
 
 ## Step 2: Context-First Progress Analysis
 
@@ -91,7 +91,7 @@ Identify different types of changes:
 ### **CRITICAL**: Systematic Checkbox Scanning
 **MUST perform this step to avoid missing requirements:**
 
-1. **Scan ALL unchecked items** in the PRD using grep or search (for an issue PRD, in the body fetched with `gh issue view [issue-id] --json body --jq .body`)
+1. **Scan ALL unchecked items** in the PRD's body, fetched with `gh issue view [issue-id] --json body --jq .body`
 2. **Categorize each unchecked requirement** by type:
    - **Implementation** (code, features, technical tasks)
    - **Documentation** (guides, examples, cross-references)
@@ -231,65 +231,32 @@ When applying updates:
 3. **Preserve unchecked items** that still need work
 4. **Update completion percentages** realistically
 
-**For a file PRD**, edit the file; Step 8 commits it with the work.
-
-**For an issue PRD**, follow [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md):
+Follow [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md):
 1. **Tick the confirmed checkboxes in the body** — fetch it immediately before editing, change only those checkboxes (and any section a divergence in Step 5 changes, described by what changes for the user rather than where in the code), and write it back with `--body-file` ("Editing the body").
-2. **Post one progress comment** — `### PRD progress — YYYY-MM-DD`, carrying the completed items with their evidence (commits, files, tests named), the remaining work, and the completion status from Step 4. This is the record a file PRD kept in its own text; as a comment it cannot overwrite another agent's.
+2. **Post one progress comment** — `### PRD progress — YYYY-MM-DD`, carrying the completed items with their evidence (commits, files, tests named), the remaining work, and the completion status from Step 4. As a comment it cannot overwrite another agent's.
 3. **Record a divergence as a decision** — a `### PRD decision` comment, as `/prd-update-decisions` does, rather than only a line in the progress note.
 
 ## Step 7.5: Code Example Validation
 
-**For an issue PRD, skip this step except for the two exceptions** in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) ("The body"): names the user sees (a CLI command or flag, a config key, a keybinding) and constraints the PRD exists to enforce. Check each one the body carries against the implementation and, where progress shows it changed, update it in the body the way Step 7 edits the body. That page keeps speculative implementation examples out of the body, so they are not validated here; what was built and where goes in Step 7's progress comment, not in the body.
-
-When updating a file PRD based on implementation progress:
-
-**CRITICAL**: Always check if code examples in PRD match current implementation
-
-### Example Impact Detection
-1. **Interface Changes**: Function signatures, parameter types, return formats
-2. **API Evolution**: Method names, class structures, data models
-3. **Workflow Updates**: User interaction patterns, step sequences
-4. **Integration Changes**: How components connect and communicate
-
-### Code Example Update Process
-1. **Scan PRD**: Identify all code snippets and examples
-2. **Cross-reference Implementation**: Compare examples with actual code
-3. **Mark Outdated**: Flag examples that no longer match
-4. **Priority Assessment**: Determine which examples need immediate updates
-5. **Update Examples**: Revise code snippets to match current implementation
-6. **Validate Examples**: Test updated examples to ensure they work
-
-### Example Categories to Check
-- **Function calls**: Parameter order, types, names
-- **Interface definitions**: TypeScript interfaces, class structures
-- **API responses**: Data formats, field names, response structures  
-- **Workflow steps**: User interaction sequences, tool usage patterns
-- **Configuration**: Setup examples, environment variables, config files
-
-### When to Update Examples
-- **Immediately**: When interface changes break existing examples
-- **Before completion**: When marking implementation milestones complete
-- **During reviews**: When validating PRD accuracy
-- **User feedback**: When someone reports examples don't work
+**This step covers only the two exceptions** in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) ("The body"): names the user sees (a CLI command or flag, a config key, a keybinding) and constraints the PRD exists to enforce. Check each one the body carries against the implementation and, where progress shows it changed, update it in the body the way Step 7 edits the body. That page keeps speculative implementation examples out of the body, so they are not validated here; what was built and where goes in Step 7's progress comment, not in the body.
 
 ## Step 8: Commit Progress Updates
 
-After successfully updating the PRD, commit all changes to preserve the progress checkpoint. For an issue PRD the commit carries the implementation work only — the PRD update is already on GitHub — so if there is no work to commit, there is nothing to do here:
+After successfully updating the PRD, commit all changes to preserve the progress checkpoint. The commit carries the implementation work only — the PRD update is already on GitHub — so if there is no work to commit, there is nothing to do here:
 
 ### Commit Implementation Work
 
 **Run the gates first**: `cargo xtask affected-checks --run` ([CLAUDE.md](../../../CLAUDE.md) rules 2 and 5). Fix whatever it reports (`cargo fmt` for a format failure) and stage those fixes with the rest; do not commit while it fails.
 
-**Stage the paths by name, not with `git add .`**: the implementation files this progress covers, plus, for a file PRD, the `prds/<n>-*.md` file Step 7 edited. Read `git status` and leave out anything that is not part of this work (scratch files, another agent's changes, `.dot-agent-deck/` notes). The work and the PRD update still go in as one commit.
+**Stage the paths by name, not with `git add .`**: the implementation files this progress covers. Read `git status` and leave out anything that is not part of this work (scratch files, another agent's changes, `.dot-agent-deck/` notes).
 
 ```bash
 # Gates (CLAUDE.md rules 2 and 5)
 cargo xtask affected-checks --run
 
-# Stage the files of this work by path; for a file PRD include its prds/ file
+# Stage the files of this work by path
 git status
-git add <implementation files> [prds/<n>-*.md]
+git add <implementation files>
 
 # Verify what will be committed
 git status
@@ -298,7 +265,7 @@ git status
 git commit -m "feat(prd-X): implement [brief description of completed work]
 
 - [Brief list of key implementation achievements]
-- Updated PRD checkboxes for completed items (file PRD) / in issue #X (issue PRD)
+- Updated PRD checkboxes for completed items in issue #X
 
 Progress: X% complete - [next major milestone]"
 ```
@@ -335,7 +302,7 @@ To continue working on this PRD:
 
 To finalize:
 1. Clear/reset the conversation context
-2. Run `/pr-create` to open the pull request, with `Closes #N` in its body so the issue closes on merge. A file PRD also moves to `prds/done/` as part of that branch's work; an issue PRD has nothing to move — closing the issue is what archives it.
+2. Run `/pr-create` to open the pull request, with `Closes #N` in its body so the issue closes on merge. There is nothing to move: closing the issue is what archives the PRD.
 
 ---
 

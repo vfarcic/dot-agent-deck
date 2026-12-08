@@ -79,4 +79,4 @@ A pattern is worth a prompt edit only if it (a) clears the date gate **and** (b)
 
 ## Recording findings
 
-Keep the distilled conclusions — which deltas recurred, which prompt/role edits they motivated, and the before/after validation — in the PRD (e.g. under `prds/done/`) as the provenance record. Do **not** add per-project captures, baselines, or diffs to this repo: the corpus is the live `.dot-agent-deck.toml` files in the real projects, and the comparison is cheap to re-run from scratch.
+Keep the distilled conclusions — which deltas recurred, which prompt/role edits they motivated, and the before/after validation — in the PRD's issue as the provenance record. Do **not** add per-project captures, baselines, or diffs to this repo: the corpus is the live `.dot-agent-deck.toml` files in the real projects, and the comparison is cheap to re-run from scratch.

@@ -7103,6 +7103,26 @@ impl PaneWriter {
     pub(crate) fn physical_boundary(&self) -> crate::composer_probe::planner::Boundary {
         self.pty.physical.boundary()
     }
+
+    /// Issue #2385: the boundary a probe is admitted on at `now`: a lone ESC
+    /// that has stood alone long enough reads as ground
+    /// ([`crate::composer_probe::planner::Boundary::for_probe`]). Linux only,
+    /// as the probe that reads it is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn probe_boundary(
+        &self,
+        now: std::time::Instant,
+    ) -> crate::composer_probe::planner::Boundary {
+        self.pty.physical.probe_boundary(now)
+    }
+
+    /// Issue #2385: when the lone ESC this generation's stream sits after
+    /// will admit a probe; `None` when it isn't after one. Linux only, as the
+    /// probe that reads it is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn lone_escape_settles_at(&self) -> Option<std::time::Instant> {
+        self.pty.physical.lone_escape_settles_at()
+    }
 }
 
 /// PRD #1666 part 3, round 5-wake (Q24): a doorbell transaction's job on the
@@ -7849,6 +7869,7 @@ impl PtyWriterThread {
                             &state,
                             &crate::doorbell_txn::StartCtx {
                                 boundary: tracker.boundary(),
+                                escape_since: tracker.escape_since(),
                                 retired: recorder.retired.load(Ordering::SeqCst),
                                 now: Instant::now(),
                             },
@@ -24455,7 +24476,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         // (key, submits?, why) — the four rows of
-        // `prds/done/227-modifier-aware-pane-key-forwarding.md:36-43`.
+        // `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/227-modifier-aware-pane-key-forwarding.md#L36-L43`.
         let matrix = [
             (
                 KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -32763,6 +32784,7 @@ mod spawn_tests {
             &tick_config(Duration::from_secs(60)),
             &selected,
             admission,
+            false,
             false,
         );
         (check, crate::inbox::MessageId::parse(&selected).unwrap())

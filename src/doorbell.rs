@@ -20,10 +20,12 @@
 //! 2. no waiter is armed for it, and a `Native` announcement's
 //!    [`DoorbellConfig::arm_grace`] has passed;
 //! 3. its last hook-reported status is **Idle** — never `WaitingForInput`
-//!    (dialogs and permission prompts), Thinking, Working, Compacting, Blocked,
-//!    Error, or Unknown (no hook yet), nor the Idle of a Codex wrapper's
-//!    fork-time start alone — and its session has not declared the pane
-//!    history-only or view-only;
+//!    (dialogs and permission prompts), Blocked, Error, or Unknown (no hook
+//!    yet), nor the Idle of a Codex wrapper's fork-time start alone; and never
+//!    Thinking, Working or Compacting, unless that busy status has gone past
+//!    the busy bound with nothing from the agent ([`QuietClock`], issue
+//!    #2385: a turn interrupted with Esc runs no hook that ends it) — and its
+//!    session has not declared the pane history-only or view-only;
 //! 4. the deck may type into the generation at all: its release is one the
 //!    deck has measured ([`crate::doorbell_activation`]), its input mode is
 //!    proven raw, it has a way to show that the line was submitted, its
@@ -405,6 +407,11 @@ pub fn ring_still_admitted(inbox: &DoorbellFacts, config: &DoorbellConfig, now: 
 /// native component (`rewake`) is re-asked by the re-wake's rule
 /// ([`ring_admitted`]); any other ring keeps the check that nothing is armed,
 /// so a component that arms while it waits for the writer still stops it.
+/// A ring decided on the busy admission (`past_busy`, issue #2385) re-asks
+/// that admission ([`crate::state::AppState::doorbell_admission_past_busy`]):
+/// the agent going idle, or anything else its cards present changing (the
+/// busy card's activity included, so a report from a turn that started since
+/// stops it), stops it until the next tick decides again.
 ///
 /// Part 3, round 5-wake (plan §2.3): the check never waits on the hub's lock.
 /// The ring holds the writer, and the hub's holders can themselves wait on
@@ -424,6 +431,7 @@ pub(crate) fn ring_admission_check(
     selected: &str,
     admission: Option<crate::state::DoorbellAdmission>,
     rewake: bool,
+    past_busy: bool,
 ) -> impl Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync + use<>
 {
     let (pane, agent, selected) = (pane.to_string(), agent.to_string(), selected.to_string());
@@ -435,7 +443,14 @@ pub(crate) fn ring_admission_check(
         let config = config.clone();
         Box::pin(async move {
             loop {
-                let now = state.read().await.doorbell_admission(&agent, &pane);
+                let now = {
+                    let state = state.read().await;
+                    if past_busy {
+                        state.doorbell_admission_past_busy(&agent, &pane)
+                    } else {
+                        state.doorbell_admission(&agent, &pane)
+                    }
+                };
                 if !admission
                     .zip(now)
                     .is_some_and(|(decided, now)| decided.still_holds(&now))
@@ -879,6 +894,24 @@ fn status_reads_busy(status: Option<&crate::state::SessionStatus>) -> bool {
     )
 }
 
+/// Issue #2385: the admission a tick rings on, and whether it is the busy
+/// one. An idle admission ([`crate::state::AppState::doorbell_admission`])
+/// when there is one; otherwise the busy admission
+/// ([`crate::state::AppState::doorbell_admission_past_busy`]) once the busy
+/// bound has tripped (`silent`, [`QuietClock`]); otherwise none, and the
+/// doorbell does not ring.
+pub(crate) fn ring_admission(
+    idle: Option<crate::state::DoorbellAdmission>,
+    busy: Option<crate::state::DoorbellAdmission>,
+    silent: bool,
+) -> (Option<crate::state::DoorbellAdmission>, bool) {
+    match (idle, busy) {
+        (Some(idle), _) => (Some(idle), false),
+        (None, Some(busy)) if silent => (Some(busy), true),
+        _ => (None, false),
+    }
+}
+
 type AgentKey = (String, String);
 
 /// E2E interleave fixture, configured below HOME by the isolated harness.
@@ -944,10 +977,11 @@ pub(crate) fn test_control_dir(var: &str) -> Option<std::path::PathBuf> {
 fn control_dir_under(home: &std::path::Path, name: &std::path::Path) -> Option<std::path::PathBuf> {
     let root = home.join(name);
     std::fs::create_dir_all(&root).ok()?;
-    // The daemon's socket binding sets the process umask to `0o177` for a
-    // moment (`with_socket_umask`), so whichever thread created this
-    // directory may have left it at `0o600`, with no search bit. A mode set
-    // with chmod is not filtered by the umask, so restate it on every call.
+    // A daemon's socket binding can set the process umask to `0o177` for a
+    // moment (always before issue #2734, and in `bind_owner_only`'s fallback
+    // since), so whichever thread created this directory may have left it at
+    // `0o600`, with no search bit. A mode set with chmod is not filtered by
+    // the umask, so restate it on every call.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1120,6 +1154,7 @@ async fn run_tick(
     // hook reports its prompts (the hook route of plan §1.4).
     type Admission = (
         Option<crate::state::DoorbellAdmission>,
+        Option<crate::state::DoorbellAdmission>,
         bool,
         Option<(crate::state::SessionStatus, crate::state::CardActivity)>,
     );
@@ -1133,6 +1168,8 @@ async fn run_tick(
                 );
                 (
                     state.doorbell_admission(agent, pane),
+                    // Issue #2385: rung on only past the busy bound.
+                    state.doorbell_admission_past_busy(agent, pane),
                     hooked,
                     state.agent_status_and_activity(agent, pane),
                 )
@@ -1141,7 +1178,9 @@ async fn run_tick(
     };
     #[cfg(not(feature = "e2e"))]
     let now = Instant::now();
-    for ((pane, agent), (admission, hooked, live)) in keys.into_iter().zip(admissions) {
+    for ((pane, agent), (admission, busy_admission, hooked, live)) in
+        keys.into_iter().zip(admissions)
+    {
         let (status, activity) = live.map_or((None, None), |(status, at)| (Some(status), Some(at)));
         let explained = status_explains_waiting(status.as_ref());
         let input = registry.pane_input_hold(&pane, &agent);
@@ -1187,7 +1226,7 @@ async fn run_tick(
         // estimate is real time, so it is read against the real clock even
         // where an e2e build's policy clock runs ahead.
         let due = dirty && registry.doorbell_nudge_due(&agent, Instant::now());
-        let (action, nudge, rering) = {
+        let (action, nudge, rering, admission, past_busy) = {
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry((pane.clone(), agent.clone())).or_default();
             // Issue #2389: a busy status nothing has refreshed for the busy
@@ -1200,6 +1239,20 @@ async fn run_tick(
                 config.busy_stall_after,
             );
             let waiting = (inbox.armed == 0 || passed_over) && (!explained || silent);
+            // Issue #2385: a busy status nothing refreshed past the busy
+            // bound no longer keeps the doorbell from ringing either; the
+            // ring still needs the empty ready composer on screen.
+            // A busy card's screen that still shows its turn running is no
+            // stale status, however long nothing refreshed it. Read only once
+            // the bound has tripped, and only at the tick: a turn that starts
+            // after this reports through its hooks, which moves the card's
+            // activity and voids the admission before a byte is written.
+            let turn_running = silent
+                && admission.is_none()
+                && busy_admission.is_some()
+                && registry.doorbell_turn_running_on_screen(&pane, &agent);
+            let (admission, past_busy) =
+                ring_admission(admission, busy_admission.filter(|_| !turn_running), silent);
             match slot.stall.observe(
                 inbox.queued.first().map(String::as_str),
                 waiting,
@@ -1298,7 +1351,14 @@ async fn run_tick(
             // Plan §2.2's evidence-refresh nudge: once per episode, between
             // attempts, for a screen that stays Dirty with nothing redrawing
             // it, once the agent's own redraw was due (O1).
-            let nudge = due && facts.idle && !facts.held && !working && slot.nudged.is_none();
+            // Issue #2385: past the busy bound a busy card no longer counts
+            // as working here either, or a stale screen it left would block
+            // the ring with nothing to redraw it.
+            let nudge = due
+                && facts.idle
+                && !facts.held
+                && (!working || past_busy)
+                && slot.nudged.is_none();
             if nudge {
                 slot.nudged = Some(input.turns);
             }
@@ -1307,13 +1367,15 @@ async fn run_tick(
                 if slot.bell.is_idle() && facts.inbox.queued.is_empty() {
                     slots.remove(&(pane.clone(), agent.clone()));
                 }
-                (None, nudge, false)
+                (None, nudge, false, admission, past_busy)
             } else {
                 slot.busy = true;
                 (
                     Some((action, facts.inbox.queued.clone())),
                     nudge,
                     slot.bell.rings > 0,
+                    admission,
+                    past_busy,
                 )
             }
         };
@@ -1365,6 +1427,7 @@ async fn run_tick(
                 &id,
                 admission,
                 passed_over,
+                past_busy,
             );
             let Some(message) = crate::inbox::MessageId::parse(&id) else {
                 warn!(pane_id = %pane, agent_id = %agent, message_id = %id, "doorbell: a queued id that does not parse");
@@ -1401,6 +1464,17 @@ async fn run_tick(
                         message_id = %id,
                         rings = slot.bell.rings,
                         "doorbell re-wake: rang past a registered component the oldest message waited on past the re-wake bound"
+                    );
+                }
+                if past_busy {
+                    // Issue #2385: once per ring that wrote, past a busy
+                    // status nothing refreshed.
+                    info!(
+                        pane_id = %pane,
+                        agent_id = %agent,
+                        message_id = %id,
+                        rings = slot.bell.rings,
+                        "doorbell past busy: rang an agent whose busy status nothing refreshed past the busy bound"
                     );
                 }
             }
@@ -2344,6 +2418,59 @@ mod tests {
         assert_eq!(
             doorbell_line("m-k3xzq2ab-0f3c9a71d2e4b850"),
             doorbell_line_naming("m-k3xzq2ab-0f3c9a71d2e4b850", &bin)
+        );
+    }
+
+    /// Issue #2385: a tick rings on the idle admission when there is one, on
+    /// the busy admission only once the busy bound has tripped, and on
+    /// neither otherwise; and the busy bound trips only for a busy status
+    /// that nothing refreshed, so an agent whose card keeps taking frames is
+    /// never rung on it.
+    #[test]
+    fn a_busy_status_nothing_refreshed_past_the_bound_admits_a_ring() {
+        use crate::state::{DoorbellAdmission, ReadinessLevel};
+        let idle = DoorbellAdmission::for_test(4, ReadinessLevel::Ready);
+        let busy = DoorbellAdmission::for_test(7, ReadinessLevel::Ready);
+        assert_eq!(ring_admission(Some(idle), None, false), (Some(idle), false));
+        assert_eq!(
+            ring_admission(Some(idle), Some(busy), true),
+            (Some(idle), false),
+            "an idle admission wins"
+        );
+        assert_eq!(
+            ring_admission(None, Some(busy), false),
+            (None, false),
+            "a busy agent inside the bound is not rung"
+        );
+        assert_eq!(
+            ring_admission(None, Some(busy), true),
+            (Some(busy), true),
+            "past the bound the busy admission rings"
+        );
+        assert_eq!(ring_admission(None, None, true), (None, false));
+
+        // The quiet clock behind `silent`: a frame restarts it.
+        let after = Duration::from_secs(900);
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let frame = |s: i64| crate::state::CardActivity {
+            newest_stamp: chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0).unwrap(),
+            native_hook_at: None,
+        };
+        let mut quiet = QuietClock::default();
+        assert!(!quiet.observe(Some("m1"), true, Some(frame(1)), at(0), after));
+        assert!(!quiet.observe(Some("m1"), true, Some(frame(2)), at(600), after));
+        assert!(
+            !quiet.observe(Some("m1"), true, Some(frame(2)), at(1499), after),
+            "a frame at 600 s restarted the bound"
+        );
+        assert!(quiet.observe(Some("m1"), true, Some(frame(2)), at(1500), after));
+        // What the policy then decides: an idle fact built from the busy
+        // admission rings for the oldest message.
+        let config = DoorbellConfig::default();
+        assert_eq!(
+            decide(&Bell::default(), &facts(&["m1"]), &config, at(1500)),
+            ring("m1")
         );
     }
 

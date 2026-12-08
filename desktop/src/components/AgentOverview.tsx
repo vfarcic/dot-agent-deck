@@ -14,7 +14,7 @@ import { UpgradeAllDialog } from "./UpgradeAllDialog";
 import { upgradeAllOffered } from "../lib/upgradeAll";
 import { appFirst, LocalUpgradeFlow, type LocalUpgradeRequest } from "./LocalUpgradeFlow";
 import { upgradeKindOf, upgradeOffered } from "../lib/upgrade";
-import { cliBehind, type SelfUpgradeApi, type SelfUpgradeCheck } from "../lib/selfUpgrade";
+import { cliBehind, collectorOnly, type SelfUpgradeApi, type SelfUpgradeCheck } from "../lib/selfUpgrade";
 import { ConnectionDetail } from "./ConnectionDetail";
 import { HostMetricsButton } from "./HostMetricsPanel";
 import { DashboardCounters } from "./DashboardCounters";
@@ -2314,7 +2314,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (!check || !selfUpgrade.api || (!cliPlan && !(daemon && appFirst(check)))) return daemon ? { onUpgrade: () => setUpgrade(daemon), upgradeTitle: daemonTitle } : {};
     const copies = { check, api: selfUpgrade.api };
     const withApp = appFirst(check);
-    const targets = [withApp ? "DOT Deck" : undefined, cliPlan ? "the CLI" : undefined, daemon ? "the daemon" : undefined].filter((target): target is string => Boolean(target));
+    /* Issue #2465: a CLI that is current with a collector behind it offers the collector alone. */
+    const cliTarget = collectorOnly(cliPlan) ? "the resource collector" : "the CLI";
+    const targets = [withApp ? "DOT Deck" : undefined, cliPlan ? cliTarget : undefined, daemon ? "the daemon" : undefined].filter((target): target is string => Boolean(target));
     const targetLabel = targets.length === 3 ? `${targets[0]}, ${targets[1]} and ${targets[2]}` : targets.join(" and ");
     return {
       onUpgrade: () => setLocalUpgrade({ daemon, copies }),

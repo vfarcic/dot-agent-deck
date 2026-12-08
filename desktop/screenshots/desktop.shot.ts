@@ -236,6 +236,24 @@ desktopScenario("agent-cards-select-edit-menu", async (page) => {
   await edit.hover();
 }, { hover: true });
 
+// Issue #2379 — a Table row's ⋯ menu, opened on the LAST row of a daemon's
+// section, where the section's foot used to cut it off: Show card and the
+// card's main action under it, both in full and on top of whatever lies below.
+desktopScenario("table-row-menu", async (page) => {
+  await overview(page, "docs-fleet", "&cards=fleet");
+  await page.getByTestId("overview-mode-table").click();
+  const section = page.getByTestId("daemon-group").last();
+  const row = section.getByTestId("overview-row-menu").last();
+  await row.click();
+  const primary = page.getByTestId("overview-row-primary");
+  await expect(primary).toBeInViewport({ ratio: 1 });
+  // In the viewport is not on top: a clipped item is still "in the viewport".
+  expect(await primary.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  })).toBe(true);
+});
+
 // PR #2491 review J7 — the Card panel scenes are shots of an agent at work,
 // so they wait until its terminal has PAINTED its transcript: the DOM
 // renderer's row holding `line` is in the window, every one of its text runs
@@ -1233,6 +1251,21 @@ desktopScenario("local-cli-upgrade", async (page) => {
   await page.getByRole("button", { name: "Upgrade the CLI on this machine" }).click();
   await expect(page.getByTestId("self-upgrade-dialog")).toHaveAttribute("data-phase", "confirm");
   await expect(page.getByTestId("self-upgrade-confirm")).toHaveAttribute("data-copy", "cli");
+  await expect(page.getByTestId("self-upgrade-then")).toBeVisible();
+});
+
+// Issue #2465 — a release resource collector behind a current CLI, offered on
+// its own from the Local daemon section: the app and the CLI are current, so
+// there is no banner; the dialog Upgrade opens, stopped at its question.
+desktopScenario("local-collector-upgrade", async (page) => {
+  await page.goto("/?fixture=1&state=docs&selfupgrade=collector");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await expect(page.locator(".overview-row")).toHaveCount(4);
+  await expect(page.getByTestId("self-upgrade-banner")).toHaveCount(0);
+  await page.getByRole("button", { name: "Upgrade the resource collector on this machine" }).click();
+  await expect(page.getByTestId("self-upgrade-dialog")).toHaveAttribute("data-phase", "confirm");
+  await expect(page.getByTestId("self-upgrade-plan-cli")).toHaveAttribute("data-action", "upgrade-collector");
   await expect(page.getByTestId("self-upgrade-then")).toBeVisible();
 });
 

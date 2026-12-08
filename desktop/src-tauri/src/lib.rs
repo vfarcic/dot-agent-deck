@@ -8824,8 +8824,9 @@ pub fn run() {
         // and this leg is the sole thing that sets the initial level. Zoom
         // therefore pays the price #743 warns about and appearance does not:
         // if this leg regresses, the window comes up at 100% while the
-        // Settings row reads the stored level. `prds/744-*.md` records the
-        // condition under which the split should be given up.
+        // Settings row reads the stored level. PRD #744's document records the
+        // condition under which the split should be given up:
+        // `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/744-desktop-zoom-text-size.md`.
         //
         // A missing window is not an error. `load_snapshot` never fails, and a
         // default level makes this a no-op rather than a special case.
