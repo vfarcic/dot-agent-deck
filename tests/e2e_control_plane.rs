@@ -1057,9 +1057,23 @@ fn control_plane_lifecycle_004_a_client_path_at_the_limit_gets_a_short_agent_end
         "{}",
         endpoint.display()
     );
+    // PR #2733 review R6: `<16 hex>-agent.sock`, or, where a long TMPDIR
+    // leaves no room for that, as many of those digits as fit (at least six)
+    // and `.sock`.
+    let name = endpoint
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let hex = |digits: &str| digits.bytes().all(|b| b.is_ascii_hexdigit());
+    let short_name = name
+        .strip_suffix("-agent.sock")
+        .is_some_and(|digits| digits.len() == 16 && hex(digits))
+        || name
+            .strip_suffix(".sock")
+            .is_some_and(|digits| (6..=16).contains(&digits.len()) && hex(digits));
     assert!(
-        endpoint.to_str().unwrap().ends_with("-agent.sock"),
-        "{}",
+        short_name,
+        "not a short agent endpoint name: {}",
         endpoint.display()
     );
     let reply = common::attach_request_on(&endpoint, &AttachRequest::ListOutcomes)
