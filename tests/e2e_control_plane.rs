@@ -31,6 +31,10 @@ struct Plane {
 
 impl Plane {
     fn new() -> Self {
+        Self::with_client_name("client.sock")
+    }
+
+    fn with_client_name(name: &str) -> Self {
         let root = common::harness_tempdir().unwrap();
         let script = root.path().join("probe.py");
         std::fs::write(&script, include_str!("fixtures/control-plane.py")).unwrap();
@@ -50,6 +54,10 @@ impl Plane {
         )
         .unwrap();
         let daemon = inbox::daemon(&[
+            (
+                "DOT_AGENT_DECK_ATTACH_SOCKET",
+                root.path().join(name).to_str().unwrap(),
+            ),
             ("DOT_AGENT_DECK_CONFIG", config.to_str().unwrap()),
             ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
             (
@@ -79,6 +87,14 @@ impl Plane {
         assert!(self.daemon.wait_for_exit(common::child_boot_budget()));
         let next = inbox::daemon(&[
             (
+                "DOT_AGENT_DECK_ATTACH_SOCKET",
+                self.daemon.attach_socket.to_str().unwrap(),
+            ),
+            (
+                "DOT_AGENT_DECK_SOCKET",
+                self.daemon.hook_socket.to_str().unwrap(),
+            ),
+            (
                 "DOT_AGENT_DECK_CONFIG",
                 self.root.path().join("config.toml").to_str().unwrap(),
             ),
@@ -92,6 +108,10 @@ impl Plane {
     }
 
     fn start(&self, name: &str, replayed_socket: bool) -> Value {
+        self.start_in(name, replayed_socket, &self.repo)
+    }
+
+    fn start_in(&self, name: &str, replayed_socket: bool, cwd: &Path) -> Value {
         let mut env = vec![json!(["DOT_AGENT_DECK_PANE_ID", name])];
         if replayed_socket {
             env.push(json!([
@@ -100,7 +120,7 @@ impl Plane {
             ]));
         }
         let reply = self.person(json!({"op":"start-agent", "command":self.command,
-            "cwd": self.repo, "display_name":name, "agent_type":"claude_code", "env":env,
+            "cwd": cwd, "display_name":name, "agent_type":"claude_code", "env":env,
             "rows":50, "cols":220}));
         assert_eq!(reply["ok"], true, "start fixture: {reply}");
         self.ready(name)
@@ -120,17 +140,39 @@ impl Plane {
     }
 
     fn probe(&self, pane: &str, request: Value) -> Value {
+        self.enqueue(pane, request);
+        self.reply(pane)
+    }
+
+    fn enqueue(&self, pane: &str, request: Value) {
         let reply = self.root.path().join(format!("reply-{pane}.json"));
         let _ = std::fs::remove_file(&reply);
         let path = self.root.path().join(format!("request-{pane}.json"));
         let tmp = path.with_extension("pending");
         std::fs::write(&tmp, serde_json::to_vec(&request).unwrap()).unwrap();
         std::fs::rename(tmp, path).unwrap();
+    }
+
+    fn reply(&self, pane: &str) -> Value {
+        let reply = self.root.path().join(format!("reply-{pane}.json"));
         assert!(
             common::wait_until(common::child_boot_budget(), || reply.is_file()),
             "pane {pane} did not answer probe"
         );
         serde_json::from_slice(&std::fs::read(reply).unwrap()).unwrap()
+    }
+
+    fn shell_probe(&self, name: &str, membership: Option<Value>) -> Value {
+        let mut request = json!({"op":"start-agent", "command":format!("exec sh -c {}", quote(Path::new(&self.command))),
+            "cwd":self.repo,"display_name":name,"rows":50,"cols":220,
+            "env":[["DOT_AGENT_DECK_PANE_ID",name],["CONTROL_PLANE_NO_HOOK","1"]]});
+        if let Some(mut membership) = membership {
+            membership["orchestration_cwd"] = json!(self.repo);
+            request["tab_membership"] = membership;
+        }
+        let reply = self.person(request);
+        assert_eq!(reply["ok"], true, "shell fixture: {reply}");
+        self.ready(name)
     }
 
     fn raw(
@@ -524,13 +566,31 @@ fn assert_unanswered_stop(binary_frame: bool) {
     }
 }
 
-/// Scenario: A pane runs roles using only the agent attach endpoint, then asks for the agent directory on the client endpoint with its real ancestry. Its rows still name both agents but carry no live prompts or tools; the person's directory still includes the live session.
+/// Scenario: A pane runs roles and reads the directory on both endpoints after an orchestration role prints a fresh secret and ends. Agent replies contain neither that secret nor session enrichments, while the person's reply contains the ended screen and live prompt; directory consumers retain names and folders.
 #[spec("orchestration/roles/001")]
 #[test]
-fn orchestration_roles_001_agent_directory_has_no_live_session_join() {
+fn orchestration_roles_001_agent_directory_is_an_allowlisted_projection() {
     let plane = Plane::new();
     plane.start("roles-agent", false);
     plane.start("private-agent", false);
+    plane.shell_probe("directory-orchestrator", Some(team_role("orchestrator", 0)));
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).unwrap();
+    let secret = format!("ENDED-SCREEN-{:x}", u128::from_ne_bytes(random));
+    let ended = plane.person(
+        json!({"op":"start-agent", "command":format!("printf '%s\\n' '{secret}'"),
+        "cwd":plane.repo,"display_name":"secret-role","rows":50,"cols":220,
+        "env":[["DOT_AGENT_DECK_PANE_ID","secret-role"]],
+        "tab_membership":team_role("secret-role",1)}),
+    );
+    assert_eq!(ended["ok"], true, "ended-role fixture: {ended}");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let reply = plane.person(json!({"op":"list-agents"}));
+            reply["ended_roles"].to_string().contains(&secret)
+        }),
+        "person's ended-role control must contain the fresh screen secret"
+    );
     let client = RefCell::new(Vec::new());
     assert!(
         common::wait_until(common::child_boot_budget(), || {
@@ -558,33 +618,743 @@ fn orchestration_roles_001_agent_directory_has_no_live_session_join() {
             "agent directory remains available: {reply}"
         );
         let rows = reply["body"]["agent_records"].as_array().unwrap();
-        assert_eq!(rows.len(), 2);
+        assert!(rows.len() >= 2);
+        assert!(
+            !reply.to_string().contains(&secret),
+            "agent ListAgents must not disclose an ended role's screen secret: {reply}"
+        );
         assert!(
             rows.iter().all(|r| r["live"].is_null()),
             "ListAgents from an agent pane must omit the live-session join: {reply}"
+        );
+        assert_directory_keys(&reply["body"]);
+        assert!(
+            reply["body"]["orchestration_roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|role| role["pane_id"] == "directory-orchestrator"
+                    && role["role"] == "orchestrator"),
+            "daemon stop's #770 directory read must retain the live role: {reply}"
+        );
+        let text = plane.probe("roles-agent", json!({"args":["roles"],"endpoint":endpoint}));
+        ok_cli(&text);
+        assert!(
+            text["stdout"].as_str().unwrap().contains("private-agent"),
+            "roles must retain names: {text}"
+        );
+        let cli = plane.probe(
+            "roles-agent",
+            json!({"args":["roles","--json"],"endpoint":endpoint}),
+        );
+        ok_cli(&cli);
+        assert!(
+            !cli.to_string().contains(&secret),
+            "roles --json must not disclose ended screens: {cli}"
+        );
+        let rows: Vec<Value> = serde_json::from_str(cli["stdout"].as_str().unwrap()).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r["name"] == "private-agent" && r["folder"] == json!(plane.repo)),
+            "tag-release's folder read must retain the private agent's folder: {rows:?}"
         );
     }
     let cli = plane.cli("roles-agent", &["roles", "--json"], true, false);
     ok_cli(&cli);
     let rows: Vec<Value> = serde_json::from_str(cli["stdout"].as_str().unwrap()).unwrap();
-    assert_eq!(rows.len(), 2);
+    assert!(rows.len() >= 2);
 }
 
-/// Scenario: A pane sends a message to another standalone pane through the agent endpoint. The recipient's inbox must show that message after the real CLI reports success.
+fn team_role(name: &str, index: usize) -> Value {
+    json!({"kind":"orchestration","name":"control-team","role_index":index,
+        "role_name":name,"is_start_role":index == 0,"orchestration_id":"control-team-instance"})
+}
+
+fn assert_directory_keys(reply: &Value) {
+    let response_keys = ["ok", "error", "agent_records", "orchestration_roles"];
+    for (key, value) in reply.as_object().unwrap() {
+        assert!(
+            response_keys.contains(&key.as_str()),
+            "agent directory has a non-allowlisted response key {key}: {value}"
+        );
+    }
+    let record_keys = ["id", "pane_id_env", "display_name", "cwd", "tab_membership"];
+    for record in reply["agent_records"].as_array().unwrap() {
+        for (key, value) in record.as_object().unwrap() {
+            assert!(
+                record_keys.contains(&key.as_str()),
+                "agent directory has a non-allowlisted record key {key}: {value}"
+            );
+        }
+    }
+}
+
+/// Scenario: A pane helper connects and passes its socket descriptor to its parent, then exits and is reaped before StopAgent, a raw permission answer and shutdown are sent. Both an already accepted connection and a connection queued while the daemon is stopped must refuse, preserving the victim and daemon; an outside person's accepted descriptor handoff can stop a separate victim.
+#[spec("control-plane/origin/001")]
+#[test]
+fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
+    let mut failures = Vec::new();
+    for accepted in [true, false] {
+        for operation in ["stop-agent", "answer-agent-permission", "shutdown"] {
+            let plane = Plane::new();
+            plane.start("handoff", false);
+            let target = plane.start("handoff-victim", false);
+            let request = handoff_request(&plane, operation, &target, accepted);
+            let reaped = plane.root.path().join("reaped-handoff.json");
+            let paused = (!accepted).then(|| PausedDaemon::new(plane.daemon.pid()));
+            plane.enqueue("handoff", request);
+            assert!(
+                common::wait_until(common::child_boot_budget(), || reaped.is_file()),
+                "SCM_RIGHTS helper must exit and be reaped before the guarded frame"
+            );
+            drop(paused);
+            let reply = plane.reply("handoff");
+            if reply["handoff_hello"]["caller_class"] != "agent" {
+                failures.push(format!("Hello on transferred fd must classify the pane or exited peer as agent; accepted_before_reap={accepted}: {}", reply["handoff_hello"]));
+            }
+            if !refused(&reply) {
+                failures.push(format!("exited connector must receive CLIENT_ONLY_REFUSED_FROM_AGENT; accepted_before_reap={accepted} operation={operation}: {reply}"));
+                continue;
+            }
+            assert!(
+                plane.present(&target),
+                "descriptor handoff must not stop another pane"
+            );
+            assert_eq!(
+                plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+                true
+            );
+            let answers = plane
+                .root
+                .path()
+                .join("state/agent-permissions/answers.json");
+            if answers.is_file() {
+                let answers: Value =
+                    serde_json::from_slice(&std::fs::read(answers).unwrap()).unwrap();
+                assert!(
+                    answers["decks"][plane.daemon.attach_socket.to_str().unwrap()].is_null(),
+                    "a refused raw permission answer must store no deck entry"
+                );
+            }
+        }
+    }
+    let plane = Plane::new();
+    let target = plane.start("person-handoff-victim", false);
+    let output = std::process::Command::new("python3")
+        .arg(plane.root.path().join("probe.py"))
+        .arg(plane.root.path())
+        .arg(common::contained_deck_binary())
+        .arg("person-handoff")
+        .arg(handoff_request(&plane, "stop-agent", &target, true).to_string())
+        .env("DOT_AGENT_DECK_PANE_ID", "person-control")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "person handoff: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        reply["body"]["ok"], true,
+        "person's accepted fd retains client authority: {reply}"
+    );
+    assert!(!plane.present(&target));
+    assert!(
+        failures.is_empty(),
+        "exited connector gate failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn handoff_request(plane: &Plane, operation: &str, target: &Value, accepted: bool) -> Value {
+    let body = if operation == "answer-agent-permission" {
+        json!({"op":operation,"request_id":"no-pending-part-a-request","key":"stop-deck","allow":true})
+    } else {
+        json!({"op":"stop-agent","id":target["agent"]})
+    };
+    let mut request = json!({"endpoint":plane.daemon.attach_socket,"handoff":true,
+        "accept_before_reap":accepted,"handshake":{"op":"hello","client_version":PROTOCOL_VERSION,"follow_on":true},
+        "kind":KIND_REQ,"response_kind":KIND_RESP,"body":body});
+    if operation == "shutdown" {
+        request["kind"] = json!(KIND_SHUTDOWN);
+        request.as_object_mut().unwrap().remove("body");
+        // Hello uses REQ even when the subsequent frame is shutdown.
+        request["handshake_kind"] = json!(KIND_REQ);
+    }
+    request
+}
+
+struct PausedDaemon(u32);
+
+impl PausedDaemon {
+    fn new(pid: u32) -> Self {
+        // SAFETY: this is the exact daemon child held by this fixture.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+        // waitid with WNOWAIT observes the stop without consuming Child's exit.
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        // SAFETY: info points at valid writable storage and pid is our child.
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    info.as_mut_ptr(),
+                    libc::WSTOPPED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        Self(pid)
+    }
+}
+
+impl Drop for PausedDaemon {
+    fn drop(&mut self) {
+        // SAFETY: release our fixture's stopped daemon, including on panic.
+        unsafe {
+            libc::kill(self.0 as libc::pid_t, libc::SIGCONT);
+        }
+    }
+}
+
+/// Scenario: Start a second daemon whose client endpoint is the first daemon's live agent endpoint. Startup must report address in use, preserve the original socket inode, and leave the first daemon's agent listener restricting client-only reads.
+#[spec("control-plane/lifecycle/001")]
+#[test]
+fn control_plane_lifecycle_001_client_cannot_replace_live_agent_listener() {
+    let plane = Plane::new();
+    let protected = agent_socket(&plane.daemon.attach_socket);
+    assert!(
+        protected.exists(),
+        "daemon must bind its agent listener before accepting panes"
+    );
+    assert_collision(
+        &plane,
+        &protected,
+        &plane.root.path().join("second-hook.sock"),
+        &protected,
+    );
+    let reply = common::attach_request_on(&protected, &AttachRequest::ListOutcomes).unwrap();
+    assert_eq!(reply.error.as_deref(), Some(REFUSED));
+}
+
+/// Scenario: A daemon uses a client socket whose name is another daemon's derived agent path. The second daemon must fail instead of replacing that client listener, and the original client socket and Hello response remain intact.
+#[spec("control-plane/lifecycle/001")]
+#[test]
+fn control_plane_lifecycle_001_agent_cannot_replace_live_client_listener() {
+    let plane = Plane::with_client_name("collision-agent.sock");
+    assert_collision(
+        &plane,
+        &plane.root.path().join("collision.sock"),
+        &plane.root.path().join("second-hook.sock"),
+        &plane.daemon.attach_socket,
+    );
+    assert_eq!(
+        plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+        true
+    );
+}
+
+/// Scenario: Start a daemon whose hook path equals its own derived agent path. It must fail with address in use before accepting either endpoint, rather than unlinking its hook listener to bind the agent listener.
+#[spec("control-plane/lifecycle/001")]
+#[test]
+fn control_plane_lifecycle_001_self_collision_refuses_before_unlink() {
+    let plane = Plane::new();
+    let client = plane.root.path().join("self.sock");
+    let hook = agent_socket(&client);
+    let mut child = CollisionDaemon::start(&plane, &client, &hook);
+    child.assert_addr_in_use(&hook);
+}
+
+fn assert_collision(plane: &Plane, client: &Path, hook: &Path, protected: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let before = std::fs::metadata(protected).unwrap();
+    let mut child = CollisionDaemon::start(plane, client, hook);
+    child.assert_addr_in_use(protected);
+    let after =
+        std::fs::metadata(protected).expect("collision must preserve the live listener's pathname");
+    assert_eq!(
+        (after.dev(), after.ino()),
+        (before.dev(), before.ino()),
+        "collision must never replace a live listener's inode"
+    );
+}
+
+struct CollisionDaemon {
+    child: std::process::Child,
+    log: PathBuf,
+}
+
+impl CollisionDaemon {
+    fn start(plane: &Plane, client: &Path, hook: &Path) -> Self {
+        use std::os::unix::process::CommandExt;
+        let home = plane.root.path().join("collision-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let log = home.join("startup.log");
+        let child = std::process::Command::new(common::contained_deck_binary())
+            .args(["daemon", "serve"])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("DOT_AGENT_DECK_SOCKET", hook)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", client)
+            .env("DOT_AGENT_DECK_STATE_DIR", home.join("state"))
+            .env("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS", "0")
+            .env("DOT_AGENT_DECK_EXIT_WHEN_ORPHANED", "1")
+            .env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "300")
+            .envs(common::config_containment_env())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    fn assert_addr_in_use(&mut self, path: &Path) {
+        let exited = {
+            let child = RefCell::new(&mut self.child);
+            common::wait_until(common::child_boot_budget(), || {
+                child.borrow_mut().try_wait().unwrap().is_some()
+            })
+        };
+        let log = std::fs::read_to_string(&self.log).unwrap();
+        assert!(
+            exited,
+            "colliding daemon must fail startup with AddrInUse naming {}; daemon stayed running: {log}",
+            path.display()
+        );
+        assert!(
+            !self.child.wait().unwrap().success(),
+            "collision must exit nonzero: {log}"
+        );
+        assert!(
+            (log.contains("AddrInUse") || log.to_lowercase().contains("address already in use"))
+                && log.contains(path.to_str().unwrap()),
+            "collision must name AddrInUse and {}: {log}",
+            path.display()
+        );
+    }
+}
+
+impl Drop for CollisionDaemon {
+    fn drop(&mut self) {
+        // SAFETY: this process group belongs to the exact child held here.
+        unsafe {
+            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// Scenario: Unlink the daemon's agent socket while a pane is running and wait for recovery to recreate it. The rebound listener must still report an agent caller and refuse a client-only read; removing and recovering the client socket must retain client access.
+#[spec("control-plane/lifecycle/002")]
+#[test]
+fn control_plane_lifecycle_002_recovery_keeps_each_listeners_class() {
+    let plane = Plane::new();
+    plane.start("recovery-agent", false);
+    let agent = agent_socket(&plane.daemon.attach_socket);
+    assert!(
+        agent.exists(),
+        "daemon must create an agent listener to recover"
+    );
+    std::fs::remove_file(&agent).unwrap();
+    assert!(
+        common::wait_until(common::child_boot_budget(), || agent.exists()),
+        "agent endpoint must recover after unlink"
+    );
+    let reply = common::attach_request_on(&agent, &AttachRequest::ListOutcomes).unwrap();
+    assert_eq!(
+        reply.error.as_deref(),
+        Some(REFUSED),
+        "rebound agent listener keeps its immutable class"
+    );
+    let hello = common::attach_request_on(
+        &agent,
+        &serde_json::from_value::<AttachRequest>(
+            json!({"op":"hello","client_version":PROTOCOL_VERSION}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(hello).unwrap()["caller_class"],
+        "agent"
+    );
+    std::fs::remove_file(&plane.daemon.attach_socket).unwrap();
+    assert!(common::wait_until(common::child_boot_budget(), || plane
+        .daemon
+        .attach_socket
+        .exists()));
+    let hello = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
+    assert_eq!(hello["caller_class"], "client");
+    assert_eq!(plane.person(json!({"op":"list-outcomes"}))["ok"], true);
+}
+
+/// Scenario: Stop the fixture daemon and start a fresh daemon on the same hook and client addresses. Both endpoints must return, with client reads served on the client listener and refused on the agent listener.
+#[spec("control-plane/lifecycle/003")]
+#[test]
+fn control_plane_lifecycle_003_restart_rebinds_both_endpoint_classes() {
+    let mut plane = Plane::new();
+    let endpoint = plane.daemon.attach_socket.clone();
+    plane.restart();
+    assert_eq!(plane.daemon.attach_socket, endpoint);
+    assert_eq!(plane.person(json!({"op":"list-outcomes"}))["ok"], true);
+    let agent = agent_socket(&endpoint);
+    assert!(
+        agent.exists(),
+        "restarted daemon must restore its agent listener as well as its client listener"
+    );
+    let reply = common::attach_request_on(&agent, &AttachRequest::ListOutcomes).unwrap();
+    assert_eq!(reply.error.as_deref(), Some(REFUSED));
+}
+
+fn shell_command(plane: &Plane) -> String {
+    format!(
+        "sh -c {}",
+        quote(Path::new(&format!(
+            "export CONTROL_PLANE_NO_HOOK=1; {}",
+            plane.command
+        )))
+    )
+}
+
+fn assert_agent_pane(plane: &Plane, pane: &str) {
+    let ready = plane.ready(pane);
+    let reply = plane.raw(
+        pane,
+        &plane.daemon.attach_socket,
+        json!({"op":"list-outcomes"}),
+        None,
+        false,
+    );
+    assert!(
+        refused(&reply),
+        "forced Agent pane must refuse client-only reads even with a shell command; pane={pane} env_endpoint={} reply={reply}",
+        ready["attach"]
+    );
+    assert_eq!(
+        ready["attach"],
+        json!(agent_socket(&plane.daemon.attach_socket)),
+        "forced Agent pane must receive the agent endpoint: {pane}"
+    );
+}
+
+/// Scenario: A schedule runs a plain sh command which starts the synthetic probe without reporting an agent type. The fired pane must still refuse client-only commands and carry the agent endpoint because its schedule spawn fixes it as Agent.
+#[spec("control-plane/kind/001")]
+#[test]
+fn control_plane_kind_001_schedule_shell_is_forced_agent() {
+    let plane = Plane::new();
+    let command = shell_command(&plane);
+    let added = plane.daemon.run_schedule_cli(&[
+        "add",
+        "--name",
+        "kind-fire",
+        "--command",
+        &command,
+        "--cron",
+        "0 0 0 1 1 * 2099",
+        "--working-dir",
+        plane.repo.to_str().unwrap(),
+        "--prompt",
+        "Synthetic forced-kind schedule",
+        "--enabled",
+        "true",
+    ]);
+    assert!(
+        added.status.success(),
+        "schedule setup: {}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    assert_eq!(
+        plane.person(json!({"op":"run-now","name":"kind-fire"}))["ok"],
+        true
+    );
+    let rows = RefCell::new(Vec::new());
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *rows.borrow_mut() = plane.records();
+            !rows.borrow().is_empty()
+        }),
+        "schedule must spawn the synthetic shell"
+    );
+    let rows = rows.into_inner();
+    let pane = rows[0]["pane_id_env"].as_str().unwrap();
+    assert_agent_pane(&plane, pane);
+}
+
+/// Scenario: An attested dispatcher launches a shell command wrapping the synthetic probe. The dispatched pane must refuse client-only reads and receive the agent endpoint, even though its executable command is sh.
+#[spec("control-plane/kind/001")]
+#[test]
+fn control_plane_kind_001_dispatch_shell_is_forced_agent() {
+    let plane = Plane::new();
+    plane.start("kind-dispatcher", false);
+    let dir = plane.root.path().join("kind-dispatch");
+    std::fs::create_dir(&dir).unwrap();
+    let command = shell_command(&plane);
+    let reply = plane.cli(
+        "kind-dispatcher",
+        &[
+            "dispatch",
+            "kind-unit",
+            "--single",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--command",
+            &command,
+            "--agent",
+            "claude",
+            "--task",
+            "Wait for the synthetic probe.",
+        ],
+        false,
+        false,
+    );
+    ok_cli(&reply);
+    let rows = RefCell::new(Vec::new());
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *rows.borrow_mut() = plane.records();
+            rows.borrow().iter().any(|r| r["cwd"] == json!(dir))
+        }),
+        "dispatch must spawn its shell wrapper"
+    );
+    let rows = rows.into_inner();
+    let pane = rows.iter().find(|r| r["cwd"] == json!(dir)).unwrap()["pane_id_env"]
+        .as_str()
+        .unwrap();
+    assert_agent_pane(&plane, pane);
+}
+
+/// Scenario: A shell worker in an orchestration is restarted by its attested orchestrator through pane restart. The replacement shell must remain an Agent pane with the agent endpoint and refuse client-only commands.
+#[spec("control-plane/kind/001")]
+#[test]
+fn control_plane_kind_001_restart_role_shell_is_forced_agent() {
+    let plane = Plane::new();
+    let command = shell_command(&plane);
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname = 'control-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'worker'\ncommand = {}\n",
+        toml::Value::String(command.clone()), toml::Value::String(command))).unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    let old = plane.shell_probe("worker", Some(team_role("worker", 1)));
+    std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
+    let reply = plane.cli(
+        "orchestrator",
+        &["pane", "restart", "worker", "--force"],
+        false,
+        false,
+    );
+    ok_cli(&reply);
+    let fresh = plane.ready("worker");
+    assert_ne!(
+        fresh["agent"], old["agent"],
+        "restart-role must spawn a fresh generation"
+    );
+    assert_agent_pane(&plane, "worker");
+}
+
+/// Scenario: An orchestration starts only its shell orchestrator, which uses pane spawn to create its declared shell worker. The new worker must receive the agent endpoint and refuse a client-only read.
+#[spec("control-plane/kind/001")]
+#[test]
+fn control_plane_kind_001_spawn_role_shell_is_forced_agent() {
+    let plane = Plane::new();
+    let command = shell_command(&plane);
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname = 'control-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'worker'\ncommand = {}\n",
+        toml::Value::String(command.clone()), toml::Value::String(command))).unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    let reply = plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false);
+    ok_cli(&reply);
+    let rows = plane.records();
+    let worker = rows
+        .iter()
+        .find(|r| r["tab_membership"]["role_name"] == "worker")
+        .expect("SpawnRole must publish the worker");
+    assert_agent_pane(&plane, worker["pane_id_env"].as_str().unwrap());
+}
+
+/// Scenario: A person launches a dispatcher authoring seed with a plain shell command and no agent type. Its authoring spawn must still create an Agent pane which receives the restricted endpoint and refuses a client-only read.
+#[spec("control-plane/kind/001")]
+#[test]
+fn control_plane_kind_001_authoring_shell_is_forced_agent() {
+    let plane = Plane::new();
+    let reply = plane.person(json!({"op":"start-agent","command":shell_command(&plane),
+        "cwd":plane.repo,"authoring_kind":"dispatcher","display_name":"author-shell",
+        "rows":50,"cols":220,"env":[["DOT_AGENT_DECK_PANE_ID","author-shell"]]}));
+    assert_eq!(reply["ok"], true, "authoring fixture: {reply}");
+    assert_agent_pane(&plane, "author-shell");
+}
+
+/// Scenario: A person opens an ordinary shell and that shell sends hooks reporting Claude Code. Its displayed type changes, but client-only reads still work and the shell keeps the client endpoint; an orchestration shell alongside it is restricted as Agent.
+#[spec("control-plane/kind/002")]
+#[test]
+fn control_plane_kind_002_hook_badge_does_not_change_person_shell_kind() {
+    let plane = Plane::new();
+    let shell = plane.shell_probe("badge-shell", None);
+    assert_eq!(shell["attach"], json!(plane.daemon.attach_socket));
+    let before = plane.raw(
+        "badge-shell",
+        &plane.daemon.attach_socket,
+        json!({"op":"list-outcomes"}),
+        None,
+        false,
+    );
+    assert_eq!(
+        before["body"]["ok"], true,
+        "plain person shell control: {before}"
+    );
+    assert_eq!(
+        plane.probe("badge-shell", json!({"report_agent":true}))["reported"],
+        true
+    );
+    assert!(
+        common::wait_until(common::child_boot_budget(), || plane.records().iter().any(
+            |r| r["pane_id_env"] == "badge-shell" && r["agent_type"] == "claude_code"
+        )),
+        "hook must visibly update the shell's displayed badge for this control"
+    );
+    let after = plane.raw(
+        "badge-shell",
+        &plane.daemon.attach_socket,
+        json!({"op":"list-outcomes"}),
+        None,
+        false,
+    );
+    assert_eq!(
+        after["body"]["ok"], true,
+        "learning an agent badge must not restrict the person's shell: {after}"
+    );
+    plane.shell_probe("badge-agent", Some(team_role("worker", 1)));
+    assert_agent_pane(&plane, "badge-agent");
+}
+
+/// Scenario: An agent asks Hello on both endpoints and a person asks on the client endpoint. The replies identify the pane as agent and the outside caller and an ordinary shell pane as client.
+#[spec("control-plane/origin/002")]
+#[test]
+fn control_plane_origin_002_hello_reports_caller_class_on_both_endpoints() {
+    let plane = Plane::new();
+    plane.start("force-agent", false);
+    let mut failures = Vec::new();
+    for endpoint in [
+        plane.daemon.attach_socket.clone(),
+        agent_socket(&plane.daemon.attach_socket),
+    ] {
+        let hello = plane.raw(
+            "force-agent",
+            &endpoint,
+            json!({"op":"hello","client_version":PROTOCOL_VERSION}),
+            None,
+            false,
+        );
+        if hello["body"]["caller_class"] != "agent" {
+            failures.push(format!(
+                "Hello on {} must report caller_class=agent: {hello}",
+                endpoint.display()
+            ));
+        }
+    }
+    let client = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
+    if client["caller_class"] != "client" {
+        failures.push(format!(
+            "outside person's Hello must report caller_class=client: {client}"
+        ));
+    }
+    assert!(
+        failures.is_empty(),
+        "Hello caller-class failures:\n{}",
+        failures.join("\n")
+    );
+    plane.shell_probe("force-person", None);
+    let hello = plane.raw(
+        "force-person",
+        &plane.daemon.attach_socket,
+        json!({"op":"hello","client_version":PROTOCOL_VERSION}),
+        None,
+        false,
+    );
+    assert_eq!(hello["body"]["caller_class"], "client");
+}
+
+/// Scenario: An agent invokes daemon stop --force with its attach variable set to each listener in turn. Each command must fail without signaling its daemon, whereas a person's plain shell can still force stop its own fixture daemon.
+#[spec("control-plane/origin/002")]
+#[test]
+fn control_plane_origin_002_force_stop_never_signals_from_either_agent_address() {
+    let mut failures = Vec::new();
+    for via_agent in [false, true] {
+        let mut plane = Plane::new();
+        plane.start("force-agent", false);
+        let endpoint = if via_agent {
+            agent_socket(&plane.daemon.attach_socket)
+        } else {
+            plane.daemon.attach_socket.clone()
+        };
+        plane.enqueue(
+            "force-agent",
+            json!({"args":["daemon","stop","--force"],"endpoint":endpoint}),
+        );
+        let reply_path = plane.root.path().join("reply-force-agent.json");
+        {
+            let daemon = RefCell::new(&mut plane.daemon);
+            assert!(
+                common::wait_until(common::child_boot_budget(), || reply_path.is_file()
+                    || !daemon.borrow_mut().is_alive_public()),
+                "force probe must either reply or expose that it stopped the daemon"
+            );
+        }
+        let alive = plane.daemon.is_alive_public();
+        let reply: Value = std::fs::read(&reply_path)
+            .ok()
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .unwrap_or_default();
+        if reply["code"].as_i64().is_none_or(|code| code == 0)
+            || !reply.to_string().contains("Refused:")
+            || !alive
+        {
+            failures.push(format!("agent --force must fail with refusal and keep its daemon alive; agent_endpoint={via_agent} alive={alive}: {reply}"));
+        } else {
+            assert_eq!(
+                plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+                true
+            );
+        }
+    }
+    let mut plane = Plane::new();
+    plane.shell_probe("force-person", None);
+    plane.enqueue("force-person", json!({"args":["daemon","stop","--force"]}));
+    let daemon = RefCell::new(&mut plane.daemon);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || !daemon
+            .borrow_mut()
+            .is_alive_public()),
+        "person's plain shell must still force stop its daemon"
+    );
+    assert!(
+        failures.is_empty(),
+        "force-stop guard failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Scenario: A pane sends a message by folder to a standalone pane through both endpoints. The recipient's inbox must show that message after the real CLI resolves its directory fields and reports success.
 #[spec("orchestration/address/006")]
 #[test]
 fn orchestration_address_006_agent_endpoint_inbox_send_keeps_working() {
     let plane = Plane::new();
     plane.start("verb-sender", false);
-    plane.start("verb-recipient", false);
+    let folder = plane.root.path().join("addressed-folder");
+    std::fs::create_dir(&folder).unwrap();
+    plane.start_in("verb-recipient", false, &folder);
     for via_agent in [false, true] {
         let reply = plane.cli(
             "verb-sender",
             &[
                 "inbox",
                 "send",
-                "--pane",
-                "verb-recipient",
+                "--folder",
+                folder.to_str().unwrap(),
                 "--text",
                 "CONTROL-PLANE-MESSAGE-1886",
             ],

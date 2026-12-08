@@ -62,6 +62,61 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** confirmation UI (part B), voice controls or real-agent behavior (lane 2).
 - **Platform coverage:** mac+linux.
 
+#### control-plane/origin
+
+##### control-plane/origin/001 — Exited connectors retain restricted authority after descriptor transfer.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with real fork, SCM_RIGHTS and waitpid; no real agent.
+- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent, refusals use the standard sentence, target and daemon survive and no answer entry is stored. An outside person's accepted descriptor handoff can stop its victim.
+- **Does not assert:** the classification lookup table or mountinfo parser, a real pending confirmation (part B), pid reuse, or the Windows parent-lookup residual. The daemon pause is a test-owned process barrier, not a production hook.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/origin/002 — Hello classifies callers and force stop checks both listeners.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and a person's shell probe; no real agent.
+- **Asserts:** Hello reports agent for the pane on both listeners, client for an outside person and an ordinary shell pane on the client listener. Agent daemon stop --force fails with refusal on either address without stopping the daemon; an ordinary shell pane still stops its daemon. Daemon exit is observed directly even if stopping it kills the reporting pane.
+- **Does not assert:** the consent UI/store, an allowed stop after consent, older CLIs or direct signals.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/lifecycle
+
+##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none; isolated daemon processes.
+- **Asserts:** a second daemon whose client path equals the first daemon's agent path, or whose derived agent path equals the first's client path, exits nonzero with AddrInUse naming the path and preserves the live socket's device/inode and authority. A hook path equal to the same daemon's derived agent path also refuses startup.
+- **Does not assert:** simultaneous racing binds, late predecessor unlink, named pipes or an agent path equal to its own client path (the specified suffix derivation cannot produce that equality).
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/002 — Recovered listeners retain their caller classes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** unlinking the agent socket triggers recovery, whose rebound listener refuses a client-only read and reports agent to an outside caller. Unlinking the client socket likewise recovers a listener that reports client and serves client reads.
+- **Does not assert:** crash recovery during bind, concurrent recovery attempts or named pipes.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/003 — A fresh daemon on the same addresses rebinds both endpoint classes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none; explicit stop and relaunch of isolated daemon processes.
+- **Asserts:** after the original daemon exits, a fresh daemon on the same hook and client addresses serves client reads on its client listener and refuses them on its derived agent listener.
+- **Does not assert:** the Installed successor restart path, restored pane kind or replayed environments; this fixture disables automatic agent restoration.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/kind
+
+##### control-plane/kind/001 — Forced agent spawn paths stay restricted with shell commands.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** sh commands wrapping the synthetic Python probe, without agent hooks; dispatch explicitly declares its synthetic Claude type.
+- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs.
+- **Does not assert:** a bare interactive sh dispatch (the existing dispatch policy refuses it), the TUI's full orchestration launch, real agents or persisted kind migration.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/kind/002 — A shell's displayed agent badge does not change its caller authority.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** a synthetic person shell reporting a Claude hook, and an orchestration shell; no real agent.
+- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge. An otherwise equivalent orchestration shell is restricted as Agent.
+- **Does not assert:** respawn, Start over, restore or kindless persisted-record migration.
+- **Platform coverage:** mac+linux.
+
 ### Telemetry export (PRD #1741)
 
 #### telemetry/resources
@@ -8901,7 +8956,7 @@ without depending on the config struct API.
 #### orchestration/roles
 
 ##### orchestration/roles/001 — Discover orchestrators and workers across folders through the roles CLI.
-- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real roles CLI works with the agent endpoint; raw ListAgents from a pane on the client endpoint omits live sessions while the person's listing includes the fixture's prompt.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. On both endpoints raw ListAgents omits a random secret from an ended role's screen and serializes only allowlisted response and record keys, while the person's listing carries the secret and live prompt. Text and JSON roles retain agent names, the folder field used by tag-release cleanup, and orchestration_roles used by daemon stop's #770 read.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_001_lists_seats_and_filters`).
 - **Agent:** none; identity-recording Python probes emit synthetic Claude SessionStart hooks and wait in cat.
 - **Asserts:** text headers and seat markers, standalone dashes, JSON keys and values, folder filtering and its intersection with the orchestration name across two same-named teams in distinct folders.
@@ -8947,7 +9002,7 @@ without depending on the config struct API.
 - **Does not assert:** agent model parity, reply delivery or concurrent real-agent routing isolation.
 
 ##### orchestration/address/006 — `--name` and `--pane` reach one of two standalone agents in a folder; the reply names its sender.
-- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant with only the agent attach endpoint, delivers to a standalone recipient.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant on each attach endpoint, resolves a standalone recipient by its folder and delivers the message.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_inbox_send_by_name.rs`, `orchestration_address_006_name_and_pane_reach_one_of_two_standalone_agents`).
 - **Agent:** none; identity-recording Python probes that emit a synthetic Claude SessionStart hook and wait in cat.
 - **Asserts:** with a caller, `dispatcher` and `observability` open as standalone agents in one folder, `inbox send --folder` is refused as ambiguous, naming both panes and `--name`; `--folder … --name dispatcher` and `--pane <observability>` each deliver to that agent alone; an unknown `--name` is refused and delivers nothing; `roles --json --name dispatcher` lists only the dispatcher; the reply command the deck wrote into the dispatcher's message carries `--name=caller`, and running it from the dispatcher's pane delivers to the caller alone.
