@@ -9589,10 +9589,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** real SSH or independently compiled releases.
 - **Platform coverage:** linux+mac.
 
-##### remote/upgrade/008 — Interactive Haiku keeps working after Keep, then a named restart stops it.
+##### remote/upgrade/008 — Interactive Haiku keeps working after Keep, then returns with its conversation after Restart now.
 - **Layer:** L2 (PTY-attached TUI and upgrade CLI; lane 2, real interactive Claude Haiku).
 - **Agent:** Claude Code (Haiku, interactive; imported credentials, onboarding and cwd trust seeded).
-- **Asserts:** unique file contents absent from the prompt render in the agent's live pane before upgrade; the restart question names that agent and pane; Keep preserves its identity and PID and it reads a new sentinel afterward; Restart now stops the sole disclosed agent, replaces the daemon build at the same endpoint, and connect renders the new empty dashboard.
+- **Asserts:** unique file contents absent from the prompt render in the agent's live pane before upgrade; the restart question names that agent and pane; Keep preserves its identity and PID and it reads a new sentinel afterward; Restart now stops the old process and replaces the daemon build at the same endpoint; exactly one Claude Code agent returns in a new pane and process with the same label and cwd, settles to Idle or WaitingForInput, and connect renders its label and the conversation-return notice.
 - **Does not assert:** real SSH authentication, release-download compatibility, desktop behavior, or survival of a role map (covered synthetically by /006).
 - **Platform coverage:** mac+linux (Unix); credentials required locally, never run in CI.
 

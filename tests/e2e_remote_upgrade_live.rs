@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::event::AgentType;
+use dot_agent_deck::state::SessionStatus;
 use spec::spec;
 use upgrade_fixture::{DECK, NEW_BUILD, OLD_BUILD, Remote, pid_file, quoted, script};
 
@@ -50,7 +51,7 @@ fn report_file(remote: &Remote, deck: &common::TuiDeck, agent: &str, file: &str,
 }
 
 /// Scenario: Watch interactive Haiku read a unique fixture sentinel in a daemon-owned pane, then upgrade that remote over a PTY and choose Keep at the question naming Haiku.
-/// The same agent reads a second sentinel after Keep; a second upgrade with Restart now stops that named agent and an attached deck renders the new daemon's empty dashboard.
+/// The same agent reads a second sentinel after Keep; Restart now replaces its process and automatically restores its conversation in a new pane with the same label and folder, and connect shows the named agent waiting for input.
 #[spec("remote/upgrade/008")]
 #[test]
 fn remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts() {
@@ -101,7 +102,7 @@ fn remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts() {
         &AttachRequest::StartAgent {
             runs_in: None,
             command: Some(format!("/bin/sh {}", quoted(&launcher))),
-            cwd: Some(cwd),
+            cwd: Some(cwd.clone()),
             rows: 36,
             cols: 150,
             env,
@@ -188,7 +189,29 @@ fn remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts() {
     assert_eq!(remote.inventory().agent_records.unwrap().len(), 1);
     restart.send("r\n");
     restart.success();
-    remote.assert_restarted();
+    let restored = remote.assert_restarted_restoring(LABEL, &cwd, PANE, AgentType::ClaudeCode);
+    let old_pid = remote.agents[0].1;
+    assert!(
+        common::wait_until(AGENT_WAIT, || pid_file(&pid_path)
+            .is_some_and(|pid| pid != old_pid && common::process_running(pid))),
+        "restored Haiku must run in a new process; old PID: {old_pid}, recorded PID: {:?}",
+        pid_file(&pid_path)
+    );
+    assert!(
+        common::wait_until(AGENT_WAIT, || remote
+            .inventory()
+            .agent_records
+            .unwrap()
+            .iter()
+            .any(|record| record.id == restored.id
+                && record.live.as_ref().is_some_and(|live| matches!(
+                    live.status,
+                    SessionStatus::Idle | SessionStatus::WaitingForInput
+                )))),
+        "restored Haiku must settle after its restart note; records: {:?}; pane: {}",
+        remote.inventory().agent_records,
+        common::pane_search_key_on(&remote.attach, &restored.id)
+    );
     assert_eq!(
         remote.hello().unwrap().build_version.as_deref(),
         Some(NEW_BUILD)
@@ -198,6 +221,7 @@ fn remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts() {
         .env
         .push(("DOT_AGENT_DECK_BUILD_ID_OVERRIDE".into(), NEW_BUILD.into()));
     let mut connected = remote.tty(&["connect", DECK]);
-    connected.wait("No active agents");
+    connected.wait(LABEL);
+    connected.wait("Back with their conversations");
     assert!(connected.screen().contains("[New Agent n/Ctrl+N]"));
 }
