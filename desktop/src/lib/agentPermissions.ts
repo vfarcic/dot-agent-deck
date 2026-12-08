@@ -1,0 +1,92 @@
+/**
+ * PRD #1886 part B — the one-time "Let agents stop the deck?" question, as the
+ * desktop asks it. The words are the deck's (`src/agent_permissions.rs`) and
+ * the TUI's (`src/agent_permission_prompt.rs`), pinned to one fixture,
+ * `tests/fixtures/agent-permission-labels.json`, so the two clients say the
+ * same thing (CLAUDE.md rule 22).
+ */
+
+export const AGENT_PERMISSION_TITLE = "Let agents stop the deck?";
+export const AGENT_PERMISSION_BODY =
+  "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.";
+export const AGENT_PERMISSION_KEEP = "Keep it to me";
+export const AGENT_PERMISSION_ALLOW = "Let agents stop the deck";
+
+/** The most characters of the asking pane's name and folder shown. */
+export const PANE_NAME_BUDGET = 64;
+export const FOLDER_BUDGET = 96;
+
+/** How long the dialog is on screen before its keys answer (the TUI's `REQUEST_KEYS_ARM`). */
+export const AGENT_PERMISSION_KEYS_ARM_MS = 400;
+
+export const NO_AGENT_PERMISSION_QUESTION = "Nothing was answered: no deck is asking whether agents may stop it.";
+export const AGENT_PERMISSION_COVERED = "Nothing was answered: something is open over the question.";
+
+/** The status line after the user answered, the TUI's. */
+export function answeredMessage(allowed: boolean): string {
+  return allowed
+    ? "Agents may now stop the deck. DOT Deck won't ask again."
+    : "Stopping the deck stays with you. DOT Deck won't ask again.";
+}
+
+/** A bidi formatting mark (`src/untrusted_text.rs::is_bidi_format_char`). */
+const BIDI = /^[‪-‮⁦-⁩‎‏؜]$/;
+/** A control character (`char::is_control`, general category Cc). */
+const CONTROL = /^\p{Cc}$/u;
+/** An invisible formatting mark (`src/untrusted_text.rs::is_invisible_format_char`). */
+const INVISIBLE = /^[­​-‍⁠-⁤⁪-⁯﻿]$/;
+
+/**
+ * The webview's mirror of `src/untrusted_text.rs::label_line`: one line, with
+ * no control, bidi or invisible formatting character, at most `max`
+ * characters. Cut, not quoted. Applied here as well as in the deck, so a deck
+ * that sends something else is still shown safely.
+ */
+export function labelLine(raw: string, max: number): string {
+  let out = "";
+  let count = 0;
+  for (const char of raw) {
+    if (CONTROL.test(char) || BIDI.test(char) || INVISIBLE.test(char)) continue;
+    if (count === max) break;
+    out += char;
+    count += 1;
+  }
+  return out;
+}
+
+/** The pane line, with the name already through {@link labelLine}. */
+export function paneLine(paneName: string): string {
+  return `An agent in pane “${paneName}” asked to stop the deck.`;
+}
+
+/** The folder line, with the folder already through {@link labelLine}. */
+export function folderLine(folder: string): string {
+  return `Folder: “${folder}”`;
+}
+
+/** The question on screen, as the voice surface reaches it. */
+type PublishedAgentPermission = { answer: (allow: boolean) => string | undefined };
+
+let published: PublishedAgentPermission | undefined;
+
+/**
+ * A spoken answer: give it to the question on screen, or say why not. With
+ * no question showing it answers nothing and says so.
+ */
+export function answerShownAgentPermission(allow: boolean): string | undefined {
+  if (!published) return NO_AGENT_PERMISSION_QUESTION;
+  return published.answer(allow);
+}
+
+/** Whether the question is on screen. */
+export function agentPermissionIsShown(): boolean {
+  return published !== undefined;
+}
+
+/** Publish the question on screen; answers the unpublish, which only takes back its own. */
+export function publishAgentPermission(question: PublishedAgentPermission): () => void {
+  published = question;
+  return () => {
+    if (published === question) published = undefined;
+  };
+}

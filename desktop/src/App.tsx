@@ -108,6 +108,8 @@ import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { showHeldTrustRequest, type TrustRequestNotice } from "./lib/trustRequests";
 import { chooseShownStarPrompt, useStarPrompt } from "./lib/starPrompt";
+import { answerShownAgentPermission } from "./lib/agentPermissions";
+import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { chooseShownAntigravityNotice, useAntigravityNotice } from "./lib/antigravityNotice";
 import { approveShownReview, isNotApproved, reviewDeckChangedNotice, useProjectTrustReview, type ProjectTrustView } from "./lib/projectTrust";
 import type { RoleCommandsTarget } from "./lib/roleCommands";
@@ -1797,6 +1799,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       starRepo: () => chooseShownStarPrompt("star"),
       remindStarLater: () => chooseShownStarPrompt("later"),
       dismissStarPrompt: () => chooseShownStarPrompt("dismiss"),
+      /* PRD #1886 part B — the stop-deck question's answers, while it is
+         showing; with none showing each answers that it is not. */
+      keepDeckStopToMe: () => answerShownAgentPermission(false),
+      letAgentsStopDeck: () => answerShownAgentPermission(true),
       /* PRD #211 — the Antigravity notice's buttons, while it is showing;
          with none showing each answers that it is not. */
       openAntigravityIssues: () => chooseShownAntigravityNotice("open"),
@@ -2082,6 +2088,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
         <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady} summonable={!choiceOpen} onNotice={setTrustNotice} />
+        {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
+        <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
         {/* PRD #1401 — LAST, so opening it moves no sibling's position (see above). */}
         {prBrowser && (
           <PullRequestBrowser

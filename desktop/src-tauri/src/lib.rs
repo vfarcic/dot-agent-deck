@@ -1,3 +1,4 @@
+mod agent_permission;
 mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
 mod antigravity_notice;
@@ -1273,6 +1274,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // starts from here rather than firing once on a stale edge.
             selection.mark_unchanged();
             let (events, reader) = spawn_event_reader(subscription);
+            // PRD #1886: while this deck's events are watched, the app can
+            // show its "Let agents stop the deck?" question, so the deck is
+            // told someone may answer it. Aborted with the subscription below.
+            let permission_watch = crate::agent_permission::hold_watch(daemon.client.clone());
             let ended = watch_one_subscription(
                 &app,
                 &endpoint,
@@ -1290,6 +1295,7 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // and the daemon connection with it, rather than lingering until
             // the next event on a deck that may send none (PR #2378 review).
             drop(reader);
+            permission_watch.abort();
             // PRD #2374: the webview asked for cards while this subscription
             // ran without their doorbells. The link is healthy, so it is kept
             // and the watcher re-subscribes at once, with them.
@@ -8884,6 +8890,8 @@ pub fn run() {
             trust_review::desktop_project_role_commands_support,
             trust_review::desktop_set_project_role_commands,
             trust_review::desktop_deny_trust_request,
+            agent_permission::desktop_answer_agent_permission,
+            agent_permission::desktop_declare_agent_permission_dialog,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
             antigravity_notice::desktop_antigravity_notice_start,

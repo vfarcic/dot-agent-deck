@@ -36,6 +36,8 @@ import type { HandoffEdge,
   AgentInbox,
   HookBinaryNotice,
   TrustRequest,
+  AgentPermissionAnswer,
+  AgentPermissions,
   AuthoringKind,
   AgentSession,
   AgentTarget,
@@ -167,6 +169,8 @@ export interface DesktopSnapshotDto {
     hookBinaryNotices?: HookBinaryNotice[];
     /** Issue #2330 — the deck's pending in-deck approval requests, escaped; omitted by the crate when there are none. */
     trustRequests?: TrustRequest[];
+    /** PRD #1886 part B — the deck's question about agents stopping it; omitted by the crate from a deck too old to ask. */
+    agentPermissions?: AgentPermissions;
     /** PRD #1666 part 2 (G-fix7c) — the daemon process whose listing a connected snapshot carries; omitted when it named none. */
     incarnation?: string;
   };
@@ -2596,6 +2600,14 @@ export interface DeckBridge {
    */
   denyTrustRequest?(deckId: string, id: number, digest: string): Promise<void>;
   /**
+   * PRD #1886 part B — answer the deck `deckId`'s question `requestId`;
+   * `allow` lets agents stop it from now on. The deck stores the answer for
+   * good. Optional so a test double need not serve it.
+   */
+  answerAgentPermission?(deckId: string, requestId: string, allow: boolean): Promise<AgentPermissionAnswer>;
+  /** PRD #1886 part B — tell voice whether the question's dialog is open. Optional for the reason the one above is. */
+  declareAgentPermissionDialog?(open: boolean): Promise<void>;
+  /**
    * PRD #2174 — whether this launch of the app shows the star reminder. The
    * crate counts one launch per app process however often it is asked, in the
    * reminder state the TUI shares. Optional so a test double need not serve
@@ -3726,6 +3738,9 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       // Issue #2330: the requests that open the review on their own, only
       // from a connected deck (a deck that is not connected cannot be answered).
       ...(dto.connection.status === "connected" && dto.connection.trustRequests?.length ? { trustRequests: dto.connection.trustRequests } : {}),
+      // PRD #1886 part B: the question about agents stopping the deck, only
+      // from a connected deck (one that is not connected cannot be answered).
+      ...(dto.connection.status === "connected" && dto.connection.agentPermissions ? { agentPermissions: dto.connection.agentPermissions } : {}),
       // PRD #1666 part 2 (G-fix7c): which process this listing is, so a
       // restart that leaves no agent behind is still seen as one.
       ...(dto.connection.status === "connected" && dto.connection.incarnation ? { incarnation: dto.connection.incarnation } : {}),
@@ -5126,6 +5141,13 @@ class FixtureDeckBridge implements DeckBridge {
   async denyTrustRequest(deckId: string): Promise<void> {
     await Promise.resolve();
     this.connectedDeck(deckId);
+  }
+
+  /** PRD #1886 part B — the preview's decks never ask, so there is nothing to answer. */
+  async answerAgentPermission(deckId: string): Promise<AgentPermissionAnswer> {
+    await Promise.resolve();
+    this.connectedDeck(deckId);
+    throw new Error("Nothing was answered: no deck is asking whether agents may stop it.");
   }
 
   /**
@@ -7501,6 +7523,18 @@ export class TauriDeckBridge implements DeckBridge {
   async denyTrustRequest(deckId: string, id: number, digest: string): Promise<void> {
     const invoke = await this.getInvoke();
     await invoke<null>("desktop_deny_trust_request", { deckId, id, digest });
+  }
+
+  /** PRD #1886 part B. */
+  async answerAgentPermission(deckId: string, requestId: string, allow: boolean): Promise<AgentPermissionAnswer> {
+    const invoke = await this.getInvoke();
+    return invoke<AgentPermissionAnswer>("desktop_answer_agent_permission", { deckId, requestId, allow });
+  }
+
+  /** PRD #1886 part B — whether the question's dialog is open, for voice. */
+  async declareAgentPermissionDialog(open: boolean): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("desktop_declare_agent_permission_dialog", { open });
   }
 
   async starPromptLaunch(): Promise<boolean> {
