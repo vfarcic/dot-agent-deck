@@ -17053,7 +17053,7 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 ##### agent-report/state/001 — An exited agent's card stays, stopped; a close removes it.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** one synthetic routing stand-in whose process is killed outside the deck; no real agent.
-- **Asserts:** after the exit the card stays with `status: "stopped"`, `stopped` first among its needs-you reasons and the report kept; every prompt action is `enabled: false` with `agent_stopped` and `card act` on one exits 1 `[action_disabled]`; `card act --action close --confirm` prints `Closed <name>.`, the card leaves `card list`, an event subscriber that opted into card doorbells sees an `agent_card` doorbell with `agent_card_removed`, and a plain subscriber (an older client's, the TUI's) is sent none.
+- **Asserts:** after the exit the card stays with `status: "stopped"`, `needs_you: false` with no needs-you reasons although its report holds an unanswered question (issue #2717), and the report kept; every prompt action is `enabled: false` with `agent_stopped` and `card act` on one exits 1 `[action_disabled]`; `card act --action close --confirm` prints `Closed <name>.`, the card leaves `card list`, an event subscriber that opted into card doorbells sees an `agent_card` doorbell with `agent_card_removed`, and a plain subscriber (an older client's, the TUI's) is sent none.
 - **Does not assert:** the doorbell's timing bound or coalescing.
 - **Platform coverage:** mac+linux.
 
@@ -17067,14 +17067,14 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 ##### agent-report/state/003 — Opening an agent in the TUI deals with its report's needs-you (issue #2454).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** one synthetic routing stand-in under the TUI's daemon; no real agent.
-- **Asserts:** a `done` report makes `card list` read `needs_you_reasons: ["done"]`; pressing `1` on the TUI's dashboard opens the agent's pane and the card then reads `needs_you: false` with the `done` report and its summary kept; a newer `waiting` report reads `["waiting"]` again.
+- **Asserts:** a `failed` report makes `card list` read `needs_you_reasons: ["failed"]`; pressing `1` on the TUI's dashboard opens the agent's pane and the card then reads `needs_you: false` with the `failed` report and its summary kept; a newer `waiting` report reads `["waiting"]` again.
 - **Does not assert:** the desktop's open (`desktop_agent_opened`, covered by the daemon unit test `agent_cards::tests::opening_the_agent_clears_its_report_reason` and the desktop's vitest), Enter on a selected card (the same `note_card_opened` call), or a daemon without the `agent-opened` capability (the client sends nothing; `cross-version` runs that pairing).
 - **Platform coverage:** mac+linux.
 
 ##### agent-report/state/004 — The agent's next turn deals with its report's needs-you (issue #2454).
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** one synthetic routing stand-in whose hook events are posted by the test; no real agent.
-- **Asserts:** a `waiting` report published inside a turn that then ends reads `["waiting"]`; a `thinking` event starting the next turn makes it read `needs_you: false` with the report kept; a `done` published inside that running turn still reads `["done"]` after a `tool_start` in the same turn, with status `working`.
+- **Asserts:** a `waiting` report published inside a turn that then ends reads `["waiting"]`; a `thinking` event starting the next turn makes it read `needs_you: false` with the report kept; a `failed` published inside that running turn still reads `["failed"]` after a `tool_start` in the same turn, with status `working`; a `done` published after it reads `needs_you: false` with no reasons and the report kept (issue #2717).
 - **Does not assert:** a daemon-synthesized `ShellBusy` (unit test `state::tests::the_agent_starting_its_next_turn_deals_with_its_card_report`), or the live reasons, which no report clears (`agent_cards::tests::dealing_with_a_report_leaves_the_live_reasons`).
 - **Platform coverage:** mac+linux.
 
