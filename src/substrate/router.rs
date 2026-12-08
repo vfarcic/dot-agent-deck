@@ -4,9 +4,14 @@
 //! (the identity from [`super::cluster::request_router_identity`]), verified
 //! against the install's allowed SPIFFE IDs, and then an HTTP `CONNECT` naming
 //! the actor in an `Ate-Target-Actor: <atespace>/<actor>` header. The
-//! connection check sends one `CONNECT` for an actor that does not exist: an
-//! answer from the router about that actor proves the identity was accepted
-//! and the route works, without starting anything.
+//! connection check sends one `CONNECT` for an actor that does not exist.
+//! Substrate v1.0.1's router answers it `200` once it has accepted the
+//! identity — it looks the actor up only when a request comes through the
+//! tunnel, which the check never sends — so a `200` proves the identity was
+//! accepted and the route to the router works, without starting anything.
+//! That answer was measured against the pinned install
+//! (`scripts/substrate-kind.sh`); any other answer proves neither and is
+//! reported as it came.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,14 +23,20 @@ use super::cluster::RouterIdentity;
 /// The actor name the check asks the router for. It is never created.
 pub const PROBE_ACTOR: &str = "dot-agent-deck-connection-check";
 
+/// What Substrate v1.0.1's router answers the probe's `CONNECT` for an
+/// actor that does not exist, once it has accepted the identity: it opens
+/// the tunnel and looks the actor up only on a request through it. Measured
+/// against the pinned KinD install.
+pub const ACCEPTED_STATUS: u16 = 200;
+
 /// How long the router probe may take, end to end.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What the router said to the probe, classified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouterProbe {
-    /// The router accepted the identity and answered about the actor (it
-    /// does not exist, or it answered the tunnel): `status` and its message.
+    /// The router accepted the identity: it answered the probe's `CONNECT`
+    /// with [`ACCEPTED_STATUS`]. `message` is its reason phrase or body.
     Accepted { status: u16, message: String },
     /// The router refused the identity, at the TLS handshake or with a 401
     /// or 403.
@@ -35,7 +46,9 @@ pub enum RouterProbe {
     /// TLS failed for a reason other than the identity: the router's
     /// certificate was not trusted, or the protocol did not match.
     Tls(String),
-    /// The router answered something this deck cannot read.
+    /// The router answered something that does not prove it accepted the
+    /// identity: not HTTP, or another status than [`ACCEPTED_STATUS`] (a
+    /// 4xx other than 401/403, a 5xx).
     Unexpected(String),
 }
 
@@ -202,10 +215,13 @@ pub fn classify_response(text: &str) -> RouterProbe {
         message
     };
     match status {
+        ACCEPTED_STATUS => RouterProbe::Accepted { status, message },
         401 | 403 => {
             RouterProbe::IdentityRefused(format!("the router answered {status}: {message}"))
         }
-        _ => RouterProbe::Accepted { status, message },
+        _ => RouterProbe::Unexpected(format!(
+            "it answered {status} ({message}), where Substrate's router answers {ACCEPTED_STATUS} once it accepts the identity"
+        )),
     }
 }
 

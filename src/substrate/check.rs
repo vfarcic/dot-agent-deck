@@ -51,6 +51,18 @@ use super::settings::{Resolved, SubstrateSettings};
 /// How long the router identity may take to be issued.
 pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long reading the kubeconfig (with the files it names) or the token
+/// file may take. The reads run off the async runtime, so a file on a
+/// stalled mount holds a blocking thread, not the daemon's workers, and the
+/// check reports it and moves on.
+pub const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the whole check may take on the daemon. The clients wait
+/// [`super::TEST_TIMEOUT`], longer than this, so a check that runs to its
+/// end still reaches them; a piece still running when it runs out fails, and
+/// the pieces after it are skipped.
+pub const CHECK_BUDGET: Duration = Duration::from_secs(100);
+
 /// One piece of the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -276,8 +288,12 @@ pub fn control_failure(error: &ControlError, address: &str) -> CheckPiece {
         ControlError::PermissionDenied(m) | ControlError::NotFound(m) | ControlError::Other(m) => {
             CheckPiece::fail(
                 id,
-                format!("The control API answered with an error: {m}"),
-                "Test again; if it keeps failing, the message above is Substrate's own.",
+                format!(
+                    "The control API at {address} answered with an error, so the token is not confirmed: {m}"
+                ),
+                format!(
+                    "Check that control_api (`{SET} control_api <host:port>`) points at Substrate's control API; if it does, test again: the message above is the server's own."
+                ),
             )
         }
     }
@@ -296,6 +312,43 @@ pub fn control_pass_message(address: &str, principal: &str, minted: bool) -> Str
         ));
     }
     message
+}
+
+/// The `control_api` piece from the control API's answer to the first call
+/// (reading the atespace), and the `atespace` piece when that answer leaves
+/// nothing to check there. Success, or an answer the control API gives only
+/// after it has authenticated the caller (no role on the atespace, or no
+/// such atespace), proves the token was accepted; any other error (an
+/// `Unimplemented` from another gRPC service, an `Internal`, a protocol
+/// error) proves nothing about the token, so the piece fails and the
+/// atespace is skipped.
+pub fn control_verdict(
+    answer: &Result<(), ControlError>,
+    address: &str,
+    principal: &str,
+    minted: bool,
+) -> (CheckPiece, Option<CheckPiece>) {
+    match answer {
+        Ok(()) | Err(ControlError::PermissionDenied(_) | ControlError::NotFound(_)) => (
+            CheckPiece::pass(
+                PieceId::ControlApi,
+                control_pass_message(address, principal, minted),
+            ),
+            None,
+        ),
+        Err(e) => (
+            control_failure(e, address),
+            Some(CheckPiece::skipped(
+                PieceId::Atespace,
+                match e {
+                    ControlError::Unreachable(_) | ControlError::Tls(_) => {
+                        "Not checked: the control API is not reachable."
+                    }
+                    _ => "Not checked: the control API did not confirm the token.",
+                },
+            )),
+        ),
+    }
 }
 
 /// What the control API said about the atespace.
@@ -458,7 +511,7 @@ pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
         RouterProbe::Accepted { status, message } => CheckPiece::pass(
             id,
             format!(
-                "The router at {address} accepted the deck's identity (it answered {status} for a test actor that does not exist: {message})."
+                "The router at {address} accepted the deck's identity: it answered {status} ({message}) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable."
             ),
         ),
         RouterProbe::IdentityRefused(m) => CheckPiece::fail(
@@ -483,8 +536,10 @@ pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
         ),
         RouterProbe::Unexpected(m) => CheckPiece::fail(
             id,
-            format!("The router at {address} answered something the deck cannot read: {m}"),
-            "Check that router points at Substrate's router's CONNECT-TLS listener.",
+            format!("The router at {address} did not confirm the deck's identity: {m}"),
+            format!(
+                "Check that router (`{SET} router <host:port>`) points at Substrate's router's CONNECT-TLS listener; if it does, test again: a 5xx is the router's own trouble."
+            ),
         ),
     }
 }
@@ -529,8 +584,62 @@ pub async fn run(
     let resolved = super::settings::resolve(settings, deck_id, env.home.as_deref());
     let atespace = resolved.atespace.clone();
     let mut pieces = vec![settings_piece(settings), scope_piece(&atespace)];
-    run_connection(&resolved, env, &mut pieces).await;
+    run_within(CHECK_BUDGET, &resolved, env, &mut pieces).await;
     SubstrateTestReport::from_pieces(atespace, pieces)
+}
+
+/// The connection pieces, within `budget`: past it, the piece that was
+/// running fails and the rest are skipped. Cancelling the pieces runs their
+/// cleanup (the router identity's request is deleted on drop).
+async fn run_within(budget: Duration, r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiece>) {
+    if tokio::time::timeout(budget, run_connection(r, env, pieces))
+        .await
+        .is_ok()
+    {
+        return;
+    }
+    out_of_time(budget, pieces);
+}
+
+/// `pieces` completed after the check ran out of `budget`.
+pub fn out_of_time(budget: Duration, pieces: &mut Vec<CheckPiece>) {
+    use PieceId::*;
+    let mut first = true;
+    for id in [
+        Kubeconfig,
+        Cluster,
+        ControlApi,
+        Atespace,
+        RouterIdentity,
+        Router,
+    ] {
+        if pieces.iter().any(|p| p.id == id) {
+            continue;
+        }
+        pieces.push(if first {
+            CheckPiece::fail(
+                id,
+                format!(
+                    "The check stopped here: it did not finish within {}s.",
+                    budget.as_secs()
+                ),
+                "Test again; if it keeps stopping here, check that what this piece reaches answers from the daemon's machine.",
+            )
+        } else {
+            CheckPiece::skipped(id, "Not checked: the check ran out of time.")
+        });
+        first = false;
+    }
+}
+
+/// `work` on a blocking thread, waited for at most [`FILE_TIMEOUT`]; `None`
+/// when it did not finish (it keeps its thread until it does, but the check
+/// goes on) or panicked.
+async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    match tokio::time::timeout(FILE_TIMEOUT, tokio::task::spawn_blocking(work)).await {
+        Ok(Ok(value)) => Some(value),
+        _ => None,
+    }
 }
 
 fn skip_rest(pieces: &mut Vec<CheckPiece>, from: &[PieceId], why: &str) {
@@ -542,11 +651,12 @@ fn skip_rest(pieces: &mut Vec<CheckPiece>, from: &[PieceId], why: &str) {
 async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiece>) {
     use PieceId::*;
     // Kubeconfig.
-    let Some(path) = kube::kubeconfig_path(
+    let paths = kube::kubeconfig_paths(
         r.kubeconfig.as_deref(),
         env.kubeconfig_env.as_deref(),
         env.home.as_deref(),
-    ) else {
+    );
+    if paths.is_empty() {
         pieces.push(kube_failure(
             Kubeconfig,
             &KubeError::KubeconfigMissing(
@@ -559,8 +669,25 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
             "Not checked: the kubeconfig is not usable.",
         );
         return;
+    }
+    let named = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let loaded = {
+        let paths = paths.clone();
+        let context = r.context.clone();
+        off_runtime(move || kube::load_kubeconfigs(&paths, context.as_deref()))
+            .await
+            .unwrap_or_else(|| {
+                Err(KubeError::KubeconfigInvalid(format!(
+                    "reading {named} did not finish within {}s",
+                    FILE_TIMEOUT.as_secs()
+                )))
+            })
     };
-    let cfg = match kube::load_kubeconfig(&path, r.context.as_deref()) {
+    let cfg = match loaded {
         Ok(cfg) => cfg,
         Err(e) => {
             pieces.push(kube_failure(Kubeconfig, &e));
@@ -572,11 +699,15 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
             return;
         }
     };
+    let using = if paths.len() > 1 {
+        format!("the KUBECONFIG files {named}, merged as kubectl merges them")
+    } else {
+        named
+    };
     pieces.push(CheckPiece::pass(
         Kubeconfig,
         format!(
-            "Using {}, context {}, with {}.",
-            path.display(),
+            "Using {using}, context {}, with {}.",
             cfg.context,
             cfg.credential.kind()
         ),
@@ -677,36 +808,49 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
         return;
     };
     let (token, principal) = match &r.token_file {
-        Some(file) => match std::fs::read_to_string(file) {
-            Ok(t) if !t.trim().is_empty() => (
-                t.trim().to_string(),
-                format!("the token in {}", file.display()),
-            ),
-            Ok(_) => {
-                pieces.push(CheckPiece::fail(
-                    ControlApi,
-                    format!("The token file {} is empty.", file.display()),
-                    format!("Put a control API token in it, or clear token_file (`{SET} token_file \"\"`)."),
-                ));
-                pieces.push(CheckPiece::skipped(
-                    Atespace,
-                    "Not checked: the control API is not reachable.",
-                ));
-                return;
+        Some(file) => {
+            let read = {
+                let file = file.clone();
+                off_runtime(move || kube::read_regular_file(&file, kube::MAX_CREDENTIAL_BYTES))
+                    .await
+                    .unwrap_or_else(|| {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!(
+                                "reading it did not finish within {}s",
+                                FILE_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            };
+            match read.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string()) {
+                Ok(t) if !t.is_empty() => (t, format!("the token in {}", file.display())),
+                Ok(_) => {
+                    pieces.push(CheckPiece::fail(
+                        ControlApi,
+                        format!("The token file {} is empty.", file.display()),
+                        format!("Put a control API token in it, or clear token_file (`{SET} token_file \"\"`)."),
+                    ));
+                    pieces.push(CheckPiece::skipped(
+                        Atespace,
+                        "Not checked: the control API is not reachable.",
+                    ));
+                    return;
+                }
+                Err(e) => {
+                    pieces.push(CheckPiece::fail(
+                        ControlApi,
+                        format!("The token file {} could not be read: {e}", file.display()),
+                        format!("Fix the path (`{SET} token_file <path>`), or clear it to mint a token through the kubeconfig."),
+                    ));
+                    pieces.push(CheckPiece::skipped(
+                        Atespace,
+                        "Not checked: the control API is not reachable.",
+                    ));
+                    return;
+                }
             }
-            Err(e) => {
-                pieces.push(CheckPiece::fail(
-                    ControlApi,
-                    format!("The token file {} could not be read: {e}", file.display()),
-                    format!("Fix the path (`{SET} token_file <path>`), or clear it to mint a token through the kubeconfig."),
-                ));
-                pieces.push(CheckPiece::skipped(
-                    Atespace,
-                    "Not checked: the control API is not reachable.",
-                ));
-                return;
-            }
-        },
+        }
         None => match cluster::mint_control_api_token(kube).await {
             Ok(t) => (t, cluster::minted_token_principal()),
             Err(e) => {
@@ -730,26 +874,12 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
             return;
         }
     };
-    // The first call authenticates; an atespace answer of any kind proves
-    // the control API is reachable and the token accepted.
     let atespace = control.get_atespace(&r.atespace).await;
-    match &atespace {
-        Err(
-            e @ (ControlError::Unreachable(_)
-            | ControlError::Tls(_)
-            | ControlError::Unauthenticated(_)),
-        ) => {
-            pieces.push(control_failure(e, address));
-            pieces.push(CheckPiece::skipped(
-                Atespace,
-                "Not checked: the control API is not reachable.",
-            ));
-            return;
-        }
-        _ => pieces.push(CheckPiece::pass(
-            ControlApi,
-            control_pass_message(address, &principal, r.token_file.is_none()),
-        )),
+    let (piece, skipped) = control_verdict(&atespace, address, &principal, r.token_file.is_none());
+    pieces.push(piece);
+    if let Some(skipped) = skipped {
+        pieces.push(skipped);
+        return;
     }
     let finding = match atespace {
         Err(e) => AtespaceFinding::Failed(e),
@@ -762,4 +892,212 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
         },
     };
     pieces.push(atespace_piece(&r.atespace, &principal, &finding));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_with(kubeconfig_env: Option<String>) -> CheckEnv {
+        CheckEnv {
+            home: None,
+            kubeconfig_env,
+        }
+    }
+
+    fn settings_with(pairs: &[(&str, &str)]) -> SubstrateSettings {
+        let mut settings = SubstrateSettings::default();
+        for (k, v) in pairs {
+            settings.apply(k, v).unwrap();
+        }
+        settings
+    }
+
+    /// Only an answer the control API gives after authenticating the caller
+    /// passes the `control_api` piece; an `Unimplemented` (another gRPC
+    /// service at the address) or any other error fails it and skips the
+    /// atespace, instead of blaming the atespace.
+    #[test]
+    fn only_an_answer_after_authentication_confirms_the_token() {
+        for answer in [
+            Ok(()),
+            Err(ControlError::PermissionDenied("no role".into())),
+            Err(ControlError::NotFound("no atespace".into())),
+        ] {
+            let (piece, skipped) = control_verdict(&answer, "h:1", "me", false);
+            assert_eq!(piece.state, PieceState::Pass, "{answer:?}");
+            assert!(skipped.is_none());
+        }
+        for (answer, why) in [
+            (
+                ControlError::Other("Unimplemented: unknown service".into()),
+                "did not confirm the token",
+            ),
+            (
+                ControlError::Other("Internal: boom".into()),
+                "did not confirm the token",
+            ),
+            (
+                ControlError::Unauthenticated("bad".into()),
+                "did not confirm the token",
+            ),
+            (ControlError::Unreachable("refused".into()), "not reachable"),
+        ] {
+            let (piece, skipped) = control_verdict(&Err(answer.clone()), "h:1", "me", false);
+            assert_eq!(piece.id, PieceId::ControlApi);
+            assert_eq!(piece.state, PieceState::Fail, "{answer:?}");
+            let skipped = skipped.expect("the atespace is skipped");
+            assert_eq!(skipped.id, PieceId::Atespace);
+            assert_eq!(skipped.state, PieceState::Skipped);
+            assert!(
+                skipped.message.contains(why),
+                "{answer:?}: {}",
+                skipped.message
+            );
+        }
+        let (unimplemented, _) = control_verdict(
+            &Err(ControlError::Other("Unimplemented: x".into())),
+            "h:1",
+            "me",
+            false,
+        );
+        assert!(
+            unimplemented.message.contains("token is not confirmed")
+                && unimplemented
+                    .remedy
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("control_api"),
+            "{unimplemented:?}"
+        );
+    }
+
+    /// A named pipe given as the kubeconfig is refused at once rather than
+    /// read: the check answers, and does not wait on a writer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_named_pipe_as_the_kubeconfig_fails_its_piece_without_blocking() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let fifo = dir.path().join("kubeconfig");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let settings = settings_with(&[("kubeconfig", fifo.to_str().unwrap())]);
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            run(&settings, "abcdefgh", &env_with(None)),
+        )
+        .await
+        .expect("the check answered");
+        let piece = report.piece(PieceId::Kubeconfig).unwrap();
+        assert_eq!(piece.state, PieceState::Fail);
+        assert!(piece.message.contains("not a regular file"), "{piece:?}");
+    }
+
+    /// With no kubeconfig setting, every file the daemon's `KUBECONFIG`
+    /// names is read and merged, and the piece says so.
+    #[tokio::test]
+    async fn several_kubeconfig_files_are_merged_and_named() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let contexts = dir.path().join("contexts");
+        let clusters = dir.path().join("clusters");
+        std::fs::write(
+            &contexts,
+            "current-context: dev\ncontexts:\n- name: dev\n  context: {cluster: c}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &clusters,
+            "clusters:\n- name: c\n  cluster: {server: \"https://127.0.0.1:9\"}\n",
+        )
+        .unwrap();
+        let sep = kube::KUBECONFIG_SEPARATOR;
+        let missing = dir.path().join("missing");
+        let env = env_with(Some(format!(
+            "{}{sep}{}{sep}{}",
+            contexts.display(),
+            missing.display(),
+            clusters.display()
+        )));
+        let report = run(&SubstrateSettings::default(), "abcdefgh", &env).await;
+        let piece = report.piece(PieceId::Kubeconfig).unwrap();
+        assert_eq!(piece.state, PieceState::Pass, "{piece:?}");
+        assert!(
+            piece.message.contains("merged as kubectl merges them")
+                && piece.message.contains("context dev"),
+            "{piece:?}"
+        );
+
+        let none = env_with(Some(format!(
+            "{}{sep}{}",
+            missing.display(),
+            missing.display()
+        )));
+        let report = run(&SubstrateSettings::default(), "abcdefgh", &none).await;
+        let piece = report.piece(PieceId::Kubeconfig).unwrap();
+        assert_eq!(piece.state, PieceState::Fail);
+        assert!(
+            piece.message.contains("there is no kubeconfig at"),
+            "{piece:?}"
+        );
+    }
+
+    /// The check stops within its budget: the piece still running fails and
+    /// names the budget, and every later piece is skipped.
+    #[tokio::test]
+    async fn a_check_that_runs_out_of_its_budget_reports_where_it_stopped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let dir = crate::test_temp::tempdir().unwrap();
+        let kubeconfig = dir.path().join("config");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "current-context: dev\ncontexts:\n- name: dev\n  context: {{cluster: c}}\nclusters:\n- name: c\n  cluster: {{server: \"https://{addr}\"}}\n"
+            ),
+        )
+        .unwrap();
+        let settings = settings_with(&[("kubeconfig", kubeconfig.to_str().unwrap())]);
+        let resolved = super::super::settings::resolve(&settings, "abcdefgh", None);
+        let mut pieces = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_within(
+                Duration::from_millis(300),
+                &resolved,
+                &env_with(None),
+                &mut pieces,
+            ),
+        )
+        .await
+        .expect("the budget bounded the check");
+        let state = |id| pieces.iter().find(|p| p.id == id).map(|p| p.state);
+        assert_eq!(state(PieceId::Kubeconfig), Some(PieceState::Pass));
+        let cluster = pieces.iter().find(|p| p.id == PieceId::Cluster).unwrap();
+        assert_eq!(cluster.state, PieceState::Fail);
+        assert!(
+            cluster.message.contains("The check stopped here"),
+            "{cluster:?}"
+        );
+        for id in [
+            PieceId::ControlApi,
+            PieceId::Atespace,
+            PieceId::RouterIdentity,
+            PieceId::Router,
+        ] {
+            assert_eq!(state(id), Some(PieceState::Skipped), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_clients_wait_longer_than_the_check_runs() {
+        assert!(super::super::TEST_TIMEOUT > CHECK_BUDGET + FILE_TIMEOUT);
+    }
 }

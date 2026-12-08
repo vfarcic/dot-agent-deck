@@ -64,6 +64,7 @@ import { tauriSelfUpgradeApi } from "./lib/selfUpgrade";
 import { fixtureSelfUpgradeApi } from "./data/fixture";
 import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
+import { substrateDeckChoices } from "./lib/substrate";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayText, sanitizeText } from "./lib/displayText";
 import { voicePaneAgent } from "./lib/promptKeys";
 import { CONNECT_ANYWAY_BODY, disconnectedDetails, disconnectedRemedy, incompatibleRemedy, startDaemonConfirmCopy } from "./lib/connectionRemedy";
@@ -3698,16 +3699,20 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       return apply ? apply(() => runtimeRename(deck, name)) : runtimeRename(deck, name);
     };
   }, [runtimeRename, apply]);
-  // PRD #2662: the decks the Substrate panel offers — the ones the app shows.
+  // PRD #2662: the decks the Substrate panel offers — the ones the app shows,
+  // the selected deck first, which the panel opens on.
+  const substrateSelected = runtime.snapshot.connection.deckId;
   const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deckName(deck.connection)}`).join("\u0001");
   const substrateDecks = useMemo(
     () =>
-      substrateDeckKey
-        .split("\u0001")
-        .map((row) => row.split("\u0000"))
-        .filter(([id]) => id)
-        .map(([id, label]) => ({ id, label })),
-    [substrateDeckKey],
+      substrateDeckChoices(
+        substrateDeckKey
+          .split("\u0001")
+          .map((row) => row.split("\u0000"))
+          .map(([id, label]) => ({ id: id || undefined, label })),
+        substrateSelected,
+      ),
+    [substrateDeckKey, substrateSelected],
   );
   const settingsBridge = useMemo(
     () => ({

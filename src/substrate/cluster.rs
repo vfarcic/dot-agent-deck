@@ -16,8 +16,11 @@
 //!   service account's SPIFFE ID, and does no per-atespace check: the
 //!   identity reaches every actor in the cluster (agreed design decision 3).
 //!   The private key is generated here, held in memory and not sent: the
-//!   request carries only its public half. The request is deleted again once
-//!   the signer answered or gave up ([`IdentityAttempt::not_deleted`] says
+//!   request carries only its public half. The request's name is chosen here
+//!   before it is sent ([`request_name`]), so a create whose reply is lost
+//!   can still be deleted by that name. The request is deleted again once
+//!   the signer answered or gave up, or once its create failed in a way that
+//!   does not prove nothing was stored ([`IdentityAttempt::not_deleted`] says
 //!   when that delete failed).
 
 use std::time::{Duration, Instant};
@@ -169,6 +172,29 @@ fn uuid_v4() -> String {
     )
 }
 
+/// A fresh name for one of the check's `PodCertificateRequest`s:
+/// [`REQUESTER`], then 16 random lowercase hex digits. Chosen before the
+/// create is sent, so the check knows what to delete even when the create's
+/// reply never arrives.
+pub fn request_name() -> String {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("OS randomness is unavailable");
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{REQUESTER}-{hex}")
+}
+
+/// Whether a failed create proves the request was not stored: the API server
+/// refused it before storing it (the credentials, a permission, the API not
+/// there). Anything else — no answer, a timeout, a server error, an answer
+/// that is not the API's — leaves it unknown, and the check deletes the name
+/// it chose.
+fn create_refused(error: &KubeError) -> bool {
+    matches!(
+        error,
+        KubeError::Unauthorized(_) | KubeError::Forbidden(_) | KubeError::NotFound(_)
+    )
+}
+
 /// What [`request_router_identity`] got, and whether it cleaned up.
 #[derive(Debug)]
 pub struct IdentityAttempt {
@@ -210,6 +236,13 @@ impl DeleteOnDrop {
             Ok(_) | Err(KubeError::NotFound(_)) => Ok(()),
             Err(e) => Err(e),
         }
+    }
+}
+
+impl DeleteOnDrop {
+    /// Forget the request: nothing was stored under its name.
+    fn disarm(mut self) {
+        self.kube = None;
     }
 }
 
@@ -279,10 +312,10 @@ async fn request_and_wait(
     let base = format!(
         "/apis/certificates.k8s.io/{version}/namespaces/{SYSTEM_NAMESPACE}/podcertificaterequests"
     );
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "apiVersion": format!("certificates.k8s.io/{version}"),
         "kind": "PodCertificateRequest",
-        "metadata": {"generateName": format!("{REQUESTER}-"), "namespace": SYSTEM_NAMESPACE},
+        "metadata": {"namespace": SYSTEM_NAMESPACE},
         "spec": {
             "signerName": POD_IDENTITY_SIGNER,
             "podName": REQUESTER,
@@ -295,27 +328,42 @@ async fn request_and_wait(
             "stubPKCS10Request": stub,
         },
     });
+    let name = request_name();
+    let item = format!("{base}/{name}");
+    body["metadata"]["name"] = serde_json::Value::String(name.clone());
+    // Armed before the create is sent: should the reply be lost, or the
+    // check be cancelled while it is in flight, the request may exist.
+    *created_request = Some((
+        name.clone(),
+        DeleteOnDrop {
+            kube: Some(kube.clone()),
+            item: item.clone(),
+        },
+    ));
     let started = Instant::now();
-    let created = kube
+    let created = match kube
         .post(
             &base,
             &body,
             "creating a PodCertificateRequest in ate-system",
         )
         .await
-        .map_err(IdentityError::Kube)?;
-    let name = created["metadata"]["name"]
-        .as_str()
-        .ok_or_else(|| IdentityError::Local("the created request has no name".into()))?
-        .to_string();
-    let item = format!("{base}/{name}");
-    *created_request = Some((
-        name,
-        DeleteOnDrop {
-            kube: Some(kube.clone()),
-            item: item.clone(),
-        },
-    ));
+    {
+        Ok(created) => created,
+        Err(e) => {
+            if create_refused(&e)
+                && let Some((_, guard)) = created_request.take()
+            {
+                guard.disarm();
+            }
+            return Err(IdentityError::Kube(e));
+        }
+    };
+    if created["metadata"]["name"].as_str() != Some(name.as_str()) {
+        return Err(IdentityError::Local(format!(
+            "the cluster answered the create of {name} with another request"
+        )));
+    }
     let chain_pem = wait_issued(kube, &item, started, timeout).await?;
 
     use rustls::pki_types::{CertificateDer, pem::PemObject as _};
@@ -386,33 +434,39 @@ mod tests {
     use crate::substrate::kube::{Credential, KubeconfigContext};
 
     /// How the fake API server answers one request: `Some((status, body))`,
-    /// or `None` to hold the connection open without answering.
+    /// `Some((0, _))` to close the connection without answering (a reply
+    /// lost after the request arrived), or `None` to hold the connection open
+    /// without answering.
     type Answer = Option<(u16, serde_json::Value)>;
 
     /// A plain-HTTP stand-in for the Kubernetes API on a loopback port. It
-    /// records each request's method and path, and answers each with
-    /// `answer(method, path, nth)`, where `nth` counts earlier requests with
-    /// the same method and path.
+    /// records each request's method, path and body, and answers each with
+    /// `answer(method, path, nth, body)`, where `nth` counts earlier requests
+    /// with the same method and path.
     struct FakeApi {
         requests: Arc<Mutex<Vec<(String, String)>>>,
+        bodies: Arc<Mutex<Vec<String>>>,
         kube: KubeClient,
     }
 
     impl FakeApi {
         async fn start(
-            answer: impl Fn(&str, &str, usize) -> Answer + Send + Sync + 'static,
+            answer: impl Fn(&str, &str, usize, &str) -> Answer + Send + Sync + 'static,
         ) -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+            let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
             let answer = Arc::new(answer);
             let seen = requests.clone();
+            let seen_bodies = bodies.clone();
             tokio::spawn(async move {
                 loop {
                     let Ok((mut conn, _)) = listener.accept().await else {
                         return;
                     };
                     let seen = seen.clone();
+                    let seen_bodies = seen_bodies.clone();
                     let answer = answer.clone();
                     tokio::spawn(async move {
                         let mut buf = Vec::new();
@@ -444,6 +498,9 @@ mod tests {
                                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
                             }
                         }
+                        let body_text =
+                            String::from_utf8_lossy(&buf[head_end..head_end + length]).to_string();
+                        seen_bodies.lock().unwrap().push(body_text.clone());
                         let nth = {
                             let mut seen = seen.lock().unwrap();
                             let nth = seen
@@ -453,10 +510,14 @@ mod tests {
                             seen.push((method.clone(), path.clone()));
                             nth
                         };
-                        let Some((status, body)) = answer(&method, &path, nth) else {
+                        let Some((status, body)) = answer(&method, &path, nth, &body_text) else {
                             std::future::pending::<()>().await;
                             return;
                         };
+                        if status == 0 {
+                            let _ = conn.shutdown().await;
+                            return;
+                        }
                         let body = body.to_string();
                         let reply = format!(
                             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -475,7 +536,11 @@ mod tests {
             })
             .await
             .unwrap();
-            Self { requests, kube }
+            Self {
+                requests,
+                bodies,
+                kube,
+            }
         }
 
         fn count(&self, method: &str, path: &str) -> usize {
@@ -521,7 +586,7 @@ mod tests {
     /// deleted, so the check does not ask the user to delete it by hand.
     #[tokio::test]
     async fn a_request_already_gone_counts_as_deleted() {
-        let api = FakeApi::start(|_, _, _| status(404, "not found")).await;
+        let api = FakeApi::start(|_, _, _, _| status(404, "not found")).await;
         assert_eq!(guard(&api.kube).delete().await, Ok(()));
         assert_eq!(api.count("DELETE", ITEM), 1);
     }
@@ -530,7 +595,7 @@ mod tests {
     /// try again behind the report's back.
     #[tokio::test]
     async fn a_refused_delete_is_reported() {
-        let api = FakeApi::start(|_, _, _| status(403, "forbidden")).await;
+        let api = FakeApi::start(|_, _, _, _| status(403, "forbidden")).await;
         let answer = guard(&api.kube).delete().await;
         assert!(matches!(answer, Err(KubeError::Forbidden(_))), "{answer:?}");
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -542,7 +607,7 @@ mod tests {
     /// drop sends another.
     #[tokio::test]
     async fn cancelling_during_the_delete_still_deletes_the_request() {
-        let api = FakeApi::start(|method, _, nth| match (method, nth) {
+        let api = FakeApi::start(|method, _, nth, _| match (method, nth) {
             ("DELETE", 0) => None,
             _ => status(200, "deleted"),
         })
@@ -560,24 +625,58 @@ mod tests {
         );
     }
 
+    const BASE: &str = "/apis/certificates.k8s.io/v1/namespaces/ate-system/podcertificaterequests";
+
+    /// The API's answer to discovery: it serves `podcertificaterequests`.
+    fn discovery() -> Answer {
+        Some((
+            200,
+            serde_json::json!({"resources": [{"name": "podcertificaterequests"}]}),
+        ))
+    }
+
+    /// The created request, echoing the name the create body chose.
+    fn created(body: &str) -> Answer {
+        let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+        Some((
+            201,
+            serde_json::json!({"metadata": sent["metadata"].clone()}),
+        ))
+    }
+
+    /// The name the check chose in its create, read from the body it sent.
+    fn posted_name(api: &FakeApi) -> String {
+        let bodies = api.bodies.lock().unwrap();
+        let body = bodies
+            .iter()
+            .find(|b| b.contains("PodCertificateRequest"))
+            .expect("a create was sent");
+        let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+        sent["metadata"]["name"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_request_name_is_the_requester_and_sixteen_hex_digits() {
+        let name = request_name();
+        let suffix = name.strip_prefix("dot-agent-deck-").expect("the prefix");
+        assert_eq!(suffix.len(), 16, "{name}");
+        assert!(
+            suffix
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_ne!(request_name(), name);
+    }
+
     /// Through the whole request path: the signer denies the request, the
     /// cluster refuses to delete it, and the report names the request and
     /// how to delete it by hand.
     #[tokio::test]
     async fn a_refused_delete_after_a_denial_reaches_the_report() {
-        let base = "/apis/certificates.k8s.io/v1/namespaces/ate-system/podcertificaterequests";
-        let item = format!("{base}/router-client-check-x");
-        let item_for_api = item.clone();
-        let api = FakeApi::start(move |method, path, _| match (method, path) {
-            ("GET", "/apis/certificates.k8s.io/v1") => Some((
-                200,
-                serde_json::json!({"resources": [{"name": "podcertificaterequests"}]}),
-            )),
-            ("POST", p) if p == base => Some((
-                201,
-                serde_json::json!({"metadata": {"name": "router-client-check-x"}}),
-            )),
-            ("GET", p) if p == item_for_api => Some((
+        let api = FakeApi::start(move |method, path, _, body| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => created(body),
+            ("GET", p) if p.starts_with(BASE) => Some((
                 200,
                 serde_json::json!({"status": {"conditions": [{
                     "type": "Denied", "status": "True",
@@ -594,27 +693,111 @@ mod tests {
             "{:?}",
             attempt.result
         );
+        let name = posted_name(&api);
         let left = attempt
             .not_deleted
             .as_ref()
             .expect("the delete was refused");
-        assert_eq!(left.name, "router-client-check-x");
+        assert_eq!(left.name, name);
         assert!(matches!(left.error, KubeError::Forbidden(_)), "{left:?}");
-        assert_eq!(api.count("DELETE", &item), 1);
+        assert_eq!(api.count("DELETE", &format!("{BASE}/{name}")), 1);
 
         let (piece, identity) = crate::substrate::check::identity_report(attempt);
         assert!(identity.is_none());
         let remedy = piece.remedy.clone().unwrap_or_default();
         assert!(
-            piece.message.contains("router-client-check-x")
-                && piece.message.contains("could not be deleted"),
+            piece.message.contains(&name) && piece.message.contains("could not be deleted"),
             "{piece:?}"
         );
         assert!(
-            remedy.contains(
-                "kubectl -n ate-system delete podcertificaterequest router-client-check-x"
-            ),
+            remedy.contains(&format!(
+                "kubectl -n ate-system delete podcertificaterequest {name}"
+            )),
             "{remedy}"
         );
+    }
+
+    /// The API stores the request and the create's reply is lost: the check
+    /// still deletes it, by the name it chose before sending.
+    #[tokio::test]
+    async fn a_lost_create_reply_still_deletes_the_request_by_its_chosen_name() {
+        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => Some((0, serde_json::Value::Null)),
+            ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+            _ => status(404, "not found"),
+        })
+        .await;
+        let attempt = request_router_identity(&api.kube, Duration::from_secs(5)).await;
+        assert!(
+            matches!(
+                attempt.result,
+                Err(IdentityError::Kube(KubeError::Unreachable(_)))
+            ),
+            "{:?}",
+            attempt.result
+        );
+        assert!(attempt.not_deleted.is_none(), "{:?}", attempt.not_deleted);
+        let name = posted_name(&api);
+        assert!(name.starts_with("dot-agent-deck-"), "{name}");
+        assert_eq!(api.count("DELETE", &format!("{BASE}/{name}")), 1);
+    }
+
+    /// A lost reply whose cleanup is refused names the request and the
+    /// command that deletes it.
+    #[tokio::test]
+    async fn a_lost_create_reply_whose_delete_is_refused_names_the_request() {
+        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => status(504, "the create timed out"),
+            ("DELETE", _) => status(403, "cannot delete"),
+            _ => status(404, "not found"),
+        })
+        .await;
+        let attempt = request_router_identity(&api.kube, Duration::from_secs(5)).await;
+        let name = posted_name(&api);
+        assert_eq!(
+            attempt.not_deleted.as_ref().map(|left| left.name.as_str()),
+            Some(name.as_str())
+        );
+        let (piece, _) = crate::substrate::check::identity_report(attempt);
+        assert!(
+            piece.remedy.unwrap_or_default().contains(&format!(
+                "kubectl -n ate-system delete podcertificaterequest {name}"
+            )),
+            "{}",
+            piece.message
+        );
+    }
+
+    /// A create the API refused stored nothing: no DELETE is sent and
+    /// nothing is reported left behind.
+    #[tokio::test]
+    async fn a_refused_create_deletes_nothing() {
+        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => status(403, "forbidden"),
+            _ => status(200, "ok"),
+        })
+        .await;
+        let attempt = request_router_identity(&api.kube, Duration::from_secs(5)).await;
+        assert!(
+            matches!(
+                attempt.result,
+                Err(IdentityError::Kube(KubeError::Forbidden(_)))
+            ),
+            "{:?}",
+            attempt.result
+        );
+        assert!(attempt.not_deleted.is_none());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let deletes = api
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "DELETE")
+            .count();
+        assert_eq!(deletes, 0);
     }
 }

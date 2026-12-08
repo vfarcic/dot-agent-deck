@@ -140,11 +140,25 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     let accepted = router_piece(
         "r:1",
         &RouterProbe::Accepted {
-            status: 404,
-            message: "actor not found".into(),
+            status: 200,
+            message: "OK".into(),
         },
     );
     assert_eq!(accepted.state, PieceState::Pass);
+    assert!(
+        accepted.message.contains("not that any actor is reachable"),
+        "{}",
+        accepted.message
+    );
+    failed(
+        &router_piece(
+            "r:1",
+            &RouterProbe::Unexpected("it answered 503 (Service Unavailable)".into()),
+        ),
+        PieceId::Router,
+        "did not confirm the deck's identity: it answered 503",
+        "CONNECT-TLS listener",
+    );
 
     let issued = identity_piece(std::time::Duration::from_millis(40), None);
     assert_eq!(issued.state, PieceState::Pass, "{issued:?}");
@@ -202,7 +216,8 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
 /// skipped, and see it ordered as the check reaches them and not ok; a
 /// report of passes plus the reach statement is ok; the JSON names each piece
 /// by its stable id; and the router's HTTP answers and TLS failures are
-/// classified as accepted, identity refused or not trusted; a connection
+/// classified as accepted (only the 200 the pinned router answers), identity
+/// refused, not confirmed (any other status) or not trusted; a connection
 /// closed during the handshake points at the address rather than the
 /// identity, and a CA bundle with no certificate is refused.
 #[spec("substrate/check/002")]
@@ -250,20 +265,34 @@ fn check_002_report_order_totals_and_router_classification() {
         ]
     );
 
+    // What Substrate v1.0.1's router answers the probe once it accepts the
+    // identity, measured against the pinned KinD install.
     assert_eq!(
-        classify_response("HTTP/1.1 404 Not Found\r\ncontent-length: 15\r\n\r\nactor not found"),
+        classify_response("HTTP/1.1 200 OK\r\n\r\n"),
         RouterProbe::Accepted {
-            status: 404,
-            message: "actor not found".into()
+            status: 200,
+            message: "OK".into()
         }
     );
-    assert_eq!(
-        classify_response("HTTP/1.1 503 Service Unavailable\r\n\r\n"),
-        RouterProbe::Accepted {
-            status: 503,
-            message: "Service Unavailable".into()
-        }
-    );
+    // Nothing else proves the identity was accepted: a client error, a
+    // listener refusing CONNECT, a server or proxy error.
+    for (head, status) in [
+        ("HTTP/1.1 400 Bad Request\r\n\r\n", "400"),
+        (
+            "HTTP/1.1 404 Not Found\r\ncontent-length: 15\r\n\r\nactor not found",
+            "404",
+        ),
+        ("HTTP/1.1 405 Method Not Allowed\r\n\r\n", "405"),
+        ("HTTP/1.1 500 Internal Server Error\r\n\r\n", "500"),
+        ("HTTP/1.1 502 Bad Gateway\r\n\r\n", "502"),
+        ("HTTP/1.1 503 Service Unavailable\r\n\r\n", "503"),
+    ] {
+        assert!(
+            matches!(classify_response(head), RouterProbe::Unexpected(ref m) if m.contains(status)),
+            "{head:?} -> {:?}",
+            classify_response(head)
+        );
+    }
     assert!(matches!(
         classify_response("HTTP/1.1 403 Forbidden\r\n\r\nno"),
         RouterProbe::IdentityRefused(_)

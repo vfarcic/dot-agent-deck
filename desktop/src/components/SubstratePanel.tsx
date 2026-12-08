@@ -6,7 +6,12 @@
  * daemon (`useSettingsBridge().substrate`) and keeps nothing in the settings
  * document it is handed: it implements `SettingsPanelProps` and reads none of
  * it. When the app shows several decks, a Deck row chooses whose settings are
- * shown; each deck has its own.
+ * shown; each deck has its own. It opens on the first deck it is given, which
+ * the app makes the selected one (`substrateDeckChoices`).
+ *
+ * Once Save is sent, the edit cannot be cancelled until the daemon answers,
+ * as in the TUI: the daemon may already have written it. A save's answer
+ * changes only the edit that sent it.
  *
  * What it shows is what the TUI's Substrate connection form shows, in the same
  * words: each setting with its value and where the value comes from (`set`,
@@ -66,6 +71,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const [testAsked, setTestAsked] = useState(false);
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
+  /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
+  const saveRound = useRef(0);
 
   useEffect(() => {
     if (!api || !shownDeck) return;
@@ -128,11 +135,13 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const save = () => {
     if (!api || !shownDeck || !edit || edit.saving) return;
     const asked = generation.current;
+    const round = ++saveRound.current;
+    const current = () => asked === generation.current && round === saveRound.current;
     const { key, value } = edit;
     setEdit({ ...edit, saving: true, refusal: undefined });
     api.set(shownDeck, key, value).then(
       (reply) => {
-        if (asked !== generation.current) return;
+        if (!current()) return;
         if (reply.state === "unsupported") {
           setEdit(undefined);
           setLoaded({ state: "unsupported", message: reply.message });
@@ -146,7 +155,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
         setCheck({ state: "idle" });
       },
       (error: unknown) => {
-        if (asked === generation.current) setEdit((current) => current && { ...current, saving: false, refusal: `${key} was not saved: ${reasonOf(error)}` });
+        if (current()) setEdit((open) => open && open.key === key ? { ...open, saving: false, refusal: `${key} was not saved: ${reasonOf(error)}` } : open);
       },
     );
   };
@@ -245,12 +254,13 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                             onKeyDown={(event) => {
                               if (event.key === "Escape") {
                                 event.stopPropagation();
-                                setEdit(undefined);
+                                if (!editing.saving) setEdit(undefined);
                               }
                             }}
                           />
                           <button type="submit" className="button" disabled={editing.saving}>{editing.saving ? "Saving…" : "Save"}</button>
-                          <button type="button" className="button secondary" onClick={() => setEdit(undefined)}>Cancel</button>
+                          {/* Not once Save is sent: the daemon may already have written it. */}
+                          <button type="button" className="button secondary" disabled={editing.saving} onClick={() => setEdit(undefined)}>Cancel</button>
                           {/* The TUI shows the selected setting's description; this shows the one being edited. */}
                           <p className="substrate-description" data-testid="substrate-description">{entry.description}</p>
                         </form>

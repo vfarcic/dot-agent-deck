@@ -117,6 +117,49 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(row("image")).toHaveTextContent("img:build");
   });
 
+  /** Scenario: the app lists the selected deck first; the panel opens on it, and a check asked for by voice runs on that deck, not on another one the app also shows. */
+  it("opens on the first deck it is given and checks that one", async () => {
+    const api = fixtureSubstrateApi();
+    const settings = vi.spyOn(api, "settings");
+    const test = vi.spyOn(api, "test");
+    requestSubstrateTest();
+    await renderPanel(bridge(api, [BUILD, LOCAL]));
+    await act(async () => {});
+
+    expect(settings).toHaveBeenCalledWith("deck-build");
+    expect(settings).not.toHaveBeenCalledWith("deck-local");
+    expect(screen.getByLabelText("Deck")).toHaveValue("deck-build");
+    expect(test).toHaveBeenCalledWith("deck-build");
+  });
+
+  /** Scenario: Save is pressed and the daemon has not answered yet; Cancel and Escape do nothing, the edit stays open saving, and the daemon's answer closes it as saved. */
+  it("cannot cancel an edit whose save was sent", async () => {
+    const api = fixtureSubstrateApi();
+    const real = api.set.bind(api);
+    let release: () => void = () => {};
+    vi.spyOn(api, "set").mockImplementationOnce(
+      (deck, key, value) => new Promise((resolve) => { release = () => resolve(real(deck, key, value)); }),
+    );
+    await renderPanel(bridge(api));
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: "img:pending" } });
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
+
+    const cancel = within(row("image")).getByRole("button", { name: "Cancel" });
+    expect(cancel).toBeDisabled();
+    fireEvent.click(cancel);
+    fireEvent.keyDown(screen.getByLabelText("New value for image"), { key: "Escape" });
+    expect(screen.getByLabelText("New value for image")).toHaveValue("img:pending");
+    expect(within(row("image")).getByRole("button", { name: "Saving…" })).toBeDisabled();
+
+    await act(async () => { release(); });
+    await act(async () => {});
+
+    expect(screen.queryByLabelText("New value for image")).not.toBeInTheDocument();
+    expect(row("image")).toHaveTextContent("img:pending");
+    expect(screen.getByText("Saved image.")).toBeVisible();
+  });
+
   /** Scenario: "test the Substrate connection" is said while the shown deck's daemon is too old; choosing another deck afterwards does not run that check on it. */
   it("drops a check asked for on a deck that cannot be checked", async () => {
     const api = fixtureSubstrateApi({ older: new Set(["deck-local"]) });

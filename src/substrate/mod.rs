@@ -25,6 +25,16 @@ pub mod kube;
 pub mod router;
 pub mod settings;
 
+/// How long a client (the CLI, the TUI, the desktop app) waits for the
+/// daemon to read or write the Substrate settings, from connecting through
+/// the capability exchange to the answer.
+pub const SETTINGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long a client waits for the connection check, end to end. Longer
+/// than the daemon's own [`check::CHECK_BUDGET`], so a check that runs its
+/// whole course still answers.
+pub const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// What the desktop app and the TUI say when the deck they are attached to
 /// runs a daemon that predates the Substrate settings (it does not advertise
 /// `substrate-settings`). The CLI's own sentence is [`cli`]'s, since it also

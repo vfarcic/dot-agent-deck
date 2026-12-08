@@ -5,6 +5,8 @@
 //! client for another machine's deck reaches them the same way. Connect-only:
 //! a daemon this command started would have nothing to configure yet.
 
+use std::time::Duration;
+
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use crate::roles_cli::CliOutput;
 
@@ -42,11 +44,11 @@ fn client_error(error: ClientError, was_set: bool) -> CliOutput {
             ),
             3,
         ),
-        ClientError::Unanswered(_) => err(
+        ClientError::Unanswered(_) | ClientError::TimedOut(_) => err(
             format!(
                 "The deck's daemon did not answer: {error}.{}",
                 if was_set {
-                    " Run `dot-agent-deck substrate show` to see whether the change was saved."
+                    " The change was not confirmed: it may or may not have been saved. Run `dot-agent-deck substrate show` to see."
                 } else {
                     ""
                 }
@@ -55,6 +57,18 @@ fn client_error(error: ClientError, was_set: bool) -> CliOutput {
         ),
         other => err(format!("The deck's daemon answered badly: {other}"), 1),
     }
+}
+
+/// `request` within `timeout`, from connecting through the capability
+/// exchange to the answer; a daemon that keeps the socket open and never
+/// answers is [`ClientError::TimedOut`] once it runs out.
+async fn within<T>(
+    timeout: Duration,
+    request: impl std::future::Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    tokio::time::timeout(timeout, request)
+        .await
+        .unwrap_or_else(|_| Err(ClientError::TimedOut(timeout)))
 }
 
 /// The settings as `substrate show` prints them.
@@ -109,7 +123,12 @@ fn json<T: serde::Serialize>(value: &T) -> String {
 
 /// `substrate show`.
 pub async fn run_show(client: &DaemonClient, as_json: bool) -> CliOutput {
-    match client.substrate_settings().await {
+    run_show_within(client, as_json, super::SETTINGS_TIMEOUT).await
+}
+
+/// `substrate show`, waiting at most `timeout` for the daemon.
+pub async fn run_show_within(client: &DaemonClient, as_json: bool, timeout: Duration) -> CliOutput {
+    match within(timeout, client.substrate_settings()).await {
         Ok(GatedQuery::Answered(view)) => out(
             if as_json {
                 json(&view)
@@ -125,7 +144,18 @@ pub async fn run_show(client: &DaemonClient, as_json: bool) -> CliOutput {
 
 /// `substrate set <key> <value>`.
 pub async fn run_set(client: &DaemonClient, key: &str, value: &str, as_json: bool) -> CliOutput {
-    match client.set_substrate_setting(key, value).await {
+    run_set_within(client, key, value, as_json, super::SETTINGS_TIMEOUT).await
+}
+
+/// `substrate set`, waiting at most `timeout` for the daemon.
+pub async fn run_set_within(
+    client: &DaemonClient,
+    key: &str,
+    value: &str,
+    as_json: bool,
+    timeout: Duration,
+) -> CliOutput {
+    match within(timeout, client.set_substrate_setting(key, value)).await {
         Ok(GatedQuery::Answered(view)) => out(
             if as_json {
                 json(&view)
@@ -149,7 +179,12 @@ pub async fn run_set(client: &DaemonClient, key: &str, value: &str, as_json: boo
 
 /// `substrate test`: exit 0 when every piece passes, 1 when one does not.
 pub async fn run_test(client: &DaemonClient, as_json: bool) -> CliOutput {
-    match client.test_substrate_connection().await {
+    run_test_within(client, as_json, super::TEST_TIMEOUT).await
+}
+
+/// `substrate test`, waiting at most `timeout` for the daemon.
+pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Duration) -> CliOutput {
+    match within(timeout, client.test_substrate_connection()).await {
         Ok(GatedQuery::Answered(report)) => {
             let code = if report.ok { 0 } else { 1 };
             out(
@@ -163,5 +198,46 @@ pub async fn run_test(client: &DaemonClient, as_json: bool) -> CliOutput {
         }
         Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
         Err(e) => client_error(e, false),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A daemon that accepts the connection and never answers: every
+    /// subcommand ends with a finite error, in the text and the JSON form,
+    /// and a `set` says its change was not confirmed.
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_ends_each_subcommand_with_an_error() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let socket = dir.path().join("attach.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let client = DaemonClient::new(socket);
+        let wait = Duration::from_millis(300);
+        for as_json in [false, true] {
+            for output in [
+                run_show_within(&client, as_json, wait).await,
+                run_set_within(&client, "image", "img:1", as_json, wait).await,
+                run_test_within(&client, as_json, wait).await,
+            ] {
+                assert_eq!(output.code, 1, "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(
+                    output
+                        .stderr
+                        .contains("did not answer: no answer from the daemon within 300ms"),
+                    "{output:?}"
+                );
+            }
+            let set = run_set_within(&client, "image", "img:1", as_json, wait).await;
+            assert!(set.stderr.contains("was not confirmed"), "{set:?}");
+        }
     }
 }

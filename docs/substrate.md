@@ -14,8 +14,8 @@ A deck's settings belong to its daemon and are stored on the deck's machine, in 
 ## Connect a deck from the desktop app
 
 1. Open **Settings** in the rail, then **Substrate**.
-2. When the app shows several decks (**All daemons** in the **Daemon** selector), choose one in **Deck**. Each deck has its own settings.
-3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was. An empty value clears the setting.
+2. The section opens on the deck selected in the **Daemon** selector. When the app shows several decks (**All daemons**), choose one in **Deck**. Each deck has its own settings.
+3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was, until you press **Save**: from then until the deck answers, the edit cannot be cancelled, because the deck may already have saved it. An empty value clears the setting.
 4. Press **Test connection** to run the [connection check](#the-connection-check).
 
 A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: "lots" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
@@ -32,9 +32,11 @@ On the dashboard, press `,` to open **Substrate connection** (the `substrate_con
 | `Enter` | Edit the selected setting; `Enter` again saves it |
 | `Ctrl+u` | Clear what you typed |
 | Paste | Pastes the first line of the clipboard into the setting being edited |
-| `Escape` | Cancel the edit; with no edit open, close the form |
+| `Escape` | Cancel the edit (not once `Enter` has sent it: it waits for the deck's answer); with no edit open, close the form |
 | `t` | Run the connection check |
-| `PageUp` / `PageDown` | Scroll a long check |
+| `PageUp` / `PageDown` | Scroll a long check, also while editing |
+
+Choosing a setting, or opening its edit, scrolls it into view on a short terminal.
 
 ## Connect a deck from the CLI
 
@@ -70,9 +72,11 @@ Every client shows where each value comes from: **set** (stored in the file), **
 
 `kubeconfig`, `context` and `token_file` show "decided when connecting" when unset, because the deck works them out when it connects.
 
+When `kubeconfig` is unset and the daemon's `KUBECONFIG` names several files, the deck merges them as `kubectl` does: a file that does not exist is skipped, the first file to set a current context sets it, and the first file to name a context, cluster or user supplies it. The check's Kubeconfig line names every file it merged. The kubeconfig, the files it names and the `token_file` must be regular files; a pipe or a device given as one of them fails the check rather than being read.
+
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. In the cluster, it gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again; if that delete fails, the Router identity line fails and names the request to delete.
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. It stops after about 100 seconds: a piece still running then fails and says so, and the pieces after it are skipped. The CLI, the TUI and the desktop app wait up to two minutes for it, and up to 15 seconds for reading or saving a setting; when the deck's daemon does not answer in that time, they say so, and for a setting they say the change was not confirmed. In the cluster, it gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again; if that delete fails, the Router identity line fails and names the request to delete.
 
 ```text
 [ok  ] Settings: Every required setting is set.
@@ -93,7 +97,7 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Control API | Substrate's control API answers over verified TLS with the deck's token | Check `control_api` and that Substrate is installed; the kubeconfig's user needs to read the cluster's certificate bundles and, without `token_file`, to mint the `ate-client` token. |
 | Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace (`kubectl ate create atespace <name>`) and grant the deck's identity the editor role on it, or set `atespace` to one you can use. |
 | Router identity | the cluster issues the deck its router certificate | The kubeconfig's user needs to create, read and delete pod certificate requests in `ate-system`, and the Substrate install must allow clients outside the cluster. |
-| Router | the router accepts the deck's identity | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. |
+| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. Any other answer, such as a server error, fails this line and names what the router said. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow.
 

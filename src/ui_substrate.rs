@@ -11,7 +11,10 @@
 //!   again saves it, `Ctrl+u` clears the edit, Escape cancels an edit and
 //!   otherwise closes the form, `t` runs the connection check. A paste goes
 //!   into the edit in progress, its first line only. No edit starts while a
-//!   check runs, as in the desktop app.
+//!   check runs, and an edit whose save was sent cannot be cancelled until
+//!   the daemon answers (a save it already received cannot be taken back),
+//!   as in the desktop app. Choosing a row or opening its edit scrolls the
+//!   row into view.
 //! - **Requests** run on the tokio runtime, never on the render thread; their
 //!   answers come back on a channel that [`drain`] empties once per frame. An
 //!   answer to an earlier opening of the form is dropped.
@@ -29,12 +32,7 @@ use crate::daemon_client::{ClientError, GatedQuery};
 use crate::substrate::check::SubstrateTestReport;
 use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 
-/// The bound on reading or writing the settings.
-const SETTINGS_TIMEOUT: Duration = Duration::from_secs(15);
-/// The bound on the connection check, which waits up to
-/// [`crate::substrate::check::IDENTITY_TIMEOUT`] for the router identity on
-/// top of the cluster calls.
-const TEST_TIMEOUT: Duration = Duration::from_secs(120);
+use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
 /// The form's widest.
 const POPUP_MAX_WIDTH: u16 = 112;
 /// The setting column's width: the longest key, `control_api` and
@@ -75,7 +73,9 @@ enum Status {
 /// A daemon answer, tagged with the opening it was asked for.
 enum Answer {
     Loaded(Result<GatedQuery<SubstrateSettingsView>, String>),
+    /// The answer to save number `round`.
     Saved {
+        round: u64,
         key: String,
         result: Result<GatedQuery<SubstrateSettingsView>, String>,
     },
@@ -96,6 +96,9 @@ pub(super) struct SubstrateForm {
     /// Counts the checks asked for and the saves that make a check's report
     /// stale; a check's answer for an earlier round is dropped.
     check_round: u64,
+    /// Counts the saves sent; a save's answer changes the edit only when it
+    /// answers the latest.
+    save_round: u64,
     tx: mpsc::Sender<(u64, Answer)>,
     rx: mpsc::Receiver<(u64, Answer)>,
     status: Status,
@@ -118,6 +121,11 @@ pub(super) struct SubstrateForm {
     /// How many body lines the last frame could not fit, so paging stops at
     /// the end. Written by [`render`].
     overflow: std::cell::Cell<usize>,
+    /// How many body lines the last frame showed, and the body line of the
+    /// first setting's row, so choosing a row can scroll it into view.
+    /// Written by [`render`].
+    body_height: std::cell::Cell<usize>,
+    rows_at: std::cell::Cell<usize>,
 }
 
 impl Default for SubstrateForm {
@@ -127,6 +135,7 @@ impl Default for SubstrateForm {
             link: None,
             generation: 0,
             check_round: 0,
+            save_round: 0,
             tx,
             rx,
             status: Status::Loading,
@@ -141,6 +150,8 @@ impl Default for SubstrateForm {
             testing: false,
             scroll: 0,
             overflow: std::cell::Cell::new(0),
+            body_height: std::cell::Cell::new(0),
+            rows_at: std::cell::Cell::new(0),
         }
     }
 }
@@ -176,6 +187,15 @@ impl SubstrateForm {
 
     fn ready(&self) -> bool {
         self.status == Status::Ready && self.settings.is_some()
+    }
+
+    /// Scroll so the selected row is in view, as the last frame laid the
+    /// body out: from the top when the row fits there (the settings file and
+    /// the header stay in view), else with the row on the body's last line.
+    fn reveal_selected(&mut self) {
+        let height = self.body_height.get();
+        let line = self.rows_at.get() + self.selected;
+        self.scroll = if line < height { 0 } else { line + 1 - height };
     }
 
     /// Ask the daemon on the runtime, delivering the answer to [`drain`].
@@ -273,9 +293,12 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.testing = false;
             }
             Answer::Loaded(Err(why)) => form.status = Status::Failed(why),
+            // An answer to an earlier save does not touch the edit open now.
+            Answer::Saved { round, .. } if round != form.save_round => {}
             Answer::Saved {
                 key,
                 result: Ok(GatedQuery::Answered(view)),
+                ..
             } => {
                 let cleared = view
                     .entry(&key)
@@ -299,6 +322,7 @@ pub(super) fn drain(ui: &mut UiState) {
             Answer::Saved {
                 key,
                 result: Err(why),
+                ..
             } => {
                 form.refusal = Some(format!("{key} was not saved: {why}"));
                 form.saving = false;
@@ -337,6 +361,8 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         return match key.code {
             KeyCode::Esc => Action::Substrate(Press::Cancel),
             KeyCode::Enter => Action::Substrate(Press::Save),
+            KeyCode::PageUp => Action::Substrate(Press::PageUp),
+            KeyCode::PageDown => Action::Substrate(Press::PageDown),
             KeyCode::Char('u') if ctrl => {
                 if !ui.substrate.saving {
                     buffer.clear();
@@ -397,14 +423,14 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     let form = &mut ui.substrate;
     let rows = form.settings.as_ref().map_or(0, |view| view.entries.len());
     match press {
-        // Choosing a row brings the rows, which open the body, back into view.
+        // Choosing a row brings it into view.
         Press::Up if form.editing.is_none() => {
             form.selected = form.selected.saturating_sub(1);
-            form.scroll = 0;
+            form.reveal_selected();
         }
         Press::Down if form.editing.is_none() => {
             form.selected = (form.selected + 1).min(rows.saturating_sub(1));
-            form.scroll = 0;
+            form.reveal_selected();
         }
         Press::Up | Press::Down => {}
         Press::PageUp => form.scroll = form.scroll.min(form.overflow.get()).saturating_sub(5),
@@ -428,6 +454,9 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                 form.editing = Some(stored);
                 form.refusal = None;
                 form.saved = None;
+                // The edit is drawn on the row: wherever a report left the
+                // body, show it.
+                form.reveal_selected();
             }
         }
         Press::Save => {
@@ -442,14 +471,19 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             }
             form.saving = true;
             form.refusal = None;
+            form.save_round += 1;
+            let round = form.save_round;
             form.send(move |client| {
                 Box::pin(async move {
                     let result =
                         bounded(SETTINGS_TIMEOUT, client.set_substrate_setting(&key, &value)).await;
-                    Answer::Saved { key, result }
+                    Answer::Saved { round, key, result }
                 })
             });
         }
+        // Not once the save is sent: the daemon may already have written it,
+        // so the edit stays open, saving, until it answers.
+        Press::Cancel if form.saving => {}
         Press::Cancel => {
             form.editing = None;
             form.refusal = None;
@@ -519,14 +553,15 @@ fn source_words(source: SettingSource, required: bool) -> &'static str {
 
 /// The form's body: the settings, the selected one's description, the
 /// refusal or the last save, and the connection check.
-fn body_lines(form: &SubstrateForm, width: usize) -> Vec<Line<'static>> {
+/// Also answers the body line the first setting's row is on.
+fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static>>, usize) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let view = match (&form.status, &form.settings) {
         (Status::Unsupported, _) => {
             for line in wrapped("  ", "  ", crate::substrate::OLDER_DAEMON, width) {
                 lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
             }
-            return lines;
+            return (lines, 0);
         }
         (Status::Failed(why), _) => {
             for line in wrapped(
@@ -537,11 +572,11 @@ fn body_lines(form: &SubstrateForm, width: usize) -> Vec<Line<'static>> {
             ) {
                 lines.push(Line::styled(line, Style::default().fg(Color::Red)));
             }
-            return lines;
+            return (lines, 0);
         }
         (_, None) | (Status::Loading, _) => {
             lines.push(Line::from("  Reading the deck's Substrate settings…"));
-            return lines;
+            return (lines, 0);
         }
         (Status::Ready, Some(view)) => view,
     };
@@ -579,6 +614,7 @@ fn body_lines(form: &SubstrateForm, width: usize) -> Vec<Line<'static>> {
         ),
         text_dim().add_modifier(Modifier::BOLD),
     ));
+    let rows_at = lines.len();
     for (i, entry) in view.entries.iter().enumerate() {
         let selected = i == form.selected;
         let editing = selected.then_some(form.editing.as_ref()).flatten();
@@ -713,14 +749,15 @@ fn body_lines(form: &SubstrateForm, width: usize) -> Vec<Line<'static>> {
             text_dim(),
         ));
     }
-    lines
+    (lines, rows_at)
 }
 
 /// Draw the form over `area`; returns its buttons' click targets.
 pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec<(Action, Rect)> {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(2));
     let inner_width = usize::from(popup_width.saturating_sub(2));
-    let lines = body_lines(form, inner_width.saturating_sub(1));
+    let (lines, rows_at) = body_lines_with_rows(form, inner_width.saturating_sub(1));
+    form.rows_at.set(rows_at);
     // Body, then a blank row, the button row and the hint: plus the border.
     let wanted = lines.len().saturating_add(3 + 2);
     let popup_height = wanted.min(usize::from(area.height.saturating_sub(2))) as u16;
@@ -740,6 +777,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
     let body_height = inner.height.saturating_sub(footer_height);
     let overflow = lines.len().saturating_sub(usize::from(body_height));
     form.overflow.set(overflow);
+    form.body_height.set(usize::from(body_height));
     let scroll = form.scroll.min(overflow);
     frame.render_widget(
         Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
@@ -747,7 +785,9 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
     );
     let footer_area = Rect::new(inner.x, inner.y + body_height, inner.width, footer_height);
     let ready = form.ready();
-    let hint = if form.editing.is_some() {
+    let hint = if form.saving {
+        "  Saving… the daemon may already have written it, so it cannot be cancelled"
+    } else if form.editing.is_some() {
         "  Enter save · Ctrl+u clear · Esc cancel"
     } else if !ready {
         "  Esc close"
@@ -772,7 +812,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                 Action::Substrate(Press::Save),
                 !form.saving,
             ),
-            Button::new("Cancel", "Esc", Action::Substrate(Press::Cancel), true),
+            Button::new(
+                "Cancel",
+                "Esc",
+                Action::Substrate(Press::Cancel),
+                !form.saving,
+            ),
         ]
     } else if !ready {
         // Nothing to edit or test until the daemon has answered with its
@@ -934,6 +979,7 @@ mod tests {
             .send((
                 generation,
                 Answer::Saved {
+                    round: 0,
                     key: "size.memory".into(),
                     result: Err("\"lots\" is not a usable size".into()),
                 },
@@ -975,8 +1021,15 @@ mod tests {
         press(&mut ui, Press::PageDown);
         press(&mut ui, Press::PageDown);
         assert_eq!(ui.substrate.scroll, 12);
+        // A row that fits in the body's top scrolls back to the top.
+        ui.substrate.body_height.set(20);
+        ui.substrate.rows_at.set(3);
         press(&mut ui, Press::Down);
         assert_eq!(ui.substrate.scroll, 0);
+        // One below it scrolls just far enough to show it on the last line.
+        ui.substrate.body_height.set(4);
+        press(&mut ui, Press::Down);
+        assert_eq!(ui.substrate.scroll, 3 + 2 + 1 - 4);
     }
 
     fn tested(ok: bool) -> SubstrateTestReport {
@@ -1021,6 +1074,7 @@ mod tests {
         tx.send((
             generation,
             Answer::Saved {
+                round: 0,
                 key: "image".into(),
                 result: Ok(GatedQuery::Answered(view)),
             },
@@ -1053,6 +1107,145 @@ mod tests {
         .unwrap();
         drain(&mut ui);
         assert_eq!(ui.substrate.report, Some(tested(true)));
+    }
+
+    /// Once Save is sent, Cancel (the button and Escape) does nothing until
+    /// the daemon answers: the write may already have happened, so the edit
+    /// stays open, saving, and the answer closes it.
+    #[test]
+    fn an_edit_whose_save_was_sent_cannot_be_cancelled() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        ui.substrate.selected = 6;
+        press(&mut ui, Press::Edit);
+        ui.substrate.editing = Some("img:2".into());
+        press(&mut ui, Press::Save);
+        assert!(ui.substrate.saving);
+        let Action::Substrate(cancel) =
+            handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui)
+        else {
+            panic!("Escape asks to cancel");
+        };
+        press(&mut ui, cancel);
+        assert_eq!(ui.substrate.editing.as_deref(), Some("img:2"));
+        assert!(ui.substrate.saving);
+        let view = ui.substrate.settings.clone().unwrap();
+        let generation = ui.substrate.generation;
+        let round = ui.substrate.save_round;
+        ui.substrate
+            .tx
+            .send((
+                generation,
+                Answer::Saved {
+                    round,
+                    key: "image".into(),
+                    result: Ok(GatedQuery::Answered(view)),
+                },
+            ))
+            .unwrap();
+        drain(&mut ui);
+        assert!(ui.substrate.editing.is_none());
+        assert!(!ui.substrate.saving);
+    }
+
+    /// An answer to an earlier save does not close or blame the edit open
+    /// now.
+    #[test]
+    fn an_earlier_save_s_answer_leaves_the_current_edit_alone() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.substrate.save_round = 2;
+        ui.substrate.editing = Some("new".into());
+        let view = ui.substrate.settings.clone().unwrap();
+        let generation = ui.substrate.generation;
+        for result in [Err("refused".to_string()), Ok(GatedQuery::Answered(view))] {
+            ui.substrate
+                .tx
+                .send((
+                    generation,
+                    Answer::Saved {
+                        round: 1,
+                        key: "image".into(),
+                        result,
+                    },
+                ))
+                .unwrap();
+        }
+        drain(&mut ui);
+        assert_eq!(ui.substrate.editing.as_deref(), Some("new"));
+        assert!(ui.substrate.refusal.is_none());
+        assert!(ui.substrate.saved.is_none());
+    }
+
+    /// Greptile's case on PR 2732: at 80x20 a settings file path that takes
+    /// two lines pushes `size.disk`, the last row, below the body. Choosing
+    /// it with Down and pressing Enter shows the row and its editor, after a
+    /// report had scrolled the body to its verdict as well.
+    #[test]
+    fn the_selected_row_and_its_editor_stay_in_view_on_a_short_terminal() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let view = settings::view(
+            &SubstrateSettings::default(),
+            std::path::Path::new(
+                "/home/someone-with-a-rather-long-name/.config/dot-agent-deck/nested/substrate.toml",
+            ),
+            "unit",
+            vec![],
+        );
+        let mut ui = UiState {
+            substrate: SubstrateForm::seeded(Some(&view), None, None, true),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let mut draw = |ui: &UiState| {
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    render(frame, area, &ui.substrate);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let rows = view.entries.len();
+        assert_eq!(view.entries[rows - 1].key, "size.disk");
+        let grid = draw(&ui);
+        assert!(grid.contains("Settings file:"), "{grid}");
+        assert!(
+            !grid.contains("size.disk"),
+            "the row starts below the body:\n{grid}"
+        );
+        for _ in 1..rows {
+            press(&mut ui, Press::Down);
+            draw(&ui);
+        }
+        let grid = draw(&ui);
+        assert!(
+            grid.contains("› size.disk"),
+            "the chosen row is shown:\n{grid}"
+        );
+        // A finished check scrolled to its verdict; Enter still shows the edit.
+        ui.substrate.scroll = usize::MAX;
+        press(&mut ui, Press::Edit);
+        let grid = draw(&ui);
+        assert!(
+            grid.lines()
+                .any(|line| line.contains("› size.disk") && line.contains('▏')),
+            "the editor is shown on its row:\n{grid}"
+        );
     }
 
     #[test]

@@ -25,12 +25,11 @@ use serde::Serialize;
 
 use crate::dto::{safe_display_text, safe_message};
 
-/// The bound on reading or writing the settings.
-pub(crate) const SETTINGS_TIMEOUT: Duration = Duration::from_secs(15);
-/// The bound on the connection check, which waits up to the router
-/// identity's own 30 seconds on top of the cluster calls; the TUI waits the
-/// same.
-pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// The bound on reading or writing the settings: the CLI's and the TUI's.
+pub(crate) const SETTINGS_TIMEOUT: Duration = dot_agent_deck::substrate::SETTINGS_TIMEOUT;
+/// The bound on the connection check, longer than the daemon's own budget
+/// for it: the CLI's and the TUI's.
+pub(crate) const TEST_TIMEOUT: Duration = dot_agent_deck::substrate::TEST_TIMEOUT;
 
 /// A deck's answer, or that its daemon predates the settings.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

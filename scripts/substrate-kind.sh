@@ -22,6 +22,13 @@
 #             up and down will act on it
 #   atespace  create another atespace in the cluster
 #
+# Platform: Linux with Docker Engine only. The deck reaches the control API
+# and the router at the KinD node's address on the kind network, which Docker
+# Engine on Linux routes to the host; Docker Desktop (macOS, and Docker
+# Desktop on Linux or Windows) keeps that network inside its own VM. `up` and
+# `atespace` refuse another OS, and `up` refuses a node address this machine
+# cannot reach.
+#
 # Ownership: up records the cluster it creates (its node container's id) in
 # owner-<cluster> beside the kubeconfig, and up and down act only on a cluster
 # whose node matches that record; a cluster of the same name that this script
@@ -64,8 +71,6 @@ kind_sha256() {
   case "$1" in
     linux-amd64) echo aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d ;;
     linux-arm64) echo 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 ;;
-    darwin-amd64) echo 5a99f26f57246dc9319dd294803313197a0f34d33c525b3ea8b655db5916ece0 ;;
-    darwin-arm64) echo 0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f ;;
     *) return 1 ;;
   esac
 }
@@ -74,8 +79,6 @@ kubectl_sha256() {
   case "$1" in
     linux-amd64) echo 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f ;;
     linux-arm64) echo 922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3 ;;
-    darwin-amd64) echo d5276c0f4fde77fc446070290f345944a7f1fda153df6b960e5fde93b7a9bccd ;;
-    darwin-arm64) echo 583beedaebe422e71d3f1a96acef8b1fef86ea2f09a45ad01aa6c9ce287c1380 ;;
     *) return 1 ;;
   esac
 }
@@ -106,6 +109,26 @@ CONTEXT="kind-${CLUSTER}"
 
 log() { printf '[substrate-kind] %s\n' "$*" >&2; }
 die() { printf '[substrate-kind] error: %s\n' "$*" >&2; exit 1; }
+
+# Linux only (see "Platform" above): elsewhere the node address this script
+# writes is not reachable from the machine the deck's daemon runs on.
+refuse_non_linux() {
+  [[ "$(uname -s)" == "Linux" ]] ||
+    die "this script supports Linux with Docker Engine only, not $(uname -s): Docker Desktop keeps the kind network, and the node address the deck would be given, inside its own VM, where the deck cannot reach the control API or the router (docs/develop/substrate-kind.md)"
+}
+
+# Whether this machine can open a TCP connection to $1:$2, trying for up to
+# ten seconds while a NodePort comes up.
+reachable() {
+  local try
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    if timeout 2 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; then
+      return 0
+    fi
+    [[ "${try}" == 10 ]] || sleep 1
+  done
+  return 1
+}
 
 platform() {
   local os arch
@@ -317,6 +340,11 @@ write_env_file() {
   local ip value
   ip="$(node_ip)"
   [[ -n "${ip}" ]] || die "could not read ${CLUSTER}-control-plane's address on the kind network"
+  local port
+  for port in "${API_NODE_PORT}" "${ROUTER_NODE_PORT}"; do
+    reachable "${ip}" "${port}" ||
+      die "${ip}:${port}, the node's address on the kind network, is not reachable from this machine, so the deck could not reach Substrate there; this script needs Docker Engine on Linux, where that network is routed to the host (Docker Desktop keeps it inside its VM). No env file was written."
+  done
   # One NAME=value per line, read as data (docs/develop/substrate-kind.md):
   # a value holding a line break would end its line early.
   for value in "${CLUSTER}" "${KUBECONFIG}" "${CONTEXT}" "${ATESPACE}"; do
@@ -348,6 +376,7 @@ ensure_atespace() {
 }
 
 cmd_up() {
+  refuse_non_linux
   refuse_tmpfs
   ensure_tools
   ensure_source
@@ -459,6 +488,7 @@ case "${1:-}" in
   env) [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"; grep -v '^#' "${ENV_FILE}" ;;
   atespace)
     [[ -n "${2:-}" ]] || die "usage: $0 atespace <name>"
+    refuse_non_linux
     ensure_tools
     ensure_source
     cluster_exists || die "no cluster named ${CLUSTER}; run up first"

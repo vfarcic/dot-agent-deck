@@ -13,8 +13,14 @@
 //! and its user's `token`, `tokenFile`, `client-certificate(-data)` with
 //! `client-key(-data)`, or an `exec` credential plugin (the form cloud
 //! providers use). Relative file paths, and an exec plugin's `command` when it
-//! names a path, are read against the kubeconfig's own folder; a bare command
-//! name is looked up on `PATH`, as `kubectl` does. These fields are refused
+//! names a path, are read against the folder of the kubeconfig file that
+//! holds the entry; a bare command name is looked up on `PATH`, as `kubectl`
+//! does. A `KUBECONFIG` naming several files is merged as `kubectl` merges
+//! it: files that do not exist are skipped, the first file to set
+//! `current-context` sets it, and the first file to name a context, cluster
+//! or user supplies it. Every file is read only when it is a regular file of
+//! a bounded size ([`read_regular_file`]): a FIFO, a device or a directory
+//! named as a credential is refused rather than read. These fields are refused
 //! with their name rather than ignored: the cluster's `tls-server-name`,
 //! `proxy-url` and `insecure-skip-tls-verify: true`, and the user's
 //! `auth-provider`, `username`/`password`, the impersonation fields (`as`,
@@ -34,6 +40,47 @@ use yaml_rust2::{Yaml, YamlLoader};
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an `exec` credential plugin may run.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(30);
+/// The largest kubeconfig file the deck reads.
+pub const MAX_KUBECONFIG_BYTES: u64 = 16 << 20;
+/// The largest file a kubeconfig names (a CA, a client certificate or key,
+/// a token file), and the largest control API token file.
+pub const MAX_CREDENTIAL_BYTES: u64 = 1 << 20;
+
+/// The bytes of the regular file at `path`, at most `max` of them. Anything
+/// else — a FIFO, a socket, a device, a directory — is refused before it is
+/// opened, so a credential path cannot block the reader on a pipe nobody
+/// writes, and a file larger than `max` is refused rather than read whole.
+/// A missing file keeps [`std::io::ErrorKind::NotFound`].
+pub fn read_regular_file(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let not_regular =
+        || std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a regular file");
+    let too_large = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("it is larger than {max} bytes"),
+        )
+    };
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(not_regular());
+    }
+    if meta.len() > max {
+        return Err(too_large());
+    }
+    let file = std::fs::File::open(path)?;
+    // What was opened, not what was looked at: the path may have been
+    // replaced in between.
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
 
 /// Why a Kubernetes step failed, classified for the connection check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,24 +121,49 @@ impl std::fmt::Display for KubeError {
     }
 }
 
-/// The kubeconfig file the deck reads: `explicit` when given, else the first
-/// entry of `kubeconfig_env` (the daemon's `KUBECONFIG`), else
-/// `~/.kube/config` under `home`.
+/// The separator between the files `KUBECONFIG` names.
+pub const KUBECONFIG_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// The kubeconfig files the deck reads, in merge order: `explicit` alone
+/// when given, else every non-empty entry of `kubeconfig_env` (the daemon's
+/// `KUBECONFIG`, without repeats), else `~/.kube/config` under `home`.
+pub fn kubeconfig_paths(
+    explicit: Option<&Path>,
+    kubeconfig_env: Option<&str>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(path) = explicit {
+        return vec![path.to_path_buf()];
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in kubeconfig_env
+        .unwrap_or("")
+        .split(KUBECONFIG_SEPARATOR)
+        .filter(|p| !p.trim().is_empty())
+    {
+        let path = PathBuf::from(entry);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty()
+        && let Some(home) = home
+    {
+        paths.push(home.join(".kube").join("config"));
+    }
+    paths
+}
+
+/// The first file [`kubeconfig_paths`] names: the one a single-file setup
+/// reads.
 pub fn kubeconfig_path(
     explicit: Option<&Path>,
     kubeconfig_env: Option<&str>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(path) = explicit {
-        return Some(path.to_path_buf());
-    }
-    let separator = if cfg!(windows) { ';' } else { ':' };
-    if let Some(first) =
-        kubeconfig_env.and_then(|v| v.split(separator).find(|p| !p.trim().is_empty()))
-    {
-        return Some(PathBuf::from(first));
-    }
-    home.map(|h| h.join(".kube").join("config"))
+    kubeconfig_paths(explicit, kubeconfig_env, home)
+        .into_iter()
+        .next()
 }
 
 /// What the selected context resolves to, before any credential is used.
@@ -185,13 +257,30 @@ pub fn resolve_exec_command(command: &str, dir: &Path) -> PathBuf {
     }
 }
 
-fn named<'a>(doc: &'a Yaml, list: &str, name: &str, inner: &str) -> Option<&'a Yaml> {
-    doc[list]
-        .as_vec()?
-        .iter()
-        .find(|e| e["name"].as_str() == Some(name))
-        .map(|e| &e[inner])
-        .filter(|y| !y.is_badvalue())
+/// One parsed kubeconfig file and the folder its relative paths resolve
+/// against.
+struct KubeconfigDoc<'a> {
+    doc: &'a Yaml,
+    dir: &'a Path,
+}
+
+/// The first entry named `name` in `list` across `docs`, in merge order, and
+/// the folder of the file it came from.
+fn named<'a>(
+    docs: &[KubeconfigDoc<'a>],
+    list: &str,
+    name: &str,
+    inner: &str,
+) -> Option<(&'a Yaml, &'a Path)> {
+    docs.iter().find_map(|d| {
+        d.doc[list]
+            .as_vec()?
+            .iter()
+            .find(|e| e["name"].as_str() == Some(name))
+            .map(|e| &e[inner])
+            .filter(|y| !y.is_badvalue())
+            .map(|y| (y, d.dir))
+    })
 }
 
 /// Parse kubeconfig `text` (read from `path`, against whose folder relative
@@ -202,33 +291,66 @@ pub fn parse_kubeconfig(
     path: &Path,
     context: Option<&str>,
 ) -> Result<KubeconfigContext, KubeError> {
-    let invalid = |why: String| KubeError::KubeconfigInvalid(format!("{}: {why}", path.display()));
-    let docs =
-        YamlLoader::load_from_str(text).map_err(|_| invalid("it is not valid YAML".into()))?;
-    let doc = docs.first().ok_or_else(|| invalid("it is empty".into()))?;
+    parse_kubeconfigs(&[(path.to_path_buf(), text.to_string())], context)
+}
+
+/// Parse the kubeconfig `files` (each its path and text, in `KUBECONFIG`
+/// order), merged as `kubectl` merges them, and resolve `context` (or the
+/// merged current context). Pure apart from reading the files the
+/// kubeconfigs themselves name.
+pub fn parse_kubeconfigs(
+    files: &[(PathBuf, String)],
+    context: Option<&str>,
+) -> Result<KubeconfigContext, KubeError> {
+    let label = files
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(&KUBECONFIG_SEPARATOR.to_string());
+    let label = if files.len() > 1 {
+        format!("{label} (merged)")
+    } else {
+        label
+    };
+    let invalid = |why: String| KubeError::KubeconfigInvalid(format!("{label}: {why}"));
+    let mut loaded: Vec<(Vec<Yaml>, &Path)> = Vec::new();
+    for (path, text) in files {
+        let docs = YamlLoader::load_from_str(text).map_err(|_| {
+            KubeError::KubeconfigInvalid(format!("{}: it is not valid YAML", path.display()))
+        })?;
+        loaded.push((docs, path.parent().unwrap_or(Path::new("."))));
+    }
+    let docs: Vec<KubeconfigDoc<'_>> = loaded
+        .iter()
+        .filter_map(|(docs, dir)| docs.first().map(|doc| KubeconfigDoc { doc, dir }))
+        .collect();
+    if docs.is_empty() {
+        return Err(invalid("it is empty".into()));
+    }
     let context_name = match context {
         Some(c) => c.to_string(),
-        None => s(doc, "current-context")
+        None => docs
+            .iter()
+            .find_map(|d| s(d.doc, "current-context"))
             .ok_or_else(|| {
                 invalid("it has no current-context; set the Substrate context setting".into())
             })?
             .to_string(),
     };
-    let ctx = named(doc, "contexts", &context_name, "context")
+    let (ctx, _) = named(&docs, "contexts", &context_name, "context")
         .ok_or_else(|| invalid(format!("it has no context named {context_name:?}")))?;
     let cluster_name = s(ctx, "cluster")
         .ok_or_else(|| invalid(format!("context {context_name:?} names no cluster")))?;
-    let cluster = named(doc, "clusters", cluster_name, "cluster")
+    let (cluster, cluster_dir) = named(&docs, "clusters", cluster_name, "cluster")
         .ok_or_else(|| invalid(format!("it has no cluster named {cluster_name:?}")))?;
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let read_named = |file: &str| -> Result<Vec<u8>, KubeError> {
+    let read_named = |dir: &Path, file: &str| -> Result<Vec<u8>, KubeError> {
         let p = Path::new(file);
         let p = if p.is_absolute() {
             p.to_path_buf()
         } else {
             dir.join(p)
         };
-        std::fs::read(&p).map_err(|e| {
+        read_regular_file(&p, MAX_CREDENTIAL_BYTES).map_err(|e| {
             invalid(format!(
                 "the file it names, {}, could not be read: {e}",
                 p.display()
@@ -268,13 +390,13 @@ pub fn parse_kubeconfig(
         s(cluster, "certificate-authority"),
     ) {
         (Some(data), _) => Some(decode("certificate-authority-data", data)?),
-        (None, Some(file)) => Some(read_named(file)?),
+        (None, Some(file)) => Some(read_named(cluster_dir, file)?),
         (None, None) => None,
     };
     let credential = match s(ctx, "user") {
         None => Credential::None,
         Some(user_name) => {
-            let user = named(doc, "users", user_name, "user")
+            let (user, dir) = named(&docs, "users", user_name, "user")
                 .ok_or_else(|| invalid(format!("it has no user named {user_name:?}")))?;
             if present(&user["auth-provider"]) {
                 return Err(invalid(format!(
@@ -300,18 +422,18 @@ pub fn parse_kubeconfig(
                 s(user, "client-certificate"),
             ) {
                 (Some(d), _) => Some(decode("client-certificate-data", d)?),
-                (None, Some(f)) => Some(read_named(f)?),
+                (None, Some(f)) => Some(read_named(dir, f)?),
                 _ => None,
             };
             let key = match (s(user, "client-key-data"), s(user, "client-key")) {
                 (Some(d), _) => Some(decode("client-key-data", d)?),
-                (None, Some(f)) => Some(read_named(f)?),
+                (None, Some(f)) => Some(read_named(dir, f)?),
                 _ => None,
             };
             if let Some(token) = s(user, "token") {
                 Credential::Token(token.to_string())
             } else if let Some(file) = s(user, "tokenFile") {
-                let bytes = read_named(file)?;
+                let bytes = read_named(dir, file)?;
                 let token = String::from_utf8_lossy(&bytes).trim().to_string();
                 if token.is_empty() {
                     return Err(invalid(format!(
@@ -383,22 +505,44 @@ pub fn parse_kubeconfig(
 
 /// Read and parse the kubeconfig at `path`.
 pub fn load_kubeconfig(path: &Path, context: Option<&str>) -> Result<KubeconfigContext, KubeError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(KubeError::KubeconfigMissing(format!(
-                "there is no kubeconfig at {}",
-                path.display()
-            )));
+    load_kubeconfigs(&[path.to_path_buf()], context)
+}
+
+/// Read the kubeconfig files `paths` (in [`kubeconfig_paths`]'s order) and
+/// parse them merged. With several, a file that does not exist is skipped,
+/// as `kubectl` skips it; with one, or when none exists, it is
+/// [`KubeError::KubeconfigMissing`]. Blocking: the check runs it off the
+/// async runtime.
+pub fn load_kubeconfigs(
+    paths: &[PathBuf],
+    context: Option<&str>,
+) -> Result<KubeconfigContext, KubeError> {
+    let mut files = Vec::new();
+    for path in paths {
+        match read_regular_file(path, MAX_KUBECONFIG_BYTES) {
+            Ok(bytes) => files.push((path.clone(), String::from_utf8_lossy(&bytes).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(KubeError::KubeconfigInvalid(format!(
+                    "{} could not be read: {e}",
+                    path.display()
+                )));
+            }
         }
-        Err(e) => {
-            return Err(KubeError::KubeconfigInvalid(format!(
-                "{} could not be read: {e}",
-                path.display()
-            )));
-        }
-    };
-    parse_kubeconfig(&text, path, context)
+    }
+    if files.is_empty() {
+        let named = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(KubeError::KubeconfigMissing(if paths.len() > 1 {
+            format!("there is no kubeconfig at any of {named}")
+        } else {
+            format!("there is no kubeconfig at {named}")
+        }));
+    }
+    parse_kubeconfigs(&files, context)
 }
 
 /// What an exec plugin answered.
@@ -477,9 +621,13 @@ impl KubeClient {
     /// with the kubeconfig's CA and client certificate.
     pub async fn connect(cfg: &KubeconfigContext) -> Result<Self, KubeError> {
         let invalid = |why: String| KubeError::KubeconfigInvalid(why);
+        // No redirect is followed: the client certificate belongs to this
+        // client, not to the server's origin, so a redirect to another
+        // origin would present it there.
         let mut builder = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(Duration::from_secs(10));
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none());
         if let Some(ca) = &cfg.ca_pem {
             let certs = reqwest::Certificate::from_pem_bundle(ca).map_err(|_| {
                 invalid("the kubeconfig's certificate authority is not a PEM certificate".into())
@@ -537,6 +685,18 @@ impl KubeClient {
             .await
             .map_err(|e| classify_transport(&e, &self.server))?;
         let status = resp.status();
+        if status.is_redirection() {
+            let to = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .map(|l| clean(l, 200))
+                .unwrap_or_else(|| "nowhere".into());
+            return Err(KubeError::Api(format!(
+                "{what}: {} answered {status}, a redirect to {to}, which the deck does not follow: the Kubernetes API does not redirect, so check the kubeconfig's server",
+                self.server
+            )));
+        }
         let body = resp.json::<serde_json::Value>().await;
         if status.is_success() {
             // A 200 that is not JSON is not the Kubernetes API: a proxy, a
@@ -626,15 +786,26 @@ impl KubeClient {
 /// Classify a transport failure: TLS (an untrusted certificate) or the
 /// server not answering.
 fn classify_transport(e: &reqwest::Error, server: &str) -> KubeError {
-    let mut chain = e.to_string();
+    // Classified on the causes, not on the top error's text: that names the
+    // request's URL, and a path such as `/apis/certificates.k8s.io/…` would
+    // read as a certificate problem.
+    let mut causes = String::new();
     let mut source = std::error::Error::source(e);
     while let Some(s) = source {
-        chain.push_str(": ");
-        chain.push_str(&s.to_string());
+        causes.push_str(": ");
+        causes.push_str(&s.to_string());
         source = s.source();
     }
-    let lower = chain.to_ascii_lowercase();
-    if lower.contains("certificate") || lower.contains("tls") || lower.contains("handshake") {
+    let chain = if causes.is_empty() {
+        e.to_string()
+    } else {
+        causes.trim_start_matches(": ").to_string()
+    };
+    let lower = causes.to_ascii_lowercase();
+    if e.is_timeout() {
+        KubeError::Unreachable(format!("{server} did not answer in time: {}", tail(&chain)))
+    } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("handshake")
+    {
         KubeError::Tls(format!("TLS to {server} failed: {}", tail(&chain)))
     } else {
         KubeError::Unreachable(format!("{server} did not answer: {}", tail(&chain)))
@@ -972,6 +1143,155 @@ mod tests {
                 .to_string()
                 .contains("answered no token and no client certificate"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn kubeconfig_paths_keep_every_kubeconfig_entry_in_order_without_repeats() {
+        let sep = KUBECONFIG_SEPARATOR;
+        assert_eq!(
+            kubeconfig_paths(
+                None,
+                Some(&format!("/a/k{sep}{sep}/b/k{sep}/a/k")),
+                Some(Path::new("/h"))
+            ),
+            vec![PathBuf::from("/a/k"), PathBuf::from("/b/k")]
+        );
+        assert_eq!(
+            kubeconfig_paths(Some(Path::new("/x/k")), Some("/y/k"), None),
+            vec![PathBuf::from("/x/k")]
+        );
+    }
+
+    /// Several `KUBECONFIG` files merge as kubectl merges them: a missing one
+    /// is skipped, the first `current-context` wins, the first file naming an
+    /// entry supplies it, and each entry's relative paths resolve against
+    /// its own file's folder.
+    #[test]
+    fn several_kubeconfig_files_merge_as_kubectl_merges_them() {
+        let first = crate::test_temp::tempdir().unwrap();
+        let second = crate::test_temp::tempdir().unwrap();
+        std::fs::write(
+            first.path().join("config"),
+            "current-context: dev\ncontexts:\n- name: dev\n  context: {cluster: c, user: u}\n",
+        )
+        .unwrap();
+        std::fs::write(second.path().join("token"), "from-second\n").unwrap();
+        std::fs::write(
+            second.path().join("config"),
+            "current-context: other\ncontexts:\n- name: dev\n  context: {cluster: wrong, user: wrong}\nclusters:\n- name: c\n  cluster: {server: \"https://k.example:6443\"}\nusers:\n- name: u\n  user: {tokenFile: token}\n",
+        )
+        .unwrap();
+        let paths = vec![
+            first.path().join("config"),
+            first.path().join("missing"),
+            second.path().join("config"),
+        ];
+        let cfg = load_kubeconfigs(&paths, None).unwrap();
+        assert_eq!(cfg.context, "dev");
+        assert_eq!(cfg.server, "https://k.example:6443");
+        assert_eq!(cfg.credential, Credential::Token("from-second".into()));
+
+        let missing = load_kubeconfigs(&[first.path().join("no"), second.path().join("no")], None);
+        assert!(
+            matches!(&missing, Err(KubeError::KubeconfigMissing(m)) if m.contains("any of")),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_regular_file_of_a_bounded_size_is_read() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, "12345").unwrap();
+        assert_eq!(read_regular_file(&file, 5).unwrap(), b"12345");
+        let big = read_regular_file(&file, 4).unwrap_err();
+        assert!(big.to_string().contains("larger than 4 bytes"), "{big}");
+        let folder = read_regular_file(dir.path(), 5).unwrap_err();
+        assert!(
+            folder.to_string().contains("not a regular file"),
+            "{folder}"
+        );
+        assert_eq!(
+            read_regular_file(&dir.path().join("none"), 5)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    /// A named pipe given as a credential is refused before it is opened:
+    /// opening one blocks until a writer comes, and none will.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_blocking() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let fifo = dir.path().join("token");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let error = read_regular_file(&fifo, MAX_CREDENTIAL_BYTES).unwrap_err();
+        assert!(error.to_string().contains("not a regular file"), "{error}");
+        let text = kubeconfig("", &format!("    tokenFile: {}\n", fifo.display()));
+        refused(&text, "not a regular file");
+        let loaded = load_kubeconfig(&fifo, None);
+        assert!(
+            matches!(&loaded, Err(KubeError::KubeconfigInvalid(m)) if m.contains("not a regular file")),
+            "{loaded:?}"
+        );
+    }
+
+    /// A redirect is not followed: the client certificate and token are not
+    /// offered to a second origin, which never sees a request.
+    #[tokio::test]
+    async fn a_redirect_is_reported_and_not_followed() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        async fn serve(reply: String, hits: Arc<AtomicUsize>) -> std::net::SocketAddr {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut conn, _)) = listener.accept().await {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = conn.read(&mut buf).await;
+                    let _ = conn.write_all(reply.as_bytes()).await;
+                    let _ = conn.shutdown().await;
+                }
+            });
+            addr
+        }
+        let second_hits = Arc::new(AtomicUsize::new(0));
+        let second = serve(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(),
+            second_hits.clone(),
+        )
+        .await;
+        let first = serve(
+            format!("HTTP/1.1 302 Found\r\nLocation: http://{second}/version\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let kube = KubeClient::connect(&KubeconfigContext {
+            context: "fake".into(),
+            server: format!("http://{first}"),
+            ca_pem: None,
+            credential: Credential::Token("secret".into()),
+        })
+        .await
+        .unwrap();
+        let error = kube.server_version().await.unwrap_err();
+        assert!(
+            matches!(&error, KubeError::Api(m) if m.contains("302") && m.contains("does not follow")),
+            "{error:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            second_hits.load(Ordering::SeqCst),
+            0,
+            "the redirect was followed"
         );
     }
 

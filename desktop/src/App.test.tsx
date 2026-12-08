@@ -32,6 +32,7 @@ vi.mock("./components/TerminalViewport", () => ({
 
 import { ControlDeck, DeckShell } from "./App";
 import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
+import { fixtureSubstrateApi } from "./lib/substrate";
 
 /**
  * A settings store with the shape the real bridges have: `getSettings` answers
@@ -2347,6 +2348,21 @@ describe("ControlDeck", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("settings-panel")).not.toBeInTheDocument());
+  });
+
+  /// Scenario: two decks are connected and the second one in the fleet is selected; opening Settings → Substrate reads that deck's settings, not the first deck's.
+  it("opens the Substrate section on the selected deck, not the fleet's first", async () => {
+    const other = createFixtureSnapshot("connected");
+    other.connection = { ...other.connection, deckId: "deck-00000000000000aa" };
+    const selected = createFixtureSnapshot("connected");
+    const substrate = fixtureSubstrateApi();
+    const settings = vi.spyOn(substrate, "settings");
+    render(<ControlDeck runtime={runtime({ snapshot: selected, fleet: [other, selected], substrate })} />);
+    fireEvent.click(screen.getByTestId("open-settings"));
+    await act(async () => { fireEvent.click(screen.getByTestId("settings-section-substrate")); });
+
+    expect(settings).toHaveBeenCalledWith(selected.connection.deckId);
+    expect(settings).not.toHaveBeenCalledWith("deck-00000000000000aa");
   });
 
   it("renders the registry's active section, with the column its two sections earn", () => {

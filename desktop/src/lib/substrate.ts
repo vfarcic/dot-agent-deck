@@ -72,6 +72,19 @@ export interface SubstrateDeckChoice {
   label: string;
 }
 
+/**
+ * The decks the Substrate panel offers, from the app's fleet in its order,
+ * with the selected deck first: the panel opens on the first, so the settings
+ * it shows, saves and checks (a voice-asked check included) are the selected
+ * deck's. A deck with no id yet is left out.
+ */
+export function substrateDeckChoices(fleet: readonly { id?: string; label: string }[], selectedId?: string): SubstrateDeckChoice[] {
+  const choices = fleet.filter((deck): deck is SubstrateDeckChoice => !!deck.id).map(({ id, label }) => ({ id, label }));
+  const selected = choices.findIndex((deck) => deck.id === selectedId);
+  if (selected <= 0) return choices;
+  return [choices[selected], ...choices.slice(0, selected), ...choices.slice(selected + 1)];
+}
+
 const SOURCES: readonly SubstrateSource[] = ["set", "default", "unset"];
 const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info"];
 
