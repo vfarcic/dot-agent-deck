@@ -57,7 +57,7 @@ type CardEntry = {
 test("agent_card_action_001 a real agent's card action pressed in the window makes the agent act", { skip: !enabled }, async () => {
   const ready = await claudeOrSkip();
   if (!ready) return;
-  const { claude, auth } = ready;
+  const { claude, auth, oauth } = ready;
   const daemonBinary = process.env.DAD_DRIVER_DAEMON ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "target", "debug", "dot-agent-deck");
   // The agent's first prompt rides on its command line, so no keystroke into
   // its terminal is needed to start it: the only input the test sends through
@@ -78,7 +78,7 @@ test("agent_card_action_001 a real agent's card action pressed in the window mak
       // wrote `default_dir` and `default_command` there).
       const config = join(deck.sandbox, "config.toml");
       writeFileSync(config, `${readFileSync(config, "utf8")}\n[[catalog.actions]]\nname = "${ACTION}"\ndescription = "Offer when the user may want the sentinel file."\nlabel = "${ACTION_LABEL}"\nprompt = ${JSON.stringify(ACTION_PROMPT)}\n`);
-      secrets = seedClaudeHome(home, deck.project, auth);
+      secrets = seedClaudeHome(home, deck.project, oauth);
       console.log(`agent_card_action_001: Claude authenticates with ${auth}`);
       // The daemon, and so the agent with Bash allowed, gets only what it needs:
       // not the developer's other credentials. The window is already open, under
@@ -184,15 +184,15 @@ function redactEvidence(secrets: string[], apiKey: boolean): void {
 }
 
 /** The real `claude`'s path, or a skip (a failure under DOT_AGENT_DECK_REQUIRE_REAL_E2E=1) naming why it cannot run. */
-async function claudeOrSkip(): Promise<{ claude: string; auth: "oauth" | "api-key" } | undefined> {
+async function claudeOrSkip(): Promise<{ claude: string; auth: "oauth" | "api-key"; oauth?: Record<string, unknown> } | undefined> {
   const auth = hostClaudeAuth();
-  if (typeof auth !== "string") return skipOrFail(auth.skip);
+  if ("skip" in auth) return skipOrFail(auth.skip);
   for (const dir of pathWithoutDeckShims().split(delimiter)) {
     const candidate = join(dir, "claude");
     if (!existsSync(candidate)) continue;
     try {
       await exec(candidate, ["--version"], { timeout: WAIT_MS });
-      return { claude: candidate, auth };
+      return { claude: candidate, ...auth };
     } catch {
       // Not runnable; keep looking.
     }
@@ -230,9 +230,10 @@ function hostOauth(): Record<string, unknown> | undefined {
   }
 }
 
-/** How the sandboxed Claude will authenticate, or why it cannot. */
-function hostClaudeAuth(): "oauth" | "api-key" | { skip: string } {
-  if (hostOauth()) return "oauth";
+/** How the sandboxed Claude will authenticate (with the login the preflight accepted), or why it cannot. */
+function hostClaudeAuth(): { auth: "oauth"; oauth: Record<string, unknown> } | { auth: "api-key" } | { skip: string } {
+  const oauth = hostOauth();
+  if (oauth) return { auth: "oauth", oauth };
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return { skip: "no Claude login that lasts the run in ~/.claude/.credentials.json (log in with `claude login`) and no ANTHROPIC_API_KEY" };
   // A key this machine's Claude Code records as REJECTED is one the developer
@@ -243,7 +244,7 @@ function hostClaudeAuth(): "oauth" | "api-key" | { skip: string } {
   if (hostRejectedKey(key) && !required) {
     return { skip: "this machine's ~/.claude.json records ANTHROPIC_API_KEY as REJECTED and no usable Claude login is available; approve the key once in an interactive `claude`, log in with `claude login`, or set DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 to override the refusal for this run" };
   }
-  return "api-key";
+  return { auth: "api-key" };
 }
 
 /** Whether the host's `~/.claude.json` lists `key` (by its last 20 characters) as rejected. */
@@ -264,11 +265,10 @@ function hostRejectedKey(key: string): boolean {
  * done, the project trusted, and the API-key prompt pre-answered — it defaults
  * to No, and an unattended agent would wait on it for ever.
  */
-function seedClaudeHome(home: string, project: string, auth: "oauth" | "api-key"): string[] {
-  // The decision `hostClaudeAuth` made before the deck opened, not a second
-  // read of the host. With a login, the key is not used at all.
-  const oauth = auth === "oauth" ? hostOauth() : undefined;
-  if (auth === "oauth" && !oauth) throw new Error("the host's Claude login stopped lasting the run after the preflight accepted it");
+function seedClaudeHome(home: string, project: string, oauth: Record<string, unknown> | undefined): string[] {
+  // The login `hostClaudeAuth` accepted before the deck opened, not a second
+  // read of the host, which could cross the 20-minute cutoff during startup.
+  // With a login, the key is not used at all.
   const key = oauth ? undefined : process.env.ANTHROPIC_API_KEY;
   mkdirSync(join(home, ".claude"), { recursive: true });
   if (oauth) writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }), { mode: 0o600 });

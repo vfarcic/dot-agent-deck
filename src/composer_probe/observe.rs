@@ -4146,7 +4146,7 @@ mod linux {
             unsafe {
                 command.pre_exec(move || Err(exec.exec()));
             }
-            let child = Reaped(Some(command.spawn()?));
+            let mut child = Reaped(Some(command.spawn()?));
             // Until its exec the child still has the test's environment.
             // And `spawn` returns when the exec closes the CLOEXEC pipe,
             // which the kernel does before it sets the new image's
@@ -4162,7 +4162,12 @@ mod linux {
                     .is_ok_and(|read| read > 0)
             };
             let deadline = Instant::now() + CHILD_WAIT;
-            while (exe_id(pid) == Some(me) || !environ_shown()) && Instant::now() < deadline {
+            // A child that exited shows no environment either: stop waiting
+            // for it, and let the caller's read report what it finds.
+            while (exe_id(pid) == Some(me) || !environ_shown())
+                && Instant::now() < deadline
+                && matches!(child.child().try_wait(), Ok(None))
+            {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Ok(child)
