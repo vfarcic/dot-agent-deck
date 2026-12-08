@@ -19132,7 +19132,8 @@ mod tests {
 
     /// Issue #2454: the agent starting its next turn — its pane going from a
     /// status where its turn ended into Thinking, Working or Compacting —
-    /// deals with the `done` its card report raised. Moving between two busy
+    /// deals with the `failed` its card report raised (a `done` raises nothing
+    /// to deal with since issue #2717). Moving between two busy
     /// statuses inside one turn does not, nor does answering a permission
     /// prompt inside it, nor a daemon-synthesized `ShellBusy`, which says a
     /// command is running, not that the agent moved on. Nor does a turn Claude
@@ -19164,13 +19165,14 @@ mod tests {
                 .agent_cards()
                 .report_dealt_with_for_test("pane", &agent)
         };
-        let done = || crate::agent_cards::AgentReport::parse_json(r#"{"status": "done"}"#).unwrap();
+        let failed =
+            || crate::agent_cards::AgentReport::parse_json(r#"{"status": "failed"}"#).unwrap();
         let mut state = AppState::default();
         state.managed_pane_ids.insert("pane".into());
         state.apply_event_watching_waiting(event(EventType::SessionStart, 1), &registry);
         state.apply_event_watching_waiting(event(EventType::Thinking, 2), &registry);
-        // The agent publishes `done` from inside its turn.
-        registry.agent_cards().publish("pane", &agent, done());
+        // The agent publishes `failed` from inside its turn.
+        registry.agent_cards().publish("pane", &agent, failed());
         state.apply_event_watching_waiting(event(EventType::ToolStart, 3), &registry);
         assert_eq!(state.pane_status("pane"), Some(SessionStatus::Working));
         assert_eq!(dealt_with(), Some(false), "a move inside the turn");
@@ -19192,7 +19194,7 @@ mod tests {
         // A permission prompt raised and answered inside one turn resumes it.
         state.apply_event_watching_waiting(event(EventType::Thinking, 7), &registry);
         assert_eq!(dealt_with(), Some(true), "the next turn");
-        registry.agent_cards().publish("pane", &agent, done());
+        registry.agent_cards().publish("pane", &agent, failed());
         state.apply_event_watching_waiting(event(EventType::PermissionRequest, 8), &registry);
         assert_eq!(
             state.pane_status("pane"),
@@ -19216,7 +19218,7 @@ mod tests {
         // A next turn that opens on a permission prompt is a next turn: the
         // prompt began after the turn ended, so the work it lets through is the
         // agent moving on.
-        registry.agent_cards().publish("pane", &agent, done());
+        registry.agent_cards().publish("pane", &agent, failed());
         state.apply_event_watching_waiting(event(EventType::Idle, 13), &registry);
         state.apply_event_watching_waiting(event(EventType::PermissionRequest, 14), &registry);
         assert_eq!(
@@ -19235,7 +19237,7 @@ mod tests {
         // prompt asked to run the publish itself — belongs to the new turn.
         state.apply_event_watching_waiting(event(EventType::Idle, 16), &registry);
         state.apply_event_watching_waiting(event(EventType::PermissionRequest, 17), &registry);
-        registry.agent_cards().publish("pane", &agent, done());
+        registry.agent_cards().publish("pane", &agent, failed());
         state.apply_event_watching_waiting(event(EventType::ToolEnd, 18), &registry);
         assert_eq!(
             dealt_with(),
@@ -19243,7 +19245,7 @@ mod tests {
             "a report published inside the turn its permission prompt opened"
         );
         // A newer report is not dealt with by the turn it was published in.
-        registry.agent_cards().publish("pane", &agent, done());
+        registry.agent_cards().publish("pane", &agent, failed());
         state.apply_event_watching_waiting(event(EventType::ToolStart, 19), &registry);
         assert_eq!(dealt_with(), Some(false));
         // Issue #2505: a turn Claude Code opens itself to report a finished
