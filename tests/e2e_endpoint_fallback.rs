@@ -639,8 +639,14 @@ fn socket_014_a_foreign_owned_uid_directory_relocates_instead_of_wedging() {
         .args(["--dev-bind", "/", "/", "--ro-bind"])
         .arg(&squat_source)
         .arg(&paths.dir)
+        // The pid namespace gets its own `/proc`, as a real container's does:
+        // the daemon places each attach caller by walking its peer pid's
+        // ancestry there (PRD #1886), and the host's `/proc` would name a
+        // namespaced pid as some unrelated host process, or as gone.
         .args([
             "--unshare-pid",
+            "--proc",
+            "/proc",
             "--die-with-parent",
             "--",
             "/bin/sh",

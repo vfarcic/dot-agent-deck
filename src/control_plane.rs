@@ -387,9 +387,51 @@ pub(crate) fn agent_endpoint_in(client: &Path, short_dir: &Path) -> PathBuf {
         // reports the length first.
         return sibling;
     }
+    // A client in the per-user directory itself, or in a relocated sibling of
+    // it (`<per-user dir>.<hex>`, issue #1173), keeps its agent endpoint
+    // beside it under a name no longer than the client's own default name.
+    // The per-user directory may be another user's, which is why the client
+    // relocated, so the agent endpoint must not go back into it; and the
+    // relocated name is longer, which is why its sibling does not fit.
+    if let Some(parent) = client.parent()
+        && is_deck_endpoint_dir(parent, short_dir)
+    {
+        let beside = parent.join(SHORT_AGENT_ENDPOINT_FILE);
+        if beside.as_os_str().len() <= limit && beside != client {
+            return beside;
+        }
+    }
     let digest = Sha256::digest(client.as_os_str().as_bytes());
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     short_dir.join(format!("{hash}-agent.sock"))
+}
+
+/// The agent endpoint's file name inside the per-user endpoint directory, or a
+/// relocated sibling of it, when the `-agent` sibling would not fit. Shorter
+/// than the client endpoint's default name there (`attach.sock`), so it fits
+/// wherever that does.
+#[cfg(unix)]
+const SHORT_AGENT_ENDPOINT_FILE: &str = "agent.sock";
+
+/// Is `dir` the per-user endpoint directory `short_dir`, or one of its
+/// relocated siblings (`<its name>.<suffix>` in the same parent)? Decided from
+/// the names alone, so every caller of [`agent_endpoint_for`] agrees.
+#[cfg(unix)]
+fn is_deck_endpoint_dir(dir: &Path, short_dir: &Path) -> bool {
+    if dir == short_dir {
+        return true;
+    }
+    let (Some(name), Some(primary)) = (
+        dir.file_name().and_then(|n| n.to_str()),
+        short_dir.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return false;
+    };
+    dir.parent() == short_dir.parent()
+        && name
+            .strip_prefix(primary)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|suffix| !suffix.is_empty())
 }
 
 /// The `-agent` sibling of `client`'s file name.
@@ -656,6 +698,51 @@ mod tests {
         assert_eq!(agent_endpoint_for(&near), sibling);
     }
 
+    /// A client in a relocated per-user directory (issue #1173: another user
+    /// owns `dot-agent-deck-<uid>`) whose `-agent` sibling would not fit keeps
+    /// its agent endpoint beside it, never in the per-user directory another
+    /// user owns (the `socket_014` red on PR #2733). The same holds for the
+    /// per-user directory itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_relocated_client_keeps_its_agent_endpoint_out_of_the_taken_per_user_directory() {
+        let limit = crate::platform::ipc::max_endpoint_path_len();
+        // A temp dir long enough that `<dir>.<16 hex>/attach.sock` fits and
+        // `<dir>.<16 hex>/attach-agent.sock` does not.
+        let base_len = limit - ".0123456789abcdef/attach.sock".len() - "/dot-agent-deck-1000".len();
+        let base = format!("/{}", "t".repeat(base_len - 1));
+        let short_dir = PathBuf::from(format!("{base}/dot-agent-deck-1000"));
+        let relocated = PathBuf::from(format!("{base}/dot-agent-deck-1000.0123456789abcdef"));
+        let client = relocated.join("attach.sock");
+        assert_eq!(client.as_os_str().len(), limit);
+        assert!(sibling_agent_endpoint(&client).as_os_str().len() > limit);
+        let agent = agent_endpoint_in(&client, &short_dir);
+        assert_eq!(agent, relocated.join("agent.sock"), "{}", agent.display());
+        assert!(agent.as_os_str().len() <= limit);
+        assert_ne!(agent.parent(), Some(short_dir.as_path()));
+
+        // The per-user directory itself, at the same length.
+        let long_primary = PathBuf::from(format!("{base}/dot-agent-deck-1000.0123456789abcde"));
+        let in_primary = long_primary.join("attach.sock");
+        assert_eq!(
+            agent_endpoint_in(&in_primary, &long_primary),
+            long_primary.join("agent.sock")
+        );
+
+        // Names that only resemble a relocated sibling do not count: another
+        // uid's per-user directory, or a different parent.
+        let other_uid = PathBuf::from(format!("{base}/dot-agent-deck-10000123456789abcdef"));
+        assert!(!is_deck_endpoint_dir(&other_uid, &short_dir));
+        assert!(!is_deck_endpoint_dir(
+            Path::new("/elsewhere/dot-agent-deck-1000.0123456789abcdef"),
+            &short_dir
+        ));
+        assert!(!is_deck_endpoint_dir(
+            &PathBuf::from(format!("{base}/dot-agent-deck-1000.")),
+            &short_dir
+        ));
+    }
+
     #[test]
     fn a_daemon_whose_agent_path_is_its_hook_or_client_path_refuses() {
         let error = self_collision(Path::new("/s/self-agent.sock"), Path::new("/s/self.sock"))
@@ -870,14 +957,25 @@ mod tests {
         let path = saturated.path.clone();
         let before = std::fs::metadata(&path).unwrap().ino();
         // On its own thread, so a probe that parks fails the test rather than
-        // hanging it.
+        // hanging it. The thread enters a runtime, as production's blocking-pool
+        // callers ([`crate::daemon_protocol::bind_endpoint_locked`], the
+        // supervision's rebind) do: where the probe reads the listener as stale
+        // (the BSDs, macOS included), the bind goes on to tokio's
+        // `UnixListener::bind`, which needs a reactor.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn({
             let path = path.clone();
             move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build a runtime for the bind");
+                let _entered = runtime.enter();
                 let started = Instant::now();
                 let bound = crate::daemon_protocol::bind_endpoint_exclusive(&path);
-                let _ = tx.send((started.elapsed(), bound));
+                // Dropped here, inside the runtime, so a listener the BSDs
+                // bound is deregistered while its reactor still runs.
+                let _ = tx.send((started.elapsed(), bound.map(drop)));
             }
         });
         let (elapsed, bound) = rx
@@ -890,9 +988,7 @@ mod tests {
             "the probe must end within its bound, took {elapsed:?}"
         );
         if saturated.behaviour == QueueFull::Parks {
-            let err = bound
-                .err()
-                .expect("a listener that may be live is not replaced");
+            let err = bound.expect_err("a listener that may be live is not replaced");
             assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
             assert!(err.to_string().contains("could not prove"), "{err}");
             assert!(err.to_string().contains(path.to_str().unwrap()), "{err}");
