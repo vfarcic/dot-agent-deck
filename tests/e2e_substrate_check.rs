@@ -19,19 +19,17 @@ use std::path::{Path, PathBuf};
 
 use spec::spec;
 
-/// Scenario: Start an isolated daemon without a cluster and set an image through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings, a missing kubeconfig path with a remedy, skipped dependent checks and router-scope information.
+/// Scenario: Start an isolated daemon without a cluster and set an image pinned by digest through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings, a missing kubeconfig path with a remedy, skipped dependent checks and router-scope information.
 #[spec("substrate/cli/001")]
 #[test]
 fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     let daemon = common::spawn_daemon_serve(None, "0");
     let cli = |args: &[&str]| daemon.run_deck_cli(&daemon.home, args);
-    let output = cli(&[
-        "substrate",
-        "set",
-        "image",
-        "registry.example.test/agent:cli",
-        "--json",
-    ]);
+    let pinned_image = concat!(
+        "registry.example.test/agent:cli@sha256:",
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
+    let output = cli(&["substrate", "set", "image", pinned_image, "--json"]);
     assert!(output.status.success(), "{}", text(&output));
     let set: serde_json::Value = serde_json::from_slice(&output.stdout).expect("set JSON");
     let output = cli(&["substrate", "show", "--json"]);
@@ -47,7 +45,7 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
         .iter()
         .find(|entry| entry["key"] == "image")
         .unwrap();
-    assert_eq!(image["value"], "registry.example.test/agent:cli");
+    assert_eq!(image["value"], pinned_image);
     assert_eq!(image["source"], "set");
     let file = Path::new(shown["file"].as_str().expect("daemon settings path"));
     assert!(
@@ -61,7 +59,7 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
             .unwrap()
             .image
             .as_deref(),
-        Some("registry.example.test/agent:cli")
+        Some(pinned_image)
     );
     let refused = cli(&["substrate", "set", "size.memory", "lots"]);
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));

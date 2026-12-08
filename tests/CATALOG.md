@@ -20452,14 +20452,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/tui/001 — The Substrate connection form saves valid edits and explains missing connection settings.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
 - **Agent:** none.
-- **Asserts:** comma opens Substrate connection from the dashboard; every settings row, its source, missing-required markers and the daemon's file path appear; Enter edits and saves an image, Escape cancels an edit, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the failed settings, missing keys, a failed kubeconfig piece naming its missing path and remedy, skipped dependent checks and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
+- **Asserts:** comma opens Substrate connection from the dashboard; every settings row, its source, missing-required markers and the daemon's file path appear; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the failed settings, missing keys, a failed kubeconfig piece naming its missing path and remedy, skipped dependent checks and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
 - **Does not assert:** a real cluster, a real agent, an older daemon's PTY interaction, mouse input, terminal resizing or successful networking.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/tui/002 — The form renders setting sources, connection-check pieces and older-daemon guidance.
 - **Layer:** L1 TestBackend and insta snapshots (`tests/render_substrate_connection.rs`).
 - **Agent:** none.
-- **Asserts:** mixed set/default/unset rows and missing-required markers, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and an older-daemon explanation in place of settings rows.
+- **Asserts:** mixed set/default/unset rows and missing-required markers, a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and an older-daemon explanation in place of settings rows.
 - **Does not assert:** daemon requests, key routing or actual networking.
 - **Platform coverage:** mac+linux.
 
@@ -20468,7 +20468,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/cli/001 — CLI settings round-trip through a daemon without a development cluster.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** set and show return the same daemon view with the image labelled set, its isolated settings file stores that image, invalid memory exits 1 and leaves the file unchanged, and test exits 1 with missing control_api/router, a failed kubeconfig piece naming its missing path and remedy, dependent pieces skipped, router-scope information and human remedies.
+- **Asserts:** set and show return the same daemon view with the digest-pinned image labelled set, its isolated settings file stores that image, invalid memory exits 1 and leaves the file unchanged, and test exits 1 with missing control_api/router, a failed kubeconfig piece naming its missing path and remedy, dependent pieces skipped, router-scope information and human remedies.
 - **Does not assert:** networking against Substrate (`substrate/check/003`), or either client's form.
 - **Platform coverage:** mac+linux (Unix daemon fixture).
 

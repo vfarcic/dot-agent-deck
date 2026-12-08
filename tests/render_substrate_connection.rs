@@ -26,12 +26,18 @@ fn text(buffer: ratatui::buffer::Buffer) -> String {
     text
 }
 
-/// Scenario: Draw Substrate connection with set, default and missing required rows, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw an older daemon's view separately and require an explanation instead of an empty form.
+/// Scenario: Draw Substrate connection with a shortened digest-pinned image labelled set, default and missing required rows, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw an older daemon's view separately and require an explanation instead of an empty form.
 #[spec("substrate/tui/002")]
 #[test]
 fn tui_002_substrate_form_sources_results_and_older_daemon() {
     let settings = SubstrateSettings {
-        image: Some("registry.example.test/agent:1".into()),
+        image: Some(
+            concat!(
+                "registry.example.test/agent:1@sha256:",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            )
+            .into(),
+        ),
         ..Default::default()
     };
     let view = settings::view(
@@ -61,7 +67,7 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
         "size.cpu",
         "size.memory",
         "size.disk",
-        "registry.example.test/agent:1",
+        "registry.example.test/agent:1@sha256:",
         "4Gi",
         "default",
         "unset",
@@ -86,11 +92,20 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
             entry.key
         );
         if let Some(value) = &entry.value {
-            assert!(
-                line.contains(value),
-                "{} must show {value:?}:\n{mixed}",
-                entry.key
-            );
+            if entry.key == "image" {
+                assert!(
+                    line.contains("registry.example.test/agent:1@sha256:")
+                        && line.contains('…')
+                        && !line.contains(value),
+                    "the long image must show its start and an ellipsis:\n{mixed}"
+                );
+            } else {
+                assert!(
+                    line.contains(value),
+                    "{} must show {value:?}:\n{mixed}",
+                    entry.key
+                );
+            }
         }
         if entry.required && entry.source == SettingSource::Unset {
             assert!(

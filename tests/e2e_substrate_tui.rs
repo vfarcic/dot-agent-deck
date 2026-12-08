@@ -24,7 +24,7 @@ fn settings(deck: &TuiDeck) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("daemon settings JSON")
 }
 
-/// Scenario: Open Substrate connection from an empty dashboard, edit and cancel an image value, and try an invalid memory size. Test the connection to see missing settings, a missing kubeconfig path with a remedy, skipped dependent pieces and router-scope information, then close the form and verify that the daemon saved only the accepted image.
+/// Scenario: Open Substrate connection from an empty dashboard, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see missing settings, a missing kubeconfig path with a remedy, skipped dependent pieces and router-scope information, then close the form and verify that the daemon saved only the accepted image.
 #[spec("substrate/tui/001")]
 #[test]
 fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
@@ -83,20 +83,22 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
 
     // The form starts on control_api, in the same row order as substrate show.
     deck.send_keys(b"\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B");
-    deck.send_keys(b"\rregistry.example.test/agent:tui\r");
+    let pinned_image = concat!(
+        "registry.example.test/agent:tui@sha256:",
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
+    let visible_image = "registry.example.test/agent:tui@sha256:";
+    deck.send_keys(format!("\r{pinned_image}\r").as_bytes());
     deck.wait_until_grid("saved image is shown as set", |grid| {
-        grid.lines().any(|line| {
-            line.contains("image")
-                && line.contains("registry.example.test/agent:tui")
-                && says_set(line)
-        })
+        grid.lines()
+            .any(|line| line.contains("image") && line.contains(visible_image) && says_set(line))
     });
     // Escape while editing cancels, keeping the form open and the old value.
     deck.send_keys(b"\r\x15cancelled-image\x1b");
     deck.wait_until_grid("cancel returns to the form", |grid| {
         grid.contains("Substrate connection")
             && !grid.contains("cancelled-image")
-            && grid.contains("registry.example.test/agent:tui")
+            && row(grid, "image").contains(visible_image)
     });
     assert_eq!(
         settings(&deck)["entries"]
@@ -105,7 +107,27 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
             .iter()
             .find(|entry| entry["key"] == "image")
             .unwrap()["value"],
-        "registry.example.test/agent:tui"
+        pinned_image
+    );
+
+    // A tag alone must visibly explain the digest rule and keep the saved image.
+    let before_refusal = std::fs::read_to_string(file).unwrap();
+    let saved_settings = settings(&deck);
+    deck.send_keys(b"\r\x15registry.example.test/agent:tag-only\r");
+    deck.wait_until_grid("tag-only image is refused with pinning guidance", |grid| {
+        grid.contains("image was not saved:")
+            && grid.contains("is not pinned by digest")
+            && grid.contains("@sha256:<digest>")
+            && grid.contains("docker buildx imagetools inspect")
+    });
+    assert_eq!(settings(&deck), saved_settings);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), before_refusal);
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("image was not saved:");
+    let grid = deck.snapshot_grid();
+    assert!(
+        row(&grid, "image").contains(visible_image) && says_set(row(&grid, "image")),
+        "the refused edit must preserve the saved image row:\n{grid}"
     );
 
     // size.memory is two rows below image; Ctrl+u clears the inline buffer.
@@ -161,10 +183,7 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
 
     let stored = std::fs::read_to_string(file).expect("daemon wrote substrate.toml");
     let parsed = dot_agent_deck::substrate::settings::parse(&stored).unwrap();
-    assert_eq!(
-        parsed.image.as_deref(),
-        Some("registry.example.test/agent:tui")
-    );
+    assert_eq!(parsed.image.as_deref(), Some(pinned_image));
     assert_eq!(parsed.size.memory, None);
     assert!(
         !stored.contains("cancelled-image") && !stored.contains("lots"),
