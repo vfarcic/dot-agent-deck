@@ -856,7 +856,9 @@ pub(super) fn writer_outside(
     };
     Outside {
         attempt,
-        boundary: ctx.boundary,
+        // Issue #2385: a lone ESC that has stood alone long enough admits a
+        // probe (Q35-16 as narrowed).
+        boundary: ctx.boundary.for_probe(ctx.escape_since, ctx.now),
         fence,
         human_ticket,
         surface: scheduled.surface && screen_unchanged,
@@ -1267,7 +1269,7 @@ impl AgentPtyRegistry {
                     permission: hr.observer.permission(),
                     fence,
                     human_ticket: hr.ledger.any_outstanding(),
-                    boundary: w.physical_boundary(),
+                    boundary: w.probe_boundary(now),
                     keymap,
                     surface,
                 };
@@ -1310,7 +1312,7 @@ impl AgentPtyRegistry {
             permission: h.observer.permission(),
             fence,
             human_ticket: h.ledger.any_outstanding(),
-            boundary: w.physical_boundary(),
+            boundary: w.probe_boundary(now),
             keymap,
             surface,
         };
@@ -1329,7 +1331,17 @@ impl AgentPtyRegistry {
                 ?widths,
                 "probe refused when scheduled"
             );
-            scheduling_refused(&input, refusal, ask, now);
+            // Issue #2385: a lone ESC still settling is no failed check:
+            // the next one is due when it has stood alone long enough.
+            match (refusal, w.lone_escape_settles_at()) {
+                (
+                    crate::composer_probe::admission::Refusal::OffGround(
+                        crate::composer_probe::planner::Boundary::Escape,
+                    ),
+                    Some(settles),
+                ) if ask != ProbeAsk::Lapse => input.probe_estimate(now, settles),
+                _ => scheduling_refused(&input, refusal, ask, now),
+            }
             return ProbeOutcome::Refused(format!("{refusal:?}"));
         }
         let (number, job) = match input.segment_open_probe(status.held_ops > 0, now) {
@@ -2738,6 +2750,7 @@ mod tests {
         };
         let ctx = crate::doorbell_txn::StartCtx {
             boundary: Boundary::Ground,
+            escape_since: None,
             retired: false,
             now: Instant::now(),
         };
@@ -2778,6 +2791,7 @@ mod tests {
         };
         let ctx = crate::doorbell_txn::StartCtx {
             boundary: Boundary::Ground,
+            escape_since: None,
             retired: false,
             now: Instant::now(),
         };
@@ -2908,6 +2922,7 @@ mod tests {
         );
         let outcome = section(&crate::doorbell_txn::StartCtx {
             boundary: Boundary::Ground,
+            escape_since: None,
             retired: false,
             now: at,
         });
