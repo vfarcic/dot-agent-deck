@@ -580,9 +580,15 @@ registry_digest() {
 
 cmd_image() {
   require_owned_cluster "build an image for"
-  local tag="localhost:${REGISTRY_PORT}/${AGENT_IMAGE}:dev" ref
-  log "building ${tag} from images/agent/Dockerfile (the first build compiles the deck: several minutes)"
+  local tag="localhost:${REGISTRY_PORT}/${AGENT_IMAGE}:dev" ref version
+  # The build context carries no .git, so the image's binary learns its
+  # version from the checkout's tag, as a local build does; without it the
+  # binary reports the 0.1.0 placeholder and the deck warns that its hooks
+  # run another version.
+  version="$(git -C "${CHECKOUT}" describe --tags --abbrev=0 2>/dev/null || true)"
+  log "building ${tag} from images/agent/Dockerfile, version ${version:-unknown} (the first build compiles the deck: several minutes)"
   DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
+    --build-arg "DAD_VERSION=${version}" \
     -f "${CHECKOUT}/images/agent/Dockerfile" -t "${tag}" "${CHECKOUT}"
   docker push --quiet "${tag}" >/dev/null
   ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |

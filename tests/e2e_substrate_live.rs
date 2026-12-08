@@ -29,6 +29,9 @@ const FIRST_START: Duration = Duration::from_secs(420);
 /// One model turn writing one file.
 const TURN: Duration = Duration::from_secs(240);
 
+/// How long Claude Code may take to settle at its prompt once it painted.
+const SETTLE: Duration = Duration::from_secs(60);
+
 const DELETED: Duration = Duration::from_secs(90);
 
 /// The KinD script, run from this checkout with the developer's environment
@@ -148,7 +151,19 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     let placement = record.placement.clone().expect("a Substrate placement");
     let actor = placement.actor.clone().expect("the actor is named");
     // Let Claude Code settle at its prompt before typing.
-    std::thread::sleep(Duration::from_secs(5));
+    let agent = record.id.clone();
+    assert!(
+        common::wait_until_panes_settled(
+            deck.attach_socket_path(),
+            std::slice::from_ref(&agent),
+            Duration::from_millis(1500),
+            Duration::from_secs(8),
+            SETTLE,
+        ),
+        "Claude Code did not settle at its prompt:\n{}",
+        deck.snapshot_grid()
+    );
+    let events = deck.subscribe_events();
 
     let nonce = format!(
         "subliveok{:x}",
@@ -169,17 +184,19 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     .collect::<String>();
     let sentinel = format!("substrate_live_sentinel_{nonce}.txt");
     let start = deck.stream_text().len();
-    deck.send_keys(
-        format!(
+    // Typed, then Enter until Claude Code's own UserPromptSubmit hook says
+    // the prompt landed: the hook reaches the deck from inside the actor.
+    deck.submit_claude_prompt(
+        &events,
+        &agent,
+        &format!(
             "Use the Write tool to create the file /deck/work/{sentinel} whose entire content is the single word {nonce}. Do nothing else. Then reply DONE and end your turn."
-        )
-        .as_bytes(),
+        ),
+        &nonce,
     );
-    std::thread::sleep(Duration::from_millis(500));
-    deck.send_keys(b"\r");
     // Ctrl+D: back to the dashboard, where the card shows the agent's status.
-    std::thread::sleep(Duration::from_secs(1));
     deck.send_keys(b"\x04");
+    wait_mode(&deck, " COMMAND ");
     assert!(
         common::wait_until(TURN, || {
             let stream = deck.stream_text();
@@ -195,12 +212,15 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     // actor. The upper-cased word appears only if the file is there.
     // Ctrl+D again: back into the pane.
     deck.send_keys(b"\x04");
-    std::thread::sleep(Duration::from_secs(1));
+    wait_mode(&deck, " TYPING ");
     let check = deck.stream_text().len();
     deck.send_keys(b"!");
-    std::thread::sleep(Duration::from_millis(500));
-    deck.send_keys(format!("tr a-z A-Z < /deck/work/{sentinel}").as_bytes());
-    std::thread::sleep(Duration::from_millis(500));
+    deck.wait_until_grid("Claude Code's shell mode", |grid| {
+        grid.contains("! for shell mode")
+    });
+    let command = format!("tr a-z A-Z < /deck/work/{sentinel}");
+    deck.send_keys(command.as_bytes());
+    deck.wait_until_grid("the typed shell command", |grid| grid.contains(&command));
     deck.send_keys(b"\r");
     let upper = nonce.to_ascii_uppercase();
     assert!(
@@ -215,10 +235,17 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
 
     // Close the agent as a user does; its actor goes with it.
     deck.send_keys(b"\x04");
-    std::thread::sleep(Duration::from_secs(1));
+    wait_mode(&deck, " COMMAND ");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
     deck.send_keys(b"\x1b[B\r");
     deck.wait_for_string("No active agents");
     wait_deleted(&cluster, &actor, DELETED);
+}
+
+/// Wait for the deck's mode line to read `mode` (` TYPING ` or ` COMMAND `).
+fn wait_mode(deck: &common::TuiDeck, mode: &str) {
+    deck.wait_until_grid(mode.trim(), |grid| {
+        grid.lines().any(|line| line.starts_with(mode))
+    });
 }

@@ -4186,14 +4186,21 @@ fn substrate_form() -> TuiDeck {
     deck.send_keys(b"\t\t");
     deck.send_keys(b"sh agent.sh");
     deck.send_keys(b"\t\x1b[C");
-    // The flip has no text of its own to wait for.
-    std::thread::sleep(Duration::from_millis(500));
+    // The flip changes no text: the chosen value is drawn reversed.
+    assert!(
+        common::wait_until(Duration::from_secs(20), || {
+            deck.visible_text_cell_styles("[Substrate]")
+                .is_some_and(|cells| cells.iter().all(|cell| cell.inverse))
+        }),
+        "Run in did not flip to Substrate:\n{}",
+        deck.snapshot_grid()
+    );
     deck
 }
 
 /// Whether the form shows its Run in row. The chosen value is drawn
 /// reversed, which the grid's text does not carry; [`substrate_form`] waits
-/// for the key to land before a capture.
+/// for Substrate's cells to be reversed before a capture.
 fn run_in_substrate_chosen(grid: &str) -> bool {
     grid.lines()
         .any(|line| line.contains("Run in:") && line.contains("[Substrate]"))
