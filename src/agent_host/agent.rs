@@ -297,6 +297,14 @@ pub(crate) fn chown(path: &std::path::Path, uid: u32) -> Result<(), String> {
 
 fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     prepare_dirs(host)?;
+    super::home::seed(
+        &host.options.home,
+        &running_cwd(host, spec),
+        &host.options.exe,
+        host.options.agent_uid,
+        spec,
+    )
+    .map_err(|e| format!("cannot prepare the agent's home: {e}"))?;
     let rows = spec.rows.clamp(1, crate::agent_pty::PTY_RESIZE_DIM_MAX);
     let cols = spec.cols.clamp(1, crate::agent_pty::PTY_RESIZE_DIM_MAX);
     let pair = NativePtySystem::default()

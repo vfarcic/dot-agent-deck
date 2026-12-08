@@ -19,6 +19,7 @@
 //! hook socket is a Unix socket checked by its peer's uid.
 
 pub mod agent;
+pub mod home;
 pub mod hooks;
 #[cfg(test)]
 mod link_tests;

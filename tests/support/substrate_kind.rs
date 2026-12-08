@@ -143,9 +143,13 @@ impl Drop for DaemonLog {
         if std::thread::panicking()
             && let Ok(log) = std::fs::read_to_string(&self.0)
         {
-            eprintln!("---- the daemon's substrate and agent-link lines ----");
+            eprintln!("---- the daemon's substrate, agent-link and hook lines ----");
             for line in log.lines().filter(|l| {
-                l.contains("substrate") || l.contains("agent link") || l.contains("agent_link")
+                l.contains("substrate")
+                    || l.contains("agent link")
+                    || l.contains("agent_link")
+                    || l.contains("hook")
+                    || l.contains("Received event")
             }) {
                 eprintln!("{line}");
             }

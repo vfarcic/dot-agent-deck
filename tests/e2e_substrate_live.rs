@@ -1,0 +1,224 @@
+#![cfg(all(feature = "e2e", feature = "e2e-live"))]
+#![cfg(unix)]
+
+//! PRD #2662 M2: Claude Code, live and interactive, in a Substrate actor on
+//! the developer KinD cluster, started and driven through the TUI as a user
+//! does. Lane 2: it spends the developer's Anthropic key, which reaches the
+//! model only through Substrate's egress gateway — the test puts it into a
+//! Kubernetes Secret in the KinD cluster for the run
+//! (`scripts/substrate-kind.sh secret`) and deletes it afterwards; the agent
+//! in the actor holds a placeholder.
+
+dot_agent_deck_test_harness::link!();
+
+#[path = "support/substrate_kind.rs"]
+mod substrate_kind;
+
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use spec::spec;
+use substrate_kind::*;
+
+const PINNED_MODEL: &str = "claude-haiku-4-5-20251001";
+
+/// The first start builds the template's golden snapshot and pulls the
+/// agent image onto a worker.
+const FIRST_START: Duration = Duration::from_secs(420);
+
+/// One model turn writing one file.
+const TURN: Duration = Duration::from_secs(240);
+
+const DELETED: Duration = Duration::from_secs(90);
+
+/// The KinD script, run from this checkout with the developer's environment
+/// (it reads `ANTHROPIC_API_KEY` itself and pipes it into the cluster).
+fn kind_script(arg: &str) -> std::process::Output {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh");
+    Command::new(script)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run scripts/substrate-kind.sh")
+}
+
+/// Deletes the run's Secret, however the test ends.
+struct SecretGuard;
+
+impl Drop for SecretGuard {
+    fn drop(&mut self) {
+        let out = kind_script("secret-delete");
+        if !out.status.success() {
+            eprintln!(
+                "the test's Secret could not be deleted; run scripts/substrate-kind.sh secret-delete: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+fn preflight() -> Result<(KindCluster, String), String> {
+    let cluster = kind_cluster().ok_or(
+        "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
+    )?;
+    let image = cluster.image.clone().ok_or(
+        "the KinD cluster's env file names no agent image (run scripts/substrate-kind.sh image)",
+    )?;
+    if std::env::var("ANTHROPIC_API_KEY").map_or(true, |k| k.trim().is_empty()) {
+        return Err(
+            "ANTHROPIC_API_KEY is not set: Claude Code in an actor reaches the model only with a key, through Substrate's gateway".into(),
+        );
+    }
+    Ok((cluster, image))
+}
+
+/// Scenario: with the developer's key in a KinD Secret, point a TUI deck at the cluster, open the New agent form, choose Run in: Substrate and start Claude Code on Haiku. The pane shows Claude's interface live from the actor with the Substrate badge; a typed directive makes Claude write a uniquely named sentinel file, the card shows its real status through to Idle, and Claude Code's own shell (`!`) reads the file back from the actor. Closing the agent deletes the actor and the Secret is removed.
+#[spec("substrate/live/001")]
+#[test]
+fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
+    let mut cluster_image = None;
+    skip_unless!(preflight().map(|found| {
+        cluster_image = Some(found);
+    }));
+    let (cluster, image) = cluster_image.expect("preflight passed");
+
+    let secret = kind_script("secret");
+    assert!(
+        secret.status.success(),
+        "scripts/substrate-kind.sh secret: {}",
+        String::from_utf8_lossy(&secret.stderr)
+    );
+    let _secret = SecretGuard;
+    let secret_ref = read_env(&cluster.env_file)
+        .into_iter()
+        .find(|(k, _)| k == "DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET")
+        .map(|(_, v)| v)
+        .expect("the script records the Secret's name");
+
+    let log = DaemonLog::new("live-001");
+    let mut builder = common::TuiDeck::builder().with_pty_size(180, 50);
+    for (key, value) in log.env() {
+        builder = builder.with_env(key, value);
+    }
+    let deck = builder.launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let mut settings = settings(&cluster, &image);
+    settings.push(("anthropic_key_secret", secret_ref));
+    for (key, value) in &settings {
+        let set = deck.run_deck_cli(deck.workdir(), &["substrate", "set", key, value]);
+        assert!(
+            set.status.success(),
+            "set {key}: {}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+    }
+
+    // The New agent form, as a user opens it: the directory, then Command,
+    // then Run in: Substrate.
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("Tab: switch");
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| {
+            grid.lines().any(|line| {
+                line.contains("Run in:") && line.contains("Local") && line.contains("Substrate")
+            })
+        }),
+        "the form offers Run in: Substrate:\n{}",
+        deck.snapshot_grid()
+    );
+    deck.send_keys(b"\t\t");
+    deck.send_keys(
+        format!("claude --model {PINNED_MODEL} --allowedTools Write Read Bash").as_bytes(),
+    );
+    deck.send_keys(b"\t\x1b[C");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Substrate");
+
+    // Claude Code's own interface, painted from inside the actor.
+    assert!(
+        common::wait_until(FIRST_START, || deck.stream_text().contains("Claude Code")),
+        "Claude Code did not start in the actor within {}s:\n{}",
+        FIRST_START.as_secs(),
+        deck.snapshot_grid()
+    );
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let record = records.first().expect("the agent is listed");
+    let placement = record.placement.clone().expect("a Substrate placement");
+    let actor = placement.actor.clone().expect("the actor is named");
+    // Let Claude Code settle at its prompt before typing.
+    std::thread::sleep(Duration::from_secs(5));
+
+    let nonce = format!(
+        "subliveok{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            % 0xffff_ffff
+    )
+    .chars()
+    .map(|c| {
+        if c.is_ascii_digit() {
+            (b'a' + (c as u8 - b'0')) as char
+        } else {
+            c
+        }
+    })
+    .collect::<String>();
+    let sentinel = format!("substrate_live_sentinel_{nonce}.txt");
+    let start = deck.stream_text().len();
+    deck.send_keys(
+        format!(
+            "Use the Write tool to create the file /deck/work/{sentinel} whose entire content is the single word {nonce}. Do nothing else. Then reply DONE and end your turn."
+        )
+        .as_bytes(),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    deck.send_keys(b"\r");
+    // Ctrl+D: back to the dashboard, where the card shows the agent's status.
+    std::thread::sleep(Duration::from_secs(1));
+    deck.send_keys(b"\x04");
+    assert!(
+        common::wait_until(TURN, || {
+            let stream = deck.stream_text();
+            let turn = stream.get(start..).unwrap_or_default();
+            common::match_needles_in_order(turn.as_bytes(), &["Thinking", "Idle"]) == 2
+                && turn.contains("DONE")
+        }),
+        "the card did not show Claude's turn through to Idle:\n{}",
+        deck.snapshot_grid()
+    );
+
+    // Claude Code's `!` runs a shell command where Claude runs: in the
+    // actor. The upper-cased word appears only if the file is there.
+    // Ctrl+D again: back into the pane.
+    deck.send_keys(b"\x04");
+    std::thread::sleep(Duration::from_secs(1));
+    let check = deck.stream_text().len();
+    deck.send_keys(b"!");
+    std::thread::sleep(Duration::from_millis(500));
+    deck.send_keys(format!("tr a-z A-Z < /deck/work/{sentinel}").as_bytes());
+    std::thread::sleep(Duration::from_millis(500));
+    deck.send_keys(b"\r");
+    let upper = nonce.to_ascii_uppercase();
+    assert!(
+        common::wait_until(Duration::from_secs(60), || {
+            deck.stream_text()
+                .get(check..)
+                .is_some_and(|s| s.contains(&upper))
+        }),
+        "the sentinel file {sentinel} is not in the actor:\n{}",
+        deck.snapshot_grid()
+    );
+
+    // Close the agent as a user does; its actor goes with it.
+    deck.send_keys(b"\x04");
+    std::thread::sleep(Duration::from_secs(1));
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+    wait_deleted(&cluster, &actor, DELETED);
+}

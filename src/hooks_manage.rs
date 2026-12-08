@@ -1810,6 +1810,25 @@ fn try_auto_install_to_gated(
     Ok(Some(pin))
 }
 
+/// PRD #2662 M2: install the deck's hooks into the Claude Code settings
+/// file at `settings` (an agent's home in Substrate, seeded by the agent
+/// host), naming `binary_path`, for the hook types the installed Claude Code
+/// accepts. Prints nothing; equal settings are not rewritten.
+pub fn install_at(settings: &Path, binary_path: &str) -> Result<(), String> {
+    crate::agent_hook_config::ensure_hook_path_is_shell_safe(binary_path)
+        .map_err(|e| e.to_string())?;
+    let (gates, _) = installed_claude_hook_gates();
+    let _guard = lock_settings_for_install(settings).map_err(|e| e.to_string())?;
+    let mut value = load_settings_or_refuse(settings).map_err(|e| e.to_string())?;
+    let before = value.clone();
+    install_impl_gated(&mut value, binary_path, gates);
+    if value != before {
+        write_settings(settings, &value)
+            .map_err(|e| format!("writing {}: {e}", settings.display()))?;
+    }
+    Ok(())
+}
+
 /// `dot-agent-deck hooks install --agent claude-code` — the explicit, chatty
 /// install. Returns `Err` on a refused write (malformed settings.json left
 /// unchanged, or the write itself failing) so the CLI dispatch in `main.rs`

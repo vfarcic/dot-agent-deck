@@ -542,12 +542,15 @@ impl std::io::Write for IpcClient {
 /// allowed to be made.
 ///
 /// Root is outside this, as it is outside every uid check — a process running
-/// as uid 0 can bind wherever it likes. It is not the actor this is written
-/// against.
+/// as uid 0 can bind wherever it likes, and read what the caller would send
+/// it anyway. It is not the actor this is written against, so a listener
+/// running as root is let through ([`peer_is_ours`]). One is there on
+/// purpose: the agent host in a Substrate actor (PRD #2662) runs as root and
+/// serves the hook socket its agent, an unprivileged uid, reports through.
 fn refuse_foreign_peer(fd: RawFd, endpoint: &Path) -> io::Result<()> {
     let peer_uid = crate::platform::peercred::peer_uid_raw(fd)?;
     let our_uid = crate::platform::paths::current_uid();
-    if peer_uid != our_uid {
+    if !peer_is_ours(peer_uid, our_uid) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -560,6 +563,12 @@ fn refuse_foreign_peer(fd: RawFd, endpoint: &Path) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Whether a listener running as `peer_uid` may receive what a caller
+/// running as `our_uid` sends: the caller's own uid, or root.
+fn peer_is_ours(peer_uid: u32, our_uid: u32) -> bool {
+    peer_uid == our_uid || peer_uid == 0
 }
 
 /// A fresh, unconnected `AF_UNIX` stream socket with close-on-exec set.
@@ -683,6 +692,21 @@ pub(crate) mod tests {
     const WATCHDOG: Duration = Duration::from_secs(5);
     /// The deadline the connect under test advertises.
     const CONNECT_BUDGET: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn a_listener_is_ours_when_it_runs_as_us_or_as_root() {
+        assert!(peer_is_ours(1000, 1000), "our own uid");
+        assert!(
+            peer_is_ours(0, 1000),
+            "root, as a Substrate actor's agent host runs"
+        );
+        assert!(peer_is_ours(0, 0), "root talking to root");
+        assert!(!peer_is_ours(1001, 1000), "another user");
+        assert!(
+            !peer_is_ours(1000, 0),
+            "root's caller refuses an unprivileged listener"
+        );
+    }
 
     /// How a platform answers a `connect(2)` to a listener whose accept queue
     /// is full — the one place the two Unixes genuinely differ, so the test
