@@ -389,6 +389,7 @@ mod tests {
     fn ctx(now: Instant) -> StartCtx {
         StartCtx {
             boundary: Boundary::Ground,
+            escape_since: None,
             retired: false,
             now,
         }
@@ -397,7 +398,8 @@ mod tests {
     /// The writer thread's outside facts for the job: its own boundary.
     fn at_writer(ctx: &StartCtx) -> Outside {
         Outside {
-            boundary: ctx.boundary,
+            // As production's `writer_outside` reads it (issue #2385).
+            boundary: ctx.boundary.for_probe(ctx.escape_since, ctx.now),
             ..outside()
         }
     }
@@ -449,7 +451,7 @@ mod tests {
         assert_eq!(seam.input().liability_count(), Some(2));
     }
 
-    /// Scenario: Admit a probe when it is scheduled, then, before the writer thread comes to its job, let a tool's helper open the writer scope; the writer comes to the job with a fence gate composed after the arm. The job is refused for the scope, no arm word is published, the count stays 0, no fence closes and the writer writes nothing; the same holds for a job that finds the stream off ground at the writer after a ground check when scheduled.
+    /// Scenario: Admit a probe when it is scheduled, then, before the writer thread comes to its job, let a tool's helper open the writer scope; the writer comes to the job with a fence gate composed after the arm. The job is refused for the scope, no arm word is published, the count stays 0, no fence closes and the writer writes nothing; the same holds for a job that finds the stream off ground at the writer (a lone Escape pressed just now) after a ground check when scheduled.
     #[spec("inbox/probe/078")]
     #[test]
     fn probe_078_the_writer_thread_revalidates_and_a_refusal_writes_nothing() {
@@ -487,8 +489,10 @@ mod tests {
         let (mut seam, book) = fresh();
         assert_eq!(seam.admits(&outside(), now), Ok(()), "scheduled at ground");
         let claim = JobClaim::default();
+        // A lone ESC pressed just now, which could still start a sequence.
         let escape = StartCtx {
             boundary: Boundary::Escape,
+            escape_since: Some(now),
             ..ctx(now)
         };
         let started = start(

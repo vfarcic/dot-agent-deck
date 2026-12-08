@@ -1372,7 +1372,7 @@ dependencies = [
  "unicode-width",
  "vt100",
  "vte",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "xtask-docs",
  "xtask-screenshots",
 ]
@@ -1410,7 +1410,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows-core",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zbus 6.6.0",
 ]
 
@@ -1429,7 +1429,7 @@ dependencies = [
  "tokio",
  "toml",
  "vt100",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "xtask-docs",
 ]
 
