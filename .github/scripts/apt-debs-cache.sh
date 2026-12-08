@@ -25,8 +25,10 @@
 # else, and the trust root is the same as an uncached install's.
 #
 # The file name is `<package>_<version>_<arch>.deb` with an epoch's `:` written
-# as `%3a`, which `apt-cache show <package>=<version>` takes back. A file the
-# index does not list, or lists with another hash, is dropped.
+# as `%3a`, which `apt-cache show <package>=<version>` takes back. Only the
+# hashes of index records whose `Architecture:` is the file name's count, so a
+# record for another architecture cannot vouch for a file (Qodo on #2723). A
+# file the index does not list, or lists with another hash, is dropped.
 #
 # `collect` keeps only the .debs whose version is the one installed now, so a
 # package nothing installs any more, a version Ubuntu has replaced or a dropped
@@ -55,8 +57,12 @@ if [ "$mode" = restore ]; then
   kept=0
   dropped=0
   for deb in "${debs[@]}"; do
-    IFS=_ read -r pkg ver _ <<< "$(basename "$deb" .deb)"
-    signed=$(apt-cache show "$pkg=${ver//%3a/:}" 2>/dev/null | sed -n 's/^SHA256: //p' || true)
+    IFS=_ read -r pkg ver arch <<< "$(basename "$deb" .deb)"
+    signed=$(apt-cache show "$pkg=${ver//%3a/:}" 2>/dev/null | awk -v want="$arch" '
+      /^Architecture: / { a = $2 }
+      /^SHA256: / { h = $2 }
+      /^$/ { if (a == want && h != "") print h; a = ""; h = "" }
+      END { if (a == want && h != "") print h }' || true)
     if [ -n "$signed" ] && grep -qxF "$(sha256sum "$deb" | cut -d' ' -f1)" <<< "$signed"; then
       sudo cp "$deb" "$archives/"
       kept=$((kept + 1))

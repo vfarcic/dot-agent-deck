@@ -33,15 +33,16 @@ const FAKE_SUDO: &str = "#!/usr/bin/env bash\nexec \"$@\"\n";
 const FAKE_APT_GET: &str = "#!/usr/bin/env bash\necho \"$*\" >> \"$FAKE_DIR/apt-get\"\n";
 
 /// `apt-cache show <pkg>=<ver>`: every line of `$FAKE_DIR/index` is
-/// `<pkg>=<ver> <sha256>`, and each one matching the key prints as an
-/// `SHA256:` line, as a package listed by two sources would. No match exits
-/// 100, as apt-cache does for an unknown version.
+/// `<pkg>=<ver> <sha256> <arch>`, and each one matching the key prints as a
+/// record with its `Architecture:` and `SHA256:` lines, as a package listed by
+/// two sources would. No match exits 100, as apt-cache does for an unknown
+/// version.
 const FAKE_APT_CACHE: &str = r#"#!/usr/bin/env bash
 [ "$1" = show ] || exit 2
 found=1
-while read -r key hash; do
+while read -r key hash arch; do
   if [ "$key" = "$2" ]; then
-    printf 'Package: x\nSHA256: %s\n\n' "$hash"
+    printf 'Package: x\nArchitecture: %s\nSHA256: %s\n\n' "$arch" "$hash"
     found=0
   fi
 done < "$FAKE_DIR/index"
@@ -101,8 +102,12 @@ impl Fixture {
             .to_string()
     }
 
-    fn index(&self, lines: &[(&str, &str)]) {
-        let text: String = lines.iter().map(|(k, h)| format!("{k} {h}\n")).collect();
+    /// Index records as `(<pkg>=<ver>, <sha256>, <architecture>)`.
+    fn index(&self, lines: &[(&str, &str, &str)]) {
+        let text: String = lines
+            .iter()
+            .map(|(k, h, a)| format!("{k} {h} {a}\n"))
+            .collect();
         fs::write(self.path("index"), text).unwrap();
     }
 
@@ -153,10 +158,11 @@ fn apt_debs_cache_001_only_files_the_signed_index_lists_reach_apt() {
     f.deb("cache", "libbar_2.0_amd64.deb", "tampered bar");
     f.deb("cache", "libbaz_3.0_amd64.deb", "old baz");
     f.index(&[
-        ("libfoo=1.0", &good),
+        ("libfoo=1.0", &good, "amd64"),
         (
             "libbar=2.0",
             "0000000000000000000000000000000000000000000000000000000000000000",
+            "amd64",
         ),
     ]);
     let out = f.run("restore");
@@ -177,12 +183,13 @@ fn apt_debs_cache_002_an_epoch_and_a_second_source_are_read_back() {
     let epoch = f.deb("cache", "libqux_1%3a2.0-1_amd64.deb", "qux");
     let two = f.deb("cache", "libtwo_5_all.deb", "two");
     f.index(&[
-        ("libqux=1:2.0-1", &epoch),
+        ("libqux=1:2.0-1", &epoch, "amd64"),
         (
             "libtwo=5",
             "1111111111111111111111111111111111111111111111111111111111111111",
+            "all",
         ),
-        ("libtwo=5", &two),
+        ("libtwo=5", &two, "all"),
     ]);
     let out = f.run("restore");
     assert!(out.status.success(), "{}", stdout(&out));
@@ -226,4 +233,22 @@ fn apt_debs_cache_005_an_unknown_mode_is_refused() {
     let f = Fixture::new();
     let out = f.run("save");
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// Scenario: the index lists the cached file's exact hash, but only in the
+/// record for another architecture. The file is named for amd64, so that
+/// record cannot vouch for it and it is dropped (Qodo on #2723).
+#[test]
+fn apt_debs_cache_006_a_record_for_another_architecture_does_not_vouch() {
+    let f = Fixture::new();
+    let hash = f.deb("cache", "libfoo_1.0_amd64.deb", "foo");
+    f.index(&[("libfoo=1.0", &hash, "i386")]);
+    let out = f.run("restore");
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(f.names("archives").is_empty());
+    assert!(
+        stdout(&out).contains("Dropped libfoo_1.0_amd64.deb"),
+        "{}",
+        stdout(&out)
+    );
 }

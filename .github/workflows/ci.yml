@@ -501,7 +501,10 @@ jobs:
           path: ${{ runner.temp }}/playwright-debs
           key: ${{ steps.debs-key.outputs.key }}
           restore-keys: ${{ steps.debs-key.outputs.prefix }}
+      # It refreshes apt's index, which the fetch step below then uses, so the
+      # index is fetched once; the limit bounds that refresh (Qodo on #2723).
       - name: Hand apt the cached .debs whose hash the signed index carries
+        timeout-minutes: 5
         run: ../.github/scripts/apt-debs-cache.sh restore "$RUNNER_TEMP/playwright-debs"
       # Issue #1934 — the cache above does not always hold: it is saved only
       # from `main`, and the repository's cache budget evicts it (on 2026-10-26
@@ -518,7 +521,6 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
           rc=0
           out=$(pnpm exec playwright install-deps --dry-run chromium webkit 2>&1) || rc=$?
           pkgs=()
@@ -701,8 +703,11 @@ jobs:
       # Unlike before, a prefetch that runs out of attempts no longer fails
       # the step by itself (the action's header says why); the 15-minute
       # limit below still bounds it.
+      # Its own index refresh, needed to read the candidates, is bounded here
+      # because it sits outside the install's limit (Greptile on #2723).
       - name: Pick the WebKitWebDriver package
         id: driver
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -820,9 +825,9 @@ jobs:
       # CoreAudio and Windows nothing for WASAPI, so this line is Linux-shaped.
       # The set is `DESKTOP_BUILD_DEBS` at the top of this file, which
       # `build-release`, `test`, `release-lib`, `e2e-build` and the `e2e` shards
-      # install too. It is also declared in `tauri-deps/flake.nix` for a devbox
-      # shell, in the `desktop-driver` job, and in release.yml's bundle job —
-      # keep them in step.
+      # install too, and `desktop-driver` installs it with its own additions.
+      # It is also declared in `tauri-deps/flake.nix` for a devbox shell and in
+      # release.yml's bundle job — keep them in step.
       #
       # Issue #2718: through `.github/actions/apt-install`, which hands apt the
       # verified .debs of a shared cache and bounds the download of the rest;
