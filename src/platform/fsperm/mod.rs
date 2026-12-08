@@ -41,7 +41,7 @@ pub use unix::{
 // `metadata.uid()` comparison.
 #[cfg(windows)]
 pub use windows::{
-    OwnedSecurityDescriptor, bind_owner_only, create_owner_only_dir, ensure_owner_only_dir,
+    OwnedSecurityDescriptor, create_owner_only_dir, ensure_owner_only_dir,
     pipe_security_descriptor, set_create_mode_owner_only, set_create_mode_owner_only_readable,
     set_endpoint_mode_owner_only, set_file_owner_only, verify_endpoint_trusted,
     verify_file_owner_is_current_user, verify_object_owner_is_current_user,
@@ -210,11 +210,11 @@ pub(crate) struct PermissionSite {
 pub(crate) const SITE_AUDIT: &[PermissionSite] = &[
     PermissionSite {
         function: "bind_owner_only",
-        unix: "bind(2) inside a fresh 0o700 staging directory, chmod the socket 0o600, then \
-               link(2) it to the endpoint, so it is never reachable by another user at a wider \
-               mode without the process umask being touched (issue #2734); the old \
-               umask(0o177) flip remains only as the fallback for an endpoint the staging \
-               route cannot serve",
+        unix: "the socket inode never exists at a wider mode than 0o600, without the process \
+               umask being touched (issue #2734): on Linux fchmod(0o600) on the socket before \
+               bind(2) at the endpoint; elsewhere bind(2) inside a fresh 0o700 staging \
+               directory, chmod 0o600, then link(2) to the endpoint. The old umask(0o177) flip \
+               remains only as the fallback for an endpoint neither route can serve",
         windows: WindowsCounterpart::JustifiedNoOp(
             "there is no window to close: the pipe's owner-only security descriptor is an \
              argument to CreateNamedPipeW, so the object never exists with any other DACL. \
@@ -327,11 +327,8 @@ mod tests {
         let _: fn(&std::fs::File) -> std::io::Result<()> = set_file_owner_only;
         let _: fn(&Path) -> std::io::Result<()> = set_endpoint_mode_owner_only;
         let _: fn(&Path) -> Result<(), String> = verify_endpoint_trusted;
-        let root = tempfile::tempdir().expect("tempdir");
-        let bound = bind_owner_only(&root.path().join("audit.sock"), |path| {
-            std::fs::write(path, b"").map(|()| 7)
-        });
-        assert_eq!(bound.expect("bind"), 7);
+        #[cfg(unix)]
+        let _: fn(&Path) -> std::io::Result<std::os::unix::net::UnixListener> = bind_owner_only;
 
         assert_eq!(
             SITE_AUDIT.len(),

@@ -87,22 +87,6 @@ fn file_sddl(sid: &str) -> String {
     format!("D:P(A;;FA;;;{sid})")
 }
 
-/// No umask on Windows — a named pipe has no inode-mode race, so there is no
-/// window between "endpoint exists" and "endpoint is owner-only" to close. The
-/// pipe's security descriptor ([`pipe_security_descriptor`]) is supplied to
-/// `CreateNamedPipeW` itself, which is strictly stronger than the Unix
-/// staging-directory bind: the object never exists with any other DACL.
-///
-/// Justified no-op (PRD #163 Edge Cases: every `cfg(unix)` permission site gets a
-/// Windows counterpart *or* a justified no-op). Calls `bind` with `endpoint`
-/// directly.
-pub fn bind_owner_only<T>(
-    endpoint: &std::path::Path,
-    bind: impl Fn(&std::path::Path) -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    bind(endpoint)
-}
-
 /// Create `dir` (recursively) **and unconditionally re-apply** a protected
 /// current-user-only DACL — the counterpart of the Unix
 /// `DirBuilder::mode(0o700)` + follow-up `set_permissions(0o700)`.

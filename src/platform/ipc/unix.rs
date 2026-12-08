@@ -282,8 +282,9 @@ impl IpcListener {
     /// and a defense-in-depth 0o600 restate.
     /// The caller still owns the stale-socket probe/remove orchestration.
     pub fn bind(endpoint: &Path) -> io::Result<Self> {
-        let listener =
-            crate::platform::fsperm::bind_owner_only(endpoint, |path| UnixListener::bind(path))?;
+        let listener = crate::platform::fsperm::bind_owner_only(endpoint)?;
+        listener.set_nonblocking(true)?;
+        let listener = UnixListener::from_std(listener)?;
         crate::platform::fsperm::set_endpoint_mode_owner_only(endpoint)?;
         Ok(Self(listener))
     }
@@ -633,7 +634,7 @@ fn connect_timed_out(endpoint: &Path, timeout: std::time::Duration) -> io::Error
 /// zeroed `sockaddr_un` and size the address to `offsetof(sun_path) + len + 1`
 /// rather than `size_of::<sockaddr_un>()`, so the trailing NUL is included and
 /// nothing beyond it is.
-fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+pub(crate) fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
     use std::os::unix::ffi::OsStrExt;
 
     // SAFETY: `sockaddr_un` is a plain C struct of scalars and a byte array,

@@ -59,6 +59,9 @@ use crate::platform::transport::{AttachTransport, TransportReadHalf, TransportWr
 pub(crate) use unix::tests::{QueueFull, SaturatedListener};
 #[cfg(unix)]
 pub use unix::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
+// The fsperm seam binds Linux sockets itself, to `fchmod` them first (#2734).
+#[cfg(target_os = "linux")]
+pub(crate) use unix::sockaddr_un;
 #[cfg(windows)]
 pub use windows::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
 
