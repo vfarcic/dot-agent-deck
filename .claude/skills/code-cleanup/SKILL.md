@@ -177,7 +177,7 @@ GATES (CLAUDE.md rules 2, 5 and 6): `cargo xtask affected-checks --run` before e
 prints and runs what the change needs, stopping at the first failure: for a change with any Rust,
 build input or unmapped path in it, that is CLAUDE.md rule 2's fmt and clippy commands and rule
 5's `cargo test-fast`; for a change that is only mapped text (docs, skills, `changelog.d/`,
-`.github/`, PRDs, `CLAUDE.md` and the like), it is the xtask tests plus the root-package tests
+`.github/`, `CLAUDE.md` and the like), it is the xtask tests plus the root-package tests
 that read those files. CLAUDE.md is the authority on the commands; run the helper rather than
 copying them. Add the tests covering what you touched, found via
 tests/CATALOG.md, the #[spec] annotations or `cargo xtask list-tests`, and NAMED in your report,

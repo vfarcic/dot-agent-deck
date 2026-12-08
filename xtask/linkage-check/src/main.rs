@@ -228,8 +228,8 @@ mod pr_review_verdict;
 /// repository standing in for the remote.
 #[cfg(all(test, unix))]
 mod pr_screenshots;
-/// Issue #1591: where a PRD lives — its `prds/` file when one exists, else its
-/// issue body — is decided by `.claude/skills/prd-start/prd-source.sh`, and
+/// Issues #1591 and #1821: whether an issue body is a PRD is decided by
+/// `.claude/skills/prd-start/prd-source.sh`, and
 /// each PRD skill fork replaced its `dot-ai` mirror. Tests only, and Unix only:
 /// the scripts are driven under `bash` against offline `gh` and `git` stand-ins.
 #[cfg(all(test, unix))]
@@ -364,7 +364,7 @@ use std::process::ExitCode;
 use regex::Regex;
 
 // The Test-Case Catalog's permanent home. Relocated out of
-// `prds/77-tui-testing-harness.md` (PRD #77 was archived to `prds/done/`,
+// `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/77-tui-testing-harness.md` (PRD #77 was archived to `prds/done/`,
 // which broke the old hardcoded path) into a PRD-lifecycle-independent file.
 const CATALOG_PATH: &str = "tests/CATALOG.md";
 const ALLOWLIST_PATH: &str = "xtask/linkage-check/m2.allowlist";

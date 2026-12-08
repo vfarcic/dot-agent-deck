@@ -10,7 +10,7 @@ user-invocable: true
 
 You are updating a PRD based on design decisions, strategic changes, and architectural choices made during conversations. This command captures conceptual changes that may not yet be reflected in code but affect requirements, approach, or scope.
 
-**Where the PRD lives.** Since issue #1591 a new PRD is its GitHub issue — the body is the PRD, the comments are its record — and an older PRD keeps its `prds/<n>-*.md` file. `bash .claude/skills/prd-start/prd-source.sh <n>` says which, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) is how to read and write the issue case. **For an issue PRD, recording a decision needs no commit.**
+**Where the PRD lives.** A PRD is its GitHub issue — the body is the PRD, the comments are its record (issue #1591). `bash .claude/skills/prd-start/prd-source.sh <n>` says whether an issue is a PRD to work on, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) is how to read and write it. **Recording a decision needs no commit.**
 
 ## Process Overview
 
@@ -24,7 +24,6 @@ You are updating a PRD based on design decisions, strategic changes, and archite
 ## Step 1: PRD Analysis
 
 Ask the user which PRD to update, then locate it with `bash .claude/skills/prd-start/prd-source.sh [issue-id]`:
-- **`SOURCE=file`**: read the PRD file it names (`FILE=prds/[issue-id]-[feature-name].md`)
 - **`SOURCE=issue`**: read the issue body and its collaborator comments, as [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) shows
 - **`SOURCE=none`**: there is no PRD to update — say why (`REASON=`) and suggest `/prd-create [issue-id]`
 - Understand current requirements, approach, and constraints
@@ -67,23 +66,21 @@ For each decision, record:
 - **Date**: When the decision was made
 - **Rationale**: Why this approach was chosen
 - **Impact**: How this affects the PRD requirements, scope, or approach
-- **Code Impact**: Which code examples, interfaces, or snippets need updating
+- **Code Impact**: Which interfaces the user sees, or constraints the PRD enforces, change
 - **Owner**: Who made or approved the decision
 
 ## Step 4: PRD Updates
 
 Update the appropriate PRD sections.
 
-**For a file PRD** (`SOURCE=file`), edit the file as below; the change is committed with the branch's work.
-
-**For an issue PRD** (`SOURCE=issue`), a decision is written in two places, in this order, following [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md):
+A decision is written in two places, in this order, following [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md):
 1. **The record, as a comment** — one `### PRD decision — YYYY-MM-DD` comment per decision, carrying the full Decision Documentation Format above. Comments are append-only, so two agents recording decisions at once cannot overwrite each other.
 2. **The plan, in the body** — add the decision's one-line summary, linking its comment, to `## Decisions`, and change the sections it changes (requirements, scope, milestones, risks) as below. Fetch the body immediately before editing it and change only those sections ("Editing the body").
 
-Nothing is committed for an issue PRD.
+Nothing is committed.
 
 ### Decision Log Updates
-- Add new resolved decisions with date and rationale (for an issue PRD: the comment, plus its one-line summary in the body's `## Decisions`)
+- Add new resolved decisions with date and rationale (the comment, plus its one-line summary in the body's `## Decisions`)
 - Mark open questions as resolved if decisions were made
 - Update decision impact on requirements and scope
 
@@ -97,13 +94,8 @@ Nothing is committed for an issue PRD.
 - Modify architecture decisions if technical approach evolved
 - Adjust scope management if features were added, deferred, or removed
 
-### Code Example Validation and Updates
-For an issue PRD this section does not apply: its body carries no code examples, file paths or type and function names outside the two exceptions in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) ("The body"), names the user sees and constraints the PRD exists to enforce. Record a decision about the code-level approach in its decision comment, and update the body when the decision changes the user-facing plan or a constraint the PRD exists to enforce. For a file PRD:
-- **Identify Outdated Examples**: Scan PRD for code snippets that may be affected by design decisions
-- **Interface Changes**: Update examples when function signatures, parameter types, or return values change
-- **API Modifications**: Revise examples when method names, class structures, or data formats evolve
-- **Workflow Updates**: Update process examples when user interaction patterns or step sequences change
-- **Mark for Verification**: Flag code examples that need manual testing to ensure they still work
+### Code-Level Decisions
+A PRD's body carries no code examples, file paths or type and function names outside the two exceptions in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) ("The body"), names the user sees and constraints the PRD exists to enforce. Record a decision about the code-level approach in its decision comment, and update the body when the decision changes the user-facing plan or a constraint the PRD exists to enforce.
 
 ### Task and Milestone Updates
 - **Create new tasks** when decisions introduce work not covered by existing tasks (e.g., a new integration, migration step, or validation requirement)

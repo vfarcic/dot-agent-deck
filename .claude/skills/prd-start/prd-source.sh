@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# Say where PRD #<n> lives: in a file, or in its GitHub issue (issue #1591).
+# Say whether PRD #<n> is a PRD to work on. A PRD lives in its GitHub issue
+# (issue #1591); the `prds/` directory that held older PRDs is gone (issue
+# #1821), so the issue is the only place this script looks.
 #
 # Usage:
-#   prd-source.sh <number>               file in this checkout first, then the issue
-#   prd-source.sh --issue-only <number>  the issue only (the caller already looked for a file)
+#   prd-source.sh <number>               read issue #<number> and judge it
+#   prd-source.sh --issue-only <number>  the same lookup, kept for callers that pass it
 #   prd-source.sh --check-body           read an issue body on stdin and judge only that
 #
 # Output is one KEY=value record per line, and no value ever contains a
@@ -13,9 +15,8 @@ set -uo pipefail
 # text anyone can write, so they are flattened before they are printed. Read a
 # key with `sed -n 's/^KEY=//p' | head -1`.
 #
-#   SOURCE=file|issue|none   where the PRD lives; `none` means it is not a PRD yet
-#   FILE=prds/<n>-<slug>.md  only when SOURCE=file
-#   TITLE=...                the file's first heading, or the issue title
+#   SOURCE=issue|none        `issue` when the issue is a PRD; `none` means it is not a PRD yet
+#   TITLE=...                the issue title
 #   STATE=OPEN|CLOSED        the issue's state, when the issue was read
 #   PRD_CONTENT=yes|no       whether the issue body carries PRD content
 #   AUTHOR_TRUSTED=yes|no    whether the issue was opened by an owner, member or collaborator
@@ -29,12 +30,12 @@ set -uo pipefail
 # (`- [ ] …`, `- [x] …`, `- [~] …`, `- [!] …`) before the next heading of the
 # same or a higher level. Headings and items indented four spaces or more are
 # indented code, not structure. A one-line issue, or the old stub that only pointed
-# at a `prds/` file, has none of that and is refused.
+# at a PRD file, has none of that and is refused.
 #
 # An issue PRD also has to have been opened by someone with write access
 # (author_association OWNER, MEMBER or COLLABORATOR). The author of an issue
-# can rewrite its body at any time, and unlike a `prds/` file the body never
-# passes review, so a body a stranger controls is never treated as a PRD.
+# can rewrite its body at any time, and the body never passes review the way a
+# committed file does, so a body a stranger controls is never treated as a PRD.
 #
 # Exit status is 0 whenever a verdict was printed, including SOURCE=none, and
 # non-zero only when the script could not decide (bad usage, `gh` failed).
@@ -112,14 +113,12 @@ usage() {
   exit 2
 }
 
-mode=auto
 case "${1:-}" in
   --check-body)
     check_body
     exit $?
     ;;
   --issue-only)
-    mode=issue
     shift
     ;;
 esac
@@ -128,18 +127,6 @@ n="${1:-}"
 case "$n" in
   '' | *[!0-9]*) usage ;;
 esac
-
-if [ "$mode" = auto ]; then
-  file=$(find prds/ -maxdepth 1 -name "${n}-*.md" -print -quit 2>/dev/null || true)
-  if [ -n "$file" ]; then
-    # The heading shapes in use: "# PRD #123: Title", "## PRD #123 - Title", "# Title".
-    title=$(head -1 "$file" | sed -E 's/^#+ *(PRD *#?[0-9]* *[:\-] *)?//')
-    echo "SOURCE=file"
-    echo "FILE=$(flatten "$file")"
-    echo "TITLE=$(flatten "$title")"
-    exit 0
-  fi
-fi
 
 # gh's stdout is the issue and its stderr goes to a file, read only for the
 # reason when gh fails. Never `$(gh … 2>&1)`: gh 2.105.0 writes a multi-line
