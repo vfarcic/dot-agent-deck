@@ -635,10 +635,17 @@ async fn run_within(budget: Duration, r: &Resolved, env: &CheckEnv, pieces: &mut
 
 /// After [`out_of_time`]: the router identity's request `name` may still be
 /// in the cluster, because the check stopped before its delete answered.
+///
+/// Nothing is added when the piece already names the request: its own
+/// cleanup reported it ([`identity_report`]) before the check stopped, so
+/// the warning and its remedy are there once (PR #2732 review).
 pub fn note_unconfirmed_delete(pieces: &mut [CheckPiece], name: &str) {
     let Some(piece) = pieces.iter_mut().find(|p| p.id == PieceId::RouterIdentity) else {
         return;
     };
+    if piece.message.contains(name) {
+        return;
+    }
     piece.message.push_str(&format!(
         " Its PodCertificateRequest {name} was still being deleted when the check stopped, so its deletion is unconfirmed; the daemon goes on deleting it in the background."
     ));
@@ -1222,6 +1229,42 @@ mod tests {
             remedy.contains(
                 "kubectl -n ate-system delete podcertificaterequest dot-agent-deck-0123456789abcdef"
             ),
+            "{remedy}"
+        );
+    }
+
+    /// A check whose identity request's delete timed out, and which then
+    /// ran out of its budget, names the request and its remedy once
+    /// (PR #2732 review).
+    #[test]
+    fn a_request_already_reported_is_not_named_twice() {
+        let name = "dot-agent-deck-0123456789abcdef";
+        let left = NotDeleted {
+            name: name.into(),
+            error: super::super::kube::KubeError::Unreachable(
+                "its deletion was not confirmed within 10s; the deck goes on deleting it in the background".into(),
+            ),
+        };
+        let mut pieces = vec![
+            CheckPiece::pass(PieceId::Kubeconfig, "ok"),
+            CheckPiece::pass(PieceId::Cluster, "ok"),
+            CheckPiece::pass(PieceId::ControlApi, "ok"),
+            CheckPiece::pass(PieceId::Atespace, "ok"),
+            identity_piece(Duration::from_millis(40), Some(&left)),
+        ];
+        out_of_time(CHECK_BUDGET, &mut pieces);
+        note_unconfirmed_delete(&mut pieces, name);
+        let piece = pieces
+            .iter()
+            .find(|p| p.id == PieceId::RouterIdentity)
+            .unwrap();
+        assert_eq!(piece.message.matches(name).count(), 1, "{piece:?}");
+        let remedy = piece.remedy.clone().unwrap_or_default();
+        assert_eq!(
+            remedy
+                .matches("kubectl -n ate-system delete podcertificaterequest")
+                .count(),
+            1,
             "{remedy}"
         );
     }

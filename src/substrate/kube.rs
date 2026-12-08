@@ -127,8 +127,9 @@ pub enum KubeError {
     Forbidden(String),
     /// The resource or API is not there (404).
     NotFound(String),
-    /// A create named an object that already exists (409): the API server
-    /// stored nothing for it.
+    /// A create named an object that already exists, or a delete's UID
+    /// precondition did not match the object there (409): the API server
+    /// stored or deleted nothing for it.
     Conflict(String),
     /// Any other answer.
     Api(String),
@@ -798,6 +799,27 @@ impl KubeClient {
     pub async fn delete(&self, path: &str, what: &str) -> Result<serde_json::Value, KubeError> {
         self.send(self.request(reqwest::Method::DELETE, path), what)
             .await
+    }
+
+    /// DELETE `path` only while the object there has the UID `uid`: the API
+    /// server answers 409 ([`KubeError::Conflict`]) and deletes nothing when
+    /// another object, such as a replacement under the same name, is there.
+    pub async fn delete_if_uid(
+        &self,
+        path: &str,
+        uid: &str,
+        what: &str,
+    ) -> Result<serde_json::Value, KubeError> {
+        let options = serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "DeleteOptions",
+            "preconditions": {"uid": uid},
+        });
+        self.send(
+            self.request(reqwest::Method::DELETE, path).json(&options),
+            what,
+        )
+        .await
     }
 
     /// The API server's version (`gitVersion`), which proves it answered and
