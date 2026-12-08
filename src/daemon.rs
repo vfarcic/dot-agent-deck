@@ -1098,19 +1098,35 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         )
         .await?;
         info!("Attach protocol listening on {}", path.display());
-        let agent_listener = crate::daemon_protocol::bind_endpoint_locked(
-            &agent_path,
-            &endpoint_lock_path(&agent_path, lock_override),
-        )
-        .await?;
+        let client_endpoint = crate::attach_recovery::SupervisedEndpoint::new(&path, lock_override);
+        // PRD #1886 review (Qodo 7): a failed agent bind fails startup, so the
+        // client socket just bound is closed and its path removed, only while
+        // it still names that socket, rather than left with nothing behind it.
+        // Review (Qodo 3): a too-long agent path falls back into the per-user
+        // endpoint directory, which is created here when it is the one used.
+        let agent_bound = match crate::endpoint_resolve::ensure_endpoint_dir(&agent_path) {
+            Ok(()) => {
+                crate::daemon_protocol::bind_endpoint_locked(
+                    &agent_path,
+                    &endpoint_lock_path(&agent_path, lock_override),
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        let agent_listener = match agent_bound {
+            Ok(listener) => listener,
+            Err(e) => {
+                drop(listener);
+                client_endpoint.unlink_if_ours_locked(&path).await;
+                return Err(e.into());
+            }
+        };
         info!("Agent endpoint listening on {}", agent_path.display());
         // Design 4.6: what each endpoint's path names now, and the lock it was
         // bound under, shared with its supervision (review R9, audit A6).
         supervised_endpoints = vec![
-            (
-                path.clone(),
-                crate::attach_recovery::SupervisedEndpoint::new(&path, lock_override),
-            ),
+            (path.clone(), client_endpoint),
             (
                 agent_path.clone(),
                 crate::attach_recovery::SupervisedEndpoint::new(&agent_path, lock_override),
@@ -1358,7 +1374,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // path is removed only while it names the inode this daemon is listening
     // on, and during a rebind it names none of this daemon's, so a job still
     // running cannot have its socket removed here; what it can still do is
-    // hold the endpoint lock a successor's startup waits for.
+    // hold the endpoint lock a successor's startup waits for. Review (Qodo
+    // 10): the check and the removal run under that endpoint lock, so a
+    // successor binding the path under it cannot slip its socket in between.
     for (path, supervised) in &supervised_endpoints {
         if !supervised.binds_settled(ATTACH_BIND_SETTLE_WAIT).await {
             warn!(
@@ -1367,7 +1385,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                 path.display()
             );
         }
-        crate::attach_recovery::unlink_if_ours(path, supervised.bound());
+        supervised.unlink_if_ours_locked(path).await;
     }
     if let Some(h) = idle_handle {
         h.abort();

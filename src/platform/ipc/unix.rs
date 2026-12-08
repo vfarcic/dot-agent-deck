@@ -621,6 +621,15 @@ fn connect_timed_out(endpoint: &Path, timeout: std::time::Duration) -> io::Error
     )
 }
 
+/// The longest path, in bytes, a filesystem `AF_UNIX` socket can be bound or
+/// connected at here: `sun_path` less its terminating NUL (107 on Linux, 103
+/// on macOS and the BSDs). [`sockaddr_un`] refuses anything longer.
+pub(crate) fn max_endpoint_path_len() -> usize {
+    // SAFETY: as in `sockaddr_un`, all-zero is a valid `sockaddr_un`.
+    let addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_path.len() - 1
+}
+
 /// Encode `endpoint` as a filesystem `AF_UNIX` address, returning the address
 /// and the exact `socklen_t` to pass to `connect(2)`/`bind(2)`.
 ///

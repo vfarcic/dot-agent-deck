@@ -117,9 +117,25 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// The prompt's lines for an inner width of `width` characters.
 pub fn lines(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Vec<Line<'static>> {
+    fitted_lines(request, focus, width, usize::MAX)
+}
+
+/// The prompt's parts, before they are fitted to a height.
+struct Parts {
+    /// The pane row and the folder row.
+    labels: Vec<Line<'static>>,
+    /// The warning, wrapped.
+    body: Vec<String>,
+    /// The two choices, on one row or stacked.
+    choices: Vec<Line<'static>>,
+    /// The key hints, wrapped.
+    footer: Vec<Line<'static>>,
+}
+
+fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts {
     let plain = Style::default();
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let mut lines = vec![
+    let labels = vec![
         Line::from(Span::styled(
             quoted_row(
                 "An agent in pane ",
@@ -133,10 +149,7 @@ pub fn lines(request: &AgentPermissionRequest, focus: Choice, width: usize) -> V
             quoted_row("Folder: ", &folder_label(&request.folder), "", width),
             plain,
         )),
-        Line::from(""),
     ];
-    lines.extend(wrap(BODY, width).into_iter().map(Line::from));
-    lines.push(Line::from(""));
     let button = |label: &str, focused: bool| {
         let text = format!("[ {label} ]");
         if focused {
@@ -152,20 +165,92 @@ pub fn lines(request: &AgentPermissionRequest, focus: Choice, width: usize) -> V
     };
     let keep = button(KEEP_LABEL, focus == Choice::Keep);
     let allow = button(ALLOW_LABEL, focus == Choice::Allow);
-    if cols(&keep.content) + BUTTON_GAP.len() + cols(&allow.content) <= width {
-        lines.push(Line::from(vec![keep, Span::raw(BUTTON_GAP), allow]));
+    let choices = if cols(&keep.content) + BUTTON_GAP.len() + cols(&allow.content) <= width {
+        vec![Line::from(vec![keep, Span::raw(BUTTON_GAP), allow])]
     } else {
         // Too narrow for one row: stacked, so neither choice is cut off.
-        lines.push(Line::from(keep));
-        lines.push(Line::from(allow));
+        vec![Line::from(keep), Line::from(allow)]
+    };
+    let footer = wrap(FOOTER, width)
+        .into_iter()
+        .map(|row| Line::from(Span::styled(row, Style::default().fg(Color::DarkGray))))
+        .collect();
+    Parts {
+        labels,
+        body: wrap(BODY, width),
+        choices,
+        footer,
     }
-    lines.push(Line::from(""));
-    lines.extend(
-        wrap(FOOTER, width)
-            .into_iter()
-            .map(|row| Line::from(Span::styled(row, Style::default().fg(Color::DarkGray)))),
-    );
+}
+
+/// The prompt's lines for an inner width of `width` and at most `rows` rows.
+///
+/// PRD #1886 review (Qodo 4): the choices and the key hints always get their
+/// rows, since the keys answer for good. Where everything does not fit, the
+/// spacing goes first, then the warning, cut with an ellipsis, then the
+/// folder row and the pane row. Only a screen too short for the choices
+/// themselves loses the hints, then a choice row.
+pub fn fitted_lines(
+    request: &AgentPermissionRequest,
+    focus: Choice,
+    width: usize,
+    rows: usize,
+) -> Vec<Line<'static>> {
+    let Parts {
+        labels,
+        body,
+        choices,
+        footer,
+    } = parts(request, focus, width);
+    let full = labels.len() + 1 + body.len() + 1 + choices.len() + 1 + footer.len();
+    if full <= rows {
+        let mut lines = labels;
+        lines.push(Line::from(""));
+        lines.extend(body.into_iter().map(Line::from));
+        lines.push(Line::from(""));
+        lines.extend(choices);
+        lines.push(Line::from(""));
+        lines.extend(footer);
+        return lines;
+    }
+    let mut tail = choices;
+    tail.extend(footer);
+    tail.truncate(rows);
+    let room = rows - tail.len();
+    let shown_labels = labels.len().min(room);
+    let body_room = room - shown_labels;
+    let mut lines: Vec<Line<'static>> = labels.into_iter().take(shown_labels).collect();
+    if body.len() <= body_room {
+        let spare = body_room - body.len();
+        lines.extend(body.into_iter().map(Line::from));
+        if spare > 0 {
+            lines.push(Line::from(""));
+        }
+    } else if body_room > 0 {
+        let mut kept: Vec<String> = body.into_iter().take(body_room).collect();
+        if let Some(last) = kept.last_mut() {
+            *last = with_ellipsis(last, width);
+        }
+        lines.extend(kept.into_iter().map(Line::from));
+    }
+    lines.extend(tail);
     lines
+}
+
+/// `line` with `…` after it, cut by display width so the whole fits `width`.
+fn with_ellipsis(line: &str, width: usize) -> String {
+    let room = width.saturating_sub(cols("…"));
+    let mut cut = String::new();
+    let mut used = 0;
+    for c in line.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > room {
+            break;
+        }
+        used += w;
+        cut.push(c);
+    }
+    format!("{}…", cut.trim_end())
 }
 
 /// Draw the prompt centred in `area`.
@@ -177,7 +262,12 @@ fn render_into(buf: &mut Buffer, area: Rect, request: &AgentPermissionRequest, f
     use ratatui::widgets::Widget;
     let width = area.width.min(MAX_WIDTH);
     let inner_width = width.saturating_sub(4) as usize;
-    let body = lines(request, focus, inner_width);
+    let body = fitted_lines(
+        request,
+        focus,
+        inner_width,
+        area.height.saturating_sub(2) as usize,
+    );
     let height = (body.len() as u16 + 2).min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,

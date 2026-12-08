@@ -44,7 +44,14 @@ impl Plane {
     }
 
     fn with_client_name(name: &str) -> Self {
+        Self::with_client(|_| name.to_string(), &[])
+    }
+
+    /// A plane whose client socket's file name `name` derives from the root,
+    /// with `extra` added to the daemon's environment.
+    fn with_client(name: impl FnOnce(&Path) -> String, extra: &[(&str, &str)]) -> Self {
         let root = common::harness_tempdir().unwrap();
+        let name = name(root.path());
         let script = root.path().join("probe.py");
         std::fs::write(&script, include_str!("fixtures/control-plane.py")).unwrap();
         let command = format!(
@@ -67,19 +74,17 @@ impl Plane {
             root.path().display(),
             std::env::var("PATH").unwrap()
         );
-        let daemon = inbox::daemon(&[
-            ("PATH", &path),
-            (
-                "DOT_AGENT_DECK_ATTACH_SOCKET",
-                root.path().join(name).to_str().unwrap(),
-            ),
+        let client = root.path().join(name);
+        let state = root.path().join("state");
+        let mut env = vec![
+            ("PATH", path.as_str()),
+            ("DOT_AGENT_DECK_ATTACH_SOCKET", client.to_str().unwrap()),
             ("DOT_AGENT_DECK_CONFIG", config.to_str().unwrap()),
             ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
-            (
-                "DOT_AGENT_DECK_STATE_DIR",
-                root.path().join("state").to_str().unwrap(),
-            ),
-        ]);
+            ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
+        ];
+        env.extend_from_slice(extra);
+        let daemon = inbox::daemon(&env);
         // Keep versioned fixtures separate from HOME: hook refresh can
         // create/remove agent config files there while git stages the repo.
         let repo = root.path().join("repo");
@@ -1003,6 +1008,63 @@ fn control_plane_lifecycle_001_agent_cannot_replace_live_client_listener() {
         plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
         true
     );
+    // Review (Qodo 7): the failed startup had bound its client socket before
+    // the agent bind failed; it closes it and removes its path.
+    assert!(
+        !plane.root.path().join("collision.sock").exists(),
+        "a failed startup must not leave its client socket behind"
+    );
+}
+
+/// Scenario: Start a daemon whose client socket path is exactly as long as a Unix socket address can be, so its `-agent` sibling would not fit. The deck must still start, and an agent pane's DOT_AGENT_DECK_ATTACH_SOCKET must name a short agent socket in the per-user endpoint directory, which refuses a client-only read.
+#[spec("control-plane/lifecycle/004")]
+#[test]
+fn control_plane_lifecycle_004_a_client_path_at_the_limit_gets_a_short_agent_endpoint() {
+    // `sun_path` less its NUL: 107 bytes on Linux, 103 on macOS.
+    let limit = if cfg!(target_os = "linux") { 107 } else { 103 };
+    let temp = common::harness_tempdir().unwrap();
+    let tmpdir = temp.path().to_str().unwrap().to_string();
+    let plane = Plane::with_client(
+        |root| {
+            let room = limit - root.as_os_str().len() - 1 - ".sock".len();
+            format!("{}.sock", "c".repeat(room))
+        },
+        &[("TMPDIR", &tmpdir)],
+    );
+    let client = &plane.daemon.attach_socket;
+    assert_eq!(client.as_os_str().len(), limit, "{}", client.display());
+    assert!(
+        agent_socket(client).as_os_str().len() > limit,
+        "the sibling would not fit"
+    );
+    assert_eq!(
+        plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+        true,
+        "the deck started on a client path at the limit"
+    );
+    let agent = plane.start("long-path-agent", false);
+    let endpoint = PathBuf::from(agent["attach"].as_str().expect("the pane's attach socket"));
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    assert_eq!(
+        endpoint.parent(),
+        Some(temp.path().join(format!("dot-agent-deck-{uid}")).as_path()),
+        "the agent endpoint falls back to the per-user directory: {}",
+        endpoint.display()
+    );
+    assert!(
+        endpoint.as_os_str().len() <= limit,
+        "{}",
+        endpoint.display()
+    );
+    assert!(
+        endpoint.to_str().unwrap().ends_with("-agent.sock"),
+        "{}",
+        endpoint.display()
+    );
+    let reply = common::attach_request_on(&endpoint, &AttachRequest::ListOutcomes)
+        .expect("the short agent endpoint listens");
+    assert_eq!(reply.error.as_deref(), Some(REFUSED));
 }
 
 /// Scenario: Start a daemon whose hook path equals its own derived agent path. It must fail with address in use before accepting either endpoint, rather than unlinking its hook listener to bind the agent listener.

@@ -18783,7 +18783,15 @@ fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn Pane
         ui.status_message = Some((message, std::time::Instant::now()));
         return;
     }
+    // Review (Qodo 8): no state at all (a daemon that does not ask, or a seed
+    // that failed after a reconnect) asks nothing, so an open question is
+    // closed and the mode it covered restored, as for a state listing none.
     let Some(state) = snapshot.agent_permissions.as_ref() else {
+        if let Some(prompt) = ui.agent_permission_prompt.take()
+            && ui.mode == UiMode::AgentPermissionPrompt
+        {
+            ui.mode = prompt.return_to;
+        }
         return;
     };
     if let Some(answered) = ui.agent_permission_answered.as_ref()
@@ -52334,6 +52342,26 @@ mod tests {
         poll_agent_permissions(&mut ui, &cleared, &pc);
         poll_agent_permissions(&mut ui, &asking_to_stop("req-2", 5), &pc);
         assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+    }
+
+    /// PRD #1886 review (Qodo 8): an open stop question closes, and the mode
+    /// it covered comes back, when a reconnect leaves no permission state at
+    /// all (a daemon that does not ask, or a seed that failed), not only when
+    /// the state lists no question.
+    #[test]
+    fn agent_permission_an_open_question_closes_when_the_state_is_gone() {
+        let pc = AnsweringPaneController::new();
+        let mut ui = default_ui();
+        ui.mode = UiMode::PaneInput;
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+        poll_agent_permissions(&mut ui, &AppState::default(), &pc);
+        assert!(
+            ui.agent_permission_prompt.is_none(),
+            "an obsolete stop question stays open"
+        );
+        assert_eq!(ui.mode, UiMode::PaneInput, "the covered mode comes back");
+        assert!(pc.sent.lock().unwrap().is_empty(), "nothing was answered");
     }
 
     /// R1(a): an answer the deck did not record leaves the error readable for

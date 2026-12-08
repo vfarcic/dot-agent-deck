@@ -59,6 +59,12 @@ use crate::platform::transport::{AttachTransport, TransportReadHalf, TransportWr
 pub(crate) use unix::tests::{QueueFull, SaturatedListener};
 #[cfg(unix)]
 pub use unix::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
+/// The longest path a daemon endpoint can have on this platform, in bytes
+/// (PRD #1886 review, Qodo 3): `sun_path` less its terminating NUL.
+#[cfg(unix)]
+pub fn max_endpoint_path_len() -> usize {
+    unix::max_endpoint_path_len()
+}
 #[cfg(windows)]
 pub use windows::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
 

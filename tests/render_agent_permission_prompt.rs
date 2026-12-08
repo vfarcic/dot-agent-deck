@@ -107,3 +107,35 @@ fn control_plane_consent_render_002_hostile_labels_at_narrow_width() {
     }
     insta::assert_snapshot!("stop_deck_hostile_narrow", screen);
 }
+
+/// Scenario: Draw the stop-deck question in terminals too short for the whole warning. Both choices and the keyboard hints keep their rows at every height; the warning is what gives way, cut with an ellipsis, and the pane row stays as long as there is room for it.
+#[spec("control-plane/consent-render/003")]
+#[test]
+fn control_plane_consent_render_003_short_terminal_keeps_choices_and_hints() {
+    let request = request("coder", "/work/demo-project");
+    for height in [6u16, 7, 8, 10, 12, 14] {
+        let screen = shown(&render_to_buffer(&request, Choice::default(), 80, height));
+        assert!(
+            screen.contains("[ Keep it to me ]"),
+            "{height} rows:\n{screen}"
+        );
+        assert!(
+            screen.contains("[ Let agents stop the deck ]"),
+            "{height} rows:\n{screen}"
+        );
+        assert!(
+            screen.contains("k keep it to me · a let agents · Esc decide later"),
+            "{height} rows:\n{screen}"
+        );
+        assert!(
+            screen.contains("An agent in pane “coder” asked to stop the deck."),
+            "{height} rows:\n{screen}"
+        );
+    }
+    let short = shown(&render_to_buffer(&request, Choice::default(), 80, 8));
+    assert!(
+        short.contains('…'),
+        "the cut warning ends in an ellipsis:\n{short}"
+    );
+    insta::assert_snapshot!("stop_deck_short_terminal", short);
+}

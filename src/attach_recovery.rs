@@ -239,7 +239,34 @@ impl SupervisedEndpoint {
     fn is_stopped(&self) -> bool {
         *self.stop.borrow()
     }
+
+    /// PRD #1886 review (Qodo 7 and 10): remove the endpoint at `path` while
+    /// it names the inode this daemon bound there, holding the endpoint's lock
+    /// across the check and the removal, so a successor that binds the path
+    /// under the same lock cannot have its socket removed between them. When
+    /// the lock is not free within [`EXIT_UNLINK_LOCK_WAIT`] the path is left
+    /// alone: a later start's probe finds a socket nothing listens on stale.
+    pub async fn unlink_if_ours_locked(&self, path: &Path) {
+        if self.bound().is_none() {
+            return;
+        }
+        match endpoint_lock_within(&self.lock_file, EXIT_UNLINK_LOCK_WAIT).await {
+            Ok(lock) => {
+                unlink_if_ours(path, self.bound());
+                drop(lock);
+            }
+            Err(e) => warn!(
+                "leaving the attach endpoint {} in place: its lock was not free ({e})",
+                path.display()
+            ),
+        }
+    }
 }
+
+/// How long [`SupervisedEndpoint::unlink_if_ours_locked`] waits for the
+/// endpoint's lock: past a bind's bounded probe
+/// ([`crate::daemon_protocol::ENDPOINT_PROBE_TIMEOUT`]) with room to spare.
+const EXIT_UNLINK_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// [`supervise`], sharing `endpoint` with the daemon (review R9, audit A6).
 pub async fn supervise_endpoint<S, F, L, LF>(
@@ -922,6 +949,65 @@ mod tests {
                 .is_ok(),
             "the job let the endpoint lock go"
         );
+    }
+
+    /// PRD #1886 review (Qodo 10): the exit's removal of its own socket waits
+    /// for the endpoint lock. While a successor holds that lock (to bind the
+    /// path), the exiting daemon's socket stays; once the successor has
+    /// replaced it and let the lock go, the exit finds the path no longer
+    /// names its inode and leaves the successor's socket alone.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_exit_unlink_waits_for_the_endpoint_lock_and_spares_a_successor() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let ours = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+        let ours_identity = endpoint.bound();
+        assert!(ours_identity.is_some());
+        drop(ours);
+
+        // The successor's startup holds the endpoint lock.
+        let successor_lock = endpoint_lock_within(&endpoint.lock_file, Duration::from_secs(5))
+            .await
+            .expect("the successor takes the endpoint lock");
+        let exiting = tokio::spawn({
+            let (endpoint, path) = (endpoint.clone(), path.clone());
+            async move { endpoint.unlink_if_ours_locked(&path).await }
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            endpoint_identity(&path),
+            ours_identity,
+            "the exit does not remove the path while the successor holds the lock"
+        );
+        // The successor replaces the stale socket with its own, still under
+        // the lock (both exist at once, so their inode numbers differ).
+        let staged = root.path().join("successor.sock");
+        let successor = IpcListener::bind(&staged).unwrap();
+        std::fs::rename(&staged, &path).unwrap();
+        let successor_identity = endpoint_identity(&path);
+        assert_ne!(successor_identity, ours_identity);
+        drop(successor_lock);
+
+        tokio::time::timeout(Duration::from_secs(10), exiting)
+            .await
+            .expect("the exit takes the lock once it is free")
+            .unwrap();
+        assert_eq!(
+            endpoint_identity(&path),
+            successor_identity,
+            "the successor's socket is still at the path"
+        );
+        drop(successor);
+
+        // Its own socket, with the lock free, the exit does remove.
+        let ours = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+        drop(ours);
+        endpoint.unlink_if_ours_locked(&path).await;
+        assert!(!path.exists());
     }
 
     /// Audit A6: the endpoint lock is the one the path's startup lock file

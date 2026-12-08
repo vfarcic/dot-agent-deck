@@ -354,7 +354,46 @@ fn directory_record(record: &AgentRecord) -> AgentRecord {
 /// the file name with `-agent` before the extension
 /// (`dot-agent-deck-attach.sock` → `dot-agent-deck-attach-agent.sock`), and
 /// appended where there is none (a Windows pipe name).
+///
+/// PRD #1886 review (Qodo 3): on Unix, where that sibling would be longer than
+/// a socket address can be while the client path itself fits, the agent
+/// endpoint is a short name derived from the client path inside the per-user
+/// endpoint directory ([`crate::platform::paths::fallback_endpoint_dir`]), so
+/// a client path that worked before the agent endpoint existed still starts a
+/// deck. Every place that needs the agent endpoint (the daemon's bind and its
+/// recovery, a pane's environment, a restarted daemon) derives it here, so
+/// they agree.
 pub fn agent_endpoint_for(client: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        agent_endpoint_in(client, &crate::platform::paths::fallback_endpoint_dir())
+    }
+    #[cfg(not(unix))]
+    {
+        sibling_agent_endpoint(client)
+    }
+}
+
+/// [`agent_endpoint_for`] with the short per-user directory given, so a test
+/// does not depend on the process's temp directory.
+#[cfg(unix)]
+pub(crate) fn agent_endpoint_in(client: &Path, short_dir: &Path) -> PathBuf {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    let sibling = sibling_agent_endpoint(client);
+    let limit = crate::platform::ipc::max_endpoint_path_len();
+    if sibling.as_os_str().len() <= limit || client.as_os_str().len() > limit {
+        // Fits, or the client path does not fit either, so its own bind
+        // reports the length first.
+        return sibling;
+    }
+    let digest = Sha256::digest(client.as_os_str().as_bytes());
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    short_dir.join(format!("{hash}-agent.sock"))
+}
+
+/// The `-agent` sibling of `client`'s file name.
+fn sibling_agent_endpoint(client: &Path) -> PathBuf {
     let stem = client
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -567,6 +606,56 @@ mod tests {
         );
     }
 
+    /// PRD #1886 review (Qodo 3): a client path that fits the platform's
+    /// socket-address limit but whose `-agent` sibling would not gets a short,
+    /// deterministic agent endpoint in the per-user directory instead, so a
+    /// deck that started before the agent endpoint existed still starts. A
+    /// sibling that fits is unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_endpoint_that_would_not_fit_falls_back_to_a_short_per_user_path() {
+        let short_dir = Path::new("/run/user/1000/dot-agent-deck");
+        let limit = crate::platform::ipc::max_endpoint_path_len();
+        let fits = |path: &Path| path.as_os_str().len() <= limit;
+        // A client path exactly at the limit: valid itself, its sibling 6 bytes over.
+        let dir = format!("/{}", "d".repeat(40));
+        let name_len = limit - dir.len() - 1 - ".sock".len();
+        let client = PathBuf::from(format!("{dir}/{}.sock", "c".repeat(name_len)));
+        assert_eq!(client.as_os_str().len(), limit);
+        let agent = agent_endpoint_in(&client, short_dir);
+        assert_eq!(agent.parent(), Some(short_dir), "{}", agent.display());
+        assert!(fits(&agent), "{}", agent.display());
+        assert!(
+            agent
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with("-agent.sock")
+        );
+        assert_eq!(
+            agent,
+            agent_endpoint_in(&client, short_dir),
+            "deterministic"
+        );
+        let other = PathBuf::from(format!("{dir}/{}.sock", "e".repeat(name_len)));
+        assert_ne!(
+            agent_endpoint_in(&other, short_dir),
+            agent,
+            "two clients get two endpoints"
+        );
+        // A sibling that fits is the sibling, wherever the per-user directory is.
+        let near = PathBuf::from(format!("{dir}/{}.sock", "c".repeat(name_len - 6)));
+        let sibling = agent_endpoint_in(&near, short_dir);
+        assert!(fits(&sibling));
+        assert_eq!(sibling.parent(), near.parent());
+        assert_eq!(
+            sibling,
+            near.with_file_name(format!("{}-agent.sock", "c".repeat(name_len - 6)))
+        );
+        assert_eq!(agent_endpoint_for(&near), sibling);
+    }
+
     #[test]
     fn a_daemon_whose_agent_path_is_its_hook_or_client_path_refuses() {
         let error = self_collision(Path::new("/s/self-agent.sock"), Path::new("/s/self.sock"))
@@ -698,6 +787,70 @@ mod tests {
         drop(live);
         let _rebound = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
         assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+    }
+
+    /// PRD #1886 review (Qodo 2): a refused connect does not prove the entry
+    /// at the path is a stale socket. A regular file, a directory and a
+    /// symlink (even one pointing at a stale socket) are refused with an
+    /// error naming the path, and each is left exactly as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exclusive_bind_refuses_an_entry_that_is_not_a_socket() {
+        use std::os::unix::fs::MetadataExt;
+        let root = crate::test_temp::tempdir().unwrap();
+        let file = root.path().join("file.sock");
+        std::fs::write(&file, b"keep me").unwrap();
+        let dir = root.path().join("dir.sock");
+        std::fs::create_dir(&dir).unwrap();
+        let stale = root.path().join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        let link = root.path().join("link.sock");
+        std::os::unix::fs::symlink(&stale, &link).unwrap();
+        for (path, kind) in [
+            (&file, "a regular file"),
+            (&dir, "a directory"),
+            (&link, "a symlink"),
+        ] {
+            let before = std::fs::symlink_metadata(path).unwrap();
+            let err = crate::daemon_protocol::bind_endpoint_exclusive(path)
+                .err()
+                .unwrap_or_else(|| panic!("{kind} at the endpoint must not be replaced"));
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "{err}");
+            let message = err.to_string();
+            assert!(message.contains(path.to_str().unwrap()), "{message}");
+            assert!(message.contains("not a socket"), "{message}");
+            assert!(message.contains(kind), "{message}");
+            let after = std::fs::symlink_metadata(path).expect("the entry survives");
+            assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+            assert_eq!(after.file_type(), before.file_type());
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
+        assert!(stale.exists(), "the symlink's target is untouched too");
+    }
+
+    /// PRD #1886 review (Qodo 2): the unlink removes only the inode the probe
+    /// found stale. Another socket renamed over the path between the probe
+    /// and the unlink is left in place, and the bind refuses.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exclusive_bind_unlinks_only_the_inode_it_probed() {
+        use std::os::unix::fs::MetadataExt;
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let other = root.path().join("other.sock");
+        let successor = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        let successor_inode = std::fs::metadata(&other).unwrap().ino();
+        let err = crate::daemon_protocol::bind_endpoint_exclusive_after_probe(&path, || {
+            std::fs::rename(&other, &path).unwrap();
+        })
+        .err()
+        .expect("a path that changed after its probe is not unlinked");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
+        assert!(err.to_string().contains(path.to_str().unwrap()), "{err}");
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), successor_inode);
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        drop(successor);
     }
 
     /// PRD #1886 auditor P2: the exclusive bind's probe of a listener that

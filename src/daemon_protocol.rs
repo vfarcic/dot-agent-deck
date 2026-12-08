@@ -5763,8 +5763,11 @@ pub fn bind_attach_listener(path: &Path) -> io::Result<IpcListener> {
 /// the agent one) without replacing a listener that answers. An inode at
 /// `path` is probed first, for at most [`ENDPOINT_PROBE_TIMEOUT`]: one that
 /// accepts a connection belongs to a live listener, so the bind refuses with
-/// `AddrInUse` naming the path and leaves it alone. Only an inode the connect
-/// is refused at, or one gone by the time it is probed, is unlinked; a probe
+/// `AddrInUse` naming the path and leaves it alone. An entry that is not a
+/// socket (a regular file, a directory, a symlink) is never probed or
+/// unlinked: the bind refuses with `AlreadyExists` naming it. Only a socket
+/// the connect is refused at, or one gone by the time it is probed, is
+/// unlinked, and only while the path still names the inode probed; a probe
 /// that runs out of time or fails any other way proves nothing stale, so the
 /// bind refuses the same way. On the BSDs (macOS included) a listener whose
 /// accept queue is full refuses connections outright, so there such a listener
@@ -5785,10 +5788,10 @@ pub(crate) fn bind_endpoint_exclusive_after_probe(
     path: &Path,
     after_probe: impl FnOnce(),
 ) -> io::Result<IpcListener> {
-    if crate::platform::ipc::stale_endpoint_artifact(
-        crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
-        path,
-    ) {
+    // PRD #1886 review (Qodo 2): a refused connect does not prove the entry
+    // is a stale socket (a regular file refuses a connect too), so only a
+    // socket is ever probed, and the unlink removes only the inode probed.
+    if let Some(probed) = existing_socket(path)? {
         match probe_endpoint(path, ENDPOINT_PROBE_TIMEOUT) {
             EndpointProbe::Stale => {}
             EndpointProbe::Live => {
@@ -5813,12 +5816,70 @@ pub(crate) fn bind_endpoint_exclusive_after_probe(
             }
         }
         after_probe();
-        crate::platform::ipc::remove_stale_endpoint(
-            crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
-            path,
-        )?;
+        match crate::attach_recovery::endpoint_identity(path) {
+            // Gone already: nothing to unlink.
+            None => {}
+            Some(now) if now == probed => match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            },
+            Some(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "address already in use (AddrInUse): the endpoint at {} was replaced \
+                         while it was probed; refusing to remove it",
+                        path.display()
+                    ),
+                ));
+            }
+        }
     }
     IpcListener::bind(path)
+}
+
+/// What is at a daemon endpoint's `path` before an exclusive bind: nothing
+/// (`None`), or a socket, with its device and inode. Any other entry, a
+/// symlink included, is refused with `AlreadyExists` naming the path and
+/// what it is, so the bind never removes a file it did not make (PRD #1886
+/// review, Qodo 2).
+#[cfg(unix)]
+fn existing_socket(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let file_type = meta.file_type();
+    if file_type.is_socket() {
+        return Ok(Some((meta.dev(), meta.ino())));
+    }
+    let what = if file_type.is_symlink() {
+        "a symlink"
+    } else if file_type.is_dir() {
+        "a directory"
+    } else if file_type.is_file() {
+        "a regular file"
+    } else {
+        "another kind of file"
+    };
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "{} is not a socket ({what}); refusing to replace it. Move it away, or start \
+             the daemon with another attach socket path",
+            path.display()
+        ),
+    ))
+}
+
+/// A pipe name has no entry to inspect: the pipe's first-instance flag
+/// refuses a name another server holds.
+#[cfg(not(unix))]
+fn existing_socket(_path: &Path) -> io::Result<Option<(u64, u64)>> {
+    Ok(None)
 }
 
 /// PRD #1886 (design 4.6, auditor P2): the longest [`bind_endpoint_exclusive`]

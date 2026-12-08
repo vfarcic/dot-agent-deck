@@ -90,7 +90,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** none; isolated daemon processes.
-- **Asserts:** a second daemon whose client path equals the first daemon's agent path, or whose derived agent path equals the first's client path, exits nonzero with AddrInUse naming the path and preserves the live socket's device/inode and authority. A hook path equal to the same daemon's derived agent path also refuses startup.
+- **Asserts:** a second daemon whose client path equals the first daemon's agent path, or whose derived agent path equals the first's client path, exits nonzero with AddrInUse naming the path and preserves the live socket's device/inode and authority. A hook path equal to the same daemon's derived agent path also refuses startup. A startup that fails on its agent endpoint after binding its client endpoint leaves no client socket behind.
 - **Does not assert:** simultaneous racing binds, late predecessor unlink, named pipes or an agent path equal to its own client path (the specified suffix derivation cannot produce that equality).
 - **Platform coverage:** mac+linux.
 
@@ -106,6 +106,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** none; explicit stop and relaunch of isolated daemon processes.
 - **Asserts:** after the original daemon exits, a fresh daemon on the same hook and client addresses serves client reads on its client listener and refuses them on its derived agent listener.
 - **Does not assert:** the Installed successor restart path, restored pane kind or replayed environments; this fixture disables automatic agent restoration.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/004 — A client path at the socket-address limit still starts, with a short agent endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** a daemon whose client socket path is exactly as long as `sun_path` allows starts and answers Hello; an agent pane is handed a short `-agent.sock` endpoint inside the per-user endpoint directory under the daemon's `TMPDIR`, within the limit, and that endpoint refuses a client-only read.
+- **Does not assert:** a per-user directory another user holds, or a `TMPDIR` so long that the fallback does not fit either.
 - **Platform coverage:** mac+linux.
 
 #### control-plane/kind
@@ -203,6 +210,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** none.
 - **Asserts:** unsafe controls and direction characters disappear, labels stay quoted on single rows, and the complete warning, both choices and key hints remain visible with a long folder.
 - **Does not assert:** daemon label transport (consent/009 and consent-tui/003 cover it).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/003 — In a short terminal the choices and key hints keep their rows.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
+- **Agent:** none.
+- **Asserts:** at 80 columns and 6 to 14 rows, both choices, the key hints and the pane row are drawn; at 8 rows the warning is cut and ends in an ellipsis.
+- **Does not assert:** a screen too short for the choices themselves (under six rows), or input handling.
 - **Platform coverage:** all.
 
 #### control-plane/live
