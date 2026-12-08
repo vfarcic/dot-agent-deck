@@ -27319,7 +27319,7 @@ mod spawn_tests {
 
         // Poll for the idle baseline — right after spawn the shell may not
         // have claimed the foreground pgid yet.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut idle_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         while idle_pgid != Some(shell_pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -27334,10 +27334,17 @@ mod spawn_tests {
         // Start a foreground job that keeps running, so it becomes the new
         // foreground pgid until it exits.
         let mut writer = pair.master.take_writer().expect("take_writer");
-        writer.write_all(b"sleep 5\n").expect("write sleep command");
+        writer
+            .write_all(b"sleep 60\n")
+            .expect("write sleep command");
         writer.flush().expect("flush");
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // Ten seconds, not two: on a loaded macOS runner `/bin/sh` once took
+        // longer than two seconds to fork the job (main run 48152229111). The
+        // poll returns as soon as the pgid moves, so the bound costs a passing
+        // run nothing, and `sleep 60` outlasts it so the job is still in the
+        // foreground when it does; the force-kill below ends it either way.
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut busy_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         while busy_pgid == Some(shell_pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -27350,11 +27357,11 @@ mod spawn_tests {
         );
 
         // A single-pid `child.kill()` (SIGHUP) only reaches `/bin/sh` itself,
-        // not the still-running `sleep 5` foreground job it forked into its
+        // not the still-running `sleep 60` foreground job it forked into its
         // own process group — `sh` then blocks in its own `wait()` for that
         // child, so a plain `child.wait()` here would hang for the rest of
-        // the 5 s sleep. `force_kill_child_and_wait` reaches the whole group
-        // (`killpg(SIGKILL)`, same as production teardown), so `sleep 5`
+        // the 60 s sleep. `force_kill_child_and_wait` reaches the whole group
+        // (`killpg(SIGKILL)`, same as production teardown), so `sleep 60`
         // dies too and this returns promptly. Drop the writer/master first
         // per that function's own doc, so any PTY I/O they're blocked on
         // unblocks before the kill.
