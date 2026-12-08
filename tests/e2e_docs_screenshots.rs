@@ -3870,3 +3870,157 @@ fn docs_screenshot_saved_team_later_start() {
             && !grid.contains("was not started again")
     });
 }
+
+/// The folder the stop-question scenes show for the asking agent, set as its
+/// label so no temp path reaches the image; the desktop half shows the same.
+const AGENT_PERMISSION_FOLDER: &str = "/home/dev/storefront";
+/// The asking pane's name in both halves of the scenes.
+const AGENT_PERMISSION_PANE: &str = "coder";
+
+/// PRD #1886 part B: a deck whose `coder` agent has just run `daemon stop`,
+/// with the one-time "Let agents stop the deck?" question open in the TUI.
+/// The stand-in waits for its label to be set, then runs the deck's own
+/// `daemon stop` from inside its pane, as an agent does, and sleeps.
+fn agent_permission_question() -> TuiDeck {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    let trigger = deck.home_dir().join("ask-to-stop");
+    let command = format!(
+        "while [ ! -e {trigger} ]; do sleep 0.1; done; {bin} daemon stop; exec sleep 600",
+        trigger = shell_word(&trigger),
+        bin = shell_word(common::contained_deck_binary()),
+    );
+    let cwd = deck.home_dir().to_string_lossy().into_owned();
+    let start: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op":"start-agent",
+            "command": common::capability_export_command(&command),
+            "cwd": cwd, "rows": 40, "cols": 120, "agent_type": "claude_code",
+            "env": [["DOT_AGENT_DECK_PANE_ID", AGENT_PERMISSION_PANE]],
+            "display_name": AGENT_PERMISSION_PANE}))
+        .expect("a start-agent request");
+    let started = common::attach_request_on(deck.attach_socket_path(), &start)
+        .expect("start the stand-in agent");
+    assert!(started.ok, "stand-in spawn: {:?}", started.error);
+    let id = started.id.expect("the started agent's id");
+    let label: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op":"set-agent-label", "id": id,
+            "display_name": AGENT_PERMISSION_PANE, "cwd": AGENT_PERMISSION_FOLDER}))
+        .expect("a set-agent-label request");
+    let labelled = common::attach_request_on(deck.attach_socket_path(), &label)
+        .expect("label the stand-in agent");
+    assert!(labelled.ok, "label: {:?}", labelled.error);
+    std::fs::write(&trigger, b"").expect("release the stand-in's stop");
+    deck.wait_for_string("Let agents stop the deck?");
+    deck
+}
+
+/// The question as it opens, Keep it to me focused.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_prompt() {
+    let deck = agent_permission_question();
+    capture(&deck, "agent-permission-prompt", |grid| {
+        grid.contains("Let agents stop the deck?")
+            && grid.contains(&format!("An agent in pane “{AGENT_PERMISSION_PANE}”"))
+            && grid.contains(&format!("Folder: “{AGENT_PERMISSION_FOLDER}”"))
+            && grid.contains("Keep it to me")
+            && grid.contains("Let agents stop the deck ")
+            && grid.contains("k keep it to me")
+    });
+}
+
+/// Scenario: An agent in pane `coder` runs `daemon stop` and the one-time
+/// Let agents stop the deck? question opens; the terminal is then shrunk to
+/// 40 columns by 6 rows, too small for the pane and folder rows, both
+/// choices and the key hints. The prompt shows "Enlarge the terminal to
+/// answer." and Esc decide later instead of a partial question (PR #2733
+/// audit P2).
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_too_small() {
+    let mut deck = agent_permission_question();
+    deck.resize(40, 6);
+    capture(&deck, "agent-permission-too-small", |grid| {
+        grid.contains("Enlarge the terminal")
+            && grid.contains("Esc decide later")
+            && !grid.contains("Keep it to me")
+    });
+}
+
+/// Hold the open question until its keys arm, so the next key answers it.
+fn arm_agent_permission_question(deck: &TuiDeck) {
+    deck.wait_until_grid_then_hold(
+        "stop question while its keys arm",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
+        |grid| grid.contains("Let agents stop the deck?"),
+    );
+}
+
+/// The Let agents stop the deck button as the prompt draws it.
+const AGENT_PERMISSION_ALLOW_BUTTON: &str = "[ Let agents stop the deck ]";
+
+/// Scenario: An agent in pane `coder` runs `daemon stop` and the one-time
+/// Let agents stop the deck? question opens; once its keys arm, `k` is
+/// pressed. The question closes and the status line says stopping the deck
+/// stays with the user.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_kept() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"k");
+    capture(&deck, "agent-permission-kept", |grid| {
+        grid.contains("Stopping the deck stays with you.")
+            && !grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_PANE)
+    });
+}
+
+/// Scenario: The `coder` agent's `daemon stop` opens the Let agents stop the
+/// deck? question; once its keys arm, `Tab` is pressed. The focus moves from
+/// Keep it to me to Let agents stop the deck, and nothing is answered yet.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_allow_focused() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"\t");
+    let focused = |deck: &TuiDeck| {
+        deck.visible_text_cell_styles(AGENT_PERMISSION_ALLOW_BUTTON)
+            .is_some_and(|cells| {
+                cells
+                    .iter()
+                    .all(|cell| cell.bgcolor == vt100::Color::Idx(3))
+            })
+    };
+    assert!(
+        common::wait_until(common::child_boot_budget(), || focused(&deck)),
+        "Tab must move the focus to Let agents stop the deck"
+    );
+    capture(&deck, "agent-permission-allow-focused", |grid| {
+        grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_ALLOW_BUTTON)
+            && grid.contains("[ Keep it to me ]")
+    });
+    assert!(
+        focused(&deck),
+        "the focus must stay on Let agents stop the deck"
+    );
+}
+
+/// Scenario: The `coder` agent's `daemon stop` opens the Let agents stop the
+/// deck? question; once its keys arm, `a` is pressed. The question closes and
+/// the status line says agents may now stop the deck.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_allowed() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"a");
+    capture(&deck, "agent-permission-allowed", |grid| {
+        grid.contains("Agents may now stop the deck.")
+            && !grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_PANE)
+    });
+}

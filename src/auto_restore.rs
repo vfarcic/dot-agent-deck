@@ -3331,6 +3331,7 @@ mod tests {
         LaunchRead {
             records: agents
                 .map(|agent| LaunchRecord {
+                    pane_kind: None,
                     v: crate::launch_records::SCHEMA_VERSION,
                     work: work(),
                     attempt: attempt(agent),

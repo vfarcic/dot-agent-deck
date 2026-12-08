@@ -1,0 +1,35 @@
+---
+source: tests/render_agent_permission_prompt.rs
+expression: screen
+---
+
+
+
+
+
+
+
+
+┌ Let agents stop the deck? ───────────────────────────────┐
+│ An agent in pane “agent<b>bold…” asked to stop the deck. │
+│ Folder: “/srv/<b>bold</b> **md** \x1b[31m/xxxxxxxxxxxx…” │
+│                                                          │
+│ Stopping the deck stops every agent it runs. DOT Deck    │
+│ now leaves this to you, in the TUI, the desktop app or a │
+│ terminal outside the deck, unless you let agents do it   │
+│ too. DOT Deck remembers your answer and won't ask again. │
+│                                                          │
+│ [ Keep it to me ]   [ Let agents stop the deck ]         │
+│                                                          │
+│ k keep it to me · a let agents · Esc decide later        │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+Highlighted (black on yellow, bold): [ Keep it to me ]

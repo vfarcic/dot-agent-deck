@@ -257,35 +257,6 @@ ready = base / (name + '.ready')
 ready.write_text(json.dumps(dict(os.environ)))
 while not (base / (name + '.go')).exists(): time.sleep(.02)
 data = json.loads((base / (name + '.fixture')).read_text())
-child = base / (name + '.child')
-if child.exists():
-    import socket, struct
-    config = json.loads(child.read_text())
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(20)
-        connection.connect(config['socket'])
-        def exact(n):
-            result = b''
-            while len(result) < n:
-                part = connection.recv(n - len(result))
-                assert part, 'attach connection ended early'
-                result += part
-            return result
-        def request(value):
-            payload = json.dumps(value).encode()
-            connection.sendall(struct.pack('>BI', config['request_kind'], len(payload)) + payload)
-            kind, size = struct.unpack('>BI', exact(5))
-            assert kind == config['response_kind'], kind
-            reply = json.loads(exact(size))
-            assert reply['ok'], reply
-            return reply
-        request(config['hello'])
-        value = config['start']
-        # Model the environment an agent actually inherits when starting work.
-        for key in ('DOT_AGENT_DECK_USAGE_FILE', 'OTEL_RESOURCE_ATTRIBUTES'):
-            if key in os.environ: value['env'].append([key, os.environ[key]])
-        reply = request(value)
-        (base / (name + '.child-id')).write_text(reply['id'])
 if kind in ('pi', 'opencode'):
     target = os.environ.get('DOT_AGENT_DECK_USAGE_FILE')
 else:
@@ -866,11 +837,10 @@ fn telemetry_usage_006_content_is_excluded_from_usage_exports() {
     );
 }
 
-/// Scenario: A synthetic Pi parent starts a second Pi pane from inside its own process and passes along its inherited telemetry environment. Parent and child append different usage, and the receiver must associate each model total with its own run id rather than combining them.
+/// Scenario: A synthetic Pi parent records its telemetry environment, which a person's client passes to a second Pi pane's spawn request. Parent and child append different usage, and the receiver must associate each model total with its own run id rather than combining them.
 #[spec("telemetry/usage/008")]
 #[test]
 fn telemetry_usage_008_child_usage_has_its_own_run_identity() {
-    use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, PROTOCOL_VERSION};
     let receiver = Receiver::start();
     let deck = launch(&receiver);
     let child_name = "pi-child";
@@ -883,13 +853,6 @@ fn telemetry_usage_008_child_usage_has_its_own_run_identity() {
         .to_string(),
     )
     .unwrap();
-    std::fs::write(deck.workdir().join("pi-parent.child"),json!({
-        "socket":deck.attach_socket_path(),"request_kind":KIND_REQ,"response_kind":KIND_RESP,
-        "hello":{"op":"hello","client_version":PROTOCOL_VERSION,"follow_on":true},
-        "start":{"op":"start-agent","command":format!("python3 usage-standin.py {child_name} pi"),
-            "cwd":deck.workdir(),"display_name":child_name,"agent_type":"pi",
-            "env":[["DOT_AGENT_DECK_PANE_ID","usage-child"]]}
-    }).to_string()).unwrap();
     let parent = fixture_run(
         &deck,
         &receiver,
@@ -902,6 +865,35 @@ fn telemetry_usage_008_child_usage_has_its_own_run_identity() {
         })],
         deck.workdir(),
     );
+    let parent_environment: Value =
+        serde_json::from_slice(&std::fs::read(deck.workdir().join("pi-parent.ready")).unwrap())
+            .unwrap();
+    // Dispatch goes through the hook socket and has no spawn-env field. A
+    // command-prefix assignment would override the already sanitized child
+    // environment, bypassing the boundary this regression protects (#1858).
+    // Use the person's client instead: agents cannot issue StartAgent, and
+    // passing the parent's real values in env still exercises spawn isolation.
+    let mut env = vec![("DOT_AGENT_DECK_PANE_ID".into(), "usage-child".into())];
+    for key in ["DOT_AGENT_DECK_USAGE_FILE", "OTEL_RESOURCE_ATTRIBUTES"] {
+        env.push((key.into(), parent_environment[key].as_str().unwrap().into()));
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(
+            DaemonClient::new(deck.attach_socket_path().to_path_buf()).start_agent(
+                StartAgentOptions {
+                    command: Some(format!("python3 usage-standin.py {child_name} pi")),
+                    cwd: Some(deck.workdir().to_string_lossy().into_owned()),
+                    display_name: Some(child_name.into()),
+                    agent_type: Some(AgentType::Pi),
+                    env,
+                    ..Default::default()
+                },
+            ),
+        )
+        .expect("a person's client starts the child with inherited telemetry env");
     let ready = deck.workdir().join(format!("{child_name}.ready"));
     assert!(
         common::wait_until(WAIT, || std::fs::read_to_string(&ready)
@@ -912,6 +904,10 @@ fn telemetry_usage_008_child_usage_has_its_own_run_identity() {
     );
     let environment: Value =
         serde_json::from_str(&std::fs::read_to_string(ready).unwrap()).unwrap();
+    assert_ne!(
+        environment["DOT_AGENT_DECK_USAGE_FILE"], parent_environment["DOT_AGENT_DECK_USAGE_FILE"],
+        "child usage must not append to the parent's channel"
+    );
     let child_id = environment["OTEL_RESOURCE_ATTRIBUTES"]
         .as_str()
         .unwrap()

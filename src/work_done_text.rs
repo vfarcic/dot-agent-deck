@@ -132,9 +132,10 @@ pub fn deck_unavailable(dir: &str) -> String {
     format!(
         "{NOTHING}: the deck daemon hit an internal error and has stopped taking reports (its \
          log has the details). This attempt saved nothing new. The daemon does not recover from \
-         this by itself: restart it to take reports again (dot-agent-deck daemon stop, then start \
-         the deck; stopping the daemon also stops the agents it runs). dot-agent-deck daemon \
-         stop refuses while orchestration roles that would not come back with their \
+         this by itself: ask the person to restart it to take reports again (dot-agent-deck daemon \
+         stop, then start the deck; stopping the daemon also stops the agents it runs). From an \
+         agent's pane the stop is refused until the person lets agents stop the deck, which \
+         DOT Deck asks them once. dot-agent-deck daemon stop refuses while orchestration roles that would not come back with their \
          conversation are live, and forcing it leaves those orchestrations unable to delegate: \
          read 'The deck stopped taking reports or \
          dispatches' in dot-agent-deck docs troubleshooting-orchestration first. Reports it \

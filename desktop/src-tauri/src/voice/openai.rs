@@ -395,6 +395,8 @@ mod tests {
                 "start_new_agent",
                 "discard_new_agent",
                 "approve_project_commands",
+                "keep_deck_stop_to_me",
+                "let_agents_stop_deck",
                 "show_approval_request",
                 "star_repo",
                 "remind_star_later",

@@ -415,6 +415,44 @@ export interface ConnectionView {
    * from a deck too old to raise them.
    */
   trustRequests?: TrustRequest[];
+  /**
+   * PRD #1886 part B — the deck's one-time question about agents stopping it:
+   * the questions waiting for the user, and the stored answer. Absent from a
+   * deck too old to ask, and from one that is not connected.
+   */
+  agentPermissions?: AgentPermissions;
+}
+
+/** PRD #1886 part B — one waiting "Let agents stop the deck?" question. */
+export interface AgentPermissionRequest {
+  /** Verbatim: what an answer names, never shown. */
+  requestId: string;
+  /** The permission asked for; `stop-deck` is the one there is. */
+  key: string;
+  /** Verbatim: the asking pane's id, never shown. */
+  paneId: string;
+  /** The asking pane's name, already one safe line; shown through `paneLabel` again. */
+  paneName: string;
+  /** The asking pane's folder, as `paneName`, through `folderLabel`. */
+  folder: string;
+  askedAt: string;
+}
+
+/** PRD #1886 part B — a deck's questions and stored answer. */
+export interface AgentPermissions {
+  /** Moves on every agent's attempt and every answer: a dismissed question opens again when an agent asks again. */
+  revision: number;
+  requests: AgentPermissionRequest[];
+  /** The stored answer; absent while the question is unanswered. */
+  stopDeckAllowed?: boolean;
+}
+
+/** PRD #1886 part B — the deck's reply to an answer. */
+export interface AgentPermissionAnswer {
+  /** What the deck now holds: `true` when agents may stop it. */
+  allowed: boolean;
+  /** Another client answered first, and `allowed` is that answer. */
+  alreadyAnswered: boolean;
 }
 
 /**
@@ -2515,6 +2553,15 @@ export interface DeckRuntimeState {
    * without it shows no request.
    */
   denyTrustRequest?: (deckId: string, id: number, digest: string) => Promise<void>;
+  /**
+   * PRD #1886 part B — answer the deck `deckId`'s question `requestId`:
+   * `allow` lets agents stop the deck from now on. The deck stores it for
+   * good. Optional for the reason the ones above are; a runtime without it
+   * shows no question.
+   */
+  answerAgentPermission?: (deckId: string, requestId: string, allow: boolean) => Promise<AgentPermissionAnswer>;
+  /** PRD #1886 part B — tell voice whether the question's dialog is open, so its two spoken answers are offered exactly then. */
+  declareAgentPermissionDialog?: (open: boolean) => Promise<void>;
   /**
    * PRD #2174 — whether this launch shows the star reminder, and the user's
    * choice in it. Optional for the reason the two above are; a runtime

@@ -40,6 +40,7 @@ vi.mock("./TerminalViewport", () => ({
 import { DeckShell as AppDeckShell } from "../App";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { useProjectTrustReview, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
+import { AGENT_PERMISSION_CHANGED, AGENT_PERMISSION_KEYS_ARM_MS } from "../lib/agentPermissions";
 
 /** Existing deck-specific voice cases enter the deck explicitly. */
 function DeckShell(props: Parameters<typeof AppDeckShell>[0]) {
@@ -56,6 +57,7 @@ import {
   VOICE_DICTATION_SEND_MS,
   VOICE_DICTATION_SUBMIT,
   VOICE_INTERRUPT_REPEAT_MS,
+  VOICE_CHAIN_SETTLE_MS,
   VOICE_JOIN_WINDOW_MS,
   VOICE_STATUS_POLL_MS,
   VOICE_SUBMIT_SETTLE_MS,
@@ -2493,6 +2495,758 @@ describe("voice control panel", () => {
     expect(screen.getByTestId("project-trust-project")).toHaveTextContent("/work/b");
     expect(screen.getByText(REVIEW_MOVED_ON)).toBeInTheDocument();
     await act(async () => { fireEvent.click(within(screen.getByTestId("project-trust-dialog")).getByRole("button", { name: "Cancel" })); await Promise.resolve(); });
+  });
+
+  /** Two connected decks, each asking the "Let agents stop the deck?" question, deck A shown first while it asks. */
+  function askingFleet(base: VoiceRuntime, aAsking: boolean, revisionA = 1): VoiceRuntime["fleet"] {
+    const ask = (requestId: string, paneName: string) => ({ requestId, key: "stop-deck", paneId: "p-1", paneName, folder: "/srv/app", askedAt: "2026-12-08T00:00:00Z" });
+    const [deck] = base.fleet;
+    return [
+      { ...deck, connection: { ...deck.connection, agentPermissions: { revision: revisionA, requests: aAsking ? [ask("aa".repeat(16), "coder on A")] : [], stopDeckAllowed: aAsking ? undefined : false } } },
+      { ...deck, connection: { ...deck.connection, deckId: "lab-deck", agentPermissions: { revision: 1, requests: [ask("bb".repeat(16), "coder on B")] } } },
+    ] as unknown as VoiceRuntime["fleet"];
+  }
+
+  const LET_AGENTS_STOP = { kind: "dispatch" as const, transcript: "let agents stop the deck", action: "let_agents_stop_deck", invoke: "letAgentsStopDeck", params: [], sentence: "Letting agents stop the deck." };
+
+  /**
+   * PR #2733 review (Qodo, inline 4840424269). Scenario: deck A's "Let agents
+   * stop the deck?" question is on screen and the user says "let agents stop
+   * the deck"; while the words are still being transcribed, another client
+   * answers deck A and deck B's question takes its place. When the
+   * transcription completes, neither deck is answered, and the user is told
+   * the question changed after they spoke.
+   */
+  it("answers neither deck's stop question when another deck's replaced it during transcription", async () => {
+    vi.useFakeTimers();
+    const voice = automaticVoice(heard("let agents stop the deck"));
+    let finish: (value: VoiceTranscriptionDto) => void = () => {};
+    voice.voiceStop.mockImplementation(() => new Promise<VoiceTranscriptionDto>((resolve) => { finish = resolve; }));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+
+    /* Another client answers deck A while the words are transcribed. */
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await act(async () => { finish(transcription(heard("let agents stop the deck"))); await Promise.resolve(); });
+    await flush();
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+  });
+
+  /** {@link askingFleet} with only deck A able to ask: deck B has no question. */
+  function aloneFleet(base: VoiceRuntime, revisionA: number): VoiceRuntime["fleet"] {
+    return askingFleet(base, true, revisionA).map((deck, at) => at === 0 ? deck : { ...deck, connection: { ...deck.connection, agentPermissions: { revision: 1, requests: [] } } }) as unknown as VoiceRuntime["fleet"];
+  }
+
+  /** A microphone whose one stop waits for the test: `finish` hands it the transcription. */
+  function pendingStopVoice(said: string) {
+    const voice = automaticVoice(heard(said));
+    const stop: { finish: (value: VoiceTranscriptionDto) => void } = { finish: () => {} };
+    voice.voiceStop.mockImplementation(() => new Promise<VoiceTranscriptionDto>((resolve) => { stop.finish = resolve; }));
+    return { voice, finish: () => stop.finish(transcription(heard(said))) };
+  }
+
+  /** The user puts the stop question away with Esc, once its keys have armed. */
+  async function putQuestionAway() {
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENT_PERMISSION_KEYS_ARM_MS * 2); });
+    await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); await Promise.resolve(); await Promise.resolve(); });
+  }
+
+  /**
+   * PR #2733 audit round 6, P2. Scenario: deck A's stop question is on screen
+   * and the user says "let agents stop the deck"; while the words are being
+   * transcribed, they press Esc, and an agent asks again, so the same
+   * question comes back. When the transcription completes, nothing is
+   * answered and the user is told the question changed.
+   */
+  it("does not answer a stop question put away and asked again while its answer was transcribed", async () => {
+    vi.useFakeTimers();
+    const { voice, finish } = pendingStopVoice("let agents stop the deck");
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 1) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+
+    await putQuestionAway();
+    expect(screen.queryByTestId("agent-permission-pane")).toBeNull();
+    view.rerender(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await act(async () => { finish(); await Promise.resolve(); });
+    await flush();
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 audit round 6, P2. Scenario: deck A's stop question is on screen
+   * and the user says "let agents stop the deck"; while the answer is being
+   * worked out (after the transcription), they press Esc and an agent asks
+   * again, so the same question comes back. When the answer arrives, nothing
+   * is answered and the user is told the question changed.
+   */
+  it("does not answer a stop question put away and asked again while its answer was resolved", async () => {
+    vi.useFakeTimers();
+    const voice = automaticVoice(heard("let agents stop the deck"));
+    const { resolveVoice, settle } = deferredResolver();
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 1) }} />);
+
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    await flush();
+    expect(resolveVoice).toHaveBeenCalledWith("let agents stop the deck");
+
+    await putQuestionAway();
+    view.rerender(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await settle(result(LET_AGENTS_STOP));
+    await flush();
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 audit round 6, P2. Scenario: decks A and B both ask, A's question
+   * on screen; the user says "let agents stop the deck", and while the words
+   * are transcribed they press Esc (B's question shows), then an agent on A
+   * asks again (A's question is back). When the transcription completes,
+   * neither deck is answered and the user is told the question changed.
+   */
+  it("answers neither deck when the stop question went from A to B and back while the answer was transcribed", async () => {
+    vi.useFakeTimers();
+    const { voice, finish } = pendingStopVoice("let agents stop the deck");
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+
+    await putQuestionAway();
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await act(async () => { finish(); await Promise.resolve(); });
+    await flush();
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 audit round 6, P2 (control). Scenario: deck A's stop question is
+   * on screen and the user says "let agents stop the deck"; while the words
+   * are transcribed, the deck's state moves on (its revision changes) but the
+   * same question stays on screen throughout. When the transcription
+   * completes, deck A is answered.
+   */
+  it("answers a stop question that stayed on screen while the app redrew it during transcription", async () => {
+    vi.useFakeTimers();
+    const { voice, finish } = pendingStopVoice("let agents stop the deck");
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 1) }} />);
+
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+
+    view.rerender(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 2) }} />);
+    view.rerender(<DeckShell runtime={{ ...base, fleet: aloneFleet(base, 3) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await act(async () => { finish(); await Promise.resolve(); });
+    await flush();
+
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+    expect(screen.queryByText(AGENT_PERMISSION_CHANGED)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review (Qodo, inline 4840424269). Scenario: the user says "let
+   * agents" while deck A's question is on screen, pauses, and deck B's
+   * question replaces it before they finish with "stop the deck". The two
+   * halves are joined, but they were spoken against different questions, so
+   * neither deck is answered and the user is told the question changed.
+   */
+  it("answers neither deck's stop question from words joined across a change of question", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([
+      { outcome: heard("let agents") },
+      { outcome: heard("stop the deck"), status: { speech: true } },
+    ]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => (
+      /^let agents stop the deck$/i.test(utterance)
+        ? result({ ...LET_AGENTS_STOP, transcript: utterance })
+        : result({ kind: "no_match", transcript: utterance, sentence: `Heard: “${utterance}” — no matching action.` })
+    ));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS * 2); });
+    await flush();
+
+    expect(resolveVoice.mock.calls.map(([utterance]) => utterance)).toContain("let agents stop the deck");
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * A microphone whose status reads the test answers by hand, in any order:
+   * each poll's read waits in `pending` until `answer` resolves it. Its stops
+   * answer `outcomes` in turn.
+   */
+  function handVoice(outcomes: VoiceTranscriptionOutcomeDto[]) {
+    const pending: Array<(status: Partial<VoiceStatusDto>) => void> = [];
+    const voiceStart = vi.fn(async () => voiceStatus({ state: "recording", available: true, backend: "remote" }));
+    let stopped = 0;
+    const voice = voiceControls({
+      voiceStart,
+      voiceStatus: vi.fn(() => voiceStart.mock.calls.length === 0
+        ? Promise.resolve(voiceStatus({ available: true, backend: "remote" }))
+        : new Promise<VoiceStatusDto>((resolve) => {
+          pending.push((status) => resolve(voiceStatus({ state: "recording", available: true, backend: "remote", ...status })));
+        })),
+      voiceStop: vi.fn(async () => transcription(outcomes[Math.min(stopped++, outcomes.length - 1)])),
+    });
+    /** One more poll tick: its read joins `pending`, and its index is returned. */
+    const tick = async () => {
+      const before = pending.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+      expect(pending.length).toBe(before + 1);
+      return before;
+    };
+    const answer = async (index: number, status: Partial<VoiceStatusDto>) => {
+      await act(async () => { pending[index](status); await Promise.resolve(); });
+      await flush();
+    };
+    /** How many status reads have been asked so far. */
+    const reads = () => pending.length;
+    return { voice, tick, answer, reads };
+  }
+
+  /**
+   * PR #2733 audit P1. Scenario: a runtime that reports no speech detection
+   * at all (`speech` omitted) is recording while deck A's stop question is on
+   * screen; deck B's question replaces it before the recording's done status
+   * arrives. Neither deck is answered, and the user is told the question
+   * changed.
+   */
+  it("audit_no_speech_runtime_must_not_answer_a_replacement_question", async () => {
+    vi.useFakeTimers();
+    const voice = automaticVoice(heard("let agents stop the deck"));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await completeAutomaticUtterance(voice);
+    await flush();
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 audit P1. Scenario: a status read asked while deck A's question
+   * showed and nobody had spoken comes back late, saying `speech: false`,
+   * after the user spoke and deck B's question replaced A's; the recording
+   * then ends with `speech: true`. Neither deck is answered.
+   */
+  it("audit_delayed_no_speech_status_must_not_rebind_spoken_answer", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    const silentRead = await tick();
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    await answer(silentRead, { speech: false });
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 audit P1. Scenario: two status reads overlap while deck A's
+   * question shows; the newer says `speech: true` first, deck B's question
+   * replaces A's, and only then does the older read return `speech: false`.
+   * When the recording ends, neither deck is answered.
+   */
+  it("answers neither deck's stop question when an older silent status arrives after a newer speaking one", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    const older = await tick();
+    const newer = await tick();
+    await answer(newer, { speech: true });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    await answer(older, { speech: false });
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 review (Qodo, inline 4841109693). Scenario: the user switches
+   * from deck A's stop question to deck B's while the microphone records,
+   * before it has reported any speech (it says `speech: false`), then speaks
+   * "let agents stop the deck". Neither deck is answered and the user is told
+   * the question changed; saying it again, in the next recording segment,
+   * answers deck B.
+   */
+  it("answers neither deck when the question changes while recording, then answers the next utterance", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck"), heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await answer(await tick(), { speech: false });
+    await answer(await tick(), { speech: true });
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+
+    /* The next utterance's segment started after the change: it answers B. */
+    await answer(await tick(), { state: "done", speech: true });
+    expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith("lab-deck", "bb".repeat(16), true);
+  });
+
+  /**
+   * PR #2733 review R1. Scenario: with deck A's stop question on screen, the
+   * user says "open the overview and let agents stop the deck"; the first
+   * step runs, and deck B's question replaces A's before the second step.
+   * The second step answers neither deck, and the row says it was refused
+   * and that the first step ran.
+   */
+  it("holds a chain's later stop-question step to the question the sentence was spoken against", async () => {
+    vi.useFakeTimers();
+    const said = "open the overview and let agents stop the deck";
+    const voice = automaticVoice(heard(said));
+    type ChainStep = Extract<VoiceResultDto["outcome"], { kind: "chain" }>["steps"][number];
+    const steps: ChainStep[] = [
+      { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "deck" },
+      { said: "let agents stop the deck", action: "let_agents_stop_deck", invoke: "letAgentsStopDeck", params: [], sentence: "Letting agents stop the deck.", screen: "overview" },
+    ];
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result({ kind: "chain", transcript: said, steps, sentence: "Opening the agent dashboard, then letting agents stop the deck." })), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    await flush();
+    expect(screen.getAllByTestId("overview-table-region").length).toBeGreaterThan(0);
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CHAIN_SETTLE_MS * 2); });
+    await flush();
+
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-report")).toHaveTextContent("Step 2 (“let agents stop the deck”) was refused: the question on screen changed around the time you spoke. Step 1 (“open the overview”) ran.");
+  });
+
+  /**
+   * PR #2733 review R7. Scenario: the user says "um" while deck A's question
+   * is replaced by deck B's, then, in the next recording segment, "let agents
+   * stop the deck". The joined sentence matches nothing, so the new words are
+   * tried alone; they were spoken entirely against deck B's question, so
+   * they answer deck B.
+   */
+  it("answers with the new words' own question when a joined sentence falls back to them", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([
+      { outcome: heard("um"), status: { speech: true } },
+      { outcome: heard("let agents stop the deck"), status: { speech: true } },
+    ]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => (
+      /^let agents stop the deck$/i.test(utterance)
+        ? result({ ...LET_AGENTS_STOP, transcript: utterance })
+        : result({ kind: "no_match", transcript: utterance, sentence: `Heard: “${utterance}” — no matching action.` })
+    ));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    await completeAutomaticUtterance(voice);
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS * 2); });
+    await flush();
+
+    expect(resolveVoice.mock.calls.map(([utterance]) => utterance)).toEqual(["um", "um let agents stop the deck", "let agents stop the deck"]);
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith("lab-deck", "bb".repeat(16), true);
+  });
+
+  /** Both decks of {@link askingFleet}, neither asking the "Let agents stop the deck?" question. */
+  function quietFleet(base: VoiceRuntime): VoiceRuntime["fleet"] {
+    return askingFleet(base, false).map((deck) => ({ ...deck, connection: { ...deck.connection, agentPermissions: { revision: 1, requests: [] } } })) as unknown as VoiceRuntime["fleet"];
+  }
+
+  /**
+   * PR #2733 review (narrowing of Qodo 4841109693's rule to replacement).
+   * Scenario: voice is listening with no "Let agents stop the deck?" question
+   * on screen; deck A's question pops up while the microphone records, and
+   * the user says "let agents stop the deck". Deck A is answered: a question
+   * that appears during the recording binds it, it does not make it unsure.
+   */
+  it("answers the stop question that appeared while the microphone was recording", async () => {
+    vi.useFakeTimers();
+    const voice = automaticVoice(heard("let agents stop the deck"));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.queryByTestId("agent-permission-pane")).toBeNull();
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+    await flush();
+
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+    expect(screen.queryByText(AGENT_PERMISSION_CHANGED)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review (narrowing). Scenario: voice is listening with no stop
+   * question on screen; deck A's question appears while the microphone
+   * records, and deck B's replaces it before the recording ends. Neither deck
+   * is answered: once the recording is bound to the question that appeared,
+   * a replacement leaves it unsure.
+   */
+  it("answers neither deck when a question that appeared while recording is then replaced", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 review (narrowing). Scenario: with no stop question on screen
+   * the user says "let agents", pauses while deck A's question pops up, and
+   * finishes with "stop the deck". The joined sentence was spoken against no
+   * question and then deck A's, so it answers deck A.
+   */
+  it("answers the stop question that appeared between two joined halves of a sentence", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([
+      { outcome: heard("let agents") },
+      { outcome: heard("stop the deck"), status: { speech: true } },
+    ]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => (
+      /^let agents stop the deck$/i.test(utterance)
+        ? result({ ...LET_AGENTS_STOP, transcript: utterance })
+        : result({ kind: "no_match", transcript: utterance, sentence: `Heard: “${utterance}” — no matching action.` })
+    ));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS * 2); });
+    await flush();
+
+    expect(resolveVoice.mock.calls.map(([utterance]) => utterance)).toContain("let agents stop the deck");
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+  });
+
+  const KEEP_IT_TO_ME = { kind: "dispatch" as const, transcript: "keep it to me", action: "keep_deck_stop_to_me", invoke: "keepDeckStopToMe", params: [], sentence: "Keeping stopping the deck to you." };
+
+  /**
+   * PR #2733 review, round 5 (the strict rule). Scenario: decks A and B both
+   * ask "Let agents stop the deck?", A's shown first; the user says "let
+   * agents stop the deck", which answers A and brings up B's question while
+   * the next recording is already open. The user's first "keep it to me" to B
+   * is refused, because B's question took A's place during that recording;
+   * said again, it answers B.
+   */
+  it("round5_answering_deck_a_refuses_the_first_answer_to_deck_b_once", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([{ outcome: heard("let agents stop the deck") }, { outcome: heard("keep it to me") }, { outcome: heard("keep it to me") }]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => result(utterance === "keep it to me" ? KEEP_IT_TO_ME : LET_AGENTS_STOP));
+    const answerAgentPermission = vi.fn(async (_deckId: string, _requestId: string, allowed: boolean) => ({ allowed, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+    await flush();
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+
+    /* The first answer to B: its recording opened while A's question showed. */
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+    await flush();
+    expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+
+    /* Said again, in a recording that opened with B's question on screen. */
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+    await flush();
+    expect(voice.voiceStop).toHaveBeenCalledTimes(3);
+    expect(answerAgentPermission).toHaveBeenCalledTimes(2);
+    expect(answerAgentPermission).toHaveBeenLastCalledWith("lab-deck", "bb".repeat(16), false);
+  });
+
+  /**
+   * PR #2733 review, round 5 (reviewer 2, carried audio). Scenario: decks A
+   * and B both ask, A's shown; the user says "let agents stop the deck" and,
+   * while those words are still being transcribed and A's question still
+   * shows, says it again. The first answers A and brings up B's question; the
+   * repetition, recorded while A's question showed, does not answer B.
+   */
+  it("round5_a_repetition_spoken_while_deck_a_showed_does_not_answer_deck_b", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([{ outcome: heard("let agents stop the deck") }, { outcome: heard("let agents stop the deck") }]);
+    let finish: (value: VoiceTranscriptionDto) => void = () => {};
+    let stops = 0;
+    voice.voiceStop.mockImplementation(() => {
+      stops += 1;
+      return stops === 1
+        ? new Promise<VoiceTranscriptionDto>((resolve) => { finish = resolve; })
+        : Promise.resolve(transcription(heard("let agents stop the deck")));
+    });
+    const answerAgentPermission = vi.fn(async (_deckId: string, _requestId: string, allowed: boolean) => ({ allowed, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    /* Still transcribing, with A's question on screen: the repetition is being recorded now. */
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await act(async () => { finish(transcription(heard("let agents stop the deck"))); await Promise.resolve(); });
+    await flush();
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+    await flush();
+    expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /** Three connected decks, A, B and C, each asking the stop question while `asking` says so (A's is shown first, then B's, then C's). */
+  function threeDecks(base: VoiceRuntime, asking: [boolean, boolean, boolean]): VoiceRuntime["fleet"] {
+    const ids = ["aa", "bb", "cc"] as const;
+    const [deck] = base.fleet;
+    return ids.map((id, index) => ({
+      ...deck,
+      connection: {
+        ...deck.connection,
+        ...(index === 0 ? {} : { deckId: `deck-${id}` }),
+        agentPermissions: asking[index]
+          ? { revision: 1, requests: [{ requestId: id.repeat(16), key: "stop-deck", paneId: "p-1", paneName: `coder on ${id}`, folder: "/srv/app", askedAt: "2026-12-08T00:00:00Z" }] }
+          : { revision: 2, requests: [], stopDeckAllowed: false },
+      },
+    })) as unknown as VoiceRuntime["fleet"];
+  }
+
+  /**
+   * Decks A, B and C all ask the stop question; the user answers A by voice
+   * with "keep it to me", and A's save is held until `save` is called (or
+   * forever). Answers what the three-deck probes share.
+   */
+  async function answerDeckAOfThree(outcomes: VoiceTranscriptionOutcomeDto[]) {
+    const { voice, tick, answer, reads } = handVoice(outcomes);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => (
+      utterance === "keep it to me" ? result(KEEP_IT_TO_ME)
+        : utterance === "open settings" ? result(OPEN_SETTINGS_DISPATCH)
+          : result({ ...LET_AGENTS_STOP, transcript: utterance })
+    ));
+    let save: () => void = () => {};
+    const answerAgentPermission = vi.fn((_deckId: string, _requestId: string, allowed: boolean) => (
+      _requestId === "aa".repeat(16)
+        ? new Promise<{ allowed: boolean; alreadyAnswered: boolean }>((resolve) => { save = () => resolve({ allowed, alreadyAnswered: false }); })
+        : Promise.resolve({ allowed, alreadyAnswered: false })
+    ));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: threeDecks(base, [true, true, true]) }} />);
+    await turnVoiceOn(voice);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on aa");
+    await answer(await tick(), { state: "done", speech: true });
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), false);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on bb");
+    /* Another client answers B: C's question takes its place. */
+    const replaceBWithC = () => {
+      view.rerender(<DeckShell runtime={{ ...base, fleet: threeDecks(base, [true, false, true]) }} />);
+      expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on cc");
+    };
+    return { voice, tick, answer, reads, answerAgentPermission, replaceBWithC, save: () => save() };
+  }
+
+  /**
+   * PR #2733 audit, round 5 (P2, three-deck substitution). Scenario: decks A,
+   * B and C all ask; the user answers A with "keep it to me" and, while A's
+   * answer is still being saved, starts saying "let agents stop the deck" with
+   * B's question on screen (in a recording that began with it there); another
+   * client answers B and C's question takes its place. A's save then
+   * finishes. Neither B nor C is answered: nothing treats C's arrival as the
+   * result of the user's own answer to A.
+   */
+  it("round5_three_deck_substitution_is_refused", async () => {
+    vi.useFakeTimers();
+    const { tick, answer, answerAgentPermission, replaceBWithC, save } = await answerDeckAOfThree([heard("keep it to me"), SILENT, heard("let agents stop the deck")]);
+    /* A recording that starts with B's question on screen. */
+    await answer(await tick(), { state: "done", speech: true });
+    const speaking = await tick();
+    replaceBWithC();
+    await act(async () => { save(); await Promise.resolve(); });
+    await flush();
+    await answer(speaking, { state: "done", speech: true });
+
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on cc");
+  });
+
+  /**
+   * PR #2733 audit, round 5 (P2, the voice-toggle variant). Scenario: decks
+   * A, B and C all ask; the user answers A with "keep it to me" and A's save
+   * never finishes; voice is switched off, a minute passes, and voice is
+   * switched on again with B's question on screen. Another client answers B
+   * and C's question takes its place while the user says "let agents stop the
+   * deck". C is not answered.
+   */
+  it("round5_three_deck_substitution_after_a_voice_toggle_is_refused", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer, reads, answerAgentPermission, replaceBWithC } = await answerDeckAOfThree([heard("keep it to me"), heard("let agents stop the deck")]);
+    await act(async () => { fireEvent.click(voiceButton()); await Promise.resolve(); await Promise.resolve(); });
+    await flush();
+    expect(voiceButton()).toHaveAttribute("aria-pressed", "false");
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    const asked = reads();
+    await act(async () => { fireEvent.click(voiceButton()); await Promise.resolve(); await Promise.resolve(); });
+    /* Turning voice on reads the microphone's status first. */
+    expect(reads()).toBe(asked + 1);
+    await answer(asked, { state: "idle" });
+    expect(voiceButton()).toHaveAttribute("aria-pressed", "true");
+    expect(voice.voiceStart.mock.calls.length).toBeGreaterThan(2);
+
+    const speaking = await tick();
+    replaceBWithC();
+    await answer(speaking, { state: "done", speech: true });
+
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 review, round 5 (the strict rule's scope). Scenario: deck A's
+   * stop question is on screen when the microphone starts; another client
+   * answers it and deck B's question takes its place while the user says
+   * "open settings". Settings opens: a recording made unsure by the question
+   * changing refuses only an answer to the question, and nothing is answered.
+   */
+  it("round5_an_unrelated_command_runs_after_the_question_changed", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("open settings")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(OPEN_SETTINGS_DISPATCH)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+    expect(screen.queryByText(AGENT_PERMISSION_CHANGED)).toBeNull();
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+  });
+  /**
+   * PR #2733 audit, round 4 (P1; reviewer M3). Scenario: voice is listening
+   * with no stop question on screen; between two of the microphone's status
+   * reads, deck A's question appears and deck B's replaces it; the user's
+   * "let agents stop the deck" then ends the recording. Neither deck is
+   * answered, and the user is told the question changed.
+   */
+  it("round4_stop_question_appeared_and_replaced_between_two_status_reads_is_refused", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
   });
 
   /**

@@ -639,6 +639,7 @@ impl Journal {
 
 fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRecord {
     LaunchRecord {
+        pane_kind: None,
         v: SCHEMA_VERSION,
         work: w.clone(),
         attempt: a.clone(),

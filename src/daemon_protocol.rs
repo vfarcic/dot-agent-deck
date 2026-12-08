@@ -992,6 +992,24 @@ pub const CAP_PROJECT_TRUST: &str = "project-trust";
 /// every platform: neither the raise nor the dispatch arm is `#[cfg]`-gated.
 pub const CAP_TRUST_REQUESTS: &str = "trust-requests";
 
+/// Capability string for PRD #1886 part B's one-time "Let agents stop the
+/// deck?" question (design 7.6): this daemon raises an
+/// [`crate::agent_permissions::AgentPermissionRequest`] when an agent in one of
+/// its panes asks to stop it, reports the pending ones and the stored answers
+/// on the `Hello` reply ([`AttachResponse::agent_permission_requests`],
+/// [`AttachResponse::agent_permissions`]) and in
+/// [`crate::event::BroadcastMsg::AgentPermissions`], and serves
+/// [`AttachRequest::AnswerAgentPermission`] and
+/// [`AttachRequest::WatchAgentPermissions`].
+///
+/// **A client shows the question only from a daemon that advertises this, and
+/// withholds both requests from one that does not** (CLAUDE.md rule 18, second
+/// rung), so no [`PROTOCOL_VERSION`] bump. Held by
+/// [`crate::daemon_client::DaemonClient::answer_agent_permission`] and
+/// [`crate::daemon_client::DaemonClient::watch_agent_permissions`]. Advertised
+/// on every platform: no arm is `#[cfg]`-gated.
+pub const CAP_AGENT_PERMISSIONS: &str = "agent-permissions";
+
 /// Capability string for issue #824's write of a project orchestration's role
 /// `command` and `agent` values into its `.dot-agent-deck.toml`:
 /// [`AttachRequest::SetProjectRoleCommands`].
@@ -1663,6 +1681,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_AGENT_PERMISSIONS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_LABEL_EVENTS,
@@ -1709,6 +1728,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_AGENT_PERMISSIONS,
     CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_LABEL_EVENTS,
@@ -1727,6 +1747,12 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
 // ---------------------------------------------------------------------------
 // Issue #801: the declared contract breaks, and how two builds compare them.
 // ---------------------------------------------------------------------------
+
+/// PRD #1886 (design 3.2): the one sentence a client-only request from an
+/// agent caller is refused with, on the client endpoint and on the agent
+/// endpoint alike, on the existing `KIND_RESP` error channel. It names no
+/// request kind, so one constant serves every refused kind.
+pub const CLIENT_ONLY_REFUSED_FROM_AGENT: &str = "Refused: this request came from an agent in a deck pane, and it is left to the person, from the TUI, the desktop app or their own terminal. Ask the person to do it there.";
 
 /// The TUI↔daemon **contract breaks this build declares**, appended to by the
 /// commit that makes each one.
@@ -2092,6 +2118,33 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // pairing misbehaves in a version-specific way. Listing it would only make
     // the desktop refuse every mixed-version connection. Its user-facing note
     // is in `changelog.d/1790.bugfix.md`.
+    //
+    // PRD #1886 part A, at 12 without moving it. An agent in a deck pane is
+    // refused every request outside the agent set (design 3.1) with
+    // `CLIENT_ONLY_REFUSED_FROM_AGENT`, on the client endpoint and on the new
+    // agent endpoint, as is a client-endpoint connection whose sender could
+    // not be placed; its `close` without a claim is refused; its `ListAgents`
+    // is answered with the directory projection rather than the full listing;
+    // and its pane's `DOT_AGENT_DECK_ATTACH_SOCKET` names the agent endpoint.
+    // Unlike PRD #1790's refusal above, the projection and the endpoint an
+    // agent pane is handed are what a NEWER daemon does with an unchanged
+    // request, so an older client in a newer daemon's pane is answered
+    // differently than an older daemon would answer it. Nothing on the wire
+    // moved: the refusal rides the existing error, and the new fields and
+    // request are optional or capability-gated. Its fragment is
+    // `changelog.d/1886.breaking.md`.
+    "1886-client-only-requests-refused-from-agent-panes",
+    // PRD #1886 part B, at 12 without moving it. An agent's `StopDaemon`, its
+    // `KIND_SHUTDOWN` frame and its guarded `daemon stop --force` are no
+    // longer refused outright: the daemon raises the one-time "Let agents
+    // stop the deck?" question to the person (design 7), and serves or
+    // refuses by the answer it stores for good. Same request, same wire, new
+    // meaning: an older client in a newer daemon's pane is served once the
+    // person allows it, where part A refused it every time. The new request
+    // (`AnswerAgentPermission`, `WatchAgentPermissions`), the broadcast and the
+    // Hello fields are capability-gated (`agent-permissions`) or optional.
+    // Its fragment is `changelog.d/1886.breaking.md`.
+    "1886-agent-deck-stop-asks-the-person",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -4103,6 +4156,31 @@ pub enum AttachRequest {
         values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
         request_id: String,
     },
+    /// PRD #1886 (design 7.5): a person's answer to the one-time "Let agents
+    /// stop the deck?" question, for the pending request `request_id` names.
+    /// Client-only: refused from an agent caller on both endpoints. Settled
+    /// atomically, first answer wins: the reply's
+    /// [`AttachResponse::agent_permission_answer`] carries the stored answer,
+    /// `already_answered` when another answer got there first; a request id
+    /// that names no open question is refused as no longer open. Sent only to
+    /// a daemon that advertises [`CAP_AGENT_PERMISSIONS`], so no
+    /// [`PROTOCOL_VERSION`] bump. `answered_in` (`tui`, `desktop`) is recorded
+    /// with the answer; additive.
+    AnswerAgentPermission {
+        request_id: String,
+        key: crate::control_plane::PermissionKey,
+        allow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_in: Option<String>,
+    },
+    /// PRD #1886 part B (design 7.2): a current client (the TUI, the desktop
+    /// app) that can show the "Let agents stop the deck?" question holds this
+    /// connection open for as long as it is attached. The daemon answers an OK
+    /// `RESP` and then writes nothing; while one is open, an agent's refusal
+    /// says the person has been asked rather than that they will be. Client-only;
+    /// sent only to a daemon that advertises [`CAP_AGENT_PERMISSIONS`], so no
+    /// [`PROTOCOL_VERSION`] bump.
+    WatchAgentPermissions,
     /// PRD #1666 part 3 (Q35-14b, OQ10): the `e2e` build's control of an
     /// installed generation's arm page: `operation` `publish` or `withdraw`
     /// puts up or takes back its one test liability through the records and
@@ -5076,6 +5154,35 @@ pub struct AttachResponse {
     /// an older daemon's reply reads as, so no [`PROTOCOL_VERSION`] bump.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
+    /// PRD #1886 (design 7.4): who the daemon decided this connection's
+    /// caller is, on the `Hello` reply of both attach listeners: `"client"`
+    /// or `"agent"` (an agent pane, any caller on the agent endpoint, or a
+    /// caller the daemon could not place). Additive: a daemon that predates it
+    /// sends nothing, and a current CLI then behaves as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_class: Option<String>,
+    /// PRD #1886 (design 7.4): the stored answers of the one-time
+    /// confirmation, on the `Hello` reply of both listeners. Absent while
+    /// unanswered, which reads as "not allowed".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permissions: Option<Vec<crate::control_plane::AgentPermission>>,
+    /// PRD #1886 (design 7.5): the pending "Let agents stop the deck?"
+    /// questions, on a client's `Hello` reply from a daemon that advertises
+    /// [`CAP_AGENT_PERMISSIONS`]. Labels already bounded by the daemon; a
+    /// client bounds them again. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_requests: Option<Vec<crate::agent_permissions::AgentPermissionRequest>>,
+    /// PRD #1886: the revision of the state the two fields above describe, so
+    /// a client that also reads [`crate::event::BroadcastMsg::AgentPermissions`]
+    /// keeps the newer. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_revision: Option<u64>,
+    /// PRD #1886 (design 7.6): the reply to
+    /// [`AttachRequest::AnswerAgentPermission`]: the answer that is stored,
+    /// and whether another answer had already settled it. Additive and
+    /// optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_answer: Option<crate::agent_permissions::AgentPermissionAnswer>,
     /// PRD #1666 S3: this deck's id, the 8-character token in every inbox
     /// address and message id (`m-<deck>-…`), on the live daemon's `Hello`
     /// reply only. It is persisted in the daemon's state directory, so it is the
@@ -5269,15 +5376,35 @@ pub fn daemon_instance_id() -> &'static str {
 /// PR #2646 review (Qodo item 3): the process-table walk runs off the async
 /// worker ([`crate::request_origin::of_stream_off_worker`]), so a slow read
 /// of one sender's ancestry does not stall the daemon's other clients.
+///
+/// PRD #1886 audit A1: `class` is the connection's class, fixed when it was
+/// accepted. A restricted class (the agent endpoint, an agent's pane, a caller
+/// that could not be placed) is final: the walk is not run again for it, so a
+/// later walk cannot place it as a person (an outside process on the agent
+/// endpoint, or a pid reused after the accept). Only a client connection is
+/// walked again, which can only make it stricter.
 async fn from_agent_or_pane(
+    class: &crate::control_plane::CallerClass,
     caller: Option<&CallerClaim>,
     stream: &IpcStream,
     registry: &Arc<AgentPtyRegistry>,
 ) -> bool {
-    caller.is_some()
-        || !crate::request_origin::of_stream_off_worker(stream, registry)
+    match own_refusal_without_walk(class, caller.is_some()) {
+        Some(from_agent) => from_agent,
+        None => !crate::request_origin::of_stream_off_worker(stream, registry)
             .await
-            .is_person()
+            .is_person(),
+    }
+}
+
+/// [`from_agent_or_pane`]'s answer when it needs no walk: `Some(true)` for a
+/// restricted connection or a request carrying a pane claim, `None` for a
+/// client connection with no claim, which is walked again.
+fn own_refusal_without_walk(
+    class: &crate::control_plane::CallerClass,
+    claimed: bool,
+) -> Option<bool> {
+    (class.is_agent() || claimed).then_some(true)
 }
 
 /// PRD #1790 decision D4: why [`AttachRequest::SendSavedTask`] is refused
@@ -5632,6 +5759,208 @@ pub fn bind_attach_listener(path: &Path) -> io::Result<IpcListener> {
     IpcListener::bind(path)
 }
 
+/// PRD #1886 (design 4.6): bind a daemon's own attach endpoint (the client or
+/// the agent one) without replacing a listener that answers. An inode at
+/// `path` is probed first, for at most [`ENDPOINT_PROBE_TIMEOUT`]: one that
+/// accepts a connection belongs to a live listener, so the bind refuses with
+/// `AddrInUse` naming the path and leaves it alone. An entry that is not a
+/// socket (a regular file, a directory, a symlink) is never probed or
+/// unlinked: the bind refuses with `AlreadyExists` naming it. Only a socket
+/// the connect is refused at, or one gone by the time it is probed, is
+/// unlinked, and only while the path still names the inode probed; a probe
+/// that runs out of time or fails any other way proves nothing stale, so the
+/// bind refuses the same way. On the BSDs (macOS included) a listener whose
+/// accept queue is full refuses connections outright, so there such a listener
+/// reads as stale. Callers
+/// hold the endpoint's lock across this ([`bind_endpoint_locked`]), so two
+/// daemons racing for one path cannot both pass the probe. On Windows the
+/// pipe is created as the first instance of its name, which fails while
+/// another server holds it.
+pub fn bind_endpoint_exclusive(path: &Path) -> io::Result<IpcListener> {
+    bind_endpoint_exclusive_after_probe(path, || {})
+}
+
+/// [`bind_endpoint_exclusive`], calling `after_probe` once a stale inode at
+/// `path` has been probed and found stale, before it is unlinked. A test
+/// pauses there to race another binder against the unlink (PRD #1886
+/// re-review N2); production passes nothing.
+pub(crate) fn bind_endpoint_exclusive_after_probe(
+    path: &Path,
+    after_probe: impl FnOnce(),
+) -> io::Result<IpcListener> {
+    // PRD #1886 review (Qodo 2): a refused connect does not prove the entry
+    // is a stale socket (a regular file refuses a connect too), so only a
+    // socket is ever probed, and the unlink removes only the inode probed.
+    if let Some(probed) = existing_socket(path)? {
+        match probe_endpoint(path, ENDPOINT_PROBE_TIMEOUT) {
+            EndpointProbe::Stale => {}
+            EndpointProbe::Live => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "address already in use (AddrInUse): a live listener answers at {}; \
+                         refusing to replace it",
+                        path.display()
+                    ),
+                ));
+            }
+            EndpointProbe::Unproven(e) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "address already in use (AddrInUse): could not prove the endpoint at {} \
+                         is stale ({e}); refusing to replace it",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        after_probe();
+        match crate::attach_recovery::endpoint_identity(path) {
+            // Gone already: nothing to unlink.
+            None => {}
+            Some(now) if now == probed => match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            },
+            Some(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "address already in use (AddrInUse): the endpoint at {} was replaced \
+                         while it was probed; refusing to remove it",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    IpcListener::bind(path)
+}
+
+/// What is at a daemon endpoint's `path` before an exclusive bind: nothing
+/// (`None`), or a socket, with its device and inode. Any other entry, a
+/// symlink included, is refused with `AlreadyExists` naming the path and
+/// what it is, so the bind never removes a file it did not make (PRD #1886
+/// review, Qodo 2).
+#[cfg(unix)]
+fn existing_socket(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let file_type = meta.file_type();
+    if file_type.is_socket() {
+        return Ok(Some((meta.dev(), meta.ino())));
+    }
+    let what = if file_type.is_symlink() {
+        "a symlink"
+    } else if file_type.is_dir() {
+        "a directory"
+    } else if file_type.is_file() {
+        "a regular file"
+    } else {
+        "another kind of file"
+    };
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "{} is not a socket ({what}); refusing to replace it. Move it away, or start \
+             the daemon with another attach socket path",
+            path.display()
+        ),
+    ))
+}
+
+/// A pipe name has no entry to inspect: the pipe's first-instance flag
+/// refuses a name another server holds.
+#[cfg(not(unix))]
+fn existing_socket(_path: &Path) -> io::Result<Option<(u64, u64)>> {
+    Ok(None)
+}
+
+/// PRD #1886 (design 4.6, auditor P2): the longest [`bind_endpoint_exclusive`]
+/// waits for a listener at the path to take its probe connection. A blocking
+/// connect to a listener whose accept queue is full parks on Linux until the
+/// listener accepts, which a wedged one never does, and a rebind runs its
+/// probe with the endpoint's locks held, so the probe has to end on its own.
+/// Half a second is ample for a listener that is accepting at all (an
+/// `AF_UNIX` connect has no handshake), short against the daemon's five-second
+/// wait for a stopped supervision ([`crate::attach_recovery`]'s rebind runs
+/// inside it), and costs nothing when the inode is stale: the connect is
+/// refused at once.
+pub(crate) const ENDPOINT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// What a probe of the inode at a daemon endpoint found.
+#[derive(Debug)]
+enum EndpointProbe {
+    /// A listener took the connection.
+    Live,
+    /// The connect was refused, or nothing is at the path any more.
+    Stale,
+    /// The probe ran out of time or failed some other way, which proves
+    /// nothing stale: the bind treats it as live.
+    Unproven(io::Error),
+}
+
+/// Probe `path` with a connect bounded by `timeout`.
+#[cfg(unix)]
+fn probe_endpoint(path: &Path, timeout: Duration) -> EndpointProbe {
+    match crate::platform::ipc::IpcClient::connect_timeout(path, timeout) {
+        Ok(_) => EndpointProbe::Live,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            ) =>
+        {
+            EndpointProbe::Stale
+        }
+        Err(e) => EndpointProbe::Unproven(e),
+    }
+}
+
+/// No inode to probe off Unix: the pipe's first-instance flag refuses a name
+/// another server holds.
+#[cfg(not(unix))]
+fn probe_endpoint(_path: &Path, _timeout: Duration) -> EndpointProbe {
+    EndpointProbe::Stale
+}
+
+/// [`bind_endpoint_exclusive`] under the endpoint's own owner-only lock, in
+/// `lock_file`, held across the probe, the unlink and the bind.
+///
+/// Returns the listener with the device and inode the path named once it was
+/// bound, read before the lock is let go (PR #2733 review R3), so the caller's
+/// [`crate::attach_recovery::SupervisedEndpoint`] records this socket's inode
+/// even when another process replaces or removes the path right after the
+/// lock drops; a rebind (`attach_recovery`'s `bind_holding`) reads its
+/// identity the same way.
+pub async fn bind_endpoint_locked(
+    path: &Path,
+    lock_file: &Path,
+) -> io::Result<(IpcListener, Option<(u64, u64)>)> {
+    if let Some(parent) = lock_file.parent() {
+        crate::platform::fsperm::ensure_owner_only_dir(parent)?;
+    }
+    let lock = crate::platform::lock::acquire_spawn_lock(lock_file).await?;
+    let path = path.to_path_buf();
+    // The lock goes into the blocking job, so a caller cancelled mid-bind
+    // cannot let another binder in while the probe, unlink and bind go on
+    // (PRD #1886 re-review N2).
+    tokio::task::spawn_blocking(move || {
+        let bound = bind_endpoint_exclusive(&path)
+            .map(|listener| (listener, crate::attach_recovery::endpoint_identity(&path)));
+        drop(lock);
+        bound
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 /// Accept-loop half of the attach server. Runs until the listener errors out
 /// or the future is dropped. Pairs with `bind_attach_listener`.
 ///
@@ -5731,6 +6060,40 @@ pub async fn serve_attach_with_restart(
     worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
 ) -> io::Result<()> {
+    serve_attach_classified(
+        listener,
+        crate::control_plane::EndpointClass::Client,
+        registry,
+        event_tx,
+        client_count,
+        state,
+        shutdown,
+        scheduler,
+        reuse_registry,
+        worktree_registry,
+        restart,
+    )
+    .await
+}
+
+/// PRD #1886 (design 4.6): [`serve_attach_with_restart`] for a listener of
+/// the given, immutable class. Each accepted connection's caller is classified
+/// once, before its first frame is read ([`crate::request_origin::connection_of`]),
+/// and every frame on it is judged by that class.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_attach_classified(
+    listener: IpcListener,
+    endpoint: crate::control_plane::EndpointClass,
+    registry: Arc<AgentPtyRegistry>,
+    event_tx: broadcast::Sender<BroadcastMsg>,
+    client_count: Arc<std::sync::atomic::AtomicUsize>,
+    state: SharedState,
+    shutdown: Option<Arc<tokio::sync::Notify>>,
+    scheduler: Arc<crate::scheduler::Scheduler>,
+    reuse_registry: crate::spawn::ReuseRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
+    restart: Arc<crate::daemon_restart::RestartControl>,
+) -> io::Result<()> {
     use std::sync::atomic::Ordering;
     use tokio::sync::Notify;
     // Issue #454: this is one of the two seams that first hold BOTH the
@@ -5810,6 +6173,10 @@ pub async fn serve_attach_with_restart(
                         counter: counter.clone(),
                         notify: notify.clone(),
                     };
+                    // PRD #1886 (design 2.1): who is calling, decided once,
+                    // here, before the first frame is read.
+                    let conn =
+                        crate::request_origin::connection_of(&stream, &registry, endpoint).await;
                     if let Err(e) = handle_connection(
                         stream,
                         registry,
@@ -5822,6 +6189,7 @@ pub async fn serve_attach_with_restart(
                         restart,
                         host_metrics,
                         None,
+                        conn,
                     )
                     .await
                     {
@@ -7632,6 +8000,65 @@ pub(crate) async fn stop_agent_steps(
     }
 }
 
+/// PRD #1886 (design 3.2): refuse a request from an agent caller with
+/// [`CLIENT_ONLY_REFUSED_FROM_AGENT`] on the `KIND_RESP` error channel, log it
+/// once, and end the connection. The write side is shut first and what the
+/// peer already sent (an `AttachStream`'s input frame) is drained for a moment,
+/// so the peer reads the refusal and then a clean end of stream rather than a
+/// reset.
+async fn refuse_agent_caller(
+    stream: IpcStream,
+    conn: &crate::control_plane::Connection,
+    request: &str,
+) -> io::Result<()> {
+    refuse_agent_caller_with(stream, conn, request, CLIENT_ONLY_REFUSED_FROM_AGENT).await
+}
+
+/// PRD #1886 part B (design 7.1): an agent caller's stop of the deck, decided
+/// by this daemon's [`crate::agent_permissions::AgentPermissions`]. The pane
+/// that asked is looked up before the hub's lock is taken.
+fn decide_agent_stop(
+    conn: &crate::control_plane::Connection,
+    registry: &Arc<AgentPtyRegistry>,
+) -> crate::agent_permissions::StopDecision {
+    let asker = crate::agent_permissions::Asker::of(&conn.caller, registry);
+    registry.permissions().decide_stop(&conn.caller, asker)
+}
+
+/// [`refuse_agent_caller`] with `text` in place of the standard refusal: the
+/// one-time confirmation's words for an agent's stop of the deck.
+async fn refuse_agent_caller_with(
+    mut stream: IpcStream,
+    conn: &crate::control_plane::Connection,
+    request: &str,
+    text: &str,
+) -> io::Result<()> {
+    warn!(
+        request,
+        endpoint = conn.endpoint.log_name(),
+        class = %conn.caller.log_name(),
+        pane = conn.caller.log_pane(),
+        "refused a client-only request from an agent caller"
+    );
+    write_resp(&mut stream, &AttachResponse::err(text)).await?;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = stream.shutdown().await;
+    let mut sink = [0u8; 4096];
+    let _ = tokio::time::timeout(REFUSAL_DRAIN, async {
+        while let Ok(n) = stream.read(&mut sink).await {
+            if n == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+    Ok(())
+}
+
+/// How long [`refuse_agent_caller`] waits for the peer to close after a
+/// refusal, discarding what it sends meanwhile.
+const REFUSAL_DRAIN: Duration = Duration::from_secs(2);
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     mut stream: IpcStream,
@@ -7645,6 +8072,7 @@ async fn handle_connection(
     restart: Arc<crate::daemon_restart::RestartControl>,
     host_metrics: Arc<crate::host_metrics::HostMetricsCache>,
     follow_on_frame: Option<(u8, Vec<u8>)>,
+    conn: crate::control_plane::Connection,
 ) -> io::Result<()> {
     // PRD #1589: `follow_on_frame` is a `Hello` follow-on's frame, already read
     // under [`FOLLOW_ON_READ_TIMEOUT`]; it is served as a fresh connection's
@@ -7679,6 +8107,15 @@ async fn handle_connection(
                 "KIND_SHUTDOWN rejected — frame is contractually header-only"
             );
             return Ok(());
+        }
+        // PRD #1886 (design 3.3, 7.1): judged by the class stored at accept.
+        // An agent caller's stop is the one-time confirmation's ground: served
+        // only once the person let agents stop the deck.
+        if conn.caller.is_agent()
+            && let crate::agent_permissions::StopDecision::Refuse(text) =
+                decide_agent_stop(&conn, &registry)
+        {
+            return refuse_agent_caller_with(stream, &conn, "shutdown-frame", &text).await;
         }
         // PRD #1487: a stop wins over a restart under way or already accepted.
         // Once the daemon has committed to a restart it cannot stop instead, so
@@ -7750,6 +8187,28 @@ async fn handle_connection(
             return Ok(());
         }
     };
+    // PRD #1886 (design 3.1): an agent caller gets the agent set and nothing
+    // else, decided by the class stored when the connection was accepted.
+    if conn.caller.is_agent() {
+        let access = crate::control_plane::agent_access(&req);
+        let name = || {
+            serde_json::to_value(&req)
+                .ok()
+                .and_then(|v| v.get("op").and_then(|op| op.as_str()).map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+        // PRD #1886 part B (design 7.1): stopping the deck asks the person
+        // once, and is served afterwards only as they answered.
+        if access == crate::control_plane::AgentAccess::Consent {
+            if let crate::agent_permissions::StopDecision::Refuse(text) =
+                decide_agent_stop(&conn, &registry)
+            {
+                return refuse_agent_caller_with(stream, &conn, &name(), &text).await;
+            }
+        } else if !access.reaches_handler() {
+            return refuse_agent_caller(stream, &conn, &name()).await;
+        }
+    }
 
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
     // REQUIRED token, so it is normalised into the base shape and an explicit
@@ -7856,10 +8315,74 @@ async fn handle_connection(
     let prepare_spelling = req.prepare_spelling();
 
     match req {
+        // PRD #1886 part B (design 7.5): a person's answer, settled under the
+        // hub's lock and the store's file lock, first answer wins. Refused to
+        // an agent caller by the gate.
+        AttachRequest::AnswerAgentPermission {
+            request_id,
+            key,
+            allow,
+            answered_in,
+        } => {
+            let hub_registry = Arc::clone(&registry);
+            let answered_in = answered_in.unwrap_or_else(|| "client".to_string());
+            let (outcome, notices) = tokio::task::spawn_blocking(move || {
+                hub_registry
+                    .permissions()
+                    .answer(&request_id, key, allow, &answered_in)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            // Design 7.2 step 3: after the store is durable.
+            crate::agent_permissions::post_notices(Arc::downgrade(&registry), notices);
+            let resp = match outcome {
+                crate::agent_permissions::AnswerOutcome::Settled(answer) => {
+                    let mut resp = AttachResponse::ok();
+                    resp.agent_permission_answer = Some(answer);
+                    resp
+                }
+                crate::agent_permissions::AnswerOutcome::NotOpen(stored) => {
+                    let mut resp =
+                        AttachResponse::err(crate::control_plane::NO_OPEN_PERMISSION_QUESTION);
+                    resp.agent_permission_answer =
+                        stored.map(|allowed| crate::agent_permissions::AgentPermissionAnswer {
+                            allowed,
+                            already_answered: true,
+                        });
+                    resp
+                }
+                crate::agent_permissions::AnswerOutcome::Failed(reason) => {
+                    AttachResponse::err(reason)
+                }
+            };
+            write_resp(&mut stream, &resp).await?;
+        }
+        // PRD #1886 part B (design 7.2): a current client that can ask holds
+        // this open; counted while it is. Nothing is written after the OK.
+        AttachRequest::WatchAgentPermissions => {
+            let _asker = registry.permissions().asker();
+            write_resp(&mut stream, &AttachResponse::ok()).await?;
+            use tokio::io::AsyncReadExt;
+            let mut sink = [0u8; 256];
+            while let Ok(n) = stream.read(&mut sink).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        }
         AttachRequest::ListAgents => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("list-agents");
             let mut records = registry.agent_records();
+            // PRD #1886 (design 5.4): an agent caller gets the directory
+            // projection, built from an allowlist, with none of the enrichment
+            // below and never the ended roles' last screens.
+            if conn.caller.is_agent() {
+                let orchestration_roles = state.read().await.live_orchestration_roles(&registry);
+                let resp = crate::control_plane::agent_directory(&records, orchestration_roles);
+                write_resp(&mut stream, &resp).await?;
+                return Ok(());
+            }
             // PRD #162: enrich each registry record with the daemon's live,
             // event-derived session state so a reconnecting TUI restores the
             // real status / agent type / active tool / tool count / prompt
@@ -8628,6 +9151,9 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            let agent_type_for_kind = agent_type.clone();
+            let tab_membership_for_kind = tab_membership.clone();
+            let authored = authoring_kind.is_some() || client_seeded_kind.is_some();
             let opts = SpawnOptions {
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
@@ -8644,6 +9170,19 @@ async fn handle_connection(
                 // pane work, minted by the spawn), or a role of its
                 // orchestration's work.
                 work_id: None,
+                // PRD #1886 (design 2.3): decided here, before the fork, from
+                // what this start names; an agent caller cannot reach this arm
+                // (`StartAgent` is refused to it), and would get an agent pane.
+                pane_kind: Some(if conn.caller.is_agent() {
+                    crate::control_plane::PaneKind::Agent
+                } else {
+                    crate::control_plane::PaneKind::for_client_start(
+                        agent_type_for_kind.as_ref(),
+                        command.as_deref(),
+                        tab_membership_for_kind.as_ref(),
+                        authored,
+                    )
+                }),
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
@@ -9022,7 +9561,8 @@ async fn handle_connection(
         } => {
             // Every refusal, an agent caller's included, is a report on an
             // `ok` response, as `CloseAgents`' are.
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome =
                 crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, from_agent).await;
             let resp = AttachResponse {
@@ -9032,7 +9572,8 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::DismissInterrupted { ids, all, caller } => {
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome =
                 crate::interrupted_work_daemon::dismiss(&registry, ids, all, from_agent).await;
             let resp = AttachResponse {
@@ -9050,7 +9591,8 @@ async fn handle_connection(
         } => {
             // PRD #1790 stage 3: every check again, then start, confirm and
             // deliver, or stop and refuse — see `crate::agent_restore`.
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::restore(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -9076,7 +9618,8 @@ async fn handle_connection(
             dry_run,
             caller,
         } => {
-            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry).await;
+            let from_agent =
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await;
             let outcome = crate::agent_restore::start_over(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -9103,7 +9646,7 @@ async fn handle_connection(
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
             let resp = if let Some(refused) = send_saved_task_refusal(
-                from_agent_or_pane(caller.as_ref(), &stream, &registry).await,
+                from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await,
                 instance.as_deref(),
                 try_daemon_instance_id().ok(),
             ) {
@@ -9129,6 +9672,7 @@ async fn handle_connection(
             let report = crate::close_agents::handle_close_agents(
                 selector,
                 caller,
+                conn.caller.is_agent(),
                 force,
                 dry_run,
                 keep_worktree,
@@ -9749,6 +10293,22 @@ async fn handle_connection(
             // Issue #2330: the requests pending now, so a client that attaches
             // after a refusal shows it.
             resp.trust_requests = crate::trust_requests::list();
+            // PRD #1886 (design 7.4): who this connection's caller is, so a
+            // current CLI's `daemon stop --force` can ask before it signals.
+            resp.caller_class = Some(conn.caller.wire_name().to_string());
+            // PRD #1886 part B (design 7.4, 7.5): the stored answers on both
+            // listeners, for a current CLI's `--force` guard; the pending
+            // questions only for a client, which shows them.
+            if registry.permissions().is_installed() {
+                let permissions = registry.permissions().state();
+                if !permissions.permissions.is_empty() {
+                    resp.agent_permissions = Some(permissions.permissions);
+                }
+                if !conn.caller.is_agent() {
+                    resp.agent_permission_requests = Some(permissions.requests);
+                    resp.agent_permission_revision = Some(permissions.revision);
+                }
+            }
             write_resp(&mut stream, &resp).await?;
             // PRD #1589 (review on PR #1681): serve one more request on this
             // connection, so the verb a client gates on this reply reaches
@@ -9788,6 +10348,7 @@ async fn handle_connection(
                     restart,
                     host_metrics,
                     Some(frame),
+                    conn,
                 ))
                 .await;
             }
@@ -21350,6 +21911,38 @@ mod send_saved_task_tests {
                 crate::interrupted_work::RestoreRefusal::AgentCaller
             ))
         );
+    }
+
+    /// PRD #1886 audit A1: a person-only verb on a restricted connection is
+    /// refused without walking the sender's ancestry again, so an outside
+    /// process on the agent endpoint (or a pid reused since the accept) is
+    /// never placed as a person; only a client connection is walked again.
+    #[test]
+    fn an_own_refusal_never_downgrades_a_restricted_connection() {
+        use crate::control_plane::{CallerClass, UnverifiedReason};
+        let restricted = [
+            CallerClass::AgentPane { pane_id: None },
+            CallerClass::AgentPane {
+                pane_id: Some("p1".into()),
+            },
+            CallerClass::Unverified {
+                why: UnverifiedReason::PeerGone,
+            },
+        ];
+        for class in &restricted {
+            for claimed in [false, true] {
+                assert_eq!(
+                    own_refusal_without_walk(class, claimed),
+                    Some(true),
+                    "{class:?} claimed={claimed}"
+                );
+            }
+        }
+        assert_eq!(
+            own_refusal_without_walk(&CallerClass::Client, true),
+            Some(true)
+        );
+        assert_eq!(own_refusal_without_walk(&CallerClass::Client, false), None);
     }
 
     /// The pin is an additive optional field: absent from the wire when

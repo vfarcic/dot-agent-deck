@@ -18,6 +18,8 @@ compile_error!(
 // crate calls it.
 mod agent_hook_config;
 pub mod agent_notice;
+pub mod agent_permission_prompt;
+pub mod agent_permissions;
 pub mod agent_pty;
 pub mod agent_registry;
 pub mod agent_restore;
@@ -42,6 +44,7 @@ pub mod clipboard;
 pub mod copy_mode;
 // PRD #1589: the daemon side of `close` — resolve, authorize, refuse or close.
 pub mod close_agents;
+pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod close_cli;
 pub mod codex_hooks_manage;
