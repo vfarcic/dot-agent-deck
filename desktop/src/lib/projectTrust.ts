@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ownWorkTicket, shownDialogSlot } from "./shownDialogs";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -49,9 +48,9 @@ export const REVIEW_APPROVING = "Those project commands are already being approv
 /**
  * What voice's approve answers when the review on screen is not the one the
  * words were spoken against: it was cancelled and another opened, or its text
- * changed and was shown again, while the words were spoken or after.
+ * changed and was shown again.
  */
-export const REVIEW_CHANGED = "Nothing was approved: the project commands on screen changed around the time you spoke. Review them, then approve again.";
+export const REVIEW_CHANGED = "Nothing was approved: the project commands on screen changed after you spoke. Review them, then approve again.";
 /** What voice's approve answers when something is drawn over the review. */
 export const REVIEW_COVERED = "Nothing was approved: something is open over the project commands review.";
 /** Shown in the dialog while an approval is on its way to the deck. */
@@ -315,11 +314,11 @@ interface PublishedReview {
   token: string;
   approve: () => string | undefined;
 }
-const slot = shownDialogSlot<PublishedReview>("trustReview");
+let published: PublishedReview | undefined;
 
-/** The token of the review on screen, or `undefined` with none (read when an utterance is declared; voice is told each change as it is published, `lib/shownDialogs.ts`). */
+/** The token of the review on screen, or `undefined` with none (read when an utterance is declared). */
 export function shownReviewToken(): string | undefined {
-  return slot.shown()?.token;
+  return published?.token;
 }
 
 /**
@@ -328,7 +327,6 @@ export function shownReviewToken(): string | undefined {
  * utterance declared with no review open (`undefined`) approves nothing either.
  */
 export function approveShownReview(declared: string | undefined): string | undefined {
-  const published = slot.shown();
   if (!published) return NO_REVIEW_OPEN;
   if (declared !== published.token) return REVIEW_CHANGED;
   return published.approve();
@@ -336,7 +334,10 @@ export function approveShownReview(declared: string | undefined): string | undef
 
 /** Publish the review on screen; answers the unpublish, which only takes back its own. */
 export function publishReview(review: PublishedReview): () => void {
-  return slot.publish(review);
+  published = review;
+  return () => {
+    if (published === review) published = undefined;
+  };
 }
 
 /**
@@ -411,11 +412,6 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     const still = () => mounted.current && active.current?.id === asked.id;
     const update = (next: ShownReview) => { if (still()) show(next); };
     update({ ...asked, busy: true, error: undefined, notice: undefined });
-    /* PR #2733 review, round 4 — an approval a voice command asked for is
-       that command's own work until the review closes or shows the deck's
-       answer, so voice does not take the review closing for a change behind
-       the user's back (`lib/shownDialogs.ts`). The launch after it is not. */
-    const finish = ownWorkTicket();
     try {
       const answer = await runtime.approveProjectTrust(asked.target, asked.view.digest);
       if (!still()) return;
@@ -429,7 +425,6 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
         return;
       }
       show(undefined);
-      finish();
       await asked.start(view);
     } catch (cause) {
       if (!still()) return;
@@ -448,8 +443,6 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
         }
       }
       update({ ...asked, busy: false, error: message });
-    } finally {
-      finish();
     }
   }, [runtime, show]);
 

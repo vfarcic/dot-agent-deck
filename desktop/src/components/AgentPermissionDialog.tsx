@@ -26,7 +26,6 @@ import {
   type LabelParts,
 } from "../lib/agentPermissions";
 import { deckName } from "../lib/displayText";
-import { ownWorkTicket } from "../lib/shownDialogs";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentPermissionAnswer, AgentPermissionRequest, ConnectionView, DeckFleet } from "../types";
 
@@ -153,22 +152,12 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
     }
     answered.current.add(key);
     setTick((tick) => tick + 1);
-    /* PR #2733 review, round 4 — an answer a voice command gave is that
-       command's own work until the deck has saved it (or refused it, and the
-       question comes back), so the next deck's question taking this one's
-       place is the answer's result, not a change behind the user's back
-       (`lib/shownDialogs.ts`). */
-    const finish = ownWorkTicket();
     answer(pending.deckId, pending.request.requestId, choice === "allow").then(
-      (reply) => {
-        onNotice({ message: answeredMessage(reply.allowed) });
-        finish();
-      },
+      (reply) => { onNotice({ message: answeredMessage(reply.allowed) }); },
       (error: unknown) => {
         answered.current.delete(key);
         setTick((tick) => tick + 1);
         onNotice({ message: "DOT Deck could not save your answer; it will ask again.", detail: error instanceof Error ? error.message : String(error) });
-        finish();
       },
     );
   }, [answer, key, onNotice, pending]);
@@ -230,8 +219,10 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
      the sentence failed, so the two forms never take turns at one width. */
   const [shortPane, setShortPane] = useState(false);
   const shortPaneAt = useRef<number | undefined>(undefined);
-  /* Whether the question was all in view when last measured, starting from
-     unmeasured: the keys arm only once it is. */
+  /* Whether the question was all in view when last measured, taken as in
+     view until the first measurement. Only the two answers wait on it (their
+     keys, clicks and spoken answers); Esc and the keys' arm delay do not, and
+     the question coming back into view starts the arm delay again. */
   const [whole, setWhole] = useState(true);
   const wholeNow = useRef(true);
   const rearm = useRef<() => void>(() => undefined);

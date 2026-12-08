@@ -177,9 +177,10 @@ fn parts(request: &AgentPermissionRequest, focus: Choice, width: usize) -> Parts
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let pane = pane_label(&request.pane_name);
     let folder = folder_label(&request.folder);
-    // PR #2733 review M4: where the sentence leaves no room for the pane's
-    // name (under 48 columns), the name gets a row of its own, `Pane: “…”`,
-    // rather than showing as empty quotes.
+    // PR #2733 review M4: where the sentence leaves no room for the first
+    // character of the pane's name (under 48 columns for a name that starts
+    // with a one-column character, under 49 for a two-column one), the name
+    // gets a row of its own, `Pane: “…”`, rather than showing as empty quotes.
     let sentence = label_starts(PANE_PREFIX, &pane, PANE_SUFFIX, width);
     let pane_row = if sentence {
         quoted_row(PANE_PREFIX, &pane, PANE_SUFFIX, width)

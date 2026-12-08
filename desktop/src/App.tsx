@@ -1787,10 +1787,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       /* PRD #1885 — the review dialog's Approve and start, wherever it is open:
          over the New agent dialog or over the Runs screen. With none open it
          answers that there is nothing to approve. Bound to the review that
-         was on screen while the words were SPOKEN (its token, as the voice
-         panel declares it): one cancelled and replaced, or re-shown with new
-         text, while the words were spoken or worked out is not approved
-         (PRD #1885 review, auditor 3; PR #2733 review). */
+         was on screen when the words were DECLARED (its token): one cancelled
+         and replaced, or re-shown with new text, while the words were being
+         worked out is not approved (PRD #1885 review, auditor 3). */
       approveProjectCommands: () => approveShownReview(declaredTrustReview),
       /* Issue #2511 — the "approval waiting" marker, while it shows; with no
          approval waiting it answers that none is. */

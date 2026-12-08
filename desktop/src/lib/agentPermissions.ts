@@ -25,8 +25,9 @@ export const NO_AGENT_PERMISSION_QUESTION = "Nothing was answered: no deck is as
 export const AGENT_PERMISSION_COVERED = "Nothing was answered: something is open over the question.";
 /**
  * A spoken answer whose question changed while the microphone was taking those
- * words, or after, other than as the result of the user's own spoken command:
- * it may be about either question, so it answers neither.
+ * words, or after, for any reason (another client answered it, the deck took it
+ * back, or the user's own previous answer brought up the next deck's): it may
+ * be about either question, so it answers neither.
  */
 export const AGENT_PERMISSION_CHANGED = "Nothing was answered: the question on screen changed around the time you spoke. Read it, then answer again.";
 
