@@ -119,11 +119,25 @@ impl Scenario {
         }
     }
 
+    /// Whether this host can capture `client`'s image of this scenario. A
+    /// scenario in [`LINUX_ONLY_TUI`] has no TUI image on another host.
+    pub fn captures_on_this_host(&self, client: Client) -> bool {
+        self.has(client)
+            && !(client == Client::Tui
+                && !cfg!(target_os = "linux")
+                && LINUX_ONLY_TUI.contains(&self.name))
+    }
+
     /// The name of the test function holding the TUI capture.
     pub fn tui_test_name(&self) -> String {
         format!("docs_screenshot_{}", self.name.replace('-', "_"))
     }
 }
+
+/// Scenarios whose TUI capture runs on Linux only. `collector-upgrade` shows
+/// the dialog offering the release resource collector, which is published for
+/// Linux alone, so the TUI offers nothing to capture on another host.
+pub const LINUX_ONLY_TUI: &[&str] = &["collector-upgrade"];
 
 /// Every scenario, in `--list` order.
 pub const SCENARIOS: &[Scenario] = &[
@@ -175,6 +189,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "agent-cards-select-edit",
         description: "The desktop selection bar with two cards on one daemon ticked: after the action group and set apart from it, the Edit card actions sliders button under the pointer (PR #2491, 2026-11-25).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "table-row-menu",
+        description: "The desktop Table view with the last row of a daemon's section open on its ⋯ menu: Show card and the card's main action, both in full (issue #2379).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -360,6 +379,16 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "local-cli-upgrade",
         description: "The desktop Dashboard with the app current and a Homebrew CLI one release behind v0.47.0: no app-wide banner, Upgrade on the Local daemon section, and the dialog it opens with the CLI's plan, saying the daemon is not restarted, at its question.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "collector-upgrade",
+        description: "The TUI as a current v0.47.0 CLI whose release resource collector beside it is one release behind: the footer's badge naming the collector, and the upgrade dialog it opens with the collector's own plan at its question, saying the CLI is left as it is (issue #2465).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "local-collector-upgrade",
+        description: "The desktop Dashboard with the app and a downloaded Linux CLI current and the release resource collector beside the CLI one release behind: no app-wide banner, Upgrade the resource collector on the Local daemon section, and the dialog it opens with the collector's plan at its question (issue #2465).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -740,6 +769,22 @@ mod tests {
         assert_eq!(tui_captures_in(rust), vec!["dashboard_empty"]);
         let ts = "desktopScenario(\"dashboard\", async () => {});\n  desktopScenario(\"b-c\", f);";
         assert_eq!(desktop_captures_in(ts), vec!["dashboard", "b-c"]);
+    }
+
+    #[test]
+    fn the_collector_scene_is_captured_in_the_tui_on_linux_only() {
+        let s = find("collector-upgrade").unwrap();
+        assert_eq!(
+            s.captures_on_this_host(Client::Tui),
+            cfg!(target_os = "linux")
+        );
+        assert!(!s.captures_on_this_host(Client::Desktop));
+        for name in LINUX_ONLY_TUI {
+            assert!(find(name).is_some_and(|s| s.has(Client::Tui)), "{name}");
+        }
+        let dashboard = find("dashboard").unwrap();
+        assert!(dashboard.captures_on_this_host(Client::Tui));
+        assert!(dashboard.captures_on_this_host(Client::Desktop));
     }
 
     /// The registry and the TUI capture file name the same scenarios.

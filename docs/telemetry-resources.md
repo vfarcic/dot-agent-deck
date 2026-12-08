@@ -19,7 +19,7 @@ Each figure carries the run's `deck.run.id`, so in the backend it sits next to t
 - **Nix.** The package installs it next to `dot-agent-deck`.
 - **Build from source.** `cargo build --release --locked` builds `target/release/dot-agent-deck-collector`; copy it onto your `PATH`.
 
-**Upgrading.** Upgrading the deck from the desktop app, the TUI or `dot-agent-deck upgrade` also upgrades a collector in the same directory as that `dot-agent-deck`. The systemd service below is restarted; a collector you started yourself keeps the old version until you restart it. In a directory you cannot write, the upgrade shows the `sudo` command that installs it. Homebrew and Nix upgrade it with the package; a collector anywhere else is left alone and named in the result. [The resource collector after an upgrade](upgrading.md#the-resource-collector-after-an-upgrade) lists what the result can say.
+**Upgrading.** Upgrading the deck from the desktop app, the TUI or `dot-agent-deck upgrade` also upgrades a collector in the same directory as that `dot-agent-deck`. The systemd service below is restarted; a collector you started yourself keeps the old version until you restart it. In a directory you cannot write, the upgrade shows the `sudo` command that installs it. A collector older than a CLI that is already up to date is offered on its own, so a collector upgrade that failed can be run again. Homebrew and Nix upgrade it with the package; a collector anywhere else is left alone and named in the result. [The resource collector after an upgrade](upgrading.md#the-resource-collector-after-an-upgrade) lists what the result can say.
 
 ## Run the collector
 

@@ -294,6 +294,10 @@ pub enum Outcome {
         provenance: Provenance,
         mount_left: Option<PathBuf>,
     },
+    /// The release resource collector beside a CLI that is up to date was
+    /// upgraded on its own ([`PlanAction::UpgradeCollector`], issue #2465):
+    /// what that step said, and whether it succeeded. The CLI did not move.
+    Collector(super::collector::Report),
 }
 
 impl Outcome {
@@ -302,13 +306,18 @@ impl Outcome {
     /// left the copy on another version: nothing was upgraded, so a client
     /// reports it as a failure and offers it again.
     pub fn upgraded(&self) -> bool {
-        !matches!(self, Self::BrewNotUpgraded { .. })
+        match self {
+            Self::BrewNotUpgraded { .. } => false,
+            Self::Collector(report) => report.ok,
+            _ => true,
+        }
     }
 
     /// Whether the offered release is now installed: replaced, upgraded by
     /// Homebrew or installed behind the privilege prompt. `false` for a
     /// staged download, whose install command the user has still to run, and
-    /// for a `brew upgrade` that did not reach the release.
+    /// for a `brew upgrade` that did not reach the release. `false` for a
+    /// collector upgraded on its own: the copy itself did not change.
     pub fn installed(&self) -> bool {
         matches!(
             self,
@@ -325,7 +334,9 @@ impl Outcome {
     /// app, which is not the TUI the user restarts.
     pub fn tui_restart_line(&self, version: &str) -> Option<PlanLine> {
         let line = match self {
-            Self::AppReplaced { .. } | Self::BrewNotUpgraded { .. } => return None,
+            Self::AppReplaced { .. } | Self::BrewNotUpgraded { .. } | Self::Collector(_) => {
+                return None;
+            }
             Self::Staged { .. } => {
                 format!("Once it is installed, quit the TUI and start it again to run v{version}.")
             }
@@ -459,6 +470,7 @@ impl Outcome {
                 }
                 lines
             }
+            Self::Collector(report) => report.lines.clone(),
         }
     }
 }
@@ -497,6 +509,9 @@ pub async fn execute(
         | PlanAction::NotifyOnly
         | PlanAction::ShowCommand { .. }
         | PlanAction::ManualDownload { .. } => Err(UpgradeError::NotActionable(plan.text())),
+        PlanAction::UpgradeCollector { .. } => Ok(Outcome::Collector(
+            super::collector::upgrade_alone(host, plan, source, staging_root).await,
+        )),
         PlanAction::BrewUpgrade { brew, formula } => {
             // Refresh the taps first (issue #1959): `brew upgrade` refreshes
             // them only when it has not done so recently, and never with
