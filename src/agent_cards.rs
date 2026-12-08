@@ -5305,6 +5305,24 @@ mod tests {
             facts("6", "p-question"),
             with_status(facts("7", "p-blocked"), "Blocked"),
             facts("8", "p-working"),
+            {
+                // A question in the agent's own terminal.
+                let mut f = with_status(facts("9", "p-native"), "WaitingForInput");
+                f.record.live.as_mut().unwrap().pending_question =
+                    Some(crate::question::PendingQuestion {
+                        id: "nq".into(),
+                        kind: crate::question::QuestionKind::Permission,
+                        questions: vec![],
+                        raised_at_ms: 0,
+                        tool: None,
+                        channel: crate::question::AnswerChannel::Unsupported,
+                        subagent_id: None,
+                        revision: None,
+                        answer_queued: false,
+                    });
+                f
+            },
+            facts("10", "p-done-question"),
         ];
         let units: Vec<UnitFacts> = agents[1..]
             .iter()
@@ -5326,6 +5344,11 @@ mod tests {
                 r#"{"questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
             ),
             ("p-working/8", r#"{"status": "working"}"#),
+            // Done, but still asking: the question needs the user.
+            (
+                "p-done-question/10",
+                r#"{"status": "done", "questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
+            ),
         ] {
             slots.insert(key.to_string(), slot_with(json));
         }
@@ -5338,14 +5361,16 @@ mod tests {
         assert_eq!(reasons("p-question/6"), ["question"]);
         assert_eq!(reasons("p-blocked/7"), ["blocked"]);
         assert_eq!(reasons("p-working/8"), Vec::<String>::new());
+        assert_eq!(reasons("p-native/9"), ["native_question"]);
+        assert_eq!(reasons("p-done-question/10"), ["question"]);
         for e in &entries {
             assert_eq!(e.needs_you, !e.needs_you_reasons.is_empty(), "{}", e.key);
         }
         // The stopped card still says so in its status.
         assert_eq!(one(&entries, "p-stopped/2").status, "stopped");
         let rollup = one(&entries, "d/1").rollup.expect("units under it");
-        assert_eq!(rollup.total, 7);
-        assert_eq!(rollup.needs_you, 4);
+        assert_eq!(rollup.total, 9);
+        assert_eq!(rollup.needs_you, 6);
     }
 
     /// Issue #2418 (D3): the list is the tree in order, a parent before its
