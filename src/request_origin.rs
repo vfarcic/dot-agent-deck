@@ -81,9 +81,10 @@
 //! The registry is copied before the walk reads the process table, so a
 //! leader recorded after the copy and reaped before the walk's reads would
 //! be in neither. [`classify_settled`] copies the registry again after the
-//! walk and keeps a [`Origin::Person`] answer only when the second copy adds
-//! no pane: a leader is recorded before anything can reap it, so one reaped
-//! before the walk read is in the second copy.
+//! walk and keeps a [`Origin::Person`] answer only when the walk's own reads,
+//! judged against the second copy too, still say so: a leader is recorded
+//! before anything can reap it, so one reaped before the walk read is in the
+//! second copy, and the walk read its pid as the session it was matching.
 //!
 //! What this gives up (the orchestrator's decision of 2026-12-03, "C wins"):
 //! a session whose leader the registry kept, whose pid was later reissued
@@ -198,16 +199,16 @@ impl PaneProcesses {
         }
     }
 
-    /// Whether every pid `later` names as a pane's, running or ended, this
-    /// names too: a walk judged against `self` matched everything `later`
-    /// would have, the daemon's descendants aside, which both match.
-    fn covers(&self, later: &PaneProcesses) -> bool {
-        later.daemon == self.daemon
-            && later
-                .live
-                .iter()
-                .chain(&later.ended)
-                .all(|pid| self.live.contains(pid) || self.ended.contains(pid))
+    /// `self`, a later snapshot, also matching every pid `earlier` named:
+    /// running in either is running (matched as a process and a session),
+    /// ended in either and running in neither is ended. Its kinds and pane
+    /// ids are `self`'s.
+    fn widened_by(mut self, earlier: &PaneProcesses) -> PaneProcesses {
+        self.live.extend(earlier.live.iter().copied());
+        self.ended.extend(earlier.ended.iter().copied());
+        let live = &self.live;
+        self.ended.retain(|pid| !live.contains(pid));
+        self
     }
 
     fn is_pane_session(&self, sid: u32) -> bool {
@@ -358,13 +359,39 @@ pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups
     place_with(peer, panes, lookups, Host::WALKABLE).origin()
 }
 
+/// How many fresh walks [`place_with`] makes from the peer before an ancestor
+/// whose entry keeps disappearing is [`UnverifiedReason::AncestorGone`].
+const ANCESTOR_RETRIES: usize = 8;
+
 /// PRD #1886 (design 2.1): [`classify_with`], saying which pane, and telling
 /// apart why a walk that cannot finish did not (design 2.2).
+///
+/// An ancestor whose entry disappears while the walk climbs has exited and
+/// been reaped, and the kernel re-parented its children when it exited,
+/// before that reap. So the walk starts again from the peer and follows the
+/// chain as it stands now, which is the answer a walk begun a moment later
+/// would give: a person whose launcher (a shell that started the TUI, a
+/// desktop launcher) exits during the walk is a person, not
+/// [`UnverifiedReason::AncestorGone`]. A pane member whose parent exits is
+/// still in its pane's session, which the fresh walk matches. Only an
+/// ancestor still missing after [`ANCESTOR_RETRIES`] walks is
+/// [`UnverifiedReason::AncestorGone`].
 pub fn place_with(
     peer: Option<u32>,
     panes: &PaneProcesses,
     lookups: &Lookups,
     host: Host,
+) -> Placement {
+    place_reading(peer, panes, lookups, host, &mut Reads::default())
+}
+
+/// [`place_with`], leaving in `reads` what the walk that gave the answer read.
+fn place_reading(
+    peer: Option<u32>,
+    panes: &PaneProcesses,
+    lookups: &Lookups,
+    host: Host,
+    reads: &mut Reads,
 ) -> Placement {
     if !host.parent_lookups {
         return Placement::Unsupported(UnsupportedReason::NoParentLookups);
@@ -372,6 +399,76 @@ pub fn place_with(
     let Some(peer) = peer else {
         return Placement::Unverified(UnverifiedReason::PeerCredentialsUnavailable);
     };
+    for _ in 0..ANCESTOR_RETRIES {
+        *reads = Reads::default();
+        let placement = walk(peer, panes, host, &mut Recording { lookups, reads });
+        if placement != Placement::Unverified(UnverifiedReason::AncestorGone) {
+            return placement;
+        }
+    }
+    Placement::Unverified(UnverifiedReason::AncestorGone)
+}
+
+/// The process-table reads one walk makes.
+trait Table {
+    fn session_of(&mut self, pid: u32) -> Option<u32>;
+    fn parent_of(&mut self, pid: u32) -> Option<u32>;
+}
+
+/// What one walk read, each pid's session and parent read at most once, so
+/// the walk sees one answer per process and can be judged again against a
+/// later snapshot without reading again ([`place_settled`]).
+#[derive(Debug, Default)]
+struct Reads {
+    session: HashMap<u32, Option<u32>>,
+    parent: HashMap<u32, Option<u32>>,
+}
+
+/// Reads the process table through `lookups`, keeping each answer in `reads`.
+struct Recording<'a> {
+    lookups: &'a Lookups,
+    reads: &'a mut Reads,
+}
+
+impl Table for Recording<'_> {
+    fn session_of(&mut self, pid: u32) -> Option<u32> {
+        let read = self.lookups.session_of;
+        *self.reads.session.entry(pid).or_insert_with(|| read(pid))
+    }
+
+    fn parent_of(&mut self, pid: u32) -> Option<u32> {
+        let read = self.lookups.parent_of;
+        *self.reads.parent.entry(pid).or_insert_with(|| read(pid))
+    }
+}
+
+/// Answers from a [`Reads`] alone. `missed` is set when the walk asks for a
+/// read the record does not hold, which a walk over the same reads judged
+/// against more panes cannot do: it takes the same path until a match ends
+/// it.
+struct Replay<'a> {
+    reads: &'a Reads,
+    missed: bool,
+}
+
+impl Table for Replay<'_> {
+    fn session_of(&mut self, pid: u32) -> Option<u32> {
+        self.reads.session.get(&pid).copied().unwrap_or_else(|| {
+            self.missed = true;
+            None
+        })
+    }
+
+    fn parent_of(&mut self, pid: u32) -> Option<u32> {
+        self.reads.parent.get(&pid).copied().unwrap_or_else(|| {
+            self.missed = true;
+            None
+        })
+    }
+}
+
+/// One walk up from `peer` against `panes`, reading through `table`.
+fn walk(peer: u32, panes: &PaneProcesses, host: Host, table: &mut impl Table) -> Placement {
     let mut current = peer;
     let mut below = None;
     for _ in 0..MAX_DEPTH {
@@ -389,7 +486,7 @@ pub fn place_with(
         // process's pid; a member that left the pane's process tree (its
         // parent exited) still carries it, as does a member that outlived
         // the pane's process.
-        let session = (lookups.session_of)(current);
+        let session = table.session_of(current);
         if let Some(sid) = session.filter(|sid| panes.is_pane_session(*sid)) {
             return Placement::Pane { leader: Some(sid) };
         }
@@ -400,14 +497,14 @@ pub fn place_with(
         if let (Some(daemon), Some(sid)) = (panes.daemon, session)
             && sid != current
             && sid != daemon
-            && (lookups.parent_of)(sid) == Some(daemon)
+            && table.parent_of(sid) == Some(daemon)
         {
             return Placement::Pane { leader: Some(sid) };
         }
         if current <= 1 {
             return Placement::Person;
         }
-        let Some(parent) = (lookups.parent_of)(current) else {
+        let Some(parent) = table.parent_of(current) else {
             // PRD #1886 (design 2.2): the peer runs as the user, so its own
             // entry is visible even where other users' are hidden: a missing
             // peer is one that has gone. A missing ancestor is hidden on a
@@ -673,20 +770,17 @@ pub mod test_lookups {
     }
 }
 
-/// How many walks [`classify_settled`] runs before it answers
-/// [`Origin::Unknown`]. It takes at most one snapshot more than this: the
-/// first, then one after each walk that answers [`Origin::Person`].
+/// How many walks [`place_settled`] runs before it answers
+/// [`UnverifiedReason::Unsettled`]. Each walk after the first runs only when
+/// judging the previous walk's reads again asked for a read that walk did
+/// not make, which a walk taking the same path cannot do, so in practice one
+/// walk answers.
 const SETTLE_ATTEMPTS: usize = 4;
 
 /// PRD #1790 (round-4 re-audit B): [`classify_with`] against `snapshot()`,
-/// with an [`Origin::Person`] answer kept only when a snapshot taken after
-/// the walk's process-table reads names no pid the one the walk was judged
-/// against did not ([`PaneProcesses::covers`]); otherwise the walk runs
-/// again against the later one, and after [`SETTLE_ATTEMPTS`] walks, each
-/// followed by a snapshot that adds a pid (so up to `SETTLE_ATTEMPTS + 1`
-/// snapshots in all), the answer is [`Origin::Unknown`]. That bounds the
-/// work and fails closed; it does not promise an answer other than
-/// [`Origin::Unknown`] while new panes keep starting.
+/// with an [`Origin::Person`] answer kept only when the walk's own reads,
+/// judged again against a snapshot taken after the last of them (widened by
+/// the first), still say [`Origin::Person`].
 ///
 /// The snapshot is copied from the registry before the walk reads the
 /// process table, so a pane leader forked before the copy and recorded
@@ -698,6 +792,15 @@ const SETTLE_ATTEMPTS: usize = 4;
 /// it. A leader not recorded by then was not reaped while the walk read, so
 /// the walk saw it as the daemon's child. Only a [`Origin::Person`] answer is
 /// rechecked: the others already refuse.
+///
+/// PRD #1886: the recheck judges the reads the walk made, not a new walk.
+/// Until then a later snapshot that named any pane the first did not sent
+/// the walk round again, and four in a row answered `Unknown`
+/// ([`UnverifiedReason::Unsettled`] for an attach caller), so a person's
+/// client could be refused its client requests because unrelated panes kept
+/// starting while a loaded host walked slowly. A pane started during the
+/// walk changes the answer only when the walk read its pid, as a process or
+/// as a session, which is exactly the leader the recheck exists to catch.
 pub fn classify_settled(
     peer: Option<u32>,
     snapshot: impl FnMut() -> PaneProcesses,
@@ -706,8 +809,10 @@ pub fn classify_settled(
     place_settled(peer, snapshot, lookups, Host::WALKABLE).origin()
 }
 
-/// PRD #1886: [`classify_settled`] answering a [`Placement`]. A walk whose
-/// later snapshots keep adding panes is [`UnverifiedReason::Unsettled`].
+/// PRD #1886: [`classify_settled`] answering a [`Placement`]. A recheck
+/// that cannot be answered from the walk's reads after
+/// [`SETTLE_ATTEMPTS`] walks is [`UnverifiedReason::Unsettled`] (fail
+/// closed).
 pub fn place_settled(
     peer: Option<u32>,
     mut snapshot: impl FnMut() -> PaneProcesses,
@@ -716,13 +821,20 @@ pub fn place_settled(
 ) -> Placement {
     let mut panes = snapshot();
     for _ in 0..SETTLE_ATTEMPTS {
-        let placement = place_with(peer, &panes, lookups, host);
-        if placement != Placement::Person {
+        let mut reads = Reads::default();
+        let placement = place_reading(peer, &panes, lookups, host, &mut reads);
+        let (Placement::Person, Some(peer)) = (placement, peer) else {
             return placement;
-        }
-        let after = snapshot();
-        if panes.covers(&after) {
-            return placement;
+        };
+        // Taken after every read the walk made.
+        let after = snapshot().widened_by(&panes);
+        let mut replay = Replay {
+            reads: &reads,
+            missed: false,
+        };
+        let judged = walk(peer, &after, host, &mut replay);
+        if !replay.missed {
+            return judged;
         }
         panes = after;
     }
@@ -956,7 +1068,8 @@ mod tests {
         let mut leaving = vec![PaneProcesses::running([600, 601]), panes()].into_iter();
         let origin = classify_settled(Some(101), || leaving.next().unwrap(), &LOOKUPS);
         assert_eq!(origin, Origin::Person);
-        // One that keeps adding a pane: refused.
+        // PRD #1886: one that keeps adding panes the walk never read: a
+        // person, judged once, not refused for the deck being busy.
         let mut n = 0;
         let origin = classify_settled(
             Some(101),
@@ -966,7 +1079,7 @@ mod tests {
             },
             &LOOKUPS,
         );
-        assert_eq!(origin, Origin::Unknown);
+        assert_eq!((origin, n), (Origin::Person, 2));
     }
 
     #[test]
@@ -1095,8 +1208,11 @@ mod tests {
         );
     }
 
+    /// PRD #1886: a person's client attaching while panes keep starting is
+    /// a person, however many start; a pane started meanwhile whose session
+    /// the walk read still makes the walk a pane's.
     #[test]
-    fn place_settled_says_unsettled_when_the_panes_keep_changing() {
+    fn place_settled_keeps_a_person_while_unrelated_panes_start() {
         let mut n = 0;
         let placement = place_settled(
             Some(101),
@@ -1107,9 +1223,99 @@ mod tests {
             &LOOKUPS,
             Host::WALKABLE,
         );
+        assert_eq!(placement, Placement::Person);
+        // A busy deck whose new pane is the one the walk read: 750 is in
+        // session 740, recorded only after the first copy, and both copies
+        // add unrelated panes too.
+        let mut copies = vec![
+            PaneProcesses::running([10_001]),
+            PaneProcesses {
+                ended: HashSet::from([740]),
+                ..PaneProcesses::running([10_002])
+            },
+        ]
+        .into_iter();
+        let placement = place_settled(
+            Some(750),
+            || copies.next().unwrap(),
+            &LOOKUPS,
+            Host::WALKABLE,
+        );
+        assert_eq!(placement, Placement::Pane { leader: Some(740) });
+    }
+
+    // PRD #1886: an ancestor that exits and is reaped while the walk climbs.
+    // 120 (session 110) was started by 115, a launcher in session 110, under
+    // 110, a terminal shell. In pane 600, 630 (session 600) runs 640, still
+    // in the pane's session, and 645, which called `setsid`. Reading the
+    // parent of 120, 640 or 645 makes its parent exit at once: from then on
+    // that parent's entry is gone and its child is re-parented to init.
+    thread_local! {
+        static PARENT_GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn racing_table(pid: u32) -> Option<(u32, u32)> {
+        let gone = PARENT_GONE.with(std::cell::Cell::get);
+        match pid {
+            110 => Some((1, 110)),
+            115 | 630 if gone => None,
+            115 => Some((110, 110)),
+            630 => Some((600, 600)),
+            120 => Some((if gone { 1 } else { 115 }, 110)),
+            640 => Some((if gone { 1 } else { 630 }, 600)),
+            645 => Some((if gone { 1 } else { 630 }, 645)),
+            _ => table(pid),
+        }
+    }
+
+    const RACING: Lookups = Lookups {
+        session_of: |pid| racing_table(pid).map(|(_, sid)| sid),
+        parent_of: |pid| {
+            let parent = racing_table(pid).map(|(parent, _)| parent);
+            if matches!(pid, 120 | 640 | 645) {
+                PARENT_GONE.with(|gone| gone.set(true));
+            }
+            parent
+        },
+    };
+
+    /// `peer` placed while its parent exits mid-walk, and placed by a walk
+    /// begun after that exit.
+    fn racing_and_after(peer: u32, panes: &PaneProcesses) -> (Placement, Placement) {
+        PARENT_GONE.with(|gone| gone.set(false));
+        let racing = place_with(Some(peer), panes, &RACING, Host::WALKABLE);
+        PARENT_GONE.with(|gone| gone.set(true));
+        let after = place_with(Some(peer), panes, &RACING, Host::WALKABLE);
+        (racing, after)
+    }
+
+    #[test]
+    fn an_ancestor_reaped_during_the_walk_is_walked_past() {
+        // A person's TUI whose launcher exits mid-walk: a person, not an
+        // unverified caller refused its client requests.
         assert_eq!(
-            placement,
-            Placement::Unverified(UnverifiedReason::Unsettled)
+            racing_and_after(120, &panes()),
+            (Placement::Person, Placement::Person)
+        );
+        // In a pane, the race buys nothing a walk begun after the exit does
+        // not already give: a member still in the pane's session is the
+        // pane's, and one that called `setsid` and lost its parent is the
+        // double-fork residual the module docs name.
+        let panes = panes();
+        assert_eq!(
+            racing_and_after(640, &panes),
+            (
+                Placement::Pane { leader: Some(600) },
+                Placement::Pane { leader: Some(600) }
+            )
+        );
+        let (racing, after) = racing_and_after(645, &panes);
+        assert_eq!(racing, after);
+        // An ancestor that stays missing is still gone (910's parent 911 has
+        // no entry on any walk).
+        assert_eq!(
+            place_with(Some(910), &panes, &HIDDEN, Host::WALKABLE),
+            Placement::Unverified(UnverifiedReason::AncestorGone)
         );
     }
 
