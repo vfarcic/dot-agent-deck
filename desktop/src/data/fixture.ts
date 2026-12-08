@@ -740,6 +740,16 @@ const docsAgents: AgentSession[] = [
 ];
 
 /** Whether the page was opened with `name=value` in its URL. */
+/**
+ * PRD #1886 part B — the one-time "Let agents stop the deck?" question a
+ * `coder` agent raised (`stop-question=ask`), the state the TUI's
+ * `agent-permission-prompt` image shows.
+ */
+const docsStopQuestion = {
+  revision: 1,
+  requests: [{ requestId: "0123456789abcdef0123456789abcdef", key: "stop-deck", paneId: "coder", paneName: "coder", folder: "/home/dev/storefront", askedAt: "2026-09-01T12:00:00Z" }],
+};
+
 function sceneParam(name: string, value: string): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get(name) === value;
 }
@@ -1747,7 +1757,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   if (state === "fleet" || state === "docs-fleet" || state === "docs-added" || state === "voice-pages" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
-    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}) }
+    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : {}) }
     : state === "error"
       ? { status: "error" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, daemonDetected: true, message: "This daemon is older than this app, and the two cannot work together. Update the daemon to this app's version.", detail: "The app speaks protocol 6; the daemon reports protocol 5." }
       : { status: "disconnected" as const, message: "No daemon is listening on the configured socket." };

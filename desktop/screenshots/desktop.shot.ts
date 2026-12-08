@@ -1017,6 +1017,17 @@ desktopScenario("star-prompt", async (page) => {
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
 });
 
+// PRD #1886 part B — the one-time stop question the TUI
+// `agent-permission-prompt` image shows, raised by the `coder` agent, with
+// Keep it to me focused.
+desktopScenario("agent-permission-prompt", async (page) => {
+  await page.goto("/?fixture=1&state=empty&stop-question=ask");
+  const dialog = page.getByRole("alertdialog", { name: "Let agents stop the deck?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("An agent in pane “coder” asked to stop the deck.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeFocused();
+});
+
 desktopScenario("agent-pane", async (page) => {
   await overview(page, "docs");
   await page.getByRole("row", { name: "Open Desktop implementation agent" }).click({ position: { x: 4, y: 4 } });

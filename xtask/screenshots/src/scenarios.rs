@@ -608,6 +608,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "agent-permission-prompt",
+        description: "The one-time Let agents stop the deck? question an agent's daemon stop raised, in both clients: the pane and folder that asked, the warning, and Keep it to me (focused) beside Let agents stop the deck (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-kept",
+        description: "The TUI dashboard right after Keep it to me: the question closed and the status line saying stopping the deck stays with the user (PRD #1886).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "live-rename-entry",
         description: "A sandbox agent named Checkout review on the TUI dashboard, with the footer's [Rename r] before any rename (PR #2660).",
         clients: &[Client::Tui],

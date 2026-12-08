@@ -3778,3 +3778,81 @@ fn docs_screenshot_saved_team_later_start() {
             && !grid.contains("was not started again")
     });
 }
+
+/// The folder the stop-question scenes show for the asking agent, set as its
+/// label so no temp path reaches the image; the desktop half shows the same.
+const AGENT_PERMISSION_FOLDER: &str = "/home/dev/storefront";
+/// The asking pane's name in both halves of the scenes.
+const AGENT_PERMISSION_PANE: &str = "coder";
+
+/// PRD #1886 part B: a deck whose `coder` agent has just run `daemon stop`,
+/// with the one-time "Let agents stop the deck?" question open in the TUI.
+/// The stand-in waits for its label to be set, then runs the deck's own
+/// `daemon stop` from inside its pane, as an agent does, and sleeps.
+fn agent_permission_question() -> TuiDeck {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    let trigger = deck.home_dir().join("ask-to-stop");
+    let command = format!(
+        "while [ ! -e {trigger} ]; do sleep 0.1; done; {bin} daemon stop; exec sleep 600",
+        trigger = shell_word(&trigger),
+        bin = shell_word(common::contained_deck_binary()),
+    );
+    let cwd = deck.home_dir().to_string_lossy().into_owned();
+    let start: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op":"start-agent",
+            "command": common::capability_export_command(&command),
+            "cwd": cwd, "rows": 40, "cols": 120, "agent_type": "claude_code",
+            "env": [["DOT_AGENT_DECK_PANE_ID", AGENT_PERMISSION_PANE]],
+            "display_name": AGENT_PERMISSION_PANE}))
+        .expect("a start-agent request");
+    let started = common::attach_request_on(deck.attach_socket_path(), &start)
+        .expect("start the stand-in agent");
+    assert!(started.ok, "stand-in spawn: {:?}", started.error);
+    let id = started.id.expect("the started agent's id");
+    let label: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op":"set-agent-label", "id": id,
+            "display_name": AGENT_PERMISSION_PANE, "cwd": AGENT_PERMISSION_FOLDER}))
+        .expect("a set-agent-label request");
+    let labelled = common::attach_request_on(deck.attach_socket_path(), &label)
+        .expect("label the stand-in agent");
+    assert!(labelled.ok, "label: {:?}", labelled.error);
+    std::fs::write(&trigger, b"").expect("release the stand-in's stop");
+    deck.wait_for_string("Let agents stop the deck?");
+    deck
+}
+
+/// The question as it opens, Keep it to me focused.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_prompt() {
+    let deck = agent_permission_question();
+    capture(&deck, "agent-permission-prompt", |grid| {
+        grid.contains("Let agents stop the deck?")
+            && grid.contains(&format!("An agent in pane “{AGENT_PERMISSION_PANE}”"))
+            && grid.contains(&format!("Folder: “{AGENT_PERMISSION_FOLDER}”"))
+            && grid.contains("Keep it to me")
+            && grid.contains("Let agents stop the deck ")
+            && grid.contains("k keep it to me")
+    });
+}
+
+/// The dashboard right after `k`: the question closed and the status line
+/// saying stopping the deck stays with the user.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_kept() {
+    let deck = agent_permission_question();
+    deck.wait_until_grid_then_hold(
+        "stop question while its keys arm",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
+        |grid| grid.contains("Let agents stop the deck?"),
+    );
+    deck.send_keys(b"k");
+    capture(&deck, "agent-permission-kept", |grid| {
+        grid.contains("Stopping the deck stays with you.")
+            && !grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_PANE)
+    });
+}
