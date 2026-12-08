@@ -94,7 +94,7 @@ The question opens in the desktop app (over whatever is open) and in the TUI (ov
 
 In the desktop app, click a button or say "keep it to me" or "let agents" while voice control is on; a bare "stop" or "close" answers nothing. `Esc` (in either client) puts the question away without answering; it opens again the next time an agent asks.
 
-If the question on screen changes while voice is listening (another deck's question takes its place, or the question appears while the microphone is already recording), a spoken answer answers neither question and DOT Deck says so; read the question that is shown and say it again. In the TUI, a terminal too small to show the whole question shows "Enlarge the terminal to answer." instead, and of the question's keys only `Esc` works until you make the terminal larger; in the desktop app, the answer keys do nothing while a choice is out of view.
+If the question you are answering by voice is replaced around the time you speak (another deck's question takes its place, or it closes and another opens), a spoken answer answers neither question and DOT Deck says so; read the question that is shown and say it again. A question that pops up while voice is already listening is answered normally. In the TUI, a terminal too small to show the whole question shows "Enlarge the terminal to answer." instead, and of the question's keys only `Esc` works until you make the terminal larger; in the desktop app, the answer keys do nothing while a choice is out of view.
 
 After you answer, a notice in the desktop app or the status line in the TUI says which you chose, and each agent that asked gets a deck message with your answer, so an agent you allowed can run its stop again.
 

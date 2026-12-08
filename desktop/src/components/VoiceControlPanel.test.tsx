@@ -2836,6 +2836,194 @@ describe("voice control panel", () => {
     await act(async () => { fireEvent.click(within(screen.getByTestId("project-trust-dialog")).getByRole("button", { name: "Cancel" })); await Promise.resolve(); });
   });
 
+  /** Both decks of {@link askingFleet}, neither asking the "Let agents stop the deck?" question. */
+  function quietFleet(base: VoiceRuntime): VoiceRuntime["fleet"] {
+    return askingFleet(base, false).map((deck) => ({ ...deck, connection: { ...deck.connection, agentPermissions: { revision: 1, requests: [] } } })) as unknown as VoiceRuntime["fleet"];
+  }
+
+  /**
+   * PR #2733 review (narrowing of Qodo 4841109693's rule to replacement).
+   * Scenario: voice is listening with no "Let agents stop the deck?" question
+   * on screen; deck A's question pops up while the microphone records, and
+   * the user says "let agents stop the deck". Deck A is answered: a question
+   * that appears during the recording binds it, it does not make it unsure.
+   */
+  it("answers the stop question that appeared while the microphone was recording", async () => {
+    vi.useFakeTimers();
+    const voice = automaticVoice(heard("let agents stop the deck"));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    expect(screen.queryByTestId("agent-permission-pane")).toBeNull();
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await completeAutomaticUtterance(voice);
+    await flush();
+
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+    expect(screen.queryByText(AGENT_PERMISSION_CHANGED)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review (narrowing). Scenario: voice is listening with no stop
+   * question on screen; deck A's question appears while the microphone
+   * records, and deck B's replaces it before the recording ends. Neither deck
+   * is answered: once the recording is bound to the question that appeared,
+   * a replacement leaves it unsure.
+   */
+  it("answers neither deck when a question that appeared while recording is then replaced", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("let agents stop the deck")]);
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolver(result(LET_AGENTS_STOP)), voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await answer(await tick(), { speech: false });
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).not.toHaveBeenCalled();
+    expect(screen.getByText(AGENT_PERMISSION_CHANGED)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2733 review (narrowing). Scenario: with no stop question on screen
+   * the user says "let agents", pauses while deck A's question pops up, and
+   * finishes with "stop the deck". The joined sentence was spoken against no
+   * question and then deck A's, so it answers deck A.
+   */
+  it("answers the stop question that appeared between two joined halves of a sentence", async () => {
+    vi.useFakeTimers();
+    const voice = sequencedVoice([
+      { outcome: heard("let agents") },
+      { outcome: heard("stop the deck"), status: { speech: true } },
+    ]);
+    const resolveVoice = vi.fn<(utterance: string) => Promise<VoiceResultDto>>(async (utterance) => (
+      /^let agents stop the deck$/i.test(utterance)
+        ? result({ ...LET_AGENTS_STOP, transcript: utterance })
+        : result({ kind: "no_match", transcript: utterance, sentence: `Heard: “${utterance}” — no matching action.` })
+    ));
+    const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
+    const base = { ...runtime(resolveVoice, voice), answerAgentPermission } as VoiceRuntime;
+    const view = render(<DeckShell runtime={{ ...base, fleet: quietFleet(base) }} />);
+
+    await turnVoiceOn(voice);
+    await completeAutomaticUtterance(voice);
+    view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on A");
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS * 2); });
+    await flush();
+
+    expect(resolveVoice.mock.calls.map(([utterance]) => utterance)).toContain("let agents stop the deck");
+    expect(answerAgentPermission).toHaveBeenCalledTimes(1);
+    expect(answerAgentPermission).toHaveBeenCalledWith(base.fleet[0].connection.deckId, "aa".repeat(16), true);
+  });
+
+  /**
+   * Two project-commands reviews, A and B, each opened by its button, as a
+   * screen's launch opens one; `started` records each launch an approval lets
+   * through.
+   */
+  function reviewHarness() {
+    const reviewOf = (path: string, digest: string): ProjectTrust => ({
+      kind: "review",
+      project: path,
+      orchestration: "team",
+      state: "never_approved",
+      roles: [{ name: "orchestrator", command: `run ${path}`, start: true, clear: true }],
+      removedRoles: [],
+      digest,
+    });
+    const trust = {
+      projectTrustState: vi.fn(async (target: ProjectTrustTarget) => reviewOf(target.path, target.path === "/work/a" ? "aa" : "bb")),
+      approveProjectTrust: vi.fn(async (target: ProjectTrustTarget) => ({ ...reviewOf(target.path, "x"), state: "approved" as const })),
+    };
+    const started: string[] = [];
+    function Reviews() {
+      const review = useProjectTrustReview(trust);
+      const open = (path: string) => { void review.check({ path, orchestration: "team" }, () => { started.push(path); }); };
+      return <>
+        {/* voice-registry-exempt: a test harness's stand-ins for a screen's launch */}
+        <button type="button" onClick={() => open("/work/a")}>open A</button>
+        {/* voice-registry-exempt: a test harness's stand-ins for a screen's launch */}
+        <button type="button" onClick={() => open("/work/b")}>open B</button>
+        {review.shown && <ProjectTrustDialog review={review.shown} onApprove={(token) => { void review.approve(token); }} onCancel={review.cancel} />}
+      </>;
+    }
+    const openReview = async (which: "A" | "B") => {
+      await act(async () => { fireEvent.click(screen.getByText(`open ${which}`)); await Promise.resolve(); await Promise.resolve(); });
+    };
+    const cancelReview = async () => {
+      await act(async () => { fireEvent.click(within(screen.getByTestId("project-trust-dialog")).getByRole("button", { name: "Cancel" })); await Promise.resolve(); });
+    };
+    return { trust, started, Reviews, openReview, cancelReview };
+  }
+
+  const APPROVE_PROJECT_COMMANDS = { kind: "dispatch" as const, transcript: "approve project commands", action: "approve_project_commands", invoke: "approveProjectCommands", params: [], sentence: "Approving the project commands." };
+
+  /**
+   * PR #2733 review (narrowing). Scenario: voice is listening with no project
+   * commands review on screen; the user clicks to open review A while the
+   * microphone records, then says "approve project commands". Review A is
+   * approved and its launch starts: a review that opens during the recording
+   * binds it.
+   */
+  it("approves a review that opened while the microphone was recording", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("approve project commands")]);
+    const { trust, started, Reviews, openReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolver(result(APPROVE_PROJECT_COMMANDS)), voice)} /><Reviews /></>);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    await openReview("A");
+    expect(screen.getByTestId("project-trust-project")).toHaveTextContent("/work/a");
+    await answer(await tick(), { speech: false });
+    await answer(await tick(), { state: "done", speech: true });
+    await flush();
+
+    expect(trust.approveProjectTrust).toHaveBeenCalledTimes(1);
+    expect(trust.approveProjectTrust.mock.calls[0][0]).toMatchObject({ path: "/work/a" });
+    expect(started).toEqual(["/work/a"]);
+    expect(screen.queryByText(REVIEW_MOVED_ON)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review (narrowing). Scenario: voice is listening with no review
+   * on screen; review A opens while the microphone records, is cancelled, and
+   * review B opens before the user's "approve project commands" ends the
+   * recording. B is not approved and nothing starts.
+   */
+  it("does not approve a review that replaced one that opened while the microphone was recording", async () => {
+    vi.useFakeTimers();
+    const { voice, tick, answer } = handVoice([heard("approve project commands")]);
+    const { trust, started, Reviews, openReview, cancelReview } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolver(result(APPROVE_PROJECT_COMMANDS)), voice)} /><Reviews /></>);
+
+    await turnVoiceOn(voice);
+    await answer(await tick(), { speech: false });
+    await openReview("A");
+    await answer(await tick(), { speech: false });
+    await cancelReview();
+    await openReview("B");
+    expect(screen.getByTestId("project-trust-project")).toHaveTextContent("/work/b");
+    await answer(await tick(), { state: "done", speech: true });
+
+    expect(trust.approveProjectTrust).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(screen.getByText(REVIEW_MOVED_ON)).toBeInTheDocument();
+    await cancelReview();
+  });
+
   /**
    * A microphone that outlives the panel in front of it.
    *
@@ -4099,16 +4287,80 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
     expect(screen.getByText(INTERRUPTED_MOVED_ON)).toBeInTheDocument();
   });
 
-  /** Scenario: the control case — deck A's dialog was open before the microphone started and nothing moved while "dismiss the first one" was said and worked out, so the dialog it was said to asks whether to dismiss alpha-one, and sends nothing until the person confirms. */
-  it("asks about the item named when nothing moved", async () => {
+  /** A microphone whose status reads the test answers one by one, as the next poll tick asks: `next(status)` runs that tick and answers it. */
+  function steppedVoice(said: string) {
+    const pending: Array<(status: Partial<VoiceStatusDto>) => void> = [];
+    const voiceStart = vi.fn(async () => voiceStatus({ state: "recording", available: true, backend: "remote" }));
+    const voice = voiceControls({
+      voiceStart,
+      voiceStatus: vi.fn(() => voiceStart.mock.calls.length === 0
+        ? Promise.resolve(voiceStatus({ available: true, backend: "remote" }))
+        : new Promise<VoiceStatusDto>((resolve) => { pending.push((status) => resolve(voiceStatus({ state: "recording", available: true, backend: "remote", ...status }))); })),
+      voiceStop: vi.fn(async () => transcription(heard(said))),
+    });
+    const next = async (status: Partial<VoiceStatusDto>) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
+      await act(async () => { pending[pending.length - 1](status); await Promise.resolve(); });
+      await flush();
+    };
+    return { voice, next };
+  }
+
+  /**
+   * PR #2733 review (narrowing of Qodo 4841109693's rule to replacement).
+   * Scenario: voice is listening with no "Interrupted work" dialog open; the
+   * user opens deck A's while the microphone records, then says "dismiss the
+   * first one". The dialog asks whether to dismiss alpha-one: a dialog that
+   * opens during the recording binds it.
+   */
+  it("asks about the item named in a dialog that opened while the microphone was recording", async () => {
     vi.useFakeTimers();
-    const voice = automaticVoice(heard("dismiss the first one"));
-    const { resolveVoice, settle } = deferredResolver();
+    const { voice, next } = steppedVoice("dismiss the first one");
     const { bridge, sent } = bridgeOf(lists());
-    render(<Shell base={runtime(resolveVoice, voice)} fleet={decks()} bridge={bridge} />);
+    render(<Shell base={runtime(resolver(dismissal("the first one")), voice)} fleet={decks()} bridge={bridge} />);
     await flush();
-    await openOn("deck-a");
     await turnVoiceOn(voice);
+    await next({ speech: false });
+    await openOn("deck-a");
+    await next({ speech: false });
+    await next({ state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-one");
+    expect(sent).toEqual([]);
+    expect(screen.queryByText(INTERRUPTED_MOVED_ON)).toBeNull();
+  });
+
+  /**
+   * PR #2733 review (narrowing). Scenario: voice is listening with no dialog
+   * open; deck A's opens while the microphone records, then the user closes
+   * it and opens deck B's before "dismiss the first one" ends the recording.
+   * Neither deck is asked anything, and the report says the list changed.
+   */
+  it("refuses an answer once a dialog that opened while recording was replaced by another deck's", async () => {
+    vi.useFakeTimers();
+    const { voice, next } = steppedVoice("dismiss the first one");
+    const { bridge, sent } = bridgeOf(lists());
+    render(<Shell base={runtime(resolver(dismissal("the first one")), voice)} fleet={decks()} bridge={bridge} />);
+    await flush();
+    await turnVoiceOn(voice);
+    await next({ speech: false });
+    await openOn("deck-a");
+    await next({ speech: false });
+    await closeDialog();
+    await openOn("deck-b");
+    await next({ state: "done", speech: true });
+
+    expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([]);
+    expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
+    expect(screen.getByText(INTERRUPTED_MOVED_ON)).toBeInTheDocument();
+  });
+
+  /** Scenario: the control case — nothing moved while "dismiss the first one" was worked out, so the dialog it was said to asks whether to dismiss alpha-one, and sends nothing until the person confirms. */
+  it("asks about the item named when nothing moved", async () => {
+    const { voice, settle, sent } = await start("dismiss the first one");
+    await openOn("deck-a");
     await completeAutomaticUtterance(voice);
     await settle(dismissal("the first one"));
     await flush();

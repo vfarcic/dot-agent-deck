@@ -237,18 +237,25 @@ export const DIALOG_MOVED_ON = "The New agent dialog changed while that was bein
 
 /**
  * PRD #1885 review (auditor 3) — the project-commands review on screen changed
- * (closed, replaced by another, or re-shown with new text) while an utterance
- * was being said or worked out. Nothing ran: an approval spoken against one review
- * never approves another.
+ * (closed, replaced by another, or re-shown with new text) around the time an
+ * utterance was said (while the microphone took its recording segment, which
+ * can begin in the silence before the words) or while it was worked out; or
+ * one opened after its segment ended. Nothing ran: an approval spoken against
+ * one review never approves another. A review that opened during the segment,
+ * with none on screen when it started, is the one the words are bound to and
+ * refuses nothing.
  */
-export const REVIEW_MOVED_ON = "The project commands review changed while that was being said or worked out, so nothing ran. Review what is shown and say it again.";
+export const REVIEW_MOVED_ON = "The project commands review changed around the time that was said, or while it was worked out, so nothing ran. Review what is shown and say it again.";
 /**
  * PRD #1790 stage 2 (auditor 2) — an answer for the "Interrupted work"
- * dialog whose dialog moved while it was said or worked out: another deck's or
+ * dialog whose dialog moved around the time it was said (during its
+ * recording segment) or while it was worked out: closed, another deck's or
  * another opening, another daemon process, other items listed, another row
- * selected, or another view. Nothing ran.
+ * selected, or another view. Nothing ran. A dialog that opened during the
+ * segment, with none on screen when it started, is the one the words are
+ * bound to.
  */
-export const INTERRUPTED_MOVED_ON = "The interrupted work list changed while that was being said or worked out, so nothing ran. Say it again.";
+export const INTERRUPTED_MOVED_ON = "The interrupted work list changed around the time that was said, or while it was worked out, so nothing ran. Say it again.";
 
 /**
  * Whether two New agent declarations are the same CONTEXT for grounding — the
@@ -1186,15 +1193,30 @@ type VoiceContext = {
 /**
  * PR #2733 review (Qodo, inlines 4840424269 and 4841109693) — the dialogs
  * whose identity a spoken answer is bound to, as they stood while the words
- * were SPOKEN, not when the transcript came back. Each is read once, when the
- * recording segment starts, and carried unchanged through the transcription,
- * the resolve and the dispatch. It is never refreshed from the microphone's
- * status: `speech: false` is not proof that nobody has started speaking (the
- * detector latches only once enough speech has been heard, and quiet speech
- * may never latch), so a dialog that changed at any point during the segment
- * leaves it `uncertain` for good. The words may be about either dialog, so an
- * answer to it answers nothing, and the user's next utterance, in a segment
- * that starts after the change, is the one that can answer.
+ * were SPOKEN, not when the transcript came back. Each kind (the review, the
+ * stop question, Interrupted work) is tracked on its own: read when the
+ * recording segment starts, noted at every poll tick and at the segment's end,
+ * and from then on carried unchanged through the transcription, the resolve
+ * and the dispatch. It is never refreshed from the microphone's status:
+ * `speech: false` is not proof that nobody has started speaking (the detector
+ * latches only once enough speech has been heard, and quiet speech may never
+ * latch).
+ *
+ * What makes a kind `uncertain` is REPLACEMENT, not appearance:
+ * - with none of that kind on screen when the segment started, the first one
+ *   that appears during it is the one the segment is bound to (none → X):
+ *   words said before X existed could answer it only by coincidence, and
+ *   refusing here would refuse the first answer to every dialog that pops up
+ *   while voice is listening, the stop question's whole path;
+ * - once the segment is bound to a dialog (shown at its start, or the first to
+ *   appear), any change from it, closed or replaced (X → none, X → Y,
+ *   X → none → Y, none → X → Y), leaves it `uncertain` for good, joins
+ *   included. The words may be about either dialog, so an answer to it
+ *   answers nothing, and the user's next utterance, in a segment that starts
+ *   after the change, is the one that can answer.
+ *
+ * Changes are seen at poll ticks ({@link VOICE_STATUS_POLL_MS}), so a dialog
+ * shown and gone again between two ticks is not seen.
  */
 type SpokenToken = { value: string | undefined; uncertain: boolean };
 type SpokenDialogs = Readonly<Record<"trustReview" | "agentPermission" | "interrupted", SpokenToken>>;
@@ -1211,17 +1233,31 @@ function shownDialogs(): SpokenDialogs {
   };
 }
 
-/** `spoken`, with every dialog that no longer shows the token it was spoken against marked `uncertain`; once marked, it stays marked. */
-function noteShownDialogs(spoken: SpokenDialogs): SpokenDialogs {
-  const now = shownDialogs();
-  const keep = (key: keyof SpokenDialogs): SpokenToken => ({ value: spoken[key].value, uncertain: spoken[key].uncertain || spoken[key].value !== now[key].value });
-  return { trustReview: keep("trustReview"), agentPermission: keep("agentPermission"), interrupted: keep("interrupted") };
+/**
+ * One kind's token, `before`, after `later` was seen (a later tick's token, or
+ * a later segment's): bound to the first token seen, so none → X binds to X;
+ * any move away from a bound token, to none or another, is `uncertain` for
+ * good. A `before` with no token yet has seen nothing it could have moved from.
+ */
+function followToken(before: SpokenToken, later: SpokenToken): SpokenToken {
+  if (before.value === undefined && !before.uncertain) return later;
+  return { value: before.value, uncertain: before.uncertain || later.uncertain || later.value !== before.value };
 }
 
-/** Two segments joined into one utterance: a dialog either half was unsure of, or that the halves were spoken against differently, is `uncertain`. */
+/** `spoken`, followed to what each dialog shows now ({@link followToken}): a dialog that appeared binds, one that moved is `uncertain`, and once marked it stays marked. */
+function noteShownDialogs(spoken: SpokenDialogs): SpokenDialogs {
+  const now = shownDialogs();
+  return { trustReview: followToken(spoken.trustReview, now.trustReview), agentPermission: followToken(spoken.agentPermission, now.agentPermission), interrupted: followToken(spoken.interrupted, now.interrupted) };
+}
+
+/**
+ * Two segments joined into one utterance, read as one span: a dialog either
+ * half was unsure of, or that the second half was spoken against differently
+ * from the first's bound one, is `uncertain`; with no dialog of that kind in
+ * the first half, the second half's binds (none → X).
+ */
 function joinSpokenDialogs(first: SpokenDialogs, second: SpokenDialogs): SpokenDialogs {
-  const join = (key: keyof SpokenDialogs): SpokenToken => ({ value: first[key].value, uncertain: first[key].uncertain || second[key].uncertain || first[key].value !== second[key].value });
-  return { trustReview: join("trustReview"), agentPermission: join("agentPermission"), interrupted: join("interrupted") };
+  return { trustReview: followToken(first.trustReview, second.trustReview), agentPermission: followToken(first.agentPermission, second.agentPermission), interrupted: followToken(first.interrupted, second.interrupted) };
 }
 
 /** `context` with each dialog as the words were spoken against it. */
@@ -3021,9 +3057,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
   const held = useRef<{ answer: VoiceResultDto; transcript: string; continued: boolean; spoken?: SpokenDialogs }>(undefined);
   /**
    * PR #2733 review (Qodo) — the dialogs as the recording segment being
-   * spoken now stood when it started ({@link SpokenDialogs}). Read only when a
-   * segment starts ({@link startSpokenSegment}); every poll and the segment's
-   * end can only mark a dialog that changed since as uncertain.
+   * spoken now is bound to ({@link SpokenDialogs}). Read when a segment
+   * starts ({@link startSpokenSegment}); every poll and the segment's end can
+   * only bind a kind that had none on screen to the first one that appears,
+   * or mark one that moved from its bound dialog as uncertain.
    */
   const spokenDialogs = useRef<SpokenDialogs>(shownDialogs());
   /**
@@ -4054,7 +4091,8 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
         const joined = joinUtterances(waiting.transcript, transcription.outcome.transcript);
         forget();
         setCapture({ sentence: heardSentence(joined), transcript: joined });
-        /* Halves spoken against different dialogs answer neither. */
+        /* Halves spoken against different dialogs answer neither; a dialog
+           that appeared only in the second half binds the whole sentence. */
         await resolveOne(joined, ours, transcription.outcome.transcript, joinSpokenDialogs(waiting.spoken ?? spoken, spoken), spoken);
         if (!ours()) return;
         await listen(ours, true);
@@ -4120,11 +4158,12 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    * two answers differ: one is transcribed and one is thrown away.
    */
   const poll = useCallback(async () => {
-    /* PR #2733 review (Qodo, auditor P1) — a dialog that changed since the
-       segment being spoken now started leaves it uncertain, whatever the
-       microphone says about speech: noted at every tick, the ticks that land
-       while an utterance is worked out included (they note the next
-       segment's), and never refreshed. */
+    /* PR #2733 review (Qodo, auditor P1) — a dialog that moved from the one
+       the segment being spoken now is bound to leaves it uncertain, and one
+       that appeared where there was none binds it, whatever the microphone
+       says about speech: noted at every tick, the ticks that land while an
+       utterance is worked out included (they note the next segment's), and
+       never refreshed. */
     spokenDialogs.current = noteShownDialogs(spokenDialogs.current);
     if (!voiceStatus || phaseRef.current !== "listening") return;
     const generation = segmentGeneration.current;
