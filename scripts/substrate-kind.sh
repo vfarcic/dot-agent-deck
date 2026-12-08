@@ -5,6 +5,7 @@
 # runs it, and the deck never installs Substrate for a user.
 #
 # Usage: scripts/substrate-kind.sh up|down [--purge]|status|env|claim|atespace <name>
+#                                   |image|workerpool|secret|secret-delete
 #
 #   up        create the cluster (unless this script created it already),
 #             install Substrate with its own installer, build the gVisor worker
@@ -21,6 +22,21 @@
 #             env file and its labelled NodePort Service must be there), so
 #             up and down will act on it
 #   atespace  create another atespace in the cluster
+#   image     build the image an agent runs in (images/agent/Dockerfile),
+#             push it to the local registry and record its digest in the env
+#             file (DAD_SUBSTRATE_KIND_IMAGE); up runs it too
+#   workerpool
+#             create the WorkerPool the deck's agents run on (namespace
+#             dad-workers, sized for an agent), from the gVisor worker image
+#             up leaves in the local registry; up runs it too
+#   secret    opt-in, for the real-agent test only: put this shell's
+#             ANTHROPIC_API_KEY into a Secret in the cluster (dad-secrets/
+#             anthropic, key api-key), let the test atespace resolve it, and
+#             record its name (never its value) in the env file
+#             (DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET); the key is piped, never
+#             put on a command line, in a file or in a log
+#   secret-delete
+#             delete that Secret and the atespace's grant again
 #
 # Platform: Linux with Docker Engine only. The deck reaches the control API
 # and the router at the KinD node's address on the kind network, which Docker
@@ -435,6 +451,8 @@ cmd_up() {
   expose_endpoints
   ensure_atespace "${ATESPACE}"
   write_env_file
+  cmd_image
+  cmd_workerpool
   cmd_status
 }
 
@@ -508,6 +526,156 @@ cmd_status() {
   fi
 }
 
+# --- the deck's own pieces (PRD #2662 M2) ---------------------------------
+AGENT_IMAGE="dot-agent-deck-agent"
+WORKER_NAMESPACE="dad-workers"
+WORKER_POOL="dot-agent-deck"
+WORKER_REPLICAS="${DAD_SUBSTRATE_KIND_WORKERS:-2}"
+SECRET_NAMESPACE="dad-secrets"
+SECRET_NAME="anthropic"
+SECRET_KEY="api-key"
+POLICY_CONFIGMAP="k8s-credential-provider-namespace-policy"
+
+# Set NAME=VALUE in the env file, replacing an earlier line of that name.
+set_env_line() {
+  local name="$1" value="$2" tmp
+  [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"
+  [[ "${value}" != *$'\n'* ]] || die "${name} holds a line break, which the env file cannot carry"
+  tmp="${ENV_FILE}.new"
+  grep -v "^${name}=" "${ENV_FILE}" >"${tmp}" || true
+  printf '%s=%s\n' "${name}" "${value}" >>"${tmp}"
+  chmod 600 "${tmp}"
+  mv "${tmp}" "${ENV_FILE}"
+}
+
+unset_env_line() {
+  local name="$1" tmp
+  [[ -f "${ENV_FILE}" ]] || return 0
+  tmp="${ENV_FILE}.new"
+  grep -v "^${name}=" "${ENV_FILE}" >"${tmp}" || true
+  chmod 600 "${tmp}"
+  mv "${tmp}" "${ENV_FILE}"
+}
+
+require_owned_cluster() {
+  refuse_non_linux
+  refuse_unsupported_docker
+  export PATH="${BIN}:${PATH}"
+  command -v kind >/dev/null 2>&1 && cluster_exists || die "no cluster named ${CLUSTER}; run up first"
+  owned || die "$(not_owned_message "$1")"
+}
+
+# The digest a tag in the local registry names, from the registry's own
+# answer (the image index for a multi-platform image).
+registry_digest() {
+  local repo="$1" tag="$2"
+  curl -fsSI \
+    -H 'Accept: application/vnd.oci.image.index.v1+json' \
+    -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+    -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+    -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+    "http://localhost:${REGISTRY_PORT}/v2/${repo}/manifests/${tag}" |
+    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p'
+}
+
+cmd_image() {
+  require_owned_cluster "build an image for"
+  local tag="localhost:${REGISTRY_PORT}/${AGENT_IMAGE}:dev" ref
+  log "building ${tag} from images/agent/Dockerfile (the first build compiles the deck: several minutes)"
+  DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
+    -f "${CHECKOUT}/images/agent/Dockerfile" -t "${tag}" "${CHECKOUT}"
+  docker push --quiet "${tag}" >/dev/null
+  ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
+    grep "^localhost:${REGISTRY_PORT}/${AGENT_IMAGE}@sha256:" | head -n1)"
+  [[ -n "${ref}" ]] || die "pushed ${tag}, but could not read its digest"
+  set_env_line DAD_SUBSTRATE_KIND_IMAGE "${ref}"
+  log "the agent image is ${ref}"
+}
+
+cmd_workerpool() {
+  require_owned_cluster "create a WorkerPool in"
+  local digest
+  digest="$(registry_digest ateworker-gvisor latest)"
+  [[ "${digest}" == sha256:* ]] ||
+    die "the gVisor worker image is not in the local registry (localhost:${REGISTRY_PORT}/ateworker-gvisor:latest); run up, which builds it"
+  log "creating WorkerPool ${WORKER_NAMESPACE}/${WORKER_POOL} (${WORKER_REPLICAS} workers)"
+  kubectl --context "${CONTEXT}" apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${WORKER_NAMESPACE}
+  labels: {created-by: dot-agent-deck-substrate-kind}
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: ${WORKER_POOL}
+  namespace: ${WORKER_NAMESPACE}
+  labels: {workload: dot-agent-deck, created-by: dot-agent-deck-substrate-kind}
+spec:
+  replicas: ${WORKER_REPLICAS}
+  workerImage: localhost:${REGISTRY_PORT}/ateworker-gvisor@${digest}
+  sandboxClasses:
+  - name: gvisor
+  template:
+    # A worker's limits are the ceiling of one actor on it, so they are
+    # larger than the agent's size the tests set (1 CPU, 2Gi).
+    resources:
+      limits:
+        cpu: "2"
+        memory: 3Gi
+      requests:
+        cpu: 250m
+        memory: 3Gi
+EOF
+  kubectl --context "${CONTEXT}" -n "${WORKER_NAMESPACE}" wait \
+    --for=jsonpath='{.status.readyReplicas}'="${WORKER_REPLICAS}" \
+    "workerpool/${WORKER_POOL}" --timeout=10m
+}
+
+cmd_secret() {
+  require_owned_cluster "put a Secret in"
+  [[ -n "${ANTHROPIC_API_KEY:-}" ]] || die "ANTHROPIC_API_KEY is not set in this shell; nothing was created"
+  local current wanted
+  current="$(kubectl --context "${CONTEXT}" -n ate-system get configmap "${POLICY_CONFIGMAP}" \
+    -o jsonpath='{.data.namespace-policy\.yaml}')"
+  wanted="policies:
+- atespace: ${ATESPACE}
+  allowedNamespaces:
+  - ${SECRET_NAMESPACE}"
+  if [[ "${current}" != "${wanted}" ]] && ! grep -qx 'policies: \[\]' <<<"${current}"; then
+    die "the credential provider's namespace policy (ate-system/${POLICY_CONFIGMAP}) already grants something this script did not write; add atespace ${ATESPACE} -> ${SECRET_NAMESPACE} to it yourself"
+  fi
+  kubectl --context "${CONTEXT}" create namespace "${SECRET_NAMESPACE}" --dry-run=client -o yaml |
+    kubectl --context "${CONTEXT}" apply -f - >/dev/null
+  # The key goes through pipes only: never an argument, a file or a log line.
+  printf '%s' "${ANTHROPIC_API_KEY}" |
+    kubectl --context "${CONTEXT}" -n "${SECRET_NAMESPACE}" create secret generic "${SECRET_NAME}" \
+      --from-file="${SECRET_KEY}"=/dev/stdin --dry-run=client -o yaml |
+    kubectl --context "${CONTEXT}" apply -f - >/dev/null
+  if [[ "${current}" != "${wanted}" ]]; then
+    log "letting atespace ${ATESPACE} resolve Secrets in ${SECRET_NAMESPACE}"
+    kubectl --context "${CONTEXT}" -n ate-system create configmap "${POLICY_CONFIGMAP}" \
+      --from-literal=namespace-policy.yaml="${wanted}" --dry-run=client -o yaml |
+      kubectl --context "${CONTEXT}" apply -f - >/dev/null
+    kubectl --context "${CONTEXT}" -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
+    kubectl --context "${CONTEXT}" -n ate-system rollout status deployment/k8s-credential-provider --timeout=5m
+  fi
+  set_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET "${SECRET_NAMESPACE}/${SECRET_NAME}/${SECRET_KEY}"
+  log "the Secret is ${SECRET_NAMESPACE}/${SECRET_NAME} (key ${SECRET_KEY}); delete it with $0 secret-delete"
+}
+
+cmd_secret_delete() {
+  require_owned_cluster "delete a Secret from"
+  kubectl --context "${CONTEXT}" delete namespace "${SECRET_NAMESPACE}" --ignore-not-found --wait=true
+  kubectl --context "${CONTEXT}" -n ate-system create configmap "${POLICY_CONFIGMAP}" \
+    --from-literal=namespace-policy.yaml="policies: []" --dry-run=client -o yaml |
+    kubectl --context "${CONTEXT}" apply -f - >/dev/null
+  kubectl --context "${CONTEXT}" -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
+  unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET
+  log "deleted ${SECRET_NAMESPACE} with its Secret, and the atespace's grant"
+}
+
 case "${1:-}" in
   up) cmd_up ;;
   down) shift; cmd_down "$@" ;;
@@ -524,6 +692,10 @@ case "${1:-}" in
     owned || die "$(not_owned_message "create an atespace in")"
     ensure_atespace "$2"
     ;;
+  image) cmd_image ;;
+  workerpool) cmd_workerpool ;;
+  secret) cmd_secret ;;
+  secret-delete) cmd_secret_delete ;;
   -h | --help | help) sed -n '2,/^# docs\/develop/p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>" ;;
+  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>|image|workerpool|secret|secret-delete" ;;
 esac

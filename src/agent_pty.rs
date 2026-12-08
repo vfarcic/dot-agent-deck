@@ -13005,6 +13005,11 @@ impl AgentPtyRegistry {
         *self.hook_socket.lock().unwrap() = Some(path);
     }
 
+    /// The hook-ingestion socket set by [`Self::set_hook_socket`], if any.
+    pub fn hook_socket(&self) -> Option<PathBuf> {
+        self.hook_socket.lock().unwrap().clone()
+    }
+
     /// PRD #1741: hand the registry the daemon's telemetry, so every agent it
     /// spawns opens a run and receives the run's identity. Called from
     /// [`crate::telemetry::start_for_daemon`] only when telemetry is configured.
@@ -24121,6 +24126,10 @@ impl AgentPtyRegistry {
         // an automatic restore.
         self.auto_restore.record_stopped();
         let mut agents = self.drain_children_for_shutdown();
+        // PRD #2662 M2: the bound phase 4 waits within, the same one the
+        // phases below already promise their stop clients.
+        #[cfg(unix)]
+        let teardown_deadline = std::time::Instant::now() + grace + FORCE_REAP_DEADLINE;
 
         // Phase 1: SIGTERM each child's process group. Some shells
         // (notably the bash/zsh configurations that intercept SIGHUP)
@@ -24169,6 +24178,22 @@ impl AgentPtyRegistry {
         // Issue #581: the kill pass and the reap pass are SEPARATE, and
         // [`Self::force_kill_and_reap_all`] documents why.
         Self::force_kill_and_reap_all(agents);
+
+        // Phase 4, PRD #2662 M2: an agent in Substrate is deleted by its link
+        // session's thread once its PTY is gone. Wait for those deletes, but
+        // only until the deadline phases 1–3 already allow, so a stop client's
+        // window is unchanged; an actor whose delete does not land by then is
+        // named by its own warning.
+        #[cfg(unix)]
+        {
+            let pending = crate::agent_link::remote_pty::wait_for_cleanups(teardown_deadline);
+            if pending > 0 {
+                tracing::warn!(
+                    pending,
+                    "shutdown: agent links still cleaning up (an agent in Substrate may keep its actor)"
+                );
+            }
+        }
 
         // PRD #1889: what the work journal's writer still holds, within a
         // short bound, so a graceful stop leaves the journal current.

@@ -23,6 +23,14 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// How to reach one agent host.
 pub trait LinkTransport: Send + Sync + std::fmt::Debug {
+    /// Make the host reachable before the first dial: for an agent in
+    /// Substrate, create the actor it runs in. Runs once per session, before
+    /// the first dial and outside its time limit; an error ends the session
+    /// for good, with the error as the pane's last line. By default there is
+    /// nothing to prepare.
+    fn prepare(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Open a stream to the host's HTTP port.
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>>;
     /// Where it leads, for logs and messages.

@@ -169,6 +169,77 @@ async fn probe_inner(
     classify_response(&String::from_utf8_lossy(&buf))
 }
 
+/// Open a tunnel through the router at `address` to `port` of the actor
+/// `actor` in `atespace`: TLS with `config` (the deck's router identity),
+/// then `CONNECT`. The router answers `200` and the stream that follows
+/// reaches the actor; anything else is an error naming the answer.
+pub async fn connect_actor(
+    address: &str,
+    server_name: &str,
+    config: Arc<rustls::ClientConfig>,
+    atespace: &str,
+    actor: &str,
+    port: u16,
+) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    use std::io::{Error, ErrorKind};
+    let tcp = tokio::net::TcpStream::connect(address).await?;
+    let _ = tcp.set_nodelay(true);
+    let name = rustls::pki_types::ServerName::try_from(server_name.to_string())
+        .map_err(|_| Error::other(format!("{server_name} is not a server name")))?;
+    let mut tls = tokio_rustls::TlsConnector::from(config)
+        .connect(name, tcp)
+        .await?;
+    let target = format!("{actor}:{port}");
+    let request = format!(
+        "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nAte-Target-Actor: {atespace}/{actor}\r\n\r\n"
+    );
+    tls.write_all(request.as_bytes()).await?;
+    // The head only, byte by byte: what follows it is the tunnel's.
+    let mut head = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() >= 8192 {
+            return Err(Error::other("the router's answer to CONNECT is too long"));
+        }
+        if tls.read(&mut byte).await? == 0 {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                "the router closed the connection without answering CONNECT",
+            ));
+        }
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8_lossy(&head);
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok());
+    match status {
+        Some(200) => Ok(tls),
+        Some(401 | 403) => Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "the router refused this identity: {}",
+                super::kube::clean(&text, 200)
+            ),
+        )),
+        _ => Err(Error::other(format!(
+            "the router answered CONNECT with {}",
+            super::kube::clean(&text, 200)
+        ))),
+    }
+}
+
+/// Whether a failed [`connect_actor`] looks like the router refusing the
+/// identity, which a fresh identity may cure.
+pub fn refused_identity(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(
+            classify_tls_error(&error.to_string()),
+            RouterProbe::IdentityRefused(_)
+        )
+}
+
 /// Whether `buf` holds a whole HTTP response head and, when it declares a
 /// length, its body.
 fn response_complete(buf: &[u8]) -> bool {

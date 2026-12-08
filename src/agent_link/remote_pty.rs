@@ -263,6 +263,38 @@ impl RemoteLaunch {
     }
 }
 
+/// Link sessions whose cleanup has not finished yet, across the process:
+/// what [`wait_for_cleanups`] waits on.
+static PENDING_CLEANUPS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn cleanup_finished() {
+    let (count, done) = &PENDING_CLEANUPS;
+    let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
+    *count = count.saturating_sub(1);
+    done.notify_all();
+}
+
+/// Wait until every link session in this process has stopped and run its
+/// cleanup (for an agent in Substrate, deleting its actor), or until
+/// `deadline`. The daemon's shutdown calls it after stopping its agents, so
+/// it does not exit while an actor's delete is still on its way. Returns how
+/// many cleanups were still pending at the deadline.
+pub fn wait_for_cleanups(deadline: std::time::Instant) -> usize {
+    let (count, done) = &PENDING_CLEANUPS;
+    let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
+    while *count > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        count = done
+            .wait_timeout(count, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    *count
+}
+
 /// One remote pane's link, kept across reconnects. Dropping the last handle
 /// stops it and runs the launch's cleanup.
 pub struct LinkSession {
@@ -292,6 +324,9 @@ struct Core {
     link: AtomicU8,
     stopping: AtomicBool,
     stop: Notify,
+    /// Why the session ended for good, once it has: a generation started
+    /// after that ends at once with it.
+    failed: Mutex<Option<String>>,
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
 }
@@ -322,6 +357,7 @@ impl LinkSession {
             link: AtomicU8::new(LinkState::Starting as u8),
             stopping: AtomicBool::new(false),
             stop: Notify::new(),
+            failed: Mutex::new(None),
             cleanup: Mutex::new(Some(cleanup)),
             watcher,
         });
@@ -329,7 +365,8 @@ impl LinkSession {
             .enable_all()
             .build()?;
         let thread_core = Arc::clone(&core);
-        std::thread::Builder::new()
+        *PENDING_CLEANUPS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let spawned = std::thread::Builder::new()
             .name("agent-link".into())
             .spawn(move || {
                 runtime.block_on(thread_core.clone().run());
@@ -343,7 +380,12 @@ impl LinkSession {
                 {
                     cleanup();
                 }
-            })?;
+                cleanup_finished();
+            });
+        if let Err(e) = spawned {
+            cleanup_finished();
+            return Err(e);
+        }
         Ok(Arc::new(Self { core }))
     }
 
@@ -361,10 +403,26 @@ impl LinkSession {
                 exit: None,
             },
         );
+        let generation = spec.generation;
         self.core
             .end
             .push(Sequenced::Start(spec))
             .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+        // The session may have failed before this generation was there for
+        // `fail_all` to end.
+        let failed = self
+            .core
+            .failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(why) = failed {
+            self.core.finish(
+                generation,
+                ExitStatus::with_exit_code(1),
+                Some(format!("\r\n[dot-agent-deck] {why}\r\n")),
+            );
+        }
         Ok(RemoteReader {
             rx,
             pending: Vec::new(),
@@ -417,10 +475,18 @@ impl LinkSession {
     }
 }
 
-impl Drop for LinkSession {
-    fn drop(&mut self) {
+impl LinkSession {
+    /// End the session: its thread stops the link and runs the launch's
+    /// cleanup, whoever still holds a handle.
+    fn end(&self) {
         self.core.stopping.store(true, Ordering::SeqCst);
         self.core.stop.notify_one();
+    }
+}
+
+impl Drop for LinkSession {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -501,9 +567,28 @@ impl Core {
         }
     }
 
+    /// End the session for good with `why`.
+    fn fail_for_good(&self, why: &str) {
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        self.set_link(LinkState::Failed);
+        self.fail_all(why);
+    }
+
     async fn run(self: Arc<Self>) {
         let (deliver_tx, deliver_rx) = mpsc::unbounded_channel();
         tokio::spawn(Arc::clone(&self).consume(deliver_rx));
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let prepared = tokio::select! {
+            prepared = self.transport.prepare() => prepared,
+            () = self.stop.notified() => return,
+        };
+        if let Err(why) = prepared {
+            tracing::warn!(why, host = %self.transport.describe(), "agent link: the host could not be prepared");
+            self.fail_for_good(&why);
+            return;
+        }
         let mut backoff = BACKOFF_FIRST;
         loop {
             if self.stopping.load(Ordering::SeqCst) {
@@ -529,8 +614,7 @@ impl Core {
                 }
                 Ok(Err(Fatal(why))) => {
                     tracing::warn!(why, host = %self.transport.describe(), "agent link: refused for good");
-                    self.set_link(LinkState::Failed);
-                    self.fail_all(&why);
+                    self.fail_for_good(&why);
                     break;
                 }
                 Err(_) => {
@@ -857,6 +941,17 @@ impl portable_pty::MasterPty for RemoteMaster {
 struct RemoteChild {
     session: Arc<LinkSession>,
     generation: u32,
+}
+
+/// A launch has one child: a respawn provisions a new launch. So the deck
+/// letting go of the child — once a close or a shutdown has stopped it, or a
+/// spawn that failed — ends the session. Its other handles do not keep it
+/// alive: an attached client holds the pane's writer for as long as it stays
+/// attached, and the actor must not wait for that client to leave.
+impl Drop for RemoteChild {
+    fn drop(&mut self) {
+        self.session.end();
+    }
 }
 
 #[derive(Debug)]

@@ -187,3 +187,58 @@ fn an_unconfirmed_kill_ends_the_generation_after_the_limit() {
     let mut rest = Vec::new();
     pty.reader.read_to_end(&mut rest).unwrap();
 }
+
+/// The deck letting go of a stopped pane's child ends its session and runs
+/// the launch's cleanup (for Substrate, deleting the actor) even while an
+/// attached client still holds the pane's writer, and the daemon's shutdown
+/// wait sees that cleanup finish.
+#[test]
+fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
+    let served = serve_host();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let cleaned_flag = Arc::clone(&cleaned);
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(move || cleaned_flag.store(true, Ordering::SeqCst)),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("echo ready; exec cat".into()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        master,
+        writer,
+        mut reader,
+        process_group,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    // An attached client's handle on the writer outlives the agent.
+    let held_writer = writer;
+    drop((child, master, reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(
+        super::wait_for_cleanups(deadline),
+        0,
+        "the shutdown wait saw every cleanup finish"
+    );
+    assert!(
+        cleaned.load(Ordering::SeqCst),
+        "the cleanup ran while the writer was still held"
+    );
+    drop(held_writer);
+}

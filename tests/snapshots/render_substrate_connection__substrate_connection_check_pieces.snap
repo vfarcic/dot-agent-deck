@@ -1,6 +1,6 @@
 ---
 source: tests/render_substrate_connection.rs
-assertion_line: 188
+assertion_line: 191
 expression: checked
 ---
                                                                                                                         
@@ -22,6 +22,7 @@ expression: checked
     │   token_file    decided when connecting                                                     default          │    
     │   atespace      dot-agent-deck-snapshot                                                     default          │    
     │   image         registry.example.test/agent:1@sha256:0123456789abcdef0123456789abcdef0123…  set              │    
+    │   anthropic_key_secret  —                                                                           unset    │    
     │   size.cpu      2                                                                           default          │    
     │   size.memory   4Gi                                                                         default          │    
     │   size.disk     20Gi                                                                        default          │    

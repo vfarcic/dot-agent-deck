@@ -1002,3 +1002,18 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [[profile.default.overrides]]
 filter = 'test(/^journal_restore_(01[67]|048|07[23]|081|114|137|155)_/)'
 slow-timeout = { period = "60s", terminate-after = 14 }
+
+# PRD #2662 M2: `substrate/kind/001` starts a shell agent in a real actor on
+# the developer KinD cluster. Its first start builds the template's golden
+# snapshot and pulls the agent image (about 1.2 GB) onto a worker, bounded at
+# 300s in the test, then waits up to 90s for the stopped agent's actor to go.
+[[profile.default.overrides]]
+filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a
+# real actor through the TUI: a first start bounded at 420s, a model turn at
+# 240s, the shell check at 60s and the actor's delete at 90s.
+[[profile.default.overrides]]
+filter = 'test(live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui)'
+slow-timeout = { period = "60s", terminate-after = 15 }

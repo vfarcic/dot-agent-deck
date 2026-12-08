@@ -224,4 +224,151 @@ impl Control {
             }
         }
     }
+
+    /// Whether the actor template `name` exists in `atespace`.
+    pub async fn actor_template_exists(
+        &mut self,
+        atespace: &str,
+        name: &str,
+    ) -> Result<bool, ControlError> {
+        match self
+            .client
+            .get_actor_template(api::GetActorTemplateRequest {
+                actor_template: Some(object_ref(atespace, name)),
+            })
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(s) if s.code() == tonic::Code::NotFound => Ok(false),
+            Err(s) => Err(status_error(&s)),
+        }
+    }
+
+    /// Create `template`. One that already exists (another start created
+    /// it first) is not an error: a template's name says all it holds.
+    pub async fn create_actor_template(
+        &mut self,
+        template: api::ActorTemplate,
+    ) -> Result<(), ControlError> {
+        match self
+            .client
+            .create_actor_template(api::CreateActorTemplateRequest {
+                actor_template: Some(template),
+            })
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(s) if s.code() == tonic::Code::AlreadyExists => Ok(()),
+            Err(s) => Err(status_error(&s)),
+        }
+    }
+
+    /// Create the actor `name` in `atespace` from `template`, suspended.
+    pub async fn create_actor(
+        &mut self,
+        atespace: &str,
+        name: &str,
+        template: &str,
+    ) -> Result<(), ControlError> {
+        self.client
+            .create_actor(api::CreateActorRequest {
+                actor: Some(api::Actor {
+                    metadata: Some(api::ResourceMetadata {
+                        atespace: atespace.to_string(),
+                        name: name.to_string(),
+                        ..Default::default()
+                    }),
+                    actor_template: Some(object_ref(atespace, template)),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|s| match s.code() {
+                tonic::Code::ResourceExhausted => {
+                    ControlError::Other("the cluster has no room for the agent".to_string())
+                }
+                _ => status_error(&s),
+            })
+    }
+
+    /// Give the actor `actor` its egress policy.
+    pub async fn create_actor_egress_policy(
+        &mut self,
+        atespace: &str,
+        actor: &str,
+        policy: api::EgressPolicy,
+    ) -> Result<(), ControlError> {
+        self.client
+            .create_actor_egress_policy(api::CreateActorEgressPolicyRequest {
+                actor: Some(object_ref(atespace, actor)),
+                egress_policy: Some(policy),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|s| status_error(&s))
+    }
+
+    /// Resume the actor `actor`.
+    pub async fn resume_actor(&mut self, atespace: &str, actor: &str) -> Result<(), ControlError> {
+        self.client
+            .resume_actor(api::ResumeActorRequest {
+                actor: Some(object_ref(atespace, actor)),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|s| match s.code() {
+                tonic::Code::ResourceExhausted => {
+                    ControlError::Other("the cluster has no room for the agent".to_string())
+                }
+                _ => status_error(&s),
+            })
+    }
+
+    /// The actor's state ([`api::ActorState`] as its number) and, when it
+    /// crashed, why.
+    pub async fn actor_state(
+        &mut self,
+        atespace: &str,
+        actor: &str,
+    ) -> Result<(i32, Option<String>), ControlError> {
+        let actor = self
+            .client
+            .get_actor(api::GetActorRequest {
+                actor: Some(object_ref(atespace, actor)),
+            })
+            .await
+            .map_err(|s| status_error(&s))?
+            .into_inner();
+        let status = actor.status.unwrap_or_default();
+        Ok((
+            status.state,
+            status.crash.map(|c| c.message).filter(|m| !m.is_empty()),
+        ))
+    }
+
+    /// Delete the actor `actor`; its egress policy goes with it (Substrate
+    /// v1.0.1 deletes it in the same transaction). One that is already gone
+    /// is not an error.
+    pub async fn delete_actor(&mut self, atespace: &str, actor: &str) -> Result<(), ControlError> {
+        match self
+            .client
+            .delete_actor(api::DeleteActorRequest {
+                actor: Some(object_ref(atespace, actor)),
+                options: None,
+            })
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
+            Err(s) => Err(status_error(&s)),
+        }
+    }
+}
+
+fn object_ref(atespace: &str, name: &str) -> api::ObjectRef {
+    api::ObjectRef {
+        atespace: atespace.to_string(),
+        name: name.to_string(),
+    }
 }

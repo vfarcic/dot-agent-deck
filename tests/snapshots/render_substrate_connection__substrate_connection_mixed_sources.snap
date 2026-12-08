@@ -13,7 +13,6 @@ expression: mixed
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
@@ -25,6 +24,7 @@ expression: mixed
     │   token_file    decided when connecting                                                     default          │    
     │   atespace      dot-agent-deck-snapshot                                                     default          │    
     │   image         registry.example.test/agent:1@sha256:0123456789abcdef0123456789abcdef0123…  set              │    
+    │   anthropic_key_secret  —                                                                           unset    │    
     │   size.cpu      2                                                                           default          │    
     │   size.memory   4Gi                                                                         default          │    
     │   size.disk     20Gi                                                                        default          │    

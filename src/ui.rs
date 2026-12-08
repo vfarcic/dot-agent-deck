@@ -14334,11 +14334,12 @@ fn dispatch_action(
                                     attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
                                 // PRD #2662 M2: the badge reads
                                 // `starting` until the daemon's first
-                                // placement notice says otherwise.
+                                // placement notice says otherwise, unless
+                                // that notice already arrived.
                                 let in_substrate =
                                     req.runs_in == Some(crate::daemon_protocol::RunsIn::Substrate);
                                 if in_substrate && let Some(agent_id) = new_agent_id.as_deref() {
-                                    st.set_pane_placement(
+                                    st.seed_pane_placement(
                                         &new_id,
                                         agent_id,
                                         crate::agent_pty::PlacementView::starting_in_substrate(),

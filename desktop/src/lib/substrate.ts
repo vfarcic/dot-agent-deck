@@ -188,6 +188,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["token_file", false, undefined, "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."],
   ["atespace", false, FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."],
   ["image", true, undefined, "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."],
+  ["anthropic_key_secret", false, undefined, "The Kubernetes Secret holding the Anthropic API key for Claude Code agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
   ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
   ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi)."],

@@ -6781,6 +6781,9 @@ async fn substrate_settings_refusal() -> Option<String> {
 /// puts it on a direct host ([`crate::agent_link::direct::wants_direct`]).
 async fn substrate_placement(
     env: &mut Vec<(String, String)>,
+    registry: &Arc<AgentPtyRegistry>,
+    agent_type: Option<crate::event::AgentType>,
+    command: Option<&str>,
 ) -> Result<crate::agent_pty::Placement, String> {
     #[cfg(all(unix, feature = "e2e"))]
     if crate::agent_link::direct::enabled() {
@@ -6790,8 +6793,63 @@ async fn substrate_placement(
         ));
         return Ok(crate::agent_pty::Placement::Local);
     }
-    let _ = env;
-    Err("this build cannot create Substrate actors yet. Nothing was started.".into())
+    #[cfg(unix)]
+    {
+        use crate::substrate::actors;
+        let path = crate::substrate::settings::settings_path();
+        let settings =
+            tokio::task::spawn_blocking(move || crate::substrate::settings::load_from(&path))
+                .await
+                .map_err(|_| "reading the Substrate settings did not finish".to_string())??;
+        if let Some(why) = crate::substrate::placement::settings_refusal(&settings) {
+            return Err(why);
+        }
+        let pane = env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "DOT_AGENT_DECK_PANE_ID")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| "agent".to_string());
+        // Only Claude Code gets the key, and only through the gateway: the
+        // agent holds a placeholder the gateway replaces.
+        let agent_type = agent_type.or_else(|| crate::event::AgentType::from_command(command));
+        let anthropic_key = agent_type == Some(crate::event::AgentType::ClaudeCode)
+            && settings.anthropic_key_secret.is_some();
+        let plan = actors::Plan {
+            settings,
+            deck_id: registry.inbox().deck().to_string(),
+            env: crate::substrate::check::CheckEnv::from_process(),
+            pane,
+            anthropic_key,
+        };
+        let transport = Arc::new(actors::SubstrateTransport::new(plan));
+        // The agent's TLS clients trust the gateway through the bundle the
+        // actor mounts; the host hands the agent START's environment only.
+        for name in actors::TRUST_ENV {
+            env.push((name.to_string(), actors::TRUST_BUNDLE_FILE.to_string()));
+        }
+        if anthropic_key {
+            env.push(("ANTHROPIC_API_KEY".to_string(), actors::placeholder_key()));
+        }
+        let (atespace, actor) = (
+            transport.atespace().to_string(),
+            transport.actor().to_string(),
+        );
+        let cleanup = transport.cleanup();
+        let launch = crate::agent_link::remote_pty::RemoteLaunch::new(
+            transport,
+            false,
+            registry.hook_socket(),
+            cleanup,
+        )
+        .in_actor(atespace, actor);
+        Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (env, registry, agent_type, command);
+        Err(crate::substrate::placement::NOT_ON_THIS_PLATFORM.to_string())
+    }
 }
 
 /// Issue #1445: [`AttachRequest::RecordOrchestratorContext`]'s handling — check
@@ -8819,7 +8877,14 @@ async fn handle_connection(
             // refusal above, so a refused start provisions nothing.
             let mut env = env;
             let placement = if in_substrate {
-                match substrate_placement(&mut env).await {
+                match substrate_placement(
+                    &mut env,
+                    &registry,
+                    agent_type.clone(),
+                    command.as_deref(),
+                )
+                .await
+                {
                     Ok(placement) => placement,
                     Err(why) => {
                         if let Some(identity) = title_claim.as_ref() {

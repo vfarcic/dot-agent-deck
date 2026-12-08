@@ -53,6 +53,7 @@ pub const KEYS: &[&str] = &[
     "token_file",
     "atespace",
     "image",
+    "anthropic_key_secret",
     "size.cpu",
     "size.memory",
     "size.disk",
@@ -85,6 +86,9 @@ pub fn describe(key: &str) -> &'static str {
         "image" => {
             "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."
         }
+        "anthropic_key_secret" => {
+            "The Kubernetes Secret holding the Anthropic API key for Claude Code agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
+        }
         "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
         "size.memory" => "The memory of each agent by default (4Gi).",
         "size.disk" => "The disk of each agent by default (20Gi).",
@@ -110,6 +114,8 @@ pub struct SubstrateSettings {
     pub atespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_key_secret: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
 }
@@ -142,6 +148,7 @@ impl SubstrateSettings {
             "token_file" => self.token_file.as_deref(),
             "atespace" => self.atespace.as_deref(),
             "image" => self.image.as_deref(),
+            "anthropic_key_secret" => self.anthropic_key_secret.as_deref(),
             "size.cpu" => self.size.cpu.as_deref(),
             "size.memory" => self.size.memory.as_deref(),
             "size.disk" => self.size.disk.as_deref(),
@@ -158,6 +165,7 @@ impl SubstrateSettings {
             "token_file" => &mut self.token_file,
             "atespace" => &mut self.atespace,
             "image" => &mut self.image,
+            "anthropic_key_secret" => &mut self.anthropic_key_secret,
             "size.cpu" => &mut self.size.cpu,
             "size.memory" => &mut self.size.memory,
             "size.disk" => &mut self.size.disk,
@@ -227,9 +235,33 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "context" => Ok(value.to_string()),
         "atespace" => validate_atespace(value).map(|()| value.to_string()),
         "image" => validate_image(value).map(|()| value.to_string()),
+        "anthropic_key_secret" => validate_secret_ref(value).map(|()| value.to_string()),
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
+    }
+}
+
+/// `namespace/secret/key`: a Kubernetes Secret and the key in it. The value
+/// names the Secret; it is never the key itself.
+pub fn validate_secret_ref(value: &str) -> Result<(), String> {
+    if value.starts_with("sk-") {
+        return Err(
+            "give the Secret that holds the key (namespace/secret/key), never the key itself"
+                .into(),
+        );
+    }
+    let parts: Vec<&str> = value.split('/').collect();
+    let name = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 253
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    };
+    if parts.len() == 3 && parts.iter().all(|p| name(p)) {
+        Ok(())
+    } else {
+        Err("give it as namespace/secret/key, for example dad-secrets/anthropic/api-key".into())
     }
 }
 

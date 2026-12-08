@@ -50,6 +50,7 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
             "image",
             "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
         ),
+        ("anthropic_key_secret", "dad-secrets/anthropic/api-key"),
         ("size.cpu", "500m"),
         ("size.memory", "8Gi"),
         ("size.disk", "40Gi"),

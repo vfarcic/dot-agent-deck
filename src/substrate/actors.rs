@@ -1,0 +1,725 @@
+//! PRD #2662 M2: an agent's actor in Substrate — its template, its life, and
+//! the transport the daemon reaches its agent host through.
+//!
+//! - **One template per image, size and template spec**, named
+//!   [`template_name`] (`dad-<12 hex of the digest>-c<millicores>-m<MiB>-s<6
+//!   hex of the spec>`), created on first use and never changed: the name
+//!   carries everything it holds, so a deck whose template differs (a later
+//!   version, say) gets a template of its own. Its golden snapshot is built
+//!   on that first use.
+//! - **One actor per pane start**, named [`actor_name`]
+//!   (`p<pane>-<8 hex>`), created from the template, resumed, and deleted
+//!   when the pane's session ends ([`SubstrateTransport::cleanup`]).
+//! - **Egress**: when the settings name a Secret for the Anthropic key and
+//!   the agent is Claude Code, the actor gets an egress policy whose one rule
+//!   lets the gateway replace the `x-api-key` header on requests to
+//!   `api.anthropic.com` with the Secret's value. The agent itself holds only
+//!   a placeholder ([`placeholder_key`]).
+//! - **The transport**: [`SubstrateTransport`] creates the actor in its
+//!   `prepare` step (so the pane starts at once, its badge reading
+//!   `starting`) and dials the agent host through the router's CONNECT
+//!   tunnel, with the deck's router identity, refreshed before it expires.
+
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::ateapi_v1 as api;
+use super::check::CheckEnv;
+use super::cluster::{self, RouterIdentity};
+use super::control::Control;
+use super::kube::{self, KubeClient};
+use super::settings::{Resolved, SubstrateSettings};
+use crate::agent_link::transport::{BoxFuture, LinkIo, LinkTransport};
+
+/// The agent host's HTTP port in the actor: its link and its readiness.
+pub const HOST_PORT: u16 = 80;
+
+/// The uid the agent runs as in the actor (the image's `agent` user).
+pub const AGENT_UID: u32 = 1000;
+
+/// The durable directory every actor keeps: the agent's home, its working
+/// directory and the host's state.
+pub const DECK_DIR: &str = "/deck";
+
+/// The directory the egress trust bundle is projected into.
+pub const TRUST_BUNDLE_DIR: &str = "/run/ate/egress-trust-bundle";
+
+/// The projected bundle: the egress gateway's CA and the system roots.
+pub const TRUST_BUNDLE_FILE: &str = "/run/ate/egress-trust-bundle/trust-bundle.pem";
+
+/// The trust bundles the actor trusts for outbound TLS through the gateway.
+pub const TRUST_BUNDLES: &[&str] = &["egress-mitm.ate.dev", "system-roots.ate.dev"];
+
+/// The host the egress rule lets the agent reach with its key replaced.
+pub const ANTHROPIC_HOST: &str = "api.anthropic.com";
+
+/// The header the gateway replaces with the Secret's value.
+pub const ANTHROPIC_KEY_HEADER: &str = "x-api-key";
+
+/// The name of the actor's egress policy.
+pub const EGRESS_POLICY: &str = "default";
+
+/// How long the actor has to reach `RUNNING` after it is resumed. Its first
+/// use builds the template's golden snapshot, which took 16–25 s in the
+/// spike; the bound leaves room for a slow pull.
+pub const RUNNING_LIMIT: Duration = Duration::from_secs(300);
+
+/// How long a router identity is used before a fresh one is requested. The
+/// cluster issues them for up to a day.
+pub const IDENTITY_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How long requesting a router identity may take.
+const IDENTITY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long deleting an actor may take when its pane ends.
+pub const DELETE_LIMIT: Duration = Duration::from_secs(15);
+
+/// The capabilities the template adds for the agent host (root in the
+/// actor); each is on Substrate v1.0.1's list of capabilities a template may
+/// add.
+pub const AGENT_HOST_CAPABILITIES: &[&str] =
+    &["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"];
+
+/// The variables that point the agent's TLS clients at the trust bundle.
+pub const TRUST_ENV: &[&str] = &["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO"];
+
+/// The digest of `image` (`name@sha256:<hex>`), or `None` when it is not
+/// pinned by digest.
+pub fn image_digest(image: &str) -> Option<&str> {
+    let (_, digest) = image.rsplit_once("@sha256:")?;
+    (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some(digest)
+}
+
+/// The template for `image` at this size:
+/// `dad-<12 hex of the digest>-c<millicores>-m<MiB>-s<6 hex of the spec>`.
+/// The last part hashes the whole [`template`] this deck writes (its name and
+/// atespace aside), so two decks that would write different templates never
+/// share one.
+pub fn template_name(image: &str, cpu_millicores: i64, memory_bytes: i64) -> String {
+    use prost::Message as _;
+    let digest = image_digest(image).unwrap_or("000000000000");
+    let spec = template("", "", image, cpu_millicores, memory_bytes).encode_to_vec();
+    // FNV-1a, 64-bit: stable across builds and platforms, unlike std's hasher.
+    let hash = spec.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!(
+        "dad-{}-c{cpu_millicores}-m{}-s{:06x}",
+        digest[..12].to_ascii_lowercase(),
+        memory_bytes >> 20,
+        hash & 0xff_ffff
+    )
+}
+
+/// A fresh actor name for the pane `pane`: `p<pane>-<8 hex>`, a lowercase
+/// DNS label of at most 63 characters.
+pub fn actor_name(pane: &str) -> String {
+    let mut key: String = pane
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    key.truncate(50);
+    let key = key.trim_matches('-');
+    format!("p{key}-{}", random_suffix(4))
+}
+
+/// A placeholder Anthropic key: what the agent holds and sends, which the
+/// egress gateway replaces with the real one. Not a secret.
+pub fn placeholder_key() -> String {
+    format!("sk-ant-dad-placeholder-{}", random_suffix(16))
+}
+
+/// `bytes` random bytes as hex, from the OS; the clock's nanoseconds and
+/// this process's id when the OS has none to give.
+fn random_suffix(bytes: usize) -> String {
+    crate::agent_link::random_hex(bytes).unwrap_or_else(|_| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let text = format!("{:x}{:08x}", nanos, std::process::id());
+        text.chars().rev().take(bytes * 2).collect()
+    })
+}
+
+/// The template an agent's actor is created from.
+pub fn template(
+    atespace: &str,
+    name: &str,
+    image: &str,
+    cpu_millicores: i64,
+    memory_bytes: i64,
+) -> api::ActorTemplate {
+    let limits = api::ResourceRequirements {
+        limits: Some(api::Resources {
+            cpu_millicores,
+            memory_bytes,
+        }),
+    };
+    api::ActorTemplate {
+        metadata: Some(api::ResourceMetadata {
+            atespace: atespace.to_string(),
+            name: name.to_string(),
+            ..Default::default()
+        }),
+        // Substrate v1.0.1 places an actor whose template has no selector
+        // on any worker, so none is set.
+        worker_selector: None,
+        containers: vec![api::Container {
+            name: "agent-host".to_string(),
+            image: image.to_string(),
+            command: [
+                "/usr/local/bin/dot-agent-deck",
+                "agent-host",
+                "--listen",
+                "tcp:0.0.0.0:80",
+                "--state",
+                "/deck/.host",
+                "--agent-uid",
+                "1000",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            args: Vec::new(),
+            env: TRUST_ENV
+                .iter()
+                .map(|name| api::EnvVar {
+                    name: name.to_string(),
+                    value: TRUST_BUNDLE_FILE.to_string(),
+                })
+                .collect(),
+            wakeup_probe: Some(api::WakeupProbe {
+                http_get: Some(api::HttpGetAction {
+                    path: crate::agent_link::transport::READY_PATH.to_string(),
+                    port: i32::from(HOST_PORT),
+                }),
+                timeout_seconds: 0,
+            }),
+            volume_mounts: vec![
+                api::VolumeMount {
+                    name: "deck".to_string(),
+                    mount_path: DECK_DIR.to_string(),
+                },
+                api::VolumeMount {
+                    name: "egress-trust".to_string(),
+                    mount_path: TRUST_BUNDLE_DIR.to_string(),
+                },
+            ],
+            // Substrate v1.0.1 gives an actor's root only AUDIT_WRITE, KILL
+            // and NET_BIND_SERVICE. The host needs CHOWN to give the agent its
+            // home, work and hook directories, DAC_OVERRIDE and FOWNER to seed
+            // the home once it is the agent's, and SETUID and SETGID for
+            // `setpriv` to drop to the agent's uid, which keeps none of them.
+            security_context: Some(api::SecurityContext {
+                capabilities: Some(api::Capabilities {
+                    add: AGENT_HOST_CAPABILITIES
+                        .iter()
+                        .map(|c| c.to_string())
+                        .collect(),
+                    drop: Vec::new(),
+                }),
+            }),
+            resources: None,
+        }],
+        volumes: vec![
+            api::Volume {
+                name: "deck".to_string(),
+                durable_dir: Some(api::DurableDirVolumeSource {}),
+                ..Default::default()
+            },
+            api::Volume {
+                name: "egress-trust".to_string(),
+                system_info: Some(api::SystemInfoVolumeSource {
+                    data_sources: vec![api::SystemInfoDataSource {
+                        actor_metadata: None,
+                        trust_bundle: Some(api::TrustBundleDataSource {
+                            names: TRUST_BUNDLES.iter().map(|n| n.to_string()).collect(),
+                            path: "trust-bundle.pem".to_string(),
+                        }),
+                    }],
+                }),
+                ..Default::default()
+            },
+        ],
+        snapshot_config: Some(api::SnapshotConfig {
+            preferred_fidelity: api::SnapshotFidelity::Memory as i32,
+            ..Default::default()
+        }),
+        resources: Some(limits),
+        golden_egress_policy: None,
+        status: None,
+    }
+}
+
+/// The Secret a setting names (`<namespace>/<secret>/<key>`), as the
+/// `ate-secret://` URI the reference Kubernetes provider resolves.
+pub fn credential_uri(secret: &str) -> Option<String> {
+    let parts: Vec<&str> = secret.split('/').collect();
+    let [namespace, name, key] = parts.as_slice() else {
+        return None;
+    };
+    let label = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 253
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    };
+    (label(namespace) && label(name) && label(key))
+        .then(|| format!("ate-secret://k8s.io/default/{namespace}/{name}/{key}"))
+}
+
+/// The egress policy that lets the agent reach Anthropic's API, its key
+/// replaced by the Secret `secret` names.
+pub fn anthropic_egress(atespace: &str, credential_uri: &str) -> api::EgressPolicy {
+    api::EgressPolicy {
+        metadata: Some(api::ResourceMetadata {
+            atespace: atespace.to_string(),
+            name: EGRESS_POLICY.to_string(),
+            ..Default::default()
+        }),
+        rules: vec![api::EgressRule {
+            https: Some(api::HttpsRule {
+                hostnames: vec![ANTHROPIC_HOST.to_string()],
+                ports: None,
+                effects: Some(api::HttpRuleEffects {
+                    replace_headers: vec![api::CredentialHeader {
+                        header: ANTHROPIC_KEY_HEADER.to_string(),
+                        prefix: String::new(),
+                        credential_uri: credential_uri.to_string(),
+                        actor_jwt: None,
+                    }],
+                }),
+            }),
+            ..Default::default()
+        }],
+    }
+}
+
+/// What a Substrate start needs from the daemon, read before anything is
+/// created.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub settings: SubstrateSettings,
+    pub deck_id: String,
+    pub env: CheckEnv,
+    /// The pane's key (its `DOT_AGENT_DECK_PANE_ID`), for the actor's name.
+    pub pane: String,
+    /// Whether the agent gets the Anthropic key through the gateway.
+    pub anthropic_key: bool,
+}
+
+/// A connection to the cluster and its control API, with the settings
+/// resolved.
+pub struct Connection {
+    pub resolved: Resolved,
+    kube: KubeClient,
+    ca: Vec<u8>,
+    token_file: Option<std::path::PathBuf>,
+    anthropic_secret: Option<String>,
+}
+
+impl Connection {
+    /// Connect with the deck's settings, as the connection check does.
+    pub async fn open(plan: &Plan) -> Result<Self, String> {
+        let resolved =
+            super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref());
+        let paths = kube::kubeconfig_paths(
+            resolved.kubeconfig.as_deref(),
+            plan.env.kubeconfig_env.as_deref(),
+            plan.env.home.as_deref(),
+        );
+        if paths.is_empty() {
+            return Err("no kubeconfig is set and the daemon has no home folder to look in".into());
+        }
+        let context = resolved.context.clone();
+        let cfg =
+            tokio::task::spawn_blocking(move || kube::load_kubeconfigs(&paths, context.as_deref()))
+                .await
+                .map_err(|_| "reading the kubeconfig did not finish".to_string())?
+                .map_err(|e| format!("the kubeconfig is not usable: {e}"))?;
+        let kube = KubeClient::connect(&cfg)
+            .await
+            .map_err(|e| format!("the cluster did not answer: {e}"))?;
+        let ca = cluster::serving_ca(&kube)
+            .await
+            .map_err(|e| format!("the cluster's CA for Substrate could not be read: {e}"))?;
+        let anthropic_secret = plan.settings.anthropic_key_secret.clone();
+        Ok(Self {
+            token_file: resolved.token_file.clone(),
+            resolved,
+            kube,
+            ca,
+            anthropic_secret,
+        })
+    }
+
+    /// A control API client, with a token read from the token file or
+    /// minted for this call (minted tokens last an hour).
+    pub async fn control(&self) -> Result<Control, String> {
+        let address = self
+            .resolved
+            .control_api
+            .as_deref()
+            .ok_or("control_api is not set")?;
+        let token = match &self.token_file {
+            Some(file) => {
+                let file = file.clone();
+                let bytes = tokio::task::spawn_blocking(move || {
+                    kube::read_regular_file(&file, kube::MAX_CREDENTIAL_BYTES)
+                })
+                .await
+                .map_err(|_| "reading the token file did not finish".to_string())?
+                .map_err(|e| format!("the token file could not be read: {e}"))?;
+                String::from_utf8_lossy(&bytes).trim().to_string()
+            }
+            None => cluster::mint_control_api_token(&self.kube)
+                .await
+                .map_err(|e| format!("no control API token could be minted: {e}"))?,
+        };
+        Control::connect(address, &self.ca, &token)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// A fresh router identity.
+    pub async fn router_identity(&self) -> Result<RouterIdentity, String> {
+        cluster::request_router_identity(&self.kube, IDENTITY_TIMEOUT)
+            .await
+            .result
+            .map_err(|e| super::check::identity_failure(&e).message)
+    }
+
+    /// The `ate-secret://` URI of the Anthropic key, when the settings name
+    /// one.
+    pub fn anthropic_credential(&self) -> Option<String> {
+        self.anthropic_secret.as_deref().and_then(credential_uri)
+    }
+}
+
+/// Create the actor `actor` for `plan`, from its template (created first if
+/// it is missing), give it its egress policy, resume it and wait until it
+/// runs.
+pub async fn provision(conn: &Connection, plan: &Plan, actor: &str) -> Result<(), String> {
+    let r = &conn.resolved;
+    let image = r.image.as_deref().ok_or("image is not set")?;
+    if image_digest(image).is_none() {
+        return Err(format!(
+            "the image {image} is not pinned by digest; {}",
+            super::settings::IMAGE_DIGEST_HINT
+        ));
+    }
+    let mut control = conn.control().await?;
+    let name = template_name(image, r.cpu_millicores, r.memory_bytes);
+    if !control
+        .actor_template_exists(&r.atespace, &name)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        tracing::info!(template = %name, atespace = %r.atespace, "substrate: creating the agent template");
+        let spec = template(&r.atespace, &name, image, r.cpu_millicores, r.memory_bytes);
+        control
+            .create_actor_template(spec)
+            .await
+            .map_err(|e| format!("the agent template {name} could not be created: {e}"))?;
+    }
+    control
+        .create_actor(&r.atespace, actor, &name)
+        .await
+        .map_err(|e| e.to_string())?;
+    if plan.anthropic_key
+        && let Some(uri) = conn.anthropic_credential()
+    {
+        control
+            .create_actor_egress_policy(&r.atespace, actor, anthropic_egress(&r.atespace, &uri))
+            .await
+            .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
+    }
+    control
+        .resume_actor(&r.atespace, actor)
+        .await
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + RUNNING_LIMIT;
+    loop {
+        match control.actor_state(&r.atespace, actor).await {
+            Ok((state, _)) if state == api::ActorState::Running as i32 => return Ok(()),
+            Ok((state, crash)) if state == api::ActorState::Crashed as i32 => {
+                return Err(format!(
+                    "the agent's actor crashed while starting: {}",
+                    crash.unwrap_or_else(|| "no reason given".into())
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!(error = %e, "substrate: reading the actor's state"),
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the agent's actor did not start within {}s",
+                RUNNING_LIMIT.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The transport to an agent host in an actor: `prepare` creates the actor,
+/// `dial` reaches it through the router.
+pub struct SubstrateTransport {
+    plan: Plan,
+    atespace: String,
+    actor: String,
+    ready: tokio::sync::OnceCell<Result<Arc<Ready>, String>>,
+    /// The connection, kept for the delete when the pane ends, once made.
+    conn: Arc<Mutex<Option<Arc<Connection>>>>,
+}
+
+struct Ready {
+    conn: Arc<Connection>,
+    identity: tokio::sync::Mutex<Option<(Arc<rustls::ClientConfig>, Instant)>>,
+}
+
+impl std::fmt::Debug for SubstrateTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubstrateTransport")
+            .field("actor", &self.actor)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SubstrateTransport {
+    pub fn new(plan: Plan) -> Self {
+        let actor = actor_name(&plan.pane);
+        let atespace =
+            super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref())
+                .atespace;
+        Self {
+            plan,
+            atespace,
+            actor,
+            ready: tokio::sync::OnceCell::new(),
+            conn: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// The actor's name.
+    pub fn actor(&self) -> &str {
+        &self.actor
+    }
+
+    /// The atespace the actor is in.
+    pub fn atespace(&self) -> &str {
+        &self.atespace
+    }
+
+    /// What deletes the actor once the pane's session ends: it runs on the
+    /// session's thread, after the link stopped, bounded by
+    /// [`DELETE_LIMIT`].
+    pub fn cleanup(&self) -> Box<dyn FnOnce() + Send> {
+        let conn = Arc::clone(&self.conn);
+        let plan = self.plan.clone();
+        let actor = self.actor.clone();
+        Box::new(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(e) => {
+                    tracing::warn!(%actor, error = %e, "substrate: the actor could not be deleted");
+                    return;
+                }
+            };
+            let held = conn.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // The timeout is built inside `block_on`: a `tokio::time::Sleep`
+            // made outside a runtime panics with "no reactor running".
+            let target = actor.clone();
+            let delete = async move {
+                let conn = match held {
+                    Some(conn) => conn,
+                    None => Arc::new(Connection::open(&plan).await?),
+                };
+                let atespace = conn.resolved.atespace.clone();
+                let mut control = conn.control().await?;
+                control
+                    .delete_actor(&atespace, &target)
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            let outcome =
+                runtime.block_on(async { tokio::time::timeout(DELETE_LIMIT, delete).await });
+            match outcome {
+                Ok(Ok(())) => tracing::info!(%actor, "substrate: deleted the agent's actor"),
+                Ok(Err(e)) => {
+                    tracing::warn!(%actor, error = %e, "substrate: the agent's actor could not be deleted; delete it with kubectl ate delete actor")
+                }
+                Err(_) => {
+                    tracing::warn!(%actor, "substrate: deleting the agent's actor did not finish; delete it with kubectl ate delete actor")
+                }
+            }
+        })
+    }
+
+    async fn ready(&self) -> Result<Arc<Ready>, String> {
+        self.ready
+            .get_or_init(|| async {
+                let conn = Arc::new(Connection::open(&self.plan).await?);
+                *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
+                provision(&conn, &self.plan, &self.actor).await?;
+                Ok(Arc::new(Ready {
+                    conn,
+                    identity: tokio::sync::Mutex::new(None),
+                }))
+            })
+            .await
+            .clone()
+    }
+
+    /// The router's TLS configuration with a router identity that is not
+    /// about to expire; `fresh` forces a new one.
+    async fn tls(&self, ready: &Ready, fresh: bool) -> Result<Arc<rustls::ClientConfig>, String> {
+        let mut held = ready.identity.lock().await;
+        if let Some((config, at)) = held.as_ref()
+            && !fresh
+            && at.elapsed() < IDENTITY_REFRESH
+        {
+            return Ok(Arc::clone(config));
+        }
+        let identity = ready.conn.router_identity().await?;
+        let config = Arc::new(super::router::tls_config(&ready.conn.ca, Some(&identity))?);
+        *held = Some((Arc::clone(&config), Instant::now()));
+        Ok(config)
+    }
+}
+
+impl LinkTransport for SubstrateTransport {
+    fn prepare(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { self.ready().await.map(|_| ()) })
+    }
+
+    fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>> {
+        Box::pin(async move {
+            let ready = self.ready().await.map_err(io::Error::other)?;
+            let router = ready
+                .conn
+                .resolved
+                .router
+                .clone()
+                .ok_or_else(|| io::Error::other("router is not set"))?;
+            let atespace = ready.conn.resolved.atespace.clone();
+            let mut fresh = false;
+            loop {
+                let config = self.tls(&ready, fresh).await.map_err(io::Error::other)?;
+                match super::router::connect_actor(
+                    &router,
+                    &cluster::router_server_name(),
+                    config,
+                    &atespace,
+                    &self.actor,
+                    HOST_PORT,
+                )
+                .await
+                {
+                    Ok(stream) => return Ok(Box::new(stream) as Box<dyn LinkIo>),
+                    // One fresh identity on a TLS refusal, then give the
+                    // session's backoff the error.
+                    Err(e) if !fresh && super::router::refused_identity(&e) => fresh = true,
+                    Err(e) => return Err(e),
+                }
+            }
+        })
+    }
+
+    fn describe(&self) -> String {
+        format!("substrate:{}/{}", self.atespace, self.actor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMAGE: &str = "localhost:5001/dot-agent-deck-agent@sha256:3f9a1c2b7e10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn a_template_is_named_by_its_image_size_and_spec() {
+        let name = template_name(IMAGE, 2000, 4 << 30);
+        assert!(name.starts_with("dad-3f9a1c2b7e10-c2000-m4096-s"), "{name}");
+        assert_eq!(name.len(), "dad-3f9a1c2b7e10-c2000-m4096-s".len() + 6);
+        assert!(name.len() <= 63);
+        assert_eq!(name, template_name(IMAGE, 2000, 4 << 30), "stable");
+        assert_ne!(name, template_name(IMAGE, 1000, 4 << 30));
+        assert_eq!(image_digest("busybox:latest"), None);
+    }
+
+    #[test]
+    fn an_actor_name_is_a_short_dns_label() {
+        let name = actor_name("Pane_12/x");
+        assert!(name.starts_with("ppane12x-"), "{name}");
+        assert!(name.len() <= 63);
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        );
+        assert_ne!(actor_name("1"), actor_name("1"), "each start gets its own");
+        assert!(actor_name(&"x".repeat(200)).len() <= 63);
+    }
+
+    #[test]
+    fn the_template_runs_the_host_as_root_with_the_agent_on_its_own_uid() {
+        let t = template("space", "t", IMAGE, 1000, 2 << 30);
+        let c = &t.containers[0];
+        assert_eq!(
+            c.command[..2],
+            ["/usr/local/bin/dot-agent-deck", "agent-host"]
+        );
+        assert!(c.command.windows(2).any(|w| w == ["--agent-uid", "1000"]));
+        let caps = c
+            .security_context
+            .as_ref()
+            .unwrap()
+            .capabilities
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            caps.add,
+            ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
+        );
+        assert_eq!(
+            c.wakeup_probe
+                .as_ref()
+                .unwrap()
+                .http_get
+                .as_ref()
+                .unwrap()
+                .port,
+            80
+        );
+        assert!(t.worker_selector.is_none());
+        assert_eq!(t.resources.unwrap().limits.unwrap().memory_bytes, 2 << 30);
+    }
+
+    #[test]
+    fn the_key_secret_becomes_a_credential_uri() {
+        assert_eq!(
+            credential_uri("dad-secrets/anthropic/api-key").as_deref(),
+            Some("ate-secret://k8s.io/default/dad-secrets/anthropic/api-key")
+        );
+        assert_eq!(credential_uri("only/two"), None);
+        assert_eq!(credential_uri("a/b/c?x"), None);
+        let policy = anthropic_egress("space", "ate-secret://k8s.io/default/n/s/k");
+        let rule = policy.rules[0].https.as_ref().unwrap();
+        assert_eq!(rule.hostnames, ["api.anthropic.com"]);
+        assert_eq!(
+            rule.effects.as_ref().unwrap().replace_headers[0].header,
+            "x-api-key"
+        );
+    }
+
+    #[test]
+    fn a_placeholder_key_is_fresh_and_says_what_it_is() {
+        let key = placeholder_key();
+        assert!(key.starts_with("sk-ant-dad-placeholder-"));
+        assert_ne!(key, placeholder_key());
+    }
+}

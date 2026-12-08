@@ -10430,6 +10430,26 @@ impl AppState {
             .insert(pane_id.to_string(), (agent_id.to_string(), placement));
     }
 
+    /// PRD #2662 M2: what the client assumes of an agent it just started:
+    /// recorded only when nothing is known of that agent's placement yet. The
+    /// daemon's first notice can reach the event stream before the start's
+    /// own answer is handled, and must not be overwritten by the guess.
+    pub fn seed_pane_placement(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        placement: crate::agent_pty::PlacementView,
+    ) {
+        if self
+            .pane_placements
+            .get(pane_id)
+            .is_some_and(|(current, _)| current == agent_id)
+        {
+            return;
+        }
+        self.set_pane_placement(pane_id, agent_id, placement);
+    }
+
     /// PRD #2662 M2: a [`crate::event::BroadcastMsg::Placement`] from the
     /// daemon. A notice without a pane id names no card, and is dropped.
     pub fn apply_placement(&mut self, notice: &crate::agent_pty::PlacementNotice) {
@@ -17577,6 +17597,37 @@ fn question_call(
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// PRD #2662 M2: the daemon's first placement notice can arrive before
+    /// the client handles its own start's answer; the client's `starting`
+    /// guess then leaves the notice standing, and a later notice still wins.
+    #[test]
+    fn a_started_agents_starting_guess_does_not_overwrite_the_daemons_notice() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let connected = PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::starting_in_substrate()
+        };
+        let mut state = AppState::default();
+        state.set_pane_placement("7", "12", connected.clone());
+        state.seed_pane_placement("7", "12", PlacementView::starting_in_substrate());
+        assert_eq!(
+            state.pane_placement_badge("7").as_deref(),
+            Some("Substrate")
+        );
+
+        // With nothing known, the guess shows until the notice comes.
+        state.seed_pane_placement("8", "13", PlacementView::starting_in_substrate());
+        assert_eq!(
+            state.pane_placement_badge("8").as_deref(),
+            Some("Substrate · starting")
+        );
+        state.set_pane_placement("8", "13", connected);
+        assert_eq!(
+            state.pane_placement_badge("8").as_deref(),
+            Some("Substrate")
+        );
+    }
 
     /// Issue #1395 item 2: an ended orchestration's context file is answered
     /// for deletion only once its last pane is gone, and never while another

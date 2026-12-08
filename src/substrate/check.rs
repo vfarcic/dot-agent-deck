@@ -1161,10 +1161,14 @@ mod tests {
         let settings = settings_with(&[("kubeconfig", kubeconfig.to_str().unwrap())]);
         let resolved = super::super::settings::resolve(&settings, "abcdefgh", None);
         let mut pieces = Vec::new();
+        // The cluster piece never finishes (the server accepts and holds), so
+        // the budget only has to outlast the kubeconfig read before it: 300 ms
+        // did not on a loaded box during a full `cargo test-fast`, failing the
+        // Kubeconfig piece by the budget instead.
         tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(15),
             run_within(
-                Duration::from_millis(300),
+                Duration::from_secs(3),
                 &resolved,
                 &env_with(None),
                 &mut pieces,
