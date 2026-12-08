@@ -64,7 +64,7 @@ The app uses the TUI's words for statuses, on the table, the cards and the count
 | --- | --- |
 | **THINKING**, **WORKING**, **COMPACTING** | Busy: reasoning, running a tool, or compacting its conversation. |
 | **NEEDS INPUT** | Waiting for you. Answer in its pane, or from the app or by voice when the deck knows the question; its row then shows `QUESTION` and how long it has waited, and the app sends a notification once it has waited 10 minutes ([When a question waits](../session-management.md#when-a-question-waits)). |
-| **WAITING** | Its turn ended while a command it started is still running (a hollow mark). It turns **IDLE** when the command ends ([Work left running after a turn](../session-management.md#work-left-running-after-a-turn)). |
+| **WAITING** | Its turn ended while a command or subagent it started is still running (a hollow mark). It turns **IDLE** when they end ([Work left running after a turn](../session-management.md#work-left-running-after-a-turn)). |
 | **IDLE** | Finished its turn and waiting for a prompt. |
 | **ERROR** | Something went wrong, including a message the deck could not deliver. Read the notice and open the pane. |
 | **BLOCKED** | The provider refused it: a usage limit or credit pool is exhausted. The pane says which limit. |
@@ -76,7 +76,7 @@ Agent tiles show `✉N queued` while messages await acknowledgement and `✉ del
 
 ## The agent pane
 
-1. Click an agent's row (or `Tab` to it and press `Enter`), or its card in the Cards view. Its live terminal opens over the Dashboard, on the **Terminal** tab. Opening it clears the **Needs you** its card raised for a waiting, done or failed report.
+1. Click an agent's row (or `Tab` to it and press `Enter`), or its card in the Cards view. Its live terminal opens over the Dashboard, on the **Terminal** tab. Opening it clears the **Needs you** its card raised for a waiting or failed report.
 2. Type a prompt: the pane opens with the keyboard in the terminal, unless the terminal is read-only or the pane opens on its **Card** tab. [Keys typed into an agent's terminal](settings.md#keys-typed-into-an-agents-terminal) says which keys reach the agent.
 3. Scroll up to read earlier output; a scrollbar shows how far back you are.
 4. To copy, drag across the output. Agents that handle the mouse themselves (Codex, OpenCode, Claude Code in fullscreen mode) copy when you release the button. Otherwise press your system's copy key: `⌘C` on macOS, `Ctrl+Shift+C` on Linux, `Ctrl+C` or `Ctrl+Shift+C` on Windows. Plain `Ctrl+C` interrupts the agent, except on Windows while text is highlighted: there it copies and clears the highlight, so pressing it again interrupts.
