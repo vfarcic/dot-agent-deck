@@ -106,6 +106,14 @@ permissions:
   # anything to inspect.
   pull-requests: read
 
+# The desktop crate's Linux build set, written once for every job here that
+# installs it through `.github/actions/apt-install` (issue #2718). `clippy`'s
+# install step says why these packages, and where else the set is declared.
+env:
+  DESKTOP_BUILD_DEBS: >-
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
+    librsvg2-dev libxdo-dev libasound2-dev
+
 # Rust caches are SAVED only from `main` (`save-if` on every
 # `Swatinem/rust-cache` step) and RESTORED everywhere. A cache saved by a PR or
 # a branch is scoped to that ref — no other PR can read it — yet it counts
@@ -460,17 +468,15 @@ jobs:
       # leaves apt only the packages Ubuntu has updated since the entry was
       # saved.
       #
-      # apt does NOT verify a .deb that is already in its archive directory: it
-      # checks the size and hands the file to dpkg. In an `ubuntu:24.04`
-      # container a same-size tampered .deb went straight to "Preparing to
-      # unpack", with no "Hash Sum mismatch", and failed only because zstd's
-      # own checksum caught random corruption. A crafted .deb would pass that
-      # check. So the restore step hands apt only the cached files whose SHA-256
-      # matches the one in the index this job has just fetched and apt has
-      # checked against Ubuntu's signature, and drops every other file. apt
-      # fetches the dropped packages from the mirror again, so a bad cache entry
-      # costs time and nothing else. The trust root is the same as an uncached
-      # install, Ubuntu's archive key.
+      # apt does NOT verify a .deb that is already in its archive directory, so
+      # the restore step hands apt only the cached files whose SHA-256 matches
+      # the one in the index this job has just fetched and apt has checked
+      # against Ubuntu's signature, and drops every other file. apt fetches the
+      # dropped packages from the mirror again, so a bad cache entry costs time
+      # and nothing else. The trust root is the same as an uncached install,
+      # Ubuntu's archive key. `.github/scripts/apt-debs-cache.sh` does it, and
+      # has the measurement behind it; since issue #2718 the build-set
+      # installs go through the same script (`.github/actions/apt-install`).
       #
       # Saved only from `main`, the rule the Rust caches follow (the note above
       # `jobs:`, issue #1743): ~119 MB of a budget that `main` already nearly
@@ -495,34 +501,8 @@ jobs:
           path: ${{ runner.temp }}/playwright-debs
           key: ${{ steps.debs-key.outputs.key }}
           restore-keys: ${{ steps.debs-key.outputs.prefix }}
-      # The file name is `<package>_<version>_<arch>.deb` with an epoch's `:`
-      # written as `%3a`, which `apt-cache show <package>=<version>` takes back.
-      # A file the index does not list, or lists with another hash, is dropped.
       - name: Hand apt the cached .debs whose hash the signed index carries
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/playwright-debs"
-          shopt -s nullglob
-          debs=("$dir"/*.deb)
-          if [ "${#debs[@]}" -eq 0 ]; then
-            echo "No cached .debs: apt fetches every one from the mirror."
-            exit 0
-          fi
-          sudo apt-get update -qq
-          kept=0
-          dropped=0
-          for deb in "${debs[@]}"; do
-            IFS=_ read -r pkg ver _ <<< "$(basename "$deb" .deb)"
-            signed=$(apt-cache show "$pkg=${ver//%3a/:}" 2>/dev/null | sed -n 's/^SHA256: //p' || true)
-            if grep -qxF "$(sha256sum "$deb" | cut -d' ' -f1)" <<< "$signed"; then
-              sudo cp "$deb" /var/cache/apt/archives/
-              kept=$((kept + 1))
-            else
-              echo "Dropped $(basename "$deb"): no entry in the signed index carries its SHA-256."
-              dropped=$((dropped + 1))
-            fi
-          done
-          echo "Handed apt $kept cached .debs; dropped $dropped."
+        run: ../.github/scripts/apt-debs-cache.sh restore "$RUNNER_TEMP/playwright-debs"
       # Issue #1934 — the cache above does not always hold: it is saved only
       # from `main`, and the repository's cache budget evicts it (on 2026-10-26
       # it was gone from about 03:40 to 13:30 UTC, and again overnight), so a
@@ -566,19 +546,7 @@ jobs:
       # save; only the save itself is limited to `main`.
       - name: Collect the .debs this run installed
         if: steps.debs.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/playwright-debs"
-          rm -rf "$dir"
-          mkdir -p "$dir"
-          shopt -s nullglob
-          for deb in /var/cache/apt/archives/*.deb; do
-            IFS=_ read -r pkg ver _ <<< "$(basename "$deb" .deb)"
-            if [ "$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)" = "${ver//%3a/:}" ]; then
-              cp "$deb" "$dir/"
-            fi
-          done
-          echo "Collected $(find "$dir" -name '*.deb' | wc -l) .debs, $(du -sh "$dir" | cut -f1)."
+        run: ../.github/scripts/apt-debs-cache.sh collect "$RUNNER_TEMP/playwright-debs"
       - if: steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -721,16 +689,23 @@ jobs:
       # stalled one, so the install finds every .deb already downloaded. Its
       # first run on a runner did exactly that (run 40450743777: 78 of 80 MB
       # from Azure in a 5-minute first attempt, the rest from
-      # archive.ubuntu.com in 1 s). They
-      # are not cached the way `desktop-browser`'s are: that cache is evicted
-      # by the repository's cache budget for hours at a time, so it cannot be
-      # what keeps this step inside its limit, and another entry would add to
-      # the pressure that evicts `main`'s Rust caches.
-      - name: Install driver system dependencies
-        timeout-minutes: 15
+      # archive.ubuntu.com in 1 s).
+      #
+      # Issue #2718: the install goes through `.github/actions/apt-install`,
+      # which runs that same prefetch after handing apt the verified .debs of
+      # the `desktop-build` cache entry that `clippy` saves from `main`. This
+      # job restores that entry and saves none of its own, so the six packages
+      # only it needs come from the mirror each run, bounded, and the cache
+      # budget gains no entry. The entry is evicted at times (issue #1934), so
+      # the prefetch, not the cache, is what keeps this step inside its limit.
+      # Unlike before, a prefetch that runs out of attempts no longer fails
+      # the step by itself (the action's header says why); the 15-minute
+      # limit below still bounds it.
+      - name: Pick the WebKitWebDriver package
+        id: driver
         run: |
           set -euo pipefail
-          sudo apt-get update
+          sudo apt-get update -qq
           # Read whole rather than with `grep -q`, whose early exit can fail
           # the pipeline under pipefail and pick the wrong name.
           driver=webkitgtk-webdriver
@@ -739,11 +714,15 @@ jobs:
             driver=webkit2gtk-driver
           fi
           echo "WebKitWebDriver package: $driver"
-          pkgs=(libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev \
-            "$driver" xvfb xclip xdotool openssh-server libnss-wrapper)
-          .github/scripts/apt-prefetch.sh "${pkgs[@]}"
-          sudo apt-get install -y "${pkgs[@]}"
+          echo "package=$driver" >> "$GITHUB_OUTPUT"
+      - name: Install driver system dependencies
+        timeout-minutes: 15
+        uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: >-
+            ${{ env.DESKTOP_BUILD_DEBS }} ${{ steps.driver.outputs.package }}
+            xvfb xclip xdotool openssh-server libnss-wrapper
       # From crates.io source with its own lockfile, not a prebuilt binary:
       # tauri-driver publishes none, and a third-party build cache would be a
       # binary this job then executes on trust alone. rust-cache keeps
@@ -839,14 +818,22 @@ jobs:
       # declares `cpal` for microphone capture, and on Linux its `alsa-sys`
       # build script resolves `alsa` through pkg-config. macOS needs nothing for
       # CoreAudio and Windows nothing for WASAPI, so this line is Linux-shaped.
-      # The same set is declared in `tauri-deps/flake.nix` for a devbox shell,
-      # in `build-release`, `test`, `e2e-build` and the `e2e` shards below, in the
-      # `desktop-driver` job, and in release.yml's bundle job — keep the five in
-      # step.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev
+      # The set is `DESKTOP_BUILD_DEBS` at the top of this file, which
+      # `build-release`, `test`, `release-lib`, `e2e-build` and the `e2e` shards
+      # install too. It is also declared in `tauri-deps/flake.nix` for a devbox
+      # shell, in the `desktop-driver` job, and in release.yml's bundle job —
+      # keep them in step.
+      #
+      # Issue #2718: through `.github/actions/apt-install`, which hands apt the
+      # verified .debs of a shared cache and bounds the download of the rest;
+      # its header has the measurement. This job is the ONE that saves the
+      # entry, on `main` only: it runs on every run that installs the set, and
+      # a single saver means no two jobs race to write one key.
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
+          save: "true"
       # Issue #407 — `--all-targets --features e2e`, not the bare `cargo clippy`
       # this used to be. Both flags are load-bearing: without `--all-targets`
       # cargo builds only lib and bin targets, and every `tests/e2e_*.rs` opens
@@ -914,10 +901,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
       - run: cargo build --release
       # CLAUDE.md rule 7 has always SAID this runs in CI ("CI's linkage-check
       # rule 7 fails the build if the Scenario comment is missing or the
@@ -968,10 +955,10 @@ jobs:
         working-directory: pi-extension
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
       # Issue #324: `release_channel_vars_005` runs the Homebrew/Scoop tasks
       # through go-task itself, since go-task's built-in shell — not bash — is
       # what executes them in release.yml's `finalize`. It skips where `task` is
@@ -1086,10 +1073,10 @@ jobs:
           node-version: 26
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
       - run: scripts/test-release-lib.sh
       - name: Preserve this attempt's test results
         if: always()
@@ -1248,10 +1235,10 @@ jobs:
       # issue #771 and why a local run needs `--exclude dot-agent-deck-desktop`;
       # installing them here is the fix rather than narrowing the CI gate.
       # `libasound2-dev` is PRD #802 M7's `cpal` — see `clippy`'s copy.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
       - run: cargo nextest archive --workspace --features e2e --archive-file e2e.tar.zst
       - name: Record the archive's size
         run: |
@@ -1315,10 +1302,10 @@ jobs:
         with:
           tool: cargo-nextest@0.9.149
       # The desktop crate's test binaries link these libraries at run time.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
       # Issue #2051: the pinned real OpenCode 1.x and 2.x that
       # tests/e2e_opencode_real_binary.rs starts in a deck pane with NO model,
       # provider or credential (that file's header says how each is checked,

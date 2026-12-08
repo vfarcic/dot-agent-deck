@@ -1,0 +1,103 @@
+# Issue #2718 — `apt-get install` of a package set, kept off the Ubuntu mirror's
+# critical path where it can be.
+#
+# Before this, ten jobs per ci.yml run (clippy, build-release, test,
+# release-lib, e2e-build and the five e2e shards) installed the desktop crate's
+# build set with a bare `apt-get update && apt-get install`. Across 38 runs on
+# 2026-12-07 and 12-08 that step took 37 s at the median, but 73 of its 387
+# runs took over 2 minutes, 10 over 10 minutes and one 23 minutes, and 11 of
+# the 38 runs had at least one over 5 minutes: the runner's first mirror
+# trickling, as on `desktop-browser` in issue #1864 and `desktop-driver` in
+# issue #1934. So every install goes through the two defences those jobs
+# already had:
+#
+#   1. A cache of the .debs, restored everywhere and SAVED ONLY FROM `main` by
+#      the one job that passes `save: true`, the rule the Rust caches follow
+#      (the cache note above ci.yml's `jobs:`). Each restored file reaches apt
+#      only when its SHA-256 is the one Ubuntu's signed index carries
+#      (`.github/scripts/apt-debs-cache.sh` has why apt itself would not
+#      check), so a bad entry costs a download and nothing else.
+#   2. `.github/scripts/apt-prefetch.sh`, which fetches whatever the cache did
+#      not hold with a limit on each attempt and moves to the next mirror after
+#      one that stalls, so a miss is bounded too. The cache is evicted by the
+#      repository's budget at times (issue #1934 measured hours), which is why
+#      it is not the only defence.
+#
+# The install that follows finds every .deb already downloaded. The cache key
+# names the runner image and the package set; a new image or a changed set
+# restores the previous entry by prefix, and only what changed is fetched.
+name: apt-install
+description: Install apt packages through a verified .deb cache and a bounded, mirror-switching prefetch.
+inputs:
+  packages:
+    description: The `apt-get install` arguments, space-separated.
+    required: true
+  cache-name:
+    description: The cache entry's name. Jobs that install overlapping sets share one entry by naming it the same.
+    required: true
+  save:
+    description: "'true' in the ONE job that saves the entry; it saves only on refs/heads/main and only when the restore was not an exact hit."
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Compute the .deb cache key
+      id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        NAME: ${{ inputs.cache-name }}
+      run: |
+        set -euo pipefail
+        set_hash=$(tr -s ' ' '\n' <<< "$PACKAGES" | sed '/^$/d' | sort | sha256sum | cut -c1-16)
+        prefix="apt-debs-${NAME}-${ImageOS:-unknown}-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=${prefix}${ImageVersion:-unknown}-${set_hash}" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/apt-debs-${{ inputs.cache-name }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - name: Hand apt the cached .debs whose hash the signed index carries
+      shell: bash
+      env:
+        NAME: ${{ inputs.cache-name }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/apt-debs-cache.sh" restore "$RUNNER_TEMP/apt-debs-$NAME"'
+    # Word splitting of PACKAGES is the point: it is an argument list.
+    #
+    # A prefetch that runs out of attempts does NOT fail the job here, unlike
+    # `desktop-driver`'s own call: these jobs include required checks, and
+    # before this action they waited out a slow mirror and went green. So the
+    # install below fetches the rest with no bound, as every install did
+    # before, and the warning says it.
+    - name: Fetch the .debs, bounding each attempt
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -uo pipefail
+        # shellcheck disable=SC2086
+        if ! "$GITHUB_ACTION_PATH/../../scripts/apt-prefetch.sh" $PACKAGES; then
+          echo "::warning::apt prefetch did not finish; the install fetches the rest from the mirror without a bound."
+        fi
+    - name: Install
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086
+        sudo apt-get install -y $PACKAGES
+    - name: Collect the .debs this run installed
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        NAME: ${{ inputs.cache-name }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/apt-debs-cache.sh" collect "$RUNNER_TEMP/apt-debs-$NAME"'
+    - if: inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/apt-debs-${{ inputs.cache-name }}
+        key: ${{ steps.key.outputs.key }}
