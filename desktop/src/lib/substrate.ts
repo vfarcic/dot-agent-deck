@@ -169,13 +169,14 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
 
 const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk"]);
 
-/** The fixture's subset of the daemon's validation, enough for the preview and the docs screenshots. */
+/** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
 function fixtureRefusal(key: string, value: string): string | undefined {
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   if ((key === "control_api" || key === "router") && value.includes("://")) return "give host:port, without a scheme such as https://";
   if ((key === "control_api" || key === "router") && !/^[^\s:]+:\d+$/.test(value)) return `"${value}" is not host:port`;
-  if ((key === "size.memory" || key === "size.disk") && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return `"${value}" is not a usable size`;
-  if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU quantity`;
+  if ((key === "size.memory" || key === "size.disk") && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return `"${value}" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`;
+  if ((key === "size.memory" || key === "size.disk") && Number.parseFloat(value) === 0) return `"${value}" is not a usable size`;
+  if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU amount: give cores (2, 1.5) or millicores (500m)`;
   if (key === "image" && /\s/.test(value)) return "an image reference has no spaces";
   return undefined;
 }

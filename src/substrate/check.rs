@@ -11,16 +11,26 @@
 //! 4. `control_api`: Substrate's control API answered over verified TLS and
 //!    accepted the token.
 //! 5. `atespace`: the deck's atespace exists and the deck may create and
-//!    manage actors in it (the editor role), checked without changing it.
+//!    manage actors in it (the editor role), checked by asking to create an
+//!    actor template that Substrate refuses as invalid
+//!    ([`super::control::Control::can_edit`]).
 //! 6. `router_identity`: the router identity was issued (a
-//!    `PodCertificateRequest` in `ate-system`).
+//!    `PodCertificateRequest` in `ate-system`, which the check creates and
+//!    deletes again; a delete that fails fails this piece).
 //! 7. `router`: the router accepted that identity.
 //! 8. `router_scope`: always reported, as information: that identity reaches
 //!    every actor in the cluster, not only this deck's.
 //!
 //! A piece whose input is missing, or whose earlier piece failed, is
-//! `skipped` and says why. Nothing secret reaches the report: no token, key
-//! or certificate, only names, addresses and the cluster's own messages.
+//! `skipped` and says why. The report is built from names, addresses, paths,
+//! the check's own sentences and the messages the cluster and Substrate
+//! answered; the tokens, keys and certificates the check holds are not put in
+//! it, and neither is an exec credential plugin's output.
+//!
+//! What the check changes in the cluster: it creates a `TokenRequest` (a
+//! short-lived token for `ate-client`, when no `token_file` is set), and it
+//! creates and then deletes a `PodCertificateRequest` in `ate-system`. It
+//! changes no deck setting and starts no actor.
 //!
 //! The verdict functions ([`settings_piece`], [`kube_failure`],
 //! [`control_failure`], [`atespace_piece`], [`identity_failure`],
@@ -32,7 +42,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::cluster::{self, IdentityError};
+use super::cluster::{self, IdentityError, NotDeleted};
 use super::control::{Control, ControlError};
 use super::kube::{self, KubeClient, KubeError};
 use super::router::{self, RouterProbe};
@@ -273,6 +283,21 @@ pub fn control_failure(error: &ControlError, address: &str) -> CheckPiece {
     }
 }
 
+/// The `control_api` piece's sentence when it passed, authenticating as
+/// `principal`; `minted` when that is the token the check minted for
+/// `ate-client`, whose reach it then states.
+pub fn control_pass_message(address: &str, principal: &str, minted: bool) -> String {
+    let mut message = format!(
+        "The control API at {address} answered over verified TLS, authenticating as {principal}."
+    );
+    if minted {
+        message.push_str(&format!(
+            " In Substrate's default install that account is a bootstrap owner of the whole Substrate install, far more than the editor role on this deck's atespace; to give the deck a narrower token, set token_file (`{SET} token_file <path>`) to a token with the editor role on the atespace only."
+        ));
+    }
+    message
+}
+
 /// What the control API said about the atespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtespaceFinding {
@@ -360,6 +385,51 @@ pub fn identity_failure(error: &IdentityError) -> CheckPiece {
     }
 }
 
+/// The `router_identity` piece when the identity was issued in
+/// `issued_in`, and whether the check could delete its request afterwards.
+pub fn identity_piece(issued_in: Duration, not_deleted: Option<&NotDeleted>) -> CheckPiece {
+    let issued = format!(
+        "Obtained a client certificate for {} from a PodCertificateRequest in {} ({} ms)",
+        cluster::router_identity_spiffe_id(),
+        cluster::SYSTEM_NAMESPACE,
+        issued_in.as_millis()
+    );
+    match not_deleted {
+        None => CheckPiece::pass(PieceId::RouterIdentity, format!("{issued}.")),
+        Some(left) => CheckPiece::fail(
+            PieceId::RouterIdentity,
+            format!(
+                "{issued}, but the request {} could not be deleted afterwards: {}",
+                left.name, left.error
+            ),
+            not_deleted_remedy(&left.name),
+        ),
+    }
+}
+
+fn not_deleted_remedy(name: &str) -> String {
+    format!(
+        "The kubeconfig's user needs to delete podcertificaterequests in the {ns} namespace; until then, delete {name} by hand (`kubectl -n {ns} delete podcertificaterequest {name}`).",
+        ns = cluster::SYSTEM_NAMESPACE
+    )
+}
+
+/// `piece` (a failed `router_identity`) with a note that its request could
+/// not be deleted either.
+fn with_not_deleted(mut piece: CheckPiece, left: &NotDeleted) -> CheckPiece {
+    piece.message.push_str(&format!(
+        " The request {} could not be deleted afterwards either: {}",
+        left.name, left.error
+    ));
+    let remedy = piece.remedy.take().unwrap_or_default();
+    piece.remedy = Some(
+        format!("{remedy} {}", not_deleted_remedy(&left.name))
+            .trim()
+            .to_string(),
+    );
+    piece
+}
+
 /// The `router` piece.
 pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
     let id = PieceId::Router;
@@ -374,7 +444,7 @@ pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
             id,
             format!("The router at {address} refused the deck's identity: {m}"),
             format!(
-                "The Substrate install must allow {} (ate-setup's --ingress-allowed-spiffe-ids).",
+                "The Substrate install must allow {} (ate-setup's --ingress-allowed-spiffe-ids); check too that router points at the router's CONNECT-TLS listener.",
                 cluster::router_identity_spiffe_id()
             ),
         ),
@@ -542,21 +612,18 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
     }
 
     // Router identity, then the router.
-    let identity = match cluster::request_router_identity(&kube, IDENTITY_TIMEOUT).await {
+    let attempt = cluster::request_router_identity(&kube, IDENTITY_TIMEOUT).await;
+    let identity = match attempt.result {
         Ok(id) => {
-            pieces.push(CheckPiece::pass(
-                RouterIdentity,
-                format!(
-                    "Obtained a client certificate for {} from a PodCertificateRequest in {} ({} ms).",
-                    cluster::router_identity_spiffe_id(),
-                    cluster::SYSTEM_NAMESPACE,
-                    id.issued_in.as_millis()
-                ),
-            ));
+            pieces.push(identity_piece(id.issued_in, attempt.not_deleted.as_ref()));
             Some(id)
         }
         Err(e) => {
-            pieces.push(identity_failure(&e));
+            let piece = identity_failure(&e);
+            pieces.push(match &attempt.not_deleted {
+                Some(left) => with_not_deleted(piece, left),
+                None => piece,
+            });
             None
         }
     };
@@ -658,14 +725,21 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
     // the control API is reachable and the token accepted.
     let atespace = control.get_atespace(&r.atespace).await;
     match &atespace {
-        Err(e @ (ControlError::Unreachable(_) | ControlError::Tls(_) | ControlError::Unauthenticated(_))) => {
+        Err(
+            e @ (ControlError::Unreachable(_)
+            | ControlError::Tls(_)
+            | ControlError::Unauthenticated(_)),
+        ) => {
             pieces.push(control_failure(e, address));
-            pieces.push(CheckPiece::skipped(Atespace, "Not checked: the control API is not reachable."));
+            pieces.push(CheckPiece::skipped(
+                Atespace,
+                "Not checked: the control API is not reachable.",
+            ));
             return;
         }
         _ => pieces.push(CheckPiece::pass(
             ControlApi,
-            format!("The control API at {address} answered over verified TLS, authenticating as {principal}."),
+            control_pass_message(address, &principal, r.token_file.is_none()),
         )),
     }
     let finding = match atespace {

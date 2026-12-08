@@ -12,6 +12,9 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
 use std::path::{Path, PathBuf};
 
 use spec::spec;
@@ -150,7 +153,14 @@ struct KindCluster {
 }
 
 fn kind_cluster() -> Option<KindCluster> {
-    let kubeconfig = PathBuf::from(std::env::var("DAD_SUBSTRATE_KIND_KUBECONFIG").ok()?);
+    let given = PathBuf::from(std::env::var("DAD_SUBSTRATE_KIND_KUBECONFIG").ok()?);
+    // A relative path names the same file as the absolute one the env file
+    // records: compare the two canonically, falling back to the text.
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    let kubeconfig = given.canonicalize().unwrap_or(given);
     let dir = kubeconfig.parent()?;
     let env_file = std::fs::read_dir(dir)
         .ok()?
@@ -162,9 +172,9 @@ fn kind_cluster() -> Option<KindCluster> {
                 .is_some_and(|n| n.starts_with("substrate-kind-") && n.ends_with(".env"))
         })
         .find(|p| {
-            read_env(p)
-                .iter()
-                .any(|(k, v)| k == "DAD_SUBSTRATE_KIND_KUBECONFIG" && Path::new(v) == kubeconfig)
+            read_env(p).iter().any(|(k, v)| {
+                k == "DAD_SUBSTRATE_KIND_KUBECONFIG" && same(Path::new(v), &kubeconfig)
+            })
         })?;
     let vars = read_env(&env_file);
     let get = |key: &str| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
@@ -348,4 +358,122 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
         matches!(anonymous, router::RouterProbe::IdentityRefused(_)),
         "a probe with no identity must be refused: {anonymous:?}"
     );
+}
+
+/// Scenario: serve the attach protocol with a settings file whose kubeconfig
+/// runs an exec credential plugin that leaves a marker file, then ask for the
+/// connection check and a settings change as a process the daemon places in
+/// an agent's pane (or cannot place): both are refused with the daemon's
+/// reason, the plugin never runs and the file is unchanged. The same check
+/// asked as a person runs, and the plugin's marker appears.
+#[spec("substrate/check/004")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
+    use dot_agent_deck::agent_pty::AgentPtyRegistry;
+    use dot_agent_deck::daemon_protocol::{
+        KIND_REQ, KIND_RESP, SUBSTRATE_TEST_AGENT_REFUSAL, read_frame, serve_attach, write_frame,
+    };
+    use dot_agent_deck::platform::ipc::{IpcListener, IpcStream};
+    use dot_agent_deck::request_origin::{Lookups, test_lookups};
+    use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    async fn ask(endpoint: &Path, body: Value) -> Value {
+        let mut stream = IpcStream::connect(endpoint).await.unwrap();
+        write_frame(&mut stream, KIND_REQ, &serde_json::to_vec(&body).unwrap())
+            .await
+            .unwrap();
+        let (kind, reply) =
+            tokio::time::timeout(std::time::Duration::from_secs(60), read_frame(&mut stream))
+                .await
+                .expect("the daemon answers")
+                .unwrap()
+                .expect("an attach reply");
+        assert_eq!(kind, KIND_RESP);
+        serde_json::from_slice(&reply).unwrap()
+    }
+
+    common::init_test_env();
+    let dir = test_temp::tempdir().unwrap();
+    let marker = dir.path().join("plugin-ran");
+    let plugin = dir.path().join("plugin");
+    std::fs::write(
+        &plugin,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let kubeconfig = dir.path().join("kubeconfig");
+    std::fs::write(
+        &kubeconfig,
+        format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: c\ncontexts:\n- name: c\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster: {{server: \"https://127.0.0.1:9\"}}\nusers:\n- name: u\n  user:\n    exec: {{apiVersion: client.authentication.k8s.io/v1, command: {}}}\n",
+            plugin.display()
+        ),
+    )
+    .unwrap();
+    let settings = dir.path().join("substrate.toml");
+    let stored = format!("kubeconfig = \"{}\"\n", kubeconfig.display());
+    std::fs::write(&settings, &stored).unwrap();
+    // SAFETY: nextest runs each test in its own process, and this is set
+    // before the server or any thread that reads it starts.
+    unsafe {
+        std::env::set_var("DOT_AGENT_DECK_CONFIG", dir.path().join("config.toml"));
+    }
+
+    for person in [false, true] {
+        let endpoint = dir.path().join(format!("attach-{person}.sock"));
+        let listener = IpcListener::bind(&endpoint).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let lookups = if person {
+            Lookups {
+                session_of: |_| Some(1),
+                parent_of: |_| Some(1),
+            }
+        } else {
+            // A sender whose ancestry cannot be read, as an agent's pane
+            // that hid itself would be: refused like a pane.
+            Lookups {
+                session_of: |_| None,
+                parent_of: |_| None,
+            }
+        };
+        let guard = test_lookups::install(&registry, lookups);
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let server = tokio::spawn(serve_attach(listener, registry.clone(), events));
+
+        let tested = ask(&endpoint, json!({"op": "test-substrate-connection"})).await;
+        if person {
+            assert_eq!(tested["ok"], true, "{tested}");
+            let pieces = tested["substrate_test"]["pieces"]
+                .as_array()
+                .expect("a report");
+            let cluster = pieces.iter().find(|p| p["id"] == "cluster").unwrap();
+            assert_eq!(cluster["state"], "fail", "{tested}");
+            assert!(marker.exists(), "a person's check ran the plugin: {tested}");
+        } else {
+            assert_eq!(tested["ok"], false, "{tested}");
+            assert_eq!(tested["error"], SUBSTRATE_TEST_AGENT_REFUSAL);
+            assert!(tested.get("substrate_test").is_none(), "{tested}");
+            let set = ask(
+                &endpoint,
+                json!({"op": "set-substrate-setting", "key": "image", "value": "img:agent"}),
+            )
+            .await;
+            assert_eq!(set["ok"], false, "{set}");
+            assert!(
+                set["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("an agent cannot change"),
+                "{set}"
+            );
+            assert!(!marker.exists(), "an agent's request ran the exec plugin");
+            assert_eq!(std::fs::read_to_string(&settings).unwrap(), stored);
+        }
+        server.abort();
+        let _ = server.await;
+        drop(guard);
+    }
 }

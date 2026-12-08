@@ -15,11 +15,14 @@
 //!   does not exist ([`request_router_identity`]). The router allows that
 //!   service account's SPIFFE ID, and does no per-atespace check: the
 //!   identity reaches every actor in the cluster (agreed design decision 3).
-//!   The private key is generated here and never leaves this process.
+//!   The private key is generated here, held in memory and not sent: the
+//!   request carries only its public half. The request is deleted again once
+//!   the signer answered or gave up ([`IdentityAttempt::not_deleted`] says
+//!   when that delete failed).
 
 use std::time::{Duration, Instant};
 
-use super::kube::{KubeClient, KubeError};
+use super::kube::{KubeClient, KubeError, clean};
 
 /// Substrate's system namespace.
 pub const SYSTEM_NAMESPACE: &str = "ate-system";
@@ -166,12 +169,78 @@ fn uuid_v4() -> String {
     )
 }
 
-/// Request a router identity and wait up to `timeout` for the signer. The
-/// request is deleted afterwards whatever happened (a leftover is harmless:
-/// Kubernetes garbage-collects old requests).
-pub async fn request_router_identity(
+/// What [`request_router_identity`] got, and whether it cleaned up.
+#[derive(Debug)]
+pub struct IdentityAttempt {
+    pub result: Result<RouterIdentity, IdentityError>,
+    /// The request it created and could not delete, with why: `None` when
+    /// it deleted it, or created none.
+    pub not_deleted: Option<NotDeleted>,
+}
+
+/// A `PodCertificateRequest` the check created and could not delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotDeleted {
+    /// Its name in [`SYSTEM_NAMESPACE`].
+    pub name: String,
+    pub error: KubeError,
+}
+
+/// Deletes the request it names when dropped before [`Self::delete`] ran —
+/// the check was cancelled while it waited for the signer — on a task of its
+/// own, best effort: a runtime that is shutting down may not run it.
+struct DeleteOnDrop {
+    kube: Option<KubeClient>,
+    item: String,
+}
+
+impl DeleteOnDrop {
+    /// Delete the request now, answering why it could not be.
+    async fn delete(mut self) -> Result<(), KubeError> {
+        let kube = self.kube.take().expect("delete runs once");
+        kube.delete(&self.item, "deleting the PodCertificateRequest")
+            .await
+            .map(|_| ())
+    }
+}
+
+impl Drop for DeleteOnDrop {
+    fn drop(&mut self) {
+        if let (Some(kube), Ok(handle)) = (self.kube.take(), tokio::runtime::Handle::try_current())
+        {
+            let item = std::mem::take(&mut self.item);
+            handle.spawn(async move {
+                let _ = kube
+                    .delete(&item, "deleting the PodCertificateRequest")
+                    .await;
+            });
+        }
+    }
+}
+
+/// Request a router identity and wait up to `timeout` for the signer, then
+/// delete the request, whatever the signer answered.
+pub async fn request_router_identity(kube: &KubeClient, timeout: Duration) -> IdentityAttempt {
+    let mut created = None;
+    let result = request_and_wait(kube, timeout, &mut created).await;
+    let not_deleted = match created {
+        None => None,
+        Some((name, guard)) => guard
+            .delete()
+            .await
+            .err()
+            .map(|error| NotDeleted { name, error }),
+    };
+    IdentityAttempt {
+        result,
+        not_deleted,
+    }
+}
+
+async fn request_and_wait(
     kube: &KubeClient,
     timeout: Duration,
+    created_request: &mut Option<(String, DeleteOnDrop)>,
 ) -> Result<RouterIdentity, IdentityError> {
     let version = if kube
         .serves("certificates.k8s.io/v1", "podcertificaterequests")
@@ -231,11 +300,14 @@ pub async fn request_router_identity(
         .ok_or_else(|| IdentityError::Local("the created request has no name".into()))?
         .to_string();
     let item = format!("{base}/{name}");
-    let outcome = wait_issued(kube, &item, started, timeout).await;
-    let _ = kube
-        .delete(&item, "deleting the PodCertificateRequest")
-        .await;
-    let chain_pem = outcome?;
+    *created_request = Some((
+        name,
+        DeleteOnDrop {
+            kube: Some(kube.clone()),
+            item: item.clone(),
+        },
+    ));
+    let chain_pem = wait_issued(kube, &item, started, timeout).await?;
 
     use rustls::pki_types::{CertificateDer, pem::PemObject as _};
     let chain: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(chain_pem.as_bytes())
@@ -279,8 +351,8 @@ async fn wait_issued(
                         });
                 }
                 Some(kind @ ("Denied" | "Failed")) => {
-                    let reason = c["reason"].as_str().unwrap_or("");
-                    let message = c["message"].as_str().unwrap_or("");
+                    let reason = clean(c["reason"].as_str().unwrap_or(""), 100);
+                    let message = clean(c["message"].as_str().unwrap_or(""), 300);
                     return Err(IdentityError::Refused(format!(
                         "{kind}: {reason}: {message}"
                     )));

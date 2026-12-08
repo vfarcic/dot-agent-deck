@@ -17,9 +17,11 @@ use super::cluster::control_api_server_name;
 /// How long one control API call may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The actor template name the editor probe sends. It is never created: the
-/// probe sends a template with no container, which the API refuses as
-/// invalid after it has checked the caller may create templates.
+/// The actor template name the editor probe sends. The probe sends a
+/// template with no container, which Substrate v1.0.1 refuses as invalid
+/// after it has checked the caller may create templates, so it creates
+/// nothing there; should a Substrate accept it, [`Control::can_edit`] deletes
+/// it again and reports a failed delete.
 pub const EDITOR_PROBE_TEMPLATE: &str = "dot-agent-deck-editor-probe";
 
 /// Why a control API call failed, classified for the connection check.
@@ -179,10 +181,12 @@ impl Control {
             .map_err(|s| status_error(&s))
     }
 
-    /// Whether the caller holds the editor role on `atespace`, without
-    /// changing anything: an actor template with no container passes the
-    /// permission check (which runs first) and is then refused as invalid.
-    /// `Ok(true)` for editor, `Ok(false)` for a permission refusal.
+    /// Whether the caller holds the editor role on `atespace`: it asks to
+    /// create an actor template with no container, which passes the
+    /// permission check (it runs first) and is then refused as invalid by
+    /// Substrate v1.0.1. `Ok(true)` for editor, `Ok(false)` for a permission
+    /// refusal. Should the template be created after all, it is deleted, and
+    /// a delete that fails is an error naming the template.
     pub async fn can_edit(&mut self, atespace: &str) -> Result<bool, ControlError> {
         let probe = api::CreateActorTemplateRequest {
             actor_template: Some(api::ActorTemplate {
@@ -201,8 +205,7 @@ impl Control {
             Ok(_) => {
                 // Not expected: the API accepted an empty template. Take it
                 // back, and report the editor role, which creating it proved.
-                let _ = self
-                    .client
+                self.client
                     .delete_actor_template(api::DeleteActorTemplateRequest {
                         actor_template: Some(api::ObjectRef {
                             atespace: atespace.to_string(),
@@ -210,8 +213,14 @@ impl Control {
                         }),
                         options: None,
                     })
-                    .await;
-                Ok(true)
+                    .await
+                    .map(|_| true)
+                    .map_err(|s| {
+                        ControlError::Other(format!(
+                            "the editor check created actor template {EDITOR_PROBE_TEMPLATE} in atespace {atespace} and could not delete it ({}); delete it with `kubectl ate delete actor-template {EDITOR_PROBE_TEMPLATE} -a {atespace}`",
+                            status_error(&s)
+                        ))
+                    })
             }
         }
     }

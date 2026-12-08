@@ -650,16 +650,18 @@ try_saying  = "open Substrate settings"
 
 # PRD #2662 — the Substrate section's Test connection button, by voice. It
 # opens Settings on the Substrate section and runs the connection check on the
-# deck that section shows; the check reads and changes nothing, on the deck or
-# in the cluster.
+# deck that section shows. The check changes no deck setting and starts no
+# agent; in the cluster it has a short-lived control API token minted and
+# creates, then deletes, a certificate request for the router identity.
 [[commands]]
 id          = "test_substrate_connection"
 description = """Test a deck's connection to Agent Substrate: open Settings on its Substrate section and run
 the connection check, which reports each piece — the settings, the kubeconfig, the cluster, the
 control API, the atespace, the router identity and the router — as passing, failing (with what to
 do) or skipped. Use for test the Substrate connection, check Substrate, can the deck reach
-Substrate, is Substrate working, run the Substrate check. It only reads: it changes no setting and
-starts nothing. Opening the section without testing is `open_substrate_settings`."""
+Substrate, is Substrate working, run the Substrate check. It changes no setting and starts no agent;
+in the cluster it creates, then deletes, a temporary certificate request. Opening the section
+without testing is `open_substrate_settings`."""
 invoke      = "testSubstrateConnection"
 screens     = ["deck", "overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"

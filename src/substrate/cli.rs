@@ -29,15 +29,31 @@ fn err(message: String, code: u8) -> CliOutput {
 
 const UNSUPPORTED: &str = "The running daemon does not support Substrate settings: it is older than this command. Restart it on this version (`dot-agent-deck daemon restart`), then try again.";
 
-fn client_error(error: ClientError) -> CliOutput {
+/// A failed request as the CLI reports it. Exit 3, "start DOT Deck", only
+/// when no daemon could be reached; a daemon that answered badly or stopped
+/// answering after the request went out is exit 1, since a `set` may have
+/// been written by then.
+fn client_error(error: ClientError, was_set: bool) -> CliOutput {
     match error {
         ClientError::Server(reason) => err(reason, 1),
-        other => err(
+        ClientError::SocketMissing(_) | ClientError::Io(_) => err(
             format!(
-                "Could not reach the deck's daemon: {other}. Start DOT Deck (`dot-agent-deck`), then try again."
+                "Could not reach the deck's daemon: {error}. Start DOT Deck (`dot-agent-deck`), then try again."
             ),
             3,
         ),
+        ClientError::Unanswered(_) => err(
+            format!(
+                "The deck's daemon did not answer: {error}.{}",
+                if was_set {
+                    " Run `dot-agent-deck substrate show` to see whether the change was saved."
+                } else {
+                    ""
+                }
+            ),
+            1,
+        ),
+        other => err(format!("The deck's daemon answered badly: {other}"), 1),
     }
 }
 
@@ -103,7 +119,7 @@ pub async fn run_show(client: &DaemonClient, as_json: bool) -> CliOutput {
             0,
         ),
         Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
-        Err(e) => client_error(e),
+        Err(e) => client_error(e, false),
     }
 }
 
@@ -127,7 +143,7 @@ pub async fn run_set(client: &DaemonClient, key: &str, value: &str, as_json: boo
             0,
         ),
         Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
-        Err(e) => client_error(e),
+        Err(e) => client_error(e, true),
     }
 }
 
@@ -146,6 +162,6 @@ pub async fn run_test(client: &DaemonClient, as_json: bool) -> CliOutput {
             )
         }
         Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
-        Err(e) => client_error(e),
+        Err(e) => client_error(e, false),
     }
 }

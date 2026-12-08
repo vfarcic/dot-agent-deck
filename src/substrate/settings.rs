@@ -252,7 +252,11 @@ pub fn validate_address(value: &str) -> Result<(), String> {
     } else {
         value.rsplit_once(':').ok_or("give host:port")?
     };
-    if host.is_empty() || host.contains(['/', ' ']) {
+    // Unbracketed, a host holds no `:` (an IPv6 address goes in brackets)
+    // and none of the characters a URL would read as something else.
+    let bad = |c: char| c.is_whitespace() || matches!(c, '/' | '@' | '?' | '#' | '[' | ']');
+    let bracketed = value.starts_with('[');
+    if host.is_empty() || host.contains(bad) || (!bracketed && host.contains(':')) {
         return Err("the host part is missing or not a host name".into());
     }
     match port.parse::<u16>() {
@@ -261,10 +265,18 @@ pub fn validate_address(value: &str) -> Result<(), String> {
     }
 }
 
-/// An absolute path, or one starting at the daemon user's home (`~/`). A
-/// relative path would be read against wherever the daemon happened to start.
+/// The rest of `value` after a home prefix: `~/`, or on Windows `~\` too.
+fn home_relative(value: &str) -> Option<&str> {
+    value
+        .strip_prefix("~/")
+        .or_else(|| cfg!(windows).then(|| value.strip_prefix("~\\")).flatten())
+}
+
+/// An absolute path, or one starting at the daemon user's home (`~/`, and
+/// `~\` on Windows). A relative path would be read against wherever the
+/// daemon happened to start.
 pub fn validate_path(value: &str) -> Result<(), String> {
-    if value.starts_with("~/") || Path::new(value).is_absolute() {
+    if home_relative(value).is_some() || Path::new(value).is_absolute() {
         Ok(())
     } else {
         Err("give an absolute path, or one starting with ~/".into())
@@ -304,7 +316,11 @@ pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
         if !cores.is_finite() {
             return Err(refuse());
         }
-        (cores * 1000.0).round() as i64
+        let millicores = (cores * 1000.0).round();
+        if millicores >= i64::MAX as f64 {
+            return Err(format!("{value:?} is more CPU than a size can hold"));
+        }
+        millicores as i64
     };
     if millicores <= 0 {
         return Err(format!("{value:?} is not more than zero"));
@@ -483,7 +499,7 @@ pub fn resolve(settings: &SubstrateSettings, deck_id: &str, home: Option<&Path>)
             .map(str::to_string)
     };
     let expand = |value: String| -> PathBuf {
-        match (value.strip_prefix("~/"), home) {
+        match (home_relative(&value), home) {
             (Some(rest), Some(home)) => home.join(rest),
             _ => PathBuf::from(value),
         }
@@ -527,14 +543,33 @@ pub fn load_from(path: &Path) -> Result<SubstrateSettings, String> {
     }
 }
 
+/// Why an edit was not applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EditRefusal {
+    /// The file as it stands cannot be edited (it is not valid settings).
+    File(String),
+    /// The edit itself was refused: an unknown key or a value that does not
+    /// validate.
+    Value(String),
+}
+
 /// `text` (a settings file, possibly empty) with `edit` applied, keeping
 /// every other key and comment as it was. Pure: [`edit_at`] does the I/O.
 pub fn apply_edit_to_text(text: &str, edit: &SubstrateSettingEdit) -> Result<String, String> {
-    let mut check = parse(text)?;
-    check.apply(&edit.key, &edit.value)?;
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| format!("it is not valid TOML: {}", e.message()))?;
+    apply_edit(text, edit).map_err(|refusal| match refusal {
+        EditRefusal::File(why) | EditRefusal::Value(why) => why,
+    })
+}
+
+fn apply_edit(text: &str, edit: &SubstrateSettingEdit) -> Result<String, EditRefusal> {
+    let mut check = parse(text).map_err(EditRefusal::File)?;
+    check
+        .apply(&edit.key, &edit.value)
+        .map_err(EditRefusal::Value)?;
+    let file = |why: String| EditRefusal::File(why);
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        file(format!("it is not valid TOML: {}", e.message()))
+    })?;
     let new_value = check.get(&edit.key).map(str::to_string);
     let (table, field) = match edit.key.split_once('.') {
         Some((table, field)) => (Some(table), field),
@@ -548,7 +583,7 @@ pub fn apply_edit_to_text(text: &str, edit: &SubstrateSettingEdit) -> Result<Str
             }
             doc[name]
                 .as_table_mut()
-                .ok_or_else(|| format!("[{name}] in the settings file is not a table"))?
+                .ok_or_else(|| file(format!("[{name}] in the settings file is not a table")))?
         }
     };
     match new_value {
@@ -591,15 +626,12 @@ pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSett
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let updated = apply_edit_to_text(&text, edit).map_err(|why| {
-        if why.starts_with("unknown Substrate setting") || !why.starts_with("it is") {
-            why
-        } else {
-            format!(
-                "{} was not saved: {why}; fix it by hand first",
-                path.display()
-            )
-        }
+    let updated = apply_edit(&text, edit).map_err(|refusal| match refusal {
+        EditRefusal::Value(why) => why,
+        EditRefusal::File(why) => format!(
+            "{} was not saved: {why}; fix it by hand first",
+            path.display()
+        ),
     })?;
     crate::config::write_config_atomically(path, updated.as_bytes())
         .map_err(|e| format!("{} could not be written: {e}", path.display()))?;

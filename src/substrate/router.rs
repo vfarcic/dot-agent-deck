@@ -55,6 +55,9 @@ pub fn tls_config(
             .add(cert)
             .map_err(|e| format!("the cluster's CA bundle holds an unusable certificate: {e}"))?;
     }
+    if roots.is_empty() {
+        return Err("the cluster's CA bundle holds no certificate".into());
+    }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -113,7 +116,7 @@ async fn probe_inner(
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let mut tls = match connector.connect(name, tcp).await {
         Ok(tls) => tls,
-        Err(e) => return classify_tls_error(&e.to_string()),
+        Err(e) => return classify_handshake_error(&e.to_string()),
     };
     let target = format!("{PROBE_ACTOR}:80");
     let request = format!(
@@ -206,6 +209,23 @@ pub fn classify_response(text: &str) -> RouterProbe {
     }
 }
 
+/// Classify a failure during the TLS handshake. Pure. A TLS 1.3 server
+/// judges the client certificate after the handshake, so a connection closed
+/// *during* it is more likely something other than the router's CONNECT-TLS
+/// listener at that address than a refused identity.
+pub fn classify_handshake_error(text: &str) -> RouterProbe {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("connection reset") || lower.contains("broken pipe") || lower.contains("eof")
+    {
+        RouterProbe::Tls(format!(
+            "the connection was closed during the TLS handshake ({}); the address may not be the router's CONNECT-TLS listener",
+            super::kube::clean(text, 200)
+        ))
+    } else {
+        classify_tls_error(text)
+    }
+}
+
 /// Classify a TLS failure's text. Pure.
 pub fn classify_tls_error(text: &str) -> RouterProbe {
     let lower = text.to_ascii_lowercase();
@@ -228,7 +248,7 @@ pub fn classify_tls_error(text: &str) -> RouterProbe {
         || lower.contains("eof")
     {
         RouterProbe::IdentityRefused(format!(
-            "the router closed the connection during TLS ({short}); it may not allow this identity"
+            "the router closed the connection after the TLS handshake ({short}); it may not allow this identity, or the address may not be its CONNECT-TLS listener"
         ))
     } else {
         RouterProbe::Tls(format!("TLS to the router failed: {short}"))

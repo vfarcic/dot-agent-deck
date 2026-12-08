@@ -5,7 +5,7 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 ## What you bring
 
 - **A Kubernetes cluster with Substrate installed.** DOT Deck does not install or operate Substrate; install it with [Substrate's own installer](https://github.com/agent-substrate/substrate). DOT Deck is tested against Substrate 1.0.1.
-- **A kubeconfig on the deck's machine** that can reach the cluster. The deck uses it to read the cluster's certificate authority, to get a token for Substrate's control API, and to obtain the router identity described in [What the router identity reaches](#what-the-router-identity-reaches).
+- **A kubeconfig on the deck's machine** that can reach the cluster. The deck uses it to read the cluster's certificate authority, to get a token for Substrate's control API, and to obtain the router identity described in [What the router identity reaches](#what-the-router-identity-reaches). The deck reads tokens, client certificates and `exec` credential plugins (the form cloud providers use). It refuses a kubeconfig that turns off certificate checks (`insecure-skip-tls-verify`), uses impersonation (`as`, `as-groups`), an `auth-provider`, or a username and password, and says which.
 - **The two Substrate addresses the deck's machine can reach**: the control API and the router, each as `host:port`.
 - **A container image** for the deck's agents to run in.
 
@@ -18,7 +18,7 @@ A deck's settings belong to its daemon and are stored on the deck's machine, in 
 3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was. An empty value clears the setting.
 4. Press **Test connection** to run the [connection check](#the-connection-check).
 
-A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: "lots" is not a usable size`, and nothing is saved.
+A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: "lots" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
 
 By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)). Values are typed, not spoken: an address, a path or an image reference is too easy to mishear.
 
@@ -31,6 +31,7 @@ On the dashboard, press `,` to open **Substrate connection** (the `substrate_con
 | `Up` / `Down` (or `k` / `j`) | Select a setting |
 | `Enter` | Edit the selected setting; `Enter` again saves it |
 | `Ctrl+u` | Clear what you typed |
+| Paste | Pastes the first line of the clipboard into the setting being edited |
 | `Escape` | Cancel the edit; with no edit open, close the form |
 | `t` | Run the connection check |
 | `PageUp` / `PageDown` | Scroll a long check |
@@ -46,7 +47,9 @@ dot-agent-deck substrate set size.memory ""       # an empty value clears it
 dot-agent-deck substrate test                     # the connection check
 ```
 
-Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value or a piece that failed, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
+Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
+
+Changing a setting and testing the connection are for a person: run from an agent's pane, `substrate set` and `substrate test` are refused. `substrate show` works from anywhere.
 
 ## The settings
 
@@ -58,7 +61,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `router` | yes | — | The address (`host:port`) of Substrate's router, as the deck's machine reaches it. |
 | `kubeconfig` | no | the daemon's `KUBECONFIG`, then `~/.kube/config` | The kubeconfig file on the deck's machine, as an absolute or `~/` path. |
 | `context` | no | the kubeconfig's current context | The kubeconfig context to use. |
-| `token_file` | no | a token minted through the kubeconfig for Substrate's `ate-client` service account | A file on the deck's machine holding a control API token with the editor role on the atespace. |
+| `token_file` | no | a token minted through the kubeconfig for Substrate's `ate-client` service account (see [The control API token](#the-control-api-token)) | A file on the deck's machine holding a control API token with the editor role on the atespace. |
 | `atespace` | no | `dot-agent-deck-<deck id>` | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
 | `image` | yes | — | The container image an agent runs in by default. |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
@@ -69,7 +72,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client:
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. In the cluster, it gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again; if that delete fails, the Router identity line fails and names the request to delete.
 
 ```text
 [ok  ] Settings: Every required setting is set.
@@ -85,7 +88,7 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Piece | Passes when | When it fails |
 | --- | --- | --- |
 | Settings | `control_api`, `router` and `image` are set, and every stored value is valid | Set each missing one. |
-| Kubeconfig | the kubeconfig exists and its context has credentials | Set `kubeconfig` to a file on the deck's machine, or `context` to another context. |
+| Kubeconfig | the kubeconfig is readable and its selected context is one the deck can use | Set `kubeconfig` to a file on the deck's machine, or `context` to another context. |
 | Cluster | the cluster's API server answers with those credentials | Check the cluster is running and reachable from the deck's machine; renew expired credentials. |
 | Control API | Substrate's control API answers over verified TLS with the deck's token | Check `control_api` and that Substrate is installed; the kubeconfig's user needs to read the cluster's certificate bundles and, without `token_file`, to mint the `ate-client` token. |
 | Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace (`kubectl ate create atespace <name>`) and grant the deck's identity the editor role on it, or set `atespace` to one you can use. |
@@ -93,6 +96,14 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Router | the router accepts the deck's identity | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow.
+
+## The control API token
+
+Without `token_file`, the deck gets its control API token through the kubeconfig, for Substrate's shared `ate-client` service account. In Substrate's default install that account is a bootstrap owner of the whole Substrate install, which is far more than the editor role on this deck's atespace; the check's Control API line says so when it uses that token. To give the deck less, have the cluster's Substrate admin issue a token with the editor role on the deck's atespace only, save it in a file on the deck's machine, and run `dot-agent-deck substrate set token_file <path>`. The router identity's reach (next section) is separate, and a narrower token does not narrow it.
+
+## What the kubeconfig's exec plugin can do
+
+When the kubeconfig's user has an `exec` credential plugin, the deck's daemon runs that program to get a token, as `kubectl` does: a relative path is read from the kubeconfig's own folder, and a bare name is looked up on `PATH`. The program runs as you, with the daemon's environment and the variables the kubeconfig gives it, so choose a kubeconfig whose plugin you trust. When it fails, the check says it failed and with which exit code, and does not show what it printed; run it yourself to see why.
 
 ## What the router identity reaches
 

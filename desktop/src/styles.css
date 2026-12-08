@@ -2758,6 +2758,9 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .substrate-report li.is-skipped { color: var(--muted); }
 .substrate-report li.is-fail .substrate-mark { color: var(--red-ink); }
 .substrate-report li.is-pass .substrate-mark { color: var(--teal); }
+/* A `[note]` line is information, in amber, as the TUI draws it in yellow. */
+.substrate-report li.is-info .substrate-mark { color: var(--amber-ink); }
+.substrate-description { margin: 2px 0 0; color: var(--muted); font-size: var(--text-sm); font-weight: 400; white-space: normal; }
 .substrate-remedy { display: block; padding-left: 4.5ch; color: var(--ink); }
 .substrate-verdict { margin: 8px 0 0; font-weight: 650; }
 .substrate-verdict.is-ok { color: var(--teal); }

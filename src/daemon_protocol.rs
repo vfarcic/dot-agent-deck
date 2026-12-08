@@ -4000,9 +4000,13 @@ pub enum AttachRequest {
     },
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
-    /// [`AttachResponse::substrate_test`]. Creates no actors; the
-    /// PodCertificateRequest it makes is deleted when it is done.
-    /// **Withheld unless the daemon advertises [`CAP_SUBSTRATE_SETTINGS`].**
+    /// [`AttachResponse::substrate_test`]. It changes no setting and starts
+    /// no actor; in the cluster it creates a `TokenRequest` (unless a
+    /// `token_file` is set) and creates and then deletes a
+    /// `PodCertificateRequest`. A request from an agent's pane is refused
+    /// ([`SUBSTRATE_TEST_AGENT_REFUSAL`]), as is one while two checks already
+    /// run. **Withheld unless the daemon advertises
+    /// [`CAP_SUBSTRATE_SETTINGS`].**
     TestSubstrateConnection,
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
@@ -7680,6 +7684,14 @@ pub(crate) async fn stop_agent_steps(
     }
 }
 
+/// PRD #2662: why an agent's [`AttachRequest::TestSubstrateConnection`] is
+/// refused.
+pub const SUBSTRATE_TEST_AGENT_REFUSAL: &str = "an agent cannot test the deck's Substrate connection; a person tests it from the desktop app, the TUI or the dot-agent-deck substrate command";
+
+/// PRD #2662: how many Substrate connection checks one daemon runs at once;
+/// a request beyond them is refused rather than queued.
+static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// PRD #2662: the daemon's Substrate settings as a client sees them, for the
 /// deck `deck`. A file that cannot be read answers the empty settings with
 /// the reason among its problems.
@@ -9634,23 +9646,35 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection => {
-            let deck = registry.inbox().deck().to_string();
-            let path = crate::substrate::settings::settings_path();
-            let resp = match tokio::task::spawn_blocking(move || {
-                crate::substrate::settings::load_from(&path)
-            })
-            .await
-            {
-                Ok(Ok(settings)) => {
-                    let env = crate::substrate::check::CheckEnv::from_process();
-                    let report = crate::substrate::check::run(&settings, &deck, &env).await;
-                    AttachResponse {
-                        substrate_test: Some(report),
-                        ..AttachResponse::ok()
+            // Person-only, like a set: the check runs the kubeconfig's exec
+            // plugin and has the cluster mint a token and a certificate, so
+            // an agent's pane may not start it. Refused before the settings
+            // or the kubeconfig are read.
+            let resp = if from_agent_or_pane(None, &stream, &registry).await {
+                AttachResponse::err(SUBSTRATE_TEST_AGENT_REFUSAL)
+            } else if let Ok(_running) = SUBSTRATE_CHECKS.try_acquire() {
+                let deck = registry.inbox().deck().to_string();
+                let path = crate::substrate::settings::settings_path();
+                match tokio::task::spawn_blocking(move || {
+                    crate::substrate::settings::load_from(&path)
+                })
+                .await
+                {
+                    Ok(Ok(settings)) => {
+                        let env = crate::substrate::check::CheckEnv::from_process();
+                        let report = crate::substrate::check::run(&settings, &deck, &env).await;
+                        AttachResponse {
+                            substrate_test: Some(report),
+                            ..AttachResponse::ok()
+                        }
                     }
+                    Ok(Err(reason)) => AttachResponse::err(reason),
+                    Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
                 }
-                Ok(Err(reason)) => AttachResponse::err(reason),
-                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
+            } else {
+                AttachResponse::err(
+                    "another Substrate connection check is running on this deck; test again when it has finished",
+                )
             };
             write_resp(&mut stream, &resp).await?
         }

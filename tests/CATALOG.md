@@ -20498,7 +20498,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/settings/003 — Invalid settings are refused with a reason and change nothing.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** an address with a scheme or without a port, a relative path, a pasted kubeconfig, an atespace that is not a short name, an image with a space, a zero or unparseable CPU, a size with an unknown unit and an unknown key are each refused naming why, leaving the settings unchanged; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it.
+- **Asserts:** an address with a scheme or without a port, an unbracketed IPv6 host or one with extra colons, userinfo, a query or a space, a relative path, a pasted kubeconfig, an atespace that is not a short name, an image with a space, a zero, negative, overflowing or unparseable CPU, a size with an unknown unit and an unknown key are each refused naming why, leaving the settings unchanged; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
 - **Does not assert:** how a client renders the refusal.
 - **Platform coverage:** mac+linux.
 
@@ -20507,14 +20507,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/001 — Each failure of the connection check names its piece and a remedy.
 - **Layer:** L1/fast unit (`tests/substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** missing settings are named in the `settings` piece with the `substrate set` remedy; a missing kubeconfig, refused credentials, missing RBAC for the router identity, no PodCertificateRequest API, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
+- **Asserts:** missing settings are named in the `settings` piece with the `substrate set` remedy; a missing kubeconfig, refused credentials, missing RBAC for the router identity, no PodCertificateRequest API, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass; an issued router identity whose request could not be deleted fails, naming the request and how to delete it; the control API's pass with the minted `ate-client` token says it is a bootstrap owner and points at `token_file`, and with a token file it does not; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
 - **Does not assert:** a real cluster's answers (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/check/002 — The report orders and totals its pieces, and the router's answers are classified.
 - **Layer:** L1/fast unit (`tests/substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** pieces given out of order come back in the order the check reaches them; a skipped or failed piece makes the report not ok while an information piece does not; the JSON names each piece by its stable id and state; a router `404` or `503` about the test actor is an accepted identity, a `403` a refused one, a non-HTTP answer unexpected; a TLS `CertificateRequired` alert is a refused identity and an unknown issuer an untrusted router.
+- **Asserts:** pieces given out of order come back in the order the check reaches them; a skipped or failed piece makes the report not ok while an information piece does not; the JSON names each piece by its stable id and state; a router `404` or `503` about the test actor is an accepted identity, a `403` a refused one, a non-HTTP answer unexpected; a TLS `CertificateRequired` alert is a refused identity and an unknown issuer an untrusted router; a connection closed during the handshake is a TLS failure pointing at the address, one closed after it a refused identity; a CA bundle with no certificate is refused.
 - **Does not assert:** the router's real answer (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
@@ -20522,5 +20522,12 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** L2 CLI against a real daemon, lane 1 (`tests/e2e_substrate_check.rs`); needs the cluster from `scripts/substrate-kind.sh up`, named by `DAD_SUBSTRATE_KIND_KUBECONFIG`, and prints `SKIP:` and returns without it (so CI, which has no cluster, passes it without running it).
 - **Agent:** none.
 - **Asserts:** against an isolated daemon, `substrate show` reports the unset required settings; `substrate set` stores the cluster's control API and router addresses, kubeconfig, context, the KinD atespace and an image; `substrate test --json` exits 0 with every piece `pass` (and `router_scope` `info`), the control API authenticating as the minted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
-- **Does not assert:** a cluster other than KinD, an exec-plugin kubeconfig, a token file, starting any actor (M2), or either client's form (a later task).
+- **Does not assert:** a cluster other than KinD, an exec-plugin kubeconfig, a token file, starting any actor (M2), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
 - **Platform coverage:** linux (a developer's machine with the KinD cluster).
+
+##### substrate/check/004 — An agent's pane cannot test or change the deck's Substrate connection.
+- **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` with the request-origin lookups replaced, no daemon process and no cluster.
+- **Agent:** none.
+- **Asserts:** a sender the daemon cannot place as a person has `test-substrate-connection` refused with `SUBSTRATE_TEST_AGENT_REFUSAL` and no report, and `set-substrate-setting` refused, before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece against an address nothing serves, and the plugin's marker appears.
+- **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
+- **Platform coverage:** mac+linux.

@@ -23,7 +23,7 @@ use dot_agent_deck::substrate::check::{PieceState, SubstrateTestReport};
 use dot_agent_deck::substrate::settings::SubstrateSettingsView;
 use serde::Serialize;
 
-use crate::dto::safe_message;
+use crate::dto::{safe_display_text, safe_message};
 
 /// The bound on reading or writing the settings.
 pub(crate) const SETTINGS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -132,6 +132,23 @@ async fn reply<T, U>(
     }
 }
 
+/// `view` with the text a daemon sent scrubbed before the webview shows it:
+/// a value, the settings file's path and a description are one line, with
+/// control and bidi characters removed ([`safe_display_text`]); a problem
+/// keeps its line breaks and loses other control characters
+/// ([`safe_message`]). A hand-edited `substrate.toml` on a remote deck is the
+/// source this guards against.
+fn scrubbed(mut view: SubstrateSettingsView) -> SubstrateSettingsView {
+    view.file = safe_display_text(&view.file);
+    for entry in &mut view.entries {
+        entry.key = safe_display_text(&entry.key);
+        entry.value = entry.value.as_deref().map(safe_display_text);
+        entry.description = safe_display_text(&entry.description);
+    }
+    view.problems = view.problems.iter().map(safe_message).collect();
+    view
+}
+
 /// The deck's Substrate settings.
 pub(crate) async fn settings(
     client: &DaemonClient,
@@ -140,7 +157,7 @@ pub(crate) async fn settings(
         "GetSubstrateSettings",
         SETTINGS_TIMEOUT,
         client.substrate_settings(),
-        |view| view,
+        scrubbed,
     )
     .await
 }
@@ -157,7 +174,7 @@ pub(crate) async fn set(
         "SetSubstrateSetting",
         SETTINGS_TIMEOUT,
         client.set_substrate_setting(key, value),
-        |view| view,
+        scrubbed,
     )
     .await
 }
@@ -224,8 +241,30 @@ mod tests {
             ]
         );
         assert_eq!(dto.pieces[0].remedy.as_deref(), Some("Set it."));
-        // A control character from the daemon never reaches the webview.
+        // `safe_message` drops the bell a daemon's message carried (it keeps
+        // a line break or a tab).
         assert_eq!(dto.pieces[0].message, "settings said so");
+    }
+
+    #[test]
+    fn the_settings_a_daemon_sends_are_scrubbed_before_the_webview() {
+        use dot_agent_deck::substrate::settings::{SettingEntry, SettingSource};
+        let view = SubstrateSettingsView {
+            file: "/cfg/sub\u{202e}strate.toml".into(),
+            entries: vec![SettingEntry {
+                key: "image".into(),
+                value: Some("img\u{1b}[31m:1\u{202e}".into()),
+                source: SettingSource::Set,
+                required: true,
+                description: "The\u{7} image.".into(),
+            }],
+            problems: vec!["size.cpu: \u{1b}bad\nsecond line".into()],
+        };
+        let shown = scrubbed(view);
+        assert_eq!(shown.file, "/cfg/substrate.toml");
+        assert_eq!(shown.entries[0].value.as_deref(), Some("img[31m:1"));
+        assert_eq!(shown.entries[0].description, "The image.");
+        assert_eq!(shown.problems, ["size.cpu: bad\nsecond line"]);
     }
 
     #[test]

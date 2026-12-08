@@ -23,6 +23,11 @@ GEN="${DIR}/protogen"
 OUT="${CHECKOUT}/src/substrate/ateapi_v1.rs"
 COMMIT="$(sed -n 's/^SUBSTRATE_COMMIT="\(.*\)"$/\1/p' "${CHECKOUT}/scripts/substrate-kind.sh")"
 VERSION="$(sed -n 's/^SUBSTRATE_VERSION="\(.*\)"$/\1/p' "${CHECKOUT}/scripts/substrate-kind.sh")"
+# An empty pin would check out whatever HEAD is: stop instead.
+[[ "${COMMIT}" =~ ^[0-9a-f]{40}$ ]] ||
+  { echo "substrate-proto-gen: could not read SUBSTRATE_COMMIT from scripts/substrate-kind.sh (got '${COMMIT}')" >&2; exit 1; }
+[[ -n "${VERSION}" ]] ||
+  { echo "substrate-proto-gen: could not read SUBSTRATE_VERSION from scripts/substrate-kind.sh" >&2; exit 1; }
 
 if [[ ! -d "${SRC}/.git" ]]; then
   git clone --quiet https://github.com/agent-substrate/substrate "${SRC}"

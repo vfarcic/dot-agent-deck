@@ -1525,10 +1525,11 @@ export const VOICE_ACTIONS = {
   },
 
   /* PRD #2662 — the Substrate section's Test connection button and the
-     `test_substrate_connection` row. It reads; it changes nothing on the deck
-     or in the cluster. From voice it opens Settings on the Substrate section
-     first, and the check runs on the deck that section shows once it has read
-     that deck's settings. The button calls it with the sheet already open, so
+     `test_substrate_connection` row. It changes no deck setting and starts
+     no agent; in the cluster it has a short-lived control API token minted
+     and creates, then deletes, a certificate request. From voice it opens
+     Settings on the Substrate section first, and the check runs on the deck
+     that section shows once it has read that deck's settings. The button calls it with the sheet already open, so
      it passes no `openOverlay`. */
   testSubstrateConnection: {
     label: "Test the Substrate connection",

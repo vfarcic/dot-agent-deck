@@ -5,12 +5,15 @@
 
 use dot_agent_deck::substrate::check::{
     AtespaceFinding, CheckPiece, PieceId, PieceState, SubstrateTestReport, atespace_piece,
-    control_failure, identity_failure, kube_failure, router_piece, scope_piece, settings_piece,
+    control_failure, control_pass_message, identity_failure, identity_piece, kube_failure,
+    router_piece, scope_piece, settings_piece,
 };
-use dot_agent_deck::substrate::cluster::IdentityError;
+use dot_agent_deck::substrate::cluster::{IdentityError, NotDeleted};
 use dot_agent_deck::substrate::control::{ControlError, classify_status};
 use dot_agent_deck::substrate::kube::KubeError;
-use dot_agent_deck::substrate::router::{RouterProbe, classify_response, classify_tls_error};
+use dot_agent_deck::substrate::router::{
+    RouterProbe, classify_handshake_error, classify_response, classify_tls_error, tls_config,
+};
 use dot_agent_deck::substrate::settings::SubstrateSettings;
 use spec::spec;
 
@@ -33,7 +36,9 @@ fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
 /// the router identity, a control API that refuses the token, a missing
 /// atespace, a viewer-only atespace, a router that refuses the identity —
 /// and see each reported as a failed piece naming what is wrong and what to
-/// do, while the router's reach is always a plain statement.
+/// do, while the router's reach is always a plain statement. A router
+/// identity whose request the check could not delete fails and names it, and
+/// the control API's pass says how far the default minted token reaches.
 #[spec("substrate/check/001")]
 #[test]
 fn check_001_each_failure_names_its_piece_and_remedy() {
@@ -141,6 +146,29 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     );
     assert_eq!(accepted.state, PieceState::Pass);
 
+    let issued = identity_piece(std::time::Duration::from_millis(40), None);
+    assert_eq!(issued.state, PieceState::Pass, "{issued:?}");
+    assert!(issued.message.contains("(40 ms)"), "{}", issued.message);
+    failed(
+        &identity_piece(
+            std::time::Duration::from_millis(40),
+            Some(&NotDeleted {
+                name: "dot-agent-deck-abcde".into(),
+                error: KubeError::Forbidden("cannot delete".into()),
+            }),
+        ),
+        PieceId::RouterIdentity,
+        "dot-agent-deck-abcde could not be deleted afterwards: cannot delete",
+        "kubectl -n ate-system delete podcertificaterequest dot-agent-deck-abcde",
+    );
+    let minted = control_pass_message("h:1", who, true);
+    assert!(
+        minted.contains(who) && minted.contains("bootstrap owner") && minted.contains("token_file"),
+        "{minted}"
+    );
+    let own = control_pass_message("h:1", "the token in /t", false);
+    assert!(!own.contains("bootstrap owner"), "{own}");
+
     let scope = scope_piece("team-a");
     assert_eq!(scope.state, PieceState::Info);
     assert!(
@@ -174,7 +202,9 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
 /// skipped, and see it ordered as the check reaches them and not ok; a
 /// report of passes plus the reach statement is ok; the JSON names each piece
 /// by its stable id; and the router's HTTP answers and TLS failures are
-/// classified as accepted, identity refused or not trusted.
+/// classified as accepted, identity refused or not trusted; a connection
+/// closed during the handshake points at the address rather than the
+/// identity, and a CA bundle with no certificate is refused.
 #[spec("substrate/check/002")]
 #[test]
 fn check_002_report_order_totals_and_router_classification() {
@@ -250,4 +280,18 @@ fn check_002_report_order_totals_and_router_classification() {
         classify_tls_error("invalid peer certificate: UnknownIssuer"),
         RouterProbe::Tls(_)
     ));
+    assert!(matches!(
+        classify_handshake_error("tls handshake eof"),
+        RouterProbe::Tls(m) if m.contains("CONNECT-TLS listener")
+    ));
+    assert!(matches!(
+        classify_handshake_error("received fatal alert: CertificateRequired"),
+        RouterProbe::IdentityRefused(_)
+    ));
+    assert!(matches!(
+        classify_tls_error("unexpected eof"),
+        RouterProbe::IdentityRefused(_)
+    ));
+    let empty = tls_config(b"not a certificate", None).unwrap_err();
+    assert!(empty.contains("no certificate"), "{empty}");
 }

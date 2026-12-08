@@ -74,6 +74,10 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     setEdit(undefined);
     setSaved(undefined);
     setCheck({ state: "idle" });
+    // A check asked for by voice was for the deck shown then: choosing
+    // another deck drops it. (On the first reading this runs before the
+    // listener below, so a request kept for the section still arrives.)
+    setTestAsked(false);
     api.settings(shownDeck).then(
       (reply) => {
         if (asked !== generation.current) return;
@@ -107,7 +111,14 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   }, [api, shownDeck]);
 
   useEffect(() => {
-    if (testAsked && loaded.state === "ready" && check.state !== "running" && edit === undefined) {
+    if (!testAsked) return;
+    // A deck that cannot be checked, or an edit in progress, drops the
+    // request rather than holding it for a later deck or the edit's end.
+    if (loaded.state === "unsupported" || loaded.state === "failed" || edit !== undefined) {
+      setTestAsked(false);
+      return;
+    }
+    if (loaded.state === "ready" && check.state !== "running") {
       setTestAsked(false);
       runTest();
     }
@@ -210,6 +221,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                   <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
                     <th scope="row" title={entry.description}>
                       <code>{entry.key}</code>
+                      <span id={`substrate-description-${entry.key}`} className="overview-sr-only">{entry.description}</span>
                     </th>
                     <td>
                       {editing ? (
@@ -223,6 +235,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                           <input
                             className="settings-input"
                             aria-label={`New value for ${entry.key}`}
+                            aria-describedby={`substrate-description-${entry.key}`}
                             autoFocus
                             value={editing.value}
                             disabled={editing.saving}
@@ -237,6 +250,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                           />
                           <button type="submit" className="button" disabled={editing.saving}>{editing.saving ? "Saving…" : "Save"}</button>
                           <button type="button" className="button secondary" onClick={() => setEdit(undefined)}>Cancel</button>
+                          {/* The TUI shows the selected setting's description; this shows the one being edited. */}
+                          <p className="substrate-description" data-testid="substrate-description">{entry.description}</p>
                         </form>
                       ) : (
                         <span className={entry.source === "set" ? "substrate-value" : "substrate-value is-muted"}>{shownValue(entry)}</span>
@@ -257,6 +272,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                           type="button"
                           className="icon-button"
                           aria-label={`Edit ${entry.key}`}
+                          aria-describedby={`substrate-description-${entry.key}`}
                           disabled={edit !== undefined || check.state === "running"}
                           onClick={() => VOICE_ACTIONS.editSubstrateSetting.run(undefined, { begin: () => beginEdit(entry) })}
                         >

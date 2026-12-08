@@ -1179,7 +1179,7 @@ reason = "Settings section tab (Appearance, Voice, GitHub…): in-sheet navigati
 file = "desktop/src/components/SubstratePanel.tsx"
 handler = "onChange"
 code = "(event) => setDeckId(event.target.value)"
-reason = "The Substrate section's Deck picker, shown only when several daemons are connected: it chooses which deck's settings the section shows. Voice already acts on the deck it has selected, and Open Substrate settings opens this section for it; picking a deck by spoken name inside a settings form is not a separate capability."
+reason = "The Substrate section's Deck picker, shown when the app lists several decks: it chooses which deck's settings the section shows. Voice already acts on the deck it has selected, and Open Substrate settings opens this section for it; picking a deck by spoken name inside a settings form is not a separate capability."
 
 [[site]]
 file = "desktop/src/components/SubstratePanel.tsx"

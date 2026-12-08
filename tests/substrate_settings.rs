@@ -9,6 +9,9 @@ use dot_agent_deck::substrate::settings::{
 use spec::spec;
 use std::path::Path;
 
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
 dot_agent_deck_test_harness::link!();
 
 fn edit(text: &str, key: &str, value: &str) -> Result<String, String> {
@@ -34,7 +37,14 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         ("router", "[fd00::2]:30844"),
         ("kubeconfig", "~/.kube/config"),
         ("context", "kind-dad"),
-        ("token_file", "/etc/deck/token"),
+        (
+            "token_file",
+            if cfg!(windows) {
+                r"C:\etc\deck\token"
+            } else {
+                "/etc/deck/token"
+            },
+        ),
         ("atespace", "team-a"),
         ("image", "registry.example.com/agent:1"),
         ("size.cpu", "500m"),
@@ -139,10 +149,12 @@ fn settings_002_defaults_name_the_atespace_from_the_deck() {
 }
 
 /// Scenario: try to set each key to values the daemon must refuse (a scheme
-/// on an address, a missing port, a relative path, a pasted kubeconfig with
-/// line breaks, an uppercase atespace, a zero CPU, a size with no unit it
-/// knows, an unknown key) and see each refused with a reason and nothing
-/// changed; the accepted forms parse to Substrate's units.
+/// on an address, a missing port, an unbracketed IPv6 address or a host with
+/// extra colons, userinfo or a query, a relative path, a pasted kubeconfig
+/// with line breaks, an uppercase atespace, a zero or overflowing CPU, a size
+/// with no unit it knows, an unknown key) and see each refused with a reason
+/// and nothing changed; the accepted forms parse to Substrate's units, and a
+/// settings file that is not valid is named as the thing to fix.
 #[spec("substrate/settings/003")]
 #[test]
 fn settings_003_validation_refuses_with_a_reason() {
@@ -151,6 +163,12 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("control_api", "api.example.com", "host:port"),
         ("router", "host:0", "port"),
         ("router", "[fd00::2:30844", "closing ]"),
+        ("router", "::1:30844", "host"),
+        ("router", "a:b:443", "host"),
+        ("control_api", "user:pass@host:443", "host"),
+        ("control_api", "host?x:443", "host"),
+        ("control_api", "host#x:443", "host"),
+        ("control_api", "ho st:443", "host"),
         ("kubeconfig", "relative/config", "absolute"),
         ("kubeconfig", "apiVersion: v1\nkind: Config", "line break"),
         ("token_file", "token.txt", "absolute"),
@@ -160,6 +178,8 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("image", "my image", "spaces"),
         ("size.cpu", "0", "more than zero"),
         ("size.cpu", "two", "CPU"),
+        ("size.cpu", "1e300", "more CPU than"),
+        ("size.cpu", "-1", "more than zero"),
         ("size.memory", "4GB", "size"),
         ("size.disk", "0Gi", "usable"),
         ("colour", "blue", "unknown Substrate setting"),
@@ -187,4 +207,57 @@ fn settings_003_validation_refuses_with_a_reason() {
     assert_eq!((r.control_api, r.cpu_millicores), (None, 2000));
     // A file that is not TOML is refused by an edit rather than replaced.
     assert!(edit("this is = = not toml", "image", "x").is_err());
+    // The accepted address forms.
+    for ok in ["172.18.0.2:30443", "[fd00::2]:30844", "api.example.com:443"] {
+        assert!(validate_value("control_api", ok).is_ok(), "{ok}");
+    }
+
+    // Through the file: a value refused is the value's reason; a file that
+    // cannot be edited is named, to be fixed by hand.
+    let dir = test_temp::tempdir().unwrap();
+    let path = dir.path().join("substrate.toml");
+    let refused = settings::edit_at(
+        &path,
+        &SubstrateSettingEdit {
+            key: "size.memory".into(),
+            value: "lots".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(refused.starts_with("\"lots\" is not a size"), "{refused}");
+    std::fs::write(&path, "size = \"not a table\"\n").unwrap();
+    let broken = settings::edit_at(
+        &path,
+        &SubstrateSettingEdit {
+            key: "image".into(),
+            value: "img".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(broken.contains("fix it by hand first"), "{broken}");
+}
+
+/// Scenario: a `~/` path, and on Windows a `~\` one too, is accepted and
+/// expanded against the daemon's home; an absolute path of the platform's own
+/// form is accepted.
+#[test]
+fn settings_home_relative_paths_expand_on_every_platform() {
+    let mut set = SubstrateSettings::default();
+    set.apply("kubeconfig", "~/k/config").unwrap();
+    let home = Path::new("/home/me");
+    assert_eq!(
+        resolve(&set, "d", Some(home)).kubeconfig.as_deref(),
+        Some(home.join("k/config").as_path())
+    );
+    if cfg!(windows) {
+        set.apply("token_file", r"~\deck\token").unwrap();
+        assert_eq!(
+            resolve(&set, "d", Some(home)).token_file.as_deref(),
+            Some(home.join(r"deck\token").as_path())
+        );
+        assert!(validate_value("token_file", r"C:\deck\token").is_ok());
+    } else {
+        assert!(validate_value("token_file", r"~\deck\token").is_err());
+        assert!(validate_value("token_file", "/deck/token").is_ok());
+    }
 }

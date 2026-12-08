@@ -6,17 +6,21 @@ PRD #2662 makes the deck a client of [Agent Substrate](https://github.com/agent-
 
 ```sh
 scripts/substrate-kind.sh up       # create the cluster, install Substrate, expose it, write the env file
-scripts/substrate-kind.sh status   # is it up, and what are its addresses
+scripts/substrate-kind.sh status   # is it up, did this script create it, and what are its addresses
 scripts/substrate-kind.sh env      # print the env file
 scripts/substrate-kind.sh atespace team-b   # create another atespace
 scripts/substrate-kind.sh down     # delete the cluster (tools and checkout stay as a cache)
 scripts/substrate-kind.sh down --purge      # also delete the tools and the Substrate checkout
+scripts/substrate-kind.sh claim    # record a cluster an earlier version of this script created
 ```
 
 A first `up` takes about three minutes on the dev box (Substrate builds its images from source); a later `up` on a running cluster re-applies the install and is quicker. Then point a running deck at it:
 
 ```sh
-eval "$(scripts/substrate-kind.sh env | sed 's/^/export /')"
+# Read the env file as data: each value is exported verbatim, never run as shell.
+while IFS='=' read -r key value; do
+  case "${key}" in DAD_SUBSTRATE_KIND_*) export "${key}=${value}" ;; esac
+done < <(scripts/substrate-kind.sh env)
 dot-agent-deck substrate set control_api "$DAD_SUBSTRATE_KIND_CONTROL_API"
 dot-agent-deck substrate set router "$DAD_SUBSTRATE_KIND_ROUTER"
 dot-agent-deck substrate set kubeconfig "$DAD_SUBSTRATE_KIND_KUBECONFIG"
@@ -63,7 +67,10 @@ The M1 spike hit three things in Substrate's installer, and the script handles e
 
 ## What to know
 
-- **The local registry is shared.** Substrate's script names it `kind-registry` on port 5001 (`KIND_REGISTRY_PORT` moves the port), whatever the cluster is called, so two Substrate KinD clusters on one machine share it. `down` deletes it only when no KinD cluster is left and Substrate's script created it.
+- **It acts only on a cluster it created.** `up` writes `.substrate-kind/owner-<cluster>` right after it creates a cluster, naming the cluster's node container. `up`, `down` and `atespace` refuse a cluster of that name without a matching record, whether another tool made it or it was deleted and recreated since, rather than installing into it or deleting it; `status` says which it is. A cluster an earlier version of the script created, before it kept records, is adopted with `claim`, which requires the script's env file for that cluster and the `dad-api-nodeport` Service it labels `created-by=dot-agent-deck-substrate-kind`. An `up` interrupted before the record was written leaves a cluster the script refuses: delete it with `kind delete cluster --name <cluster>`.
+- **It does not let Substrate's script replace someone else's registry.** Substrate's `hack/create-kind-cluster.sh` deletes and recreates a running `kind-registry` that is not on its port, without checking whose it is. Before creating a cluster, `up` refuses when a `kind-registry` exists that Substrate's script did not label (`created-by=agent-substrate`), or that serves another port than `KIND_REGISTRY_PORT`.
+
+- **The local registry is shared.** Substrate's script names it `kind-registry` on port 5001 (`KIND_REGISTRY_PORT` moves the port), whatever the cluster is called, so two Substrate KinD clusters on one machine share it. `down` deletes it only when no KinD cluster is left and this script's `up` created it (`.substrate-kind/owner-registry` names it); a registry that was there before is left alone.
 - **The exposure is development-only.** A real cluster's operator decides how the daemon reaches the control API and the router; the NodePorts and the open NetworkPolicy here are for a cluster on the developer's own machine. The control API still requires TLS and a token, and the router a client certificate.
-- **The control API token** is minted through the kubeconfig for Substrate's shared `ate-client` service account, which this install makes a bootstrap owner, so it is an editor of every atespace. The deck reports which principal it authenticated as.
+- **The control API token** is minted through the kubeconfig for Substrate's shared `ate-client` service account, which Substrate's default install makes a bootstrap owner, so it is an editor of every atespace. The deck reports which principal it authenticated as, and says how far that one reaches; a user narrows it with `token_file` (`docs/substrate.md`, "The control API token").
 - **Moving the pin** means changing `SUBSTRATE_COMMIT` and `SUBSTRATE_VERSION` in the script, and kind and kubectl with them when Substrate's own pins move, then regenerating the deck's control API client with `scripts/substrate-proto-gen.sh`, which compiles Substrate's `ateapi.proto` with a Rust protobuf compiler (there is no `protoc` on the box) and rewrites `src/substrate/ateapi_v1.rs`.

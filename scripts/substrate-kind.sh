@@ -4,18 +4,32 @@
 # deck is tested against (PRD #2662). Developer tooling only: nothing in CI
 # runs it, and the deck never installs Substrate for a user.
 #
-# Usage: scripts/substrate-kind.sh up|down|status|env|atespace <name>
+# Usage: scripts/substrate-kind.sh up|down [--purge]|status|env|claim|atespace <name>
 #
-#   up        create the cluster (unless it exists), install Substrate with its
-#             own installer, build the gVisor worker image, expose the control
-#             API and the router to this machine, create the test atespace,
-#             and write the env file the deck's KinD-backed test reads
+#   up        create the cluster (unless this script created it already),
+#             install Substrate with its own installer, build the gVisor worker
+#             image, expose the control API and the router to this machine,
+#             create the test atespace, and write the env file the deck's
+#             KinD-backed test reads
 #   down      delete the cluster, its kubeconfig and env file (the downloaded
 #             tools and the Substrate checkout stay, as a cache; --purge
 #             removes them too)
-#   status    say whether the cluster exists and print the env file
+#   status    say whether the cluster exists, whether this script created it,
+#             and print the env file
 #   env       print the env file
+#   claim     record a cluster an earlier version of this script created (its
+#             env file and its labelled NodePort Service must be there), so
+#             up and down will act on it
 #   atespace  create another atespace in the cluster
+#
+# Ownership: up records the cluster it creates (its node container's id) in
+# owner-<cluster> beside the kubeconfig, and up and down act only on a cluster
+# whose node matches that record; a cluster of the same name that this script
+# did not create, or that was replaced since, is refused, never adopted or
+# deleted. The local registry is deleted only when this script's up created
+# it (owner-registry). Before creating a cluster, up refuses to let
+# Substrate's script replace a kind-registry container it did not create or
+# that serves another port.
 #
 # Configured through the environment:
 #   DAD_SUBSTRATE_KIND_CLUSTER   cluster name (default: dad-substrate-2662)
@@ -84,6 +98,10 @@ BIN="${DIR}/bin"
 SRC="${DIR}/src"
 export KUBECONFIG="${DIR}/kubeconfig-${CLUSTER}"
 ENV_FILE="${DIR}/substrate-kind-${CLUSTER}.env"
+OWNER_FILE="${DIR}/owner-${CLUSTER}"
+REGISTRY_OWNER_FILE="${DIR}/owner-registry"
+REGISTRY="kind-registry"
+REGISTRY_PORT="${KIND_REGISTRY_PORT:-5001}"
 CONTEXT="kind-${CLUSTER}"
 
 log() { printf '[substrate-kind] %s\n' "$*" >&2; }
@@ -171,6 +189,54 @@ cluster_exists() {
   kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"
 }
 
+# The id of the cluster's node container, or nothing.
+node_id() {
+  docker inspect -f '{{.Id}}' "${CLUSTER}-control-plane" 2>/dev/null || true
+}
+
+# Whether this script created the cluster that is running under the name:
+# the record exists and names the node container that is there now.
+owned() {
+  local recorded current
+  [[ -f "${OWNER_FILE}" ]] || return 1
+  recorded="$(sed -n 's/^node=//p' "${OWNER_FILE}")"
+  current="$(node_id)"
+  [[ -n "${recorded}" && "${recorded}" == "${current}" ]]
+}
+
+record_owner() {
+  local id
+  id="$(node_id)"
+  [[ -n "${id}" ]] || die "could not read ${CLUSTER}-control-plane's container id to record that this script created it"
+  printf 'cluster=%s
+node=%s
+' "${CLUSTER}" "${id}" >"${OWNER_FILE}"
+  log "recorded ${CLUSTER} as created by this script in ${OWNER_FILE}"
+}
+
+not_owned_message() {
+  printf '%s' "cluster ${CLUSTER} exists, and this script has no record of creating it (${OWNER_FILE} is missing or names another node container), so it will not $1 it. Choose another name with DAD_SUBSTRATE_KIND_CLUSTER; for a cluster an earlier version of this script created, run '$0 claim' first; otherwise remove it yourself."
+}
+
+registry_id() {
+  docker inspect -f '{{.Id}}' "${REGISTRY}" 2>/dev/null || true
+}
+
+# Substrate's create-kind-cluster.sh deletes a running kind-registry that is
+# not mapped to its port, without asking whose it is. Refuse before it runs
+# when the registry there is not Substrate's own, or serves another port.
+guard_registry() {
+  local label running
+  [[ -n "$(registry_id)" ]] || return 0
+  label="$(docker inspect -f '{{index .Config.Labels "created-by"}}' "${REGISTRY}" 2>/dev/null || true)"
+  [[ "${label}" == "agent-substrate" ]] ||
+    die "a container named ${REGISTRY} exists that Substrate's script did not create (created-by=${label:-none}); Substrate's script would replace it. Remove or rename it yourself, then run up again."
+  running="$(docker inspect -f '{{.State.Running}}' "${REGISTRY}" 2>/dev/null || true)"
+  if [[ "${running}" == "true" ]] && ! docker port "${REGISTRY}" 2>/dev/null | grep -q ":${REGISTRY_PORT}\$"; then
+    die "${REGISTRY} runs on another port than ${REGISTRY_PORT}, and Substrate's script would delete and recreate it, cutting off the clusters that use it. Set KIND_REGISTRY_PORT to the port it serves, or remove it yourself."
+  fi
+}
+
 node_ip() {
   docker inspect -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}' \
     "${CLUSTER}-control-plane"
@@ -248,9 +314,14 @@ EOF
 }
 
 write_env_file() {
-  local ip
+  local ip value
   ip="$(node_ip)"
   [[ -n "${ip}" ]] || die "could not read ${CLUSTER}-control-plane's address on the kind network"
+  # One NAME=value per line, read as data (docs/develop/substrate-kind.md):
+  # a value holding a line break would end its line early.
+  for value in "${CLUSTER}" "${KUBECONFIG}" "${CONTEXT}" "${ATESPACE}"; do
+    [[ "${value}" != *$'\n'* ]] || die "a setting holds a line break, which the env file cannot carry: ${value}"
+  done
   cat >"${ENV_FILE}" <<EOF
 # Written by scripts/substrate-kind.sh up. No secret is in this file: the
 # kubeconfig it names holds the cluster's admin credentials and stays beside it.
@@ -281,11 +352,20 @@ cmd_up() {
   ensure_tools
   ensure_source
   if cluster_exists; then
-    log "cluster ${CLUSTER} exists; refreshing its kubeconfig"
+    owned || die "$(not_owned_message "install into")"
+    log "cluster ${CLUSTER} exists and this script created it; refreshing its kubeconfig"
     kind export kubeconfig --name "${CLUSTER}" >/dev/null
   else
+    guard_registry
+    local registry_before
+    registry_before="$(registry_id)"
     log "creating cluster ${CLUSTER} with Substrate's hack/create-kind-cluster.sh"
     (cd "${SRC}" && KIND_CLUSTER_NAME="${CLUSTER}" hack/create-kind-cluster.sh)
+    record_owner
+    if [[ -z "${registry_before}" && -n "$(registry_id)" ]]; then
+      registry_id >"${REGISTRY_OWNER_FILE}"
+      log "recorded ${REGISTRY} as created by this script in ${REGISTRY_OWNER_FILE}"
+    fi
   fi
   log "installing Substrate ${SUBSTRATE_VERSION} (builds its images from source; a few minutes)"
   ate_setup deploy ate-system \
@@ -302,23 +382,32 @@ cmd_up() {
 }
 
 cmd_down() {
-  local purge=false
-  [[ "${1:-}" == "--purge" ]] && purge=true
+  local purge=false arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --purge) purge=true ;;
+      *) die "down takes only --purge, not ${arg}" ;;
+    esac
+  done
   export PATH="${BIN}:${PATH}"
   if command -v kind >/dev/null 2>&1 && cluster_exists; then
+    owned || die "$(not_owned_message "delete")"
     log "deleting cluster ${CLUSTER}"
     kind delete cluster --name "${CLUSTER}"
   else
     log "no cluster named ${CLUSTER}"
   fi
-  rm -f "${KUBECONFIG}" "${ENV_FILE}"
+  rm -f "${KUBECONFIG}" "${ENV_FILE}" "${OWNER_FILE}"
   # The local registry is shared by every Substrate KinD cluster on this
   # machine (its name is fixed by Substrate's script), so it goes only with
-  # the last one, and only when Substrate's script created it.
+  # the last one, and only when this script's up created it.
+  local recorded
+  recorded="$(cat "${REGISTRY_OWNER_FILE}" 2>/dev/null || true)"
   if command -v kind >/dev/null 2>&1 && [[ -z "$(kind get clusters 2>/dev/null)" ]] &&
-    [[ "$(docker inspect --format '{{index .Config.Labels "created-by"}}' kind-registry 2>/dev/null || true)" == "agent-substrate" ]]; then
-    log "no KinD cluster is left; deleting the kind-registry container"
-    docker rm -f kind-registry >/dev/null
+    [[ -n "${recorded}" && "${recorded}" == "$(registry_id)" ]]; then
+    log "no KinD cluster is left; deleting the ${REGISTRY} container this script created"
+    docker rm -f "${REGISTRY}" >/dev/null
+    rm -f "${REGISTRY_OWNER_FILE}"
   fi
   if [[ "${purge}" == true ]]; then
     log "removing ${BIN} and ${SRC}"
@@ -326,10 +415,32 @@ cmd_down() {
   fi
 }
 
+# Record a cluster an earlier version of this script created, before it
+# kept ownership records: its env file names this cluster's kubeconfig, and
+# the cluster holds the NodePort Service this script labels.
+cmd_claim() {
+  export PATH="${BIN}:${PATH}"
+  command -v kind >/dev/null 2>&1 && cluster_exists || die "no cluster named ${CLUSTER}"
+  if owned; then
+    log "this script's record of ${CLUSTER} is already there (${OWNER_FILE})"
+    return 0
+  fi
+  [[ -f "${ENV_FILE}" ]] && grep -qx "DAD_SUBSTRATE_KIND_KUBECONFIG=${KUBECONFIG}" "${ENV_FILE}" ||
+    die "no env file of this script names ${CLUSTER} (${ENV_FILE}); it was not created by this script, so it is not claimed"
+  [[ "$(kubectl --context "${CONTEXT}" -n ate-system get service dad-api-nodeport \
+    -o jsonpath='{.metadata.labels.created-by}' 2>/dev/null || true)" == "dot-agent-deck-substrate-kind" ]] ||
+    die "${CLUSTER} has no dad-api-nodeport Service labelled created-by=dot-agent-deck-substrate-kind; it is not claimed"
+  record_owner
+}
+
 cmd_status() {
   export PATH="${BIN}:${PATH}"
   if command -v kind >/dev/null 2>&1 && cluster_exists; then
-    echo "cluster ${CLUSTER}: running"
+    if owned; then
+      echo "cluster ${CLUSTER}: running, created by this script"
+    else
+      echo "cluster ${CLUSTER}: running, NOT created by this script (no matching ${OWNER_FILE}); up and down will refuse it"
+    fi
     kubectl --context "${CONTEXT}" -n ate-system get deploy,ds 2>/dev/null || true
   else
     echo "cluster ${CLUSTER}: not found"
@@ -344,13 +455,16 @@ case "${1:-}" in
   up) cmd_up ;;
   down) shift; cmd_down "$@" ;;
   status) cmd_status ;;
+  claim) cmd_claim ;;
   env) [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"; grep -v '^#' "${ENV_FILE}" ;;
   atespace)
     [[ -n "${2:-}" ]] || die "usage: $0 atespace <name>"
     ensure_tools
     ensure_source
+    cluster_exists || die "no cluster named ${CLUSTER}; run up first"
+    owned || die "$(not_owned_message "create an atespace in")"
     ensure_atespace "$2"
     ;;
-  -h | --help | help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: $0 up|down [--purge]|status|env|atespace <name>" ;;
+  -h | --help | help) sed -n '2,/^# docs\/develop/p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>" ;;
 esac

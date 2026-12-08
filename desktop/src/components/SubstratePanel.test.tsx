@@ -63,7 +63,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
     fireEvent.change(screen.getByLabelText("New value for size.memory"), { target: { value: "lots" } });
     await act(async () => { fireEvent.click(within(row("size.memory")).getByRole("button", { name: "Save" })); });
 
-    expect(within(row("size.memory")).getByRole("alert")).toHaveTextContent('size.memory was not saved: "lots" is not a usable size');
+    expect(within(row("size.memory")).getByRole("alert")).toHaveTextContent('size.memory was not saved: "lots" is not a size: give it as 4Gi, 512Mi, 20Gi or similar');
     // The refused edit stays open; Cancel leaves the stored value as it was.
     fireEvent.click(within(row("size.memory")).getByRole("button", { name: "Cancel" }));
     expect(row("size.memory")).toHaveTextContent("4Gi");
@@ -115,6 +115,46 @@ describe("Settings → Substrate (PRD #2662)", () => {
 
     expect(settings).toHaveBeenLastCalledWith("deck-build");
     expect(row("image")).toHaveTextContent("img:build");
+  });
+
+  /** Scenario: "test the Substrate connection" is said while the shown deck's daemon is too old; choosing another deck afterwards does not run that check on it. */
+  it("drops a check asked for on a deck that cannot be checked", async () => {
+    const api = fixtureSubstrateApi({ older: new Set(["deck-local"]) });
+    const test = vi.spyOn(api, "test");
+    requestSubstrateTest();
+    await renderPanel(bridge(api, [LOCAL, BUILD]));
+    await act(async () => {});
+    expect(screen.getByTestId("substrate-older-daemon")).toBeVisible();
+
+    await act(async () => { fireEvent.change(screen.getByLabelText("Deck"), { target: { value: "deck-build" } }); });
+
+    expect(row("image")).toBeVisible();
+    expect(test).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("substrate-report")).not.toBeInTheDocument();
+  });
+
+  /** Scenario: a check is asked for by voice while a setting's edit is open; cancelling the edit does not start it. */
+  it("drops a check asked for while an edit is open", async () => {
+    const api = fixtureSubstrateApi();
+    const test = vi.spyOn(api, "test");
+    await renderPanel(bridge(api));
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+
+    await act(async () => { requestSubstrateTest(); });
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Cancel" })); });
+
+    expect(test).not.toHaveBeenCalled();
+  });
+
+  /** Scenario: editing a setting shows its description under the field, as the TUI shows the selected setting's, without hovering. */
+  it("shows the description of the setting being edited", async () => {
+    await renderPanel(bridge(fixtureSubstrateApi()));
+    expect(screen.queryByTestId("substrate-description")).not.toBeInTheDocument();
+
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+
+    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("The container image an agent runs in by default.");
+    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("The container image an agent runs in by default.");
   });
 
   /** Scenario: a window with no deck bridge says it cannot reach a deck rather than rendering controls that do nothing. */

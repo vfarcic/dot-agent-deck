@@ -7810,6 +7810,11 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
 /// them on; in any other mode (command mode, copy mode, a dialog) it goes
 /// nowhere.
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
+    // PRD #2662: a paste into the Substrate connection form's edit.
+    if ui.mode == UiMode::SubstrateConnection {
+        substrate_view::paste(ui, text);
+        return;
+    }
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
         && let Some(pane_id) = embedded.focused_pane_id()

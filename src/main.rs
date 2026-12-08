@@ -395,9 +395,9 @@ enum Commands {
     /// the connection piece by piece. The settings belong to the deck's
     /// daemon, which reaches the cluster from its own machine.
     ///
-    /// Exit status: 0 done (for `test`: every piece passed); 1 refused, or a
-    /// piece failed; 2 the running daemon does not support Substrate; 3 no
-    /// deck daemon is running.
+    /// Exit status: 0 done (for `test`: every piece passed); 1 refused, a
+    /// piece failed, or the daemon stopped answering; 2 the running daemon
+    /// does not support Substrate; 3 no deck daemon could be reached.
     Substrate {
         #[command(subcommand)]
         action: SubstrateAction,
@@ -1144,8 +1144,10 @@ enum SubstrateAction {
     },
     /// Check the connection from the daemon's machine: settings, kubeconfig,
     /// cluster, control API, atespace, router identity and router, each with
-    /// what to do when it fails. Creates no actors; the certificate request
-    /// it makes for the router identity is deleted when it is done.
+    /// what to do when it fails. It changes no setting and starts no actor;
+    /// in the cluster it has a control API token minted (unless token_file
+    /// is set) and creates a certificate request for the router identity,
+    /// which it deletes again. Refused from an agent's pane.
     Test {
         /// Print the report as JSON.
         #[arg(long)]

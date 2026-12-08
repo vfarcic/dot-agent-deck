@@ -9,7 +9,9 @@
 //!   deck's `substrate.toml`, never one of its own.
 //! - **Keys.** Up/Down (or `j`/`k`) select a setting, Enter edits it and Enter
 //!   again saves it, `Ctrl+u` clears the edit, Escape cancels an edit and
-//!   otherwise closes the form, `t` runs the connection check.
+//!   otherwise closes the form, `t` runs the connection check. A paste goes
+//!   into the edit in progress, its first line only. No edit starts while a
+//!   check runs, as in the desktop app.
 //! - **Requests** run on the tokio runtime, never on the render thread; their
 //!   answers come back on a channel that [`drain`] empties once per frame. An
 //!   answer to an earlier opening of the form is dropped.
@@ -77,7 +79,11 @@ enum Answer {
         key: String,
         result: Result<GatedQuery<SubstrateSettingsView>, String>,
     },
-    Tested(Result<GatedQuery<SubstrateTestReport>, String>),
+    /// The check asked for as check number `round`.
+    Tested {
+        round: u64,
+        result: Result<GatedQuery<SubstrateTestReport>, String>,
+    },
 }
 
 /// The form's state, kept on `UiState` while the TUI runs.
@@ -87,6 +93,9 @@ pub(super) struct SubstrateForm {
     pub(super) link: Option<crate::embedded_pane::DaemonLink>,
     /// Counts the openings; an answer for an earlier one is dropped.
     generation: u64,
+    /// Counts the checks asked for and the saves that make a check's report
+    /// stale; a check's answer for an earlier round is dropped.
+    check_round: u64,
     tx: mpsc::Sender<(u64, Answer)>,
     rx: mpsc::Receiver<(u64, Answer)>,
     status: Status,
@@ -117,6 +126,7 @@ impl Default for SubstrateForm {
         Self {
             link: None,
             generation: 0,
+            check_round: 0,
             tx,
             rx,
             status: Status::Loading,
@@ -253,7 +263,10 @@ pub(super) fn drain(ui: &mut UiState) {
                 result: Ok(GatedQuery::Unsupported),
                 ..
             }
-            | Answer::Tested(Ok(GatedQuery::Unsupported)) => {
+            | Answer::Tested {
+                result: Ok(GatedQuery::Unsupported),
+                ..
+            } => {
                 form.status = Status::Unsupported;
                 form.editing = None;
                 form.saving = false;
@@ -276,9 +289,12 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.editing = None;
                 form.refusal = None;
                 form.saving = false;
-                // What the check said was about the settings before the edit.
+                // What the check said was about the settings before the edit,
+                // and so is what a check still running will say.
                 form.report = None;
                 form.test_failed = None;
+                form.check_round += 1;
+                form.testing = false;
             }
             Answer::Saved {
                 key,
@@ -287,7 +303,11 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.refusal = Some(format!("{key} was not saved: {why}"));
                 form.saving = false;
             }
-            Answer::Tested(Ok(GatedQuery::Answered(report))) => {
+            Answer::Tested { round, .. } if round != form.check_round => {}
+            Answer::Tested {
+                result: Ok(GatedQuery::Answered(report)),
+                ..
+            } => {
                 form.report = Some(report);
                 form.test_failed = None;
                 form.testing = false;
@@ -295,7 +315,9 @@ pub(super) fn drain(ui: &mut UiState) {
                 // the report made the body.
                 form.scroll = usize::MAX;
             }
-            Answer::Tested(Err(why)) => {
+            Answer::Tested {
+                result: Err(why), ..
+            } => {
                 form.test_failed = Some(why);
                 form.testing = false;
                 form.scroll = usize::MAX;
@@ -316,16 +338,24 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
             KeyCode::Esc => Action::Substrate(Press::Cancel),
             KeyCode::Enter => Action::Substrate(Press::Save),
             KeyCode::Char('u') if ctrl => {
-                buffer.clear();
+                if !ui.substrate.saving {
+                    buffer.clear();
+                    ui.substrate.refusal = None;
+                }
                 Action::Continue
             }
             KeyCode::Backspace => {
-                buffer.pop();
+                if !ui.substrate.saving {
+                    buffer.pop();
+                    ui.substrate.refusal = None;
+                }
                 Action::Continue
             }
             KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 if !ui.substrate.saving {
                     buffer.push(c);
+                    // The refusal was about what was typed before.
+                    ui.substrate.refusal = None;
                 }
                 Action::Continue
             }
@@ -343,6 +373,23 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         _ => return Action::Continue,
     };
     Action::Substrate(press)
+}
+
+/// A paste while the form is open: into the edit in progress, its first line
+/// only (a setting is one line, and the daemon refuses a line break), with
+/// control characters dropped. Without an edit open, or while one is being
+/// saved, it is ignored.
+pub(super) fn paste(ui: &mut UiState, text: &str) {
+    let form = &mut ui.substrate;
+    if form.saving {
+        return;
+    }
+    let Some(buffer) = form.editing.as_mut() else {
+        return;
+    };
+    let line = text.lines().next().unwrap_or("");
+    buffer.extend(line.chars().filter(|c| !c.is_control()));
+    form.refusal = None;
 }
 
 /// Do what `press` asks.
@@ -366,7 +413,9 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             form.scroll = form.scroll.min(end).saturating_add(5).min(end);
         }
         Press::Edit => {
-            if form.ready() && form.editing.is_none() {
+            // Not while a check runs: its report would be about the settings
+            // before the edit (the desktop app disables Edit the same way).
+            if form.ready() && form.editing.is_none() && !form.testing {
                 // Start from the stored value; a default is not stored, so
                 // saving an untouched edit does not pin it.
                 let stored = form
@@ -411,11 +460,14 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                 form.report = None;
                 form.test_failed = None;
                 form.saved = None;
-                form.send(|client| {
+                form.check_round += 1;
+                let round = form.check_round;
+                form.send(move |client| {
                     Box::pin(async move {
-                        Answer::Tested(
-                            bounded(TEST_TIMEOUT, client.test_substrate_connection()).await,
-                        )
+                        Answer::Tested {
+                            round,
+                            result: bounded(TEST_TIMEOUT, client.test_substrate_connection()).await,
+                        }
                     })
                 });
             }
@@ -733,7 +785,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
         )]
     } else {
         vec![
-            Button::new("Edit", "Enter", Action::Substrate(Press::Edit), ready),
+            Button::new(
+                "Edit",
+                "Enter",
+                Action::Substrate(Press::Edit),
+                ready && !form.testing,
+            ),
             Button::new(
                 "Test connection",
                 "t",
@@ -851,7 +908,13 @@ mod tests {
         ui.substrate.generation += 1;
         ui.substrate
             .tx
-            .send((stale, Answer::Tested(Err("late".into()))))
+            .send((
+                stale,
+                Answer::Tested {
+                    round: 0,
+                    result: Err("late".into()),
+                },
+            ))
             .unwrap();
         drain(&mut ui);
         assert!(ui.substrate.test_failed.is_none());
@@ -895,7 +958,13 @@ mod tests {
         let generation = ui.substrate.generation;
         ui.substrate
             .tx
-            .send((generation, Answer::Tested(Err("no answer".into()))))
+            .send((
+                generation,
+                Answer::Tested {
+                    round: 0,
+                    result: Err("no answer".into()),
+                },
+            ))
             .unwrap();
         drain(&mut ui);
         assert_eq!(ui.substrate.scroll, usize::MAX);
@@ -908,5 +977,127 @@ mod tests {
         assert_eq!(ui.substrate.scroll, 12);
         press(&mut ui, Press::Down);
         assert_eq!(ui.substrate.scroll, 0);
+    }
+
+    fn tested(ok: bool) -> SubstrateTestReport {
+        SubstrateTestReport::from_pieces(
+            "a".into(),
+            vec![crate::substrate::check::scope_piece(if ok {
+                "ok"
+            } else {
+                "old"
+            })],
+        )
+    }
+
+    #[test]
+    fn no_edit_starts_while_a_check_runs() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.substrate.testing = true;
+        press(&mut ui, Press::Edit);
+        assert!(ui.substrate.editing.is_none());
+        ui.substrate.testing = false;
+        press(&mut ui, Press::Edit);
+        assert!(ui.substrate.editing.is_some());
+    }
+
+    /// A check that was running when a save landed answers about the
+    /// settings before the save: its report is dropped, not shown as the
+    /// saved settings' report.
+    #[test]
+    fn a_check_s_answer_after_a_save_is_dropped() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        let generation = ui.substrate.generation;
+        ui.substrate.testing = true;
+        ui.substrate.check_round = 1;
+        let view = ui.substrate.settings.clone().unwrap();
+        let tx = ui.substrate.tx.clone();
+        tx.send((
+            generation,
+            Answer::Saved {
+                key: "image".into(),
+                result: Ok(GatedQuery::Answered(view)),
+            },
+        ))
+        .unwrap();
+        tx.send((
+            generation,
+            Answer::Tested {
+                round: 1,
+                result: Ok(GatedQuery::Answered(tested(false))),
+            },
+        ))
+        .unwrap();
+        drain(&mut ui);
+        assert!(
+            ui.substrate.report.is_none(),
+            "the stale report was dropped"
+        );
+        assert!(!ui.substrate.testing);
+        // A check asked for after the save is shown.
+        ui.substrate.check_round += 1;
+        let round = ui.substrate.check_round;
+        tx.send((
+            generation,
+            Answer::Tested {
+                round,
+                result: Ok(GatedQuery::Answered(tested(true))),
+            },
+        ))
+        .unwrap();
+        drain(&mut ui);
+        assert_eq!(ui.substrate.report, Some(tested(true)));
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_edit_as_one_line() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        paste(&mut ui, "ignored without an edit");
+        assert!(ui.substrate.editing.is_none());
+        ui.substrate.editing = Some("reg".into());
+        ui.substrate.refusal = Some("old refusal".into());
+        paste(&mut ui, "istry.example.com/agent:1\u{1b}\nsecond line");
+        assert_eq!(
+            ui.substrate.editing.as_deref(),
+            Some("registry.example.com/agent:1")
+        );
+        assert!(ui.substrate.refusal.is_none());
+        ui.substrate.saving = true;
+        paste(&mut ui, "more");
+        assert_eq!(
+            ui.substrate.editing.as_deref(),
+            Some("registry.example.com/agent:1")
+        );
+    }
+
+    #[test]
+    fn typing_after_a_refusal_clears_it() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for code in [KeyCode::Char('x'), KeyCode::Backspace] {
+            ui.substrate.editing = Some("lots".into());
+            ui.substrate.refusal = Some("size.memory was not saved".into());
+            handle_key(key(code), &mut ui);
+            assert!(ui.substrate.refusal.is_none(), "{code:?}");
+        }
+        ui.substrate.refusal = Some("size.memory was not saved".into());
+        handle_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut ui,
+        );
+        assert!(ui.substrate.refusal.is_none());
     }
 }
