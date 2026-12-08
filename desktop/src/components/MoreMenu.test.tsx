@@ -136,3 +136,37 @@ describe("where a ⋯ menu goes (PR #2491, the 375 px reds)", () => {
     expect(tall.height).toBe(900 - MENU_MARGIN - 328);
   });
 });
+
+describe("a ⋯ menu inside a box that clips (issue #2379)", () => {
+  /// Scenario: A Table row's ⋯ sits in a deck section whose overflow clips what runs past its foot. Opening it places the menu fixed at the window coordinates the button and the menu measure, rather than offset from the button inside the clipping section, so its last item is not cut off; and it follows the button when anything scrolls.
+  it("desktop/agent-cards/146: the open menu is placed fixed at window coordinates, and moves when anything scrolls", () => {
+    let buttonTop = 200;
+    const rect = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-testid") === "more") return rect(400, buttonTop, 20, 20);
+      if (this.getAttribute("role") === "menu") return rect(240, buttonTop + 24, 180, 60);
+      return rect(0, 0, 0, 0);
+    });
+    try {
+      render(
+        <div style={{ overflow: "hidden", height: 40 }}>
+          <MoreMenu label="More for driver-project" menuLabel="driver-project card" testId="more" items={[
+            { key: "show-card", label: "Show card", onSelect: vi.fn() },
+            { key: "primary", label: "Touch sentinel", onSelect: vi.fn() },
+          ]} />
+        </div>,
+      );
+      act(() => { fireEvent.click(button()); });
+      const list = screen.getByRole("menu", { name: "driver-project card" });
+      expect(list.style.position).toBe("fixed");
+      expect(list.style.left).toBe("240px");
+      expect(list.style.top).toBe("224px");
+      buttonTop = 120;
+      act(() => { fireEvent.scroll(document.body); });
+      expect(list.style.position).toBe("fixed");
+      expect(list.style.top).toBe("144px");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

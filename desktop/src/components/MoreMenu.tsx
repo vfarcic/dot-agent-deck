@@ -134,27 +134,33 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
 
   /* Keep the open menu inside the window on both axes: measured with the
      stylesheet's place first, then moved, flipped or capped by `placeMenu`.
-     Again when the window resizes, since a menu that fitted may no longer. */
+     Again when the window resizes, since a menu that fitted may no longer,
+     and when anything scrolls, since the button moves with it.
+
+     Placed `fixed`, at the window coordinates `placeMenu` gives, and not
+     `absolute` from the button: a Table row's menu sits inside the deck's
+     section, whose `overflow` clipped every item below the section's foot —
+     with one agent, the card's primary action under Show card could not be
+     seen or pressed (issue #2379, found by `agent_card_action_001`). */
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
       const list = menu.current;
-      const at = root.current;
       const opener = button.current;
-      if (!list || !at || !opener) return;
-      for (const key of ["left", "right", "top", "bottom", "maxWidth", "maxHeight", "overflowY"] as const) list.style[key] = "";
+      if (!list || !opener) return;
+      for (const key of ["position", "left", "right", "top", "bottom", "maxWidth", "maxHeight", "overflowY"] as const) list.style[key] = "";
       const natural = list.getBoundingClientRect();
-      const anchor = at.getBoundingClientRect();
       const doc = document.documentElement;
       const viewport = { width: doc.clientWidth || window.innerWidth, height: doc.clientHeight || window.innerHeight };
       const box = opener.getBoundingClientRect();
       /* The stylesheet's gap between button and menu, kept when the menu moves. */
       const gap = natural.top >= box.bottom ? natural.top - box.bottom : box.top - natural.bottom;
       const spot = placeMenu(box, natural, viewport, Math.min(Math.max(gap, 0), 12));
+      list.style.position = "fixed";
       list.style.maxWidth = `${spot.width}px`;
-      list.style.left = `${spot.left - anchor.left}px`;
+      list.style.left = `${spot.left}px`;
       list.style.right = "auto";
-      list.style.top = `${spot.top - anchor.top}px`;
+      list.style.top = `${spot.top}px`;
       list.style.bottom = "auto";
       if (spot.height < natural.height) {
         list.style.maxHeight = `${spot.height}px`;
@@ -163,7 +169,12 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    /* Capture: a scroll of any container (the Dashboard's body, a wide table's region) moves the button. */
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
   }, [open, items]);
 
   /* A press or an Escape outside the menu closes it; the press inside it, its

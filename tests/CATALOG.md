@@ -17254,7 +17254,7 @@ The desktop app's card actions editor (PRD #2374 decision 2026-11-24, issue #239
 - **Layer:** L2 PTY-attached, lane 2 (real agent) (`tests/e2e_agent_cards_live.rs`).
 - **Agent:** Claude Code (interactive Haiku; onboarding and trust seeded, `--allowedTools Bash Read Write`).
 - **Asserts:** told to publish a waiting card with a question that suggests the user catalog's `touch-sentinel` action, and a custom action of its own, the agent's card appears in `card list` with that report; pressing its own custom action delivers the agent's text framed as untrusted and the agent still creates the file that text names; `card act --action touch-sentinel` sends the prompt, the agent creates the uniquely named sentinel file, the action's `last_delivery` reaches `delivered`, the card's report turns `done`, and the attached TUI shows the sentinel's name in the agent's pane.
-- **Does not assert:** the desktop app's cards with a real agent (no native-driver test in this slice).
+- **Does not assert:** the desktop app's cards with a real agent (`desktop/agent-card-action/001` presses a real agent's card action in the window).
 - **Platform coverage:** mac+linux.
 
 ##### agent-report/live/002 — A real agent's reported pull request is checked by the deck.
@@ -19327,6 +19327,12 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** the ⋯ button is named and titled, carries `aria-haspopup="menu"` and `aria-expanded`, and `aria-controls` names its menu while open; Enter, Space and ArrowDown open it on its first item and ArrowUp on its last; the menu is `role="menu"` with `menuitem` items and a `menuitemcheckbox` carrying `aria-checked`; ArrowDown and ArrowUp move and wrap, Home and End go to the ends; Escape closes it with focus back on ⋯, Tab closes it, and a press outside closes it; choosing an item closes the menu, returns focus to ⋯ and runs the item. In the browser the top bar's ⋯ is reached with Tab from the Filter box and each daemon's ⋯ with Tab after it, each menu opens with its first item focused and lies inside the window with no sideways scroll, Escape returns focus to its ⋯, and Enter on a daemon's Card actions opens the editor titled with that daemon's name, inside the window, with no Daemon picker (PR #2491 decision 2026-11-25).
 - **Does not assert:** a Tauri webview; screen reader output.
 
+##### desktop/agent-cards/146 — An open ⋯ menu is placed fixed at window coordinates, so a clipping section does not cut it off.
+- **Test:** vitest `desktop/agent-cards/146: …` in `desktop/src/components/MoreMenu.test.tsx`; in the real window, `desktop/agent-card-action/001` presses the item this used to hide.
+- **Layer:** the shared `MoreMenu` component (jsdom, with the button's and the menu's boxes measured by a stub).
+- **Asserts:** opened inside a box with `overflow: hidden`, the menu is `position: fixed` at the left and top the button and the menu's measured boxes give, not offset from the button; a scroll of any element moves it with the button. Issue #2379: a Table row's menu in a deck section with one agent had its second item, the card's primary action, cut off at the section's foot.
+- **Does not assert:** real layout (jsdom measures nothing); a transformed ancestor, which would make `fixed` relative to it (no ⋯ menu has one when this was written).
+
 ##### desktop/agent-cards/111 — The top bar's ⋯ holds Needs you only, a chip turns it off, and the Cards toolbar row is gone.
 - **Test:** vitest `desktop/agent-cards/111: …` in `desktop/src/components/DashboardMoreMenus.test.tsx`; Playwright `desktop/agent-cards/111 — …` in `desktop/e2e/dashboard-more-menus.spec.ts` (375 and 1440 px), against `cards=tree`, chromium and webkit.
 - **Layer:** desktop overview (jsdom); real browser.
@@ -19691,6 +19697,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** the native child has nonzero dimensions matching the overlay frame; OCR of the composed X display inside that frame finds the real PR title; Back, Open in browser and Close are visible and usable; Close and Escape from both the toolbar and focused GitHub page remove the overlay and native view; the system-browser handoff receives the real PR URL. The same checks run from the agent pane and the overview row as a control.
 - **Does not assert:** macOS WKWebView or Windows WebView2 placement; GitHub login or cookie persistence; real-agent work. The system browser is replaced by a URL recorder, while the embedded GitHub page is real.
 - **Platform coverage:** Verified on Linux WebKitGTK only, under Xvfb at 96 DPI; macOS WKWebView is not covered and the reported macOS blank/unclosable page was not reproduced here. In addition to the driver tier's prerequisites, this local scenario needs authenticated `gh`, network access to GitHub and PR #1601, Tesseract (`DAD_DRIVER_TESSERACT` or PATH), `/usr/bin/python3` with PyGObject/Gdk 3, and `xdotool` (`DAD_DRIVER_XDOTOOL` or PATH). Nix WebKitGTK also needs its `glib-networking` modules supplied in `GIO_EXTRA_MODULES` for HTTPS. From the repository root, run `DAD_DRIVER_REAL_GITHUB=1 bash desktop/scripts/driver-test.sh` to build and run the driver suite including this scenario; use `--no-build` only with an existing driver-seam-enabled embedded bundle. Evidence, including passing runs, is saved under the gitignored `desktop/driver-results/pull-request-live-<pid>/`.
+
+##### desktop/agent-card-action/001 — A real agent's card action pressed in the window makes the agent act.
+
+- **Test:** `desktop/driver/agent-card.live.test.ts`, `agent_card_action_001`.
+- **Layer:** native Tauri/WebKitGTK driver with a real agent; local opt-in using `DAD_DRIVER_REAL_AGENT=1` (or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, which also turns a skip into a failure), skipped by default. Lane 2: nothing in CI runs it.
+- **Agent:** interactive Claude Code on Haiku (`claude-haiku-4-5-20251001`, `--allowedTools Bash Read Write`), started from the window's New agent dialog with its first prompt on the command line; the sandbox HOME gets an access-only copy of the host login (or none, when `ANTHROPIC_API_KEY` authorises the run), onboarding and project trust seeded, and the deck's hooks from `hooks refresh`.
+- **Asserts:** told to publish a waiting card suggesting the user catalog's `touch-sentinel` action, Haiku's card appears in `card list` with that action as its primary and the report as the agent's own; on the Dashboard's Table view, the agent row's ⋯ menu offers the primary action as "Touch sentinel"; pressing it opens a review showing the action's exact text, and no sentinel exists before Send; Send reports "Sent (message …)", Haiku creates the uniquely named sentinel file, the card's `recent_deliveries` records that message as `delivered`, and the agent's pane, which the action opened, shows the sentinel's name in its terminal.
+- **Does not assert:** the Cards view's own action buttons (PRD #2557 plans to remove the Cards view when Fleet graduates, issue #2608), the Card tab's icon actions, batch actions, voice, or any agent but Claude Code.
+- **Platform coverage:** Verified on Linux WebKitGTK only, under Xvfb at 96 DPI. From the repository root, run `DAD_DRIVER_REAL_AGENT=1 DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 bash desktop/scripts/driver-test.sh` to build and run the driver suite including this scenario; on a failure the harness keeps its evidence under the gitignored `desktop/driver-results/agent_card_action_001/`.
 
 ## Test Case Catalog (continued: tool-operation completion)
 
