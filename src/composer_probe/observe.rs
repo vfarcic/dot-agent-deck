@@ -4148,10 +4148,21 @@ mod linux {
             }
             let child = Reaped(Some(command.spawn()?));
             // Until its exec the child still has the test's environment.
+            // And `spawn` returns when the exec closes the CLOEXEC pipe,
+            // which the kernel does before it sets the new image's
+            // environment bounds: a read in that window sees an empty
+            // environ (it failed `probe_014` under load, PR #2727). Every
+            // caller passes a non-empty environment, so wait for it too.
             let me = exe_id(std::process::id()).expect("the test's executable");
             let pid = child.0.as_ref().unwrap().id();
+            let environ_shown = || {
+                let mut byte = [0u8; 1];
+                std::fs::File::open(format!("/proc/{pid}/environ"))
+                    .and_then(|mut file| file.read(&mut byte))
+                    .is_ok_and(|read| read > 0)
+            };
             let deadline = Instant::now() + CHILD_WAIT;
-            while exe_id(pid) == Some(me) && Instant::now() < deadline {
+            while (exe_id(pid) == Some(me) || !environ_shown()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Ok(child)
