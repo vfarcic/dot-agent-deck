@@ -192,7 +192,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/consent/009 — Untrusted permission labels are sanitized before reaching clients.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), shared fixture `tests/fixtures/agent-permission-labels.json`.
 - **Agent:** synthetic Python pane with a learned hostile folder.
-- **Asserts:** a 4096-byte folder reaches the daemon verbatim, but pending Hello strips bidi, invisibles and C1 controls, cuts to ninety-six characters and preserves literal markup and escape-like text; pane name is bounded to sixty-four characters.
+- **Asserts:** a 4096-byte folder reaches the daemon verbatim, but pending Hello strips bidi, invisibles and C1 controls, cuts to ninety-six characters, the last an ellipsis, and preserves literal markup and escape-like text; pane name is bounded to sixty-four characters.
 - **Does not assert:** client-side rendering or a filesystem path with 4096 actual bytes.
 - **Platform coverage:** mac+linux.
 
@@ -224,6 +224,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** none.
 - **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable; at every width from 32 to 60 columns, coder and a long pane name with a long folder show whole labels or nonempty prefixes ending with an ellipsis inside their quotes, with both choices and the pane sentence's suffix visible, and coder stays whole where it fits.
 - **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/005 — A label its character budget cuts ends with one ellipsis at every width.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer, shared fixture `tests/fixtures/agent-permission-labels.json` (`budget_cases`).
+- **Agent:** none.
+- **Asserts:** for a pane name over sixty-four characters and a folder over ninety-six, at every width from 40 to 200 columns each quoted label ends with exactly one ellipsis, whether the budget or the row cut it, and is a prefix of the budget-cut label; some width draws each budget-cut label whole, as the fixture gives it.
+- **Does not assert:** the budget rule itself (the `a_label_cut_by_its_budget_ends_with_an_ellipsis` unit test in `src/agent_permissions.rs` and the desktop's `AgentPermissionDialog.test.tsx` read the same cases).
 - **Platform coverage:** all.
 
 #### control-plane/live

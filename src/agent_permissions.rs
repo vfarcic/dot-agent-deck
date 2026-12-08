@@ -85,14 +85,30 @@ pub const UNKNOWN_PANE: &str = "unknown";
 
 /// The asking pane's name as every surface shows it: one line, no control,
 /// bidi or invisible formatting characters, at most [`PANE_NAME_BUDGET`]
-/// characters (design 7.3, finding 7).
+/// characters (design 7.3, finding 7). A name the budget cuts ends with `…`
+/// within the budget, so it cannot read as a different, whole name (PR #2733).
 pub fn pane_label(raw: &str) -> String {
-    crate::untrusted_text::label_line(raw, PANE_NAME_BUDGET)
+    budget_label(raw, PANE_NAME_BUDGET)
 }
 
 /// The asking pane's folder, as [`pane_label`] with [`FOLDER_BUDGET`].
 pub fn folder_label(raw: &str) -> String {
-    crate::untrusted_text::label_line(raw, FOLDER_BUDGET)
+    budget_label(raw, FOLDER_BUDGET)
+}
+
+/// [`crate::untrusted_text::label_line`] with `budget`, where a label the
+/// budget cuts keeps `budget - 1` characters and ends with `…`. A label that
+/// fits is unchanged, so applying it again changes nothing. Only the stop
+/// question's labels take it: `label_line` itself is shared with released
+/// surfaces that cut without a mark.
+fn budget_label(raw: &str, budget: usize) -> String {
+    let clean = crate::untrusted_text::label_line(raw, budget.saturating_add(1));
+    if clean.chars().count() <= budget {
+        return clean;
+    }
+    let mut cut: String = clean.chars().take(budget.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
 }
 
 /// One pending question (design 7.5's `AgentPermissionRequest`), as a client
@@ -976,5 +992,34 @@ mod tests {
         assert_eq!(fixture["allow"], ALLOW_LABEL);
         assert_eq!(fixture["pane_budget"], PANE_NAME_BUDGET);
         assert_eq!(fixture["folder_budget"], FOLDER_BUDGET);
+    }
+
+    /// PR #2733: a label its budget cuts ends with `…` within the budget, one
+    /// that fits is unchanged, and applying the rule again changes nothing
+    /// (the client applies it to what the daemon already labelled). The
+    /// desktop reads the same cases.
+    #[test]
+    fn a_label_cut_by_its_budget_ends_with_an_ellipsis() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/agent-permission-labels.json"
+        ))
+        .unwrap();
+        let cases = fixture["budget_cases"].as_array().unwrap();
+        assert!(cases.len() >= 4);
+        for case in cases {
+            let what = case["what"].as_str().unwrap();
+            let raw = case["raw"].as_str().unwrap();
+            let expected = case["shown"].as_str().unwrap();
+            let (label, budget): (fn(&str) -> String, usize) = match case["kind"].as_str().unwrap()
+            {
+                "pane" => (pane_label, PANE_NAME_BUDGET),
+                "folder" => (folder_label, FOLDER_BUDGET),
+                other => panic!("unknown kind {other}"),
+            };
+            let shown = label(raw);
+            assert_eq!(shown, expected, "{what}");
+            assert!(shown.chars().count() <= budget, "{what}");
+            assert_eq!(label(&shown), shown, "{what}: applied twice");
+        }
     }
 }

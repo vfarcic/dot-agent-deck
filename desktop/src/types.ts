@@ -431,9 +431,9 @@ export interface AgentPermissionRequest {
   key: string;
   /** Verbatim: the asking pane's id, never shown. */
   paneId: string;
-  /** The asking pane's name, already one safe line; shown through `labelLine` again. */
+  /** The asking pane's name, already one safe line; shown through `paneLabel` again. */
   paneName: string;
-  /** The asking pane's folder, as `paneName`. */
+  /** The asking pane's folder, as `paneName`, through `folderLabel`. */
   folder: string;
   askedAt: string;
 }

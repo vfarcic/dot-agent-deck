@@ -2584,7 +2584,7 @@ fn control_plane_consent_008_one_question_and_sixty_four_waiters() {
     assert_eq!(plane.records().len(), 100, "no asking pane was stopped");
 }
 
-/// Scenario: An agent's learned folder contains bidi, invisible and C1 characters, literal HTML and Markdown, escape-like text and padding to 4096 bytes. Its pending request gives the client a single sanitized folder line of at most ninety-six characters while keeping the literal markup.
+/// Scenario: An agent's learned folder contains bidi, invisible and C1 characters, literal HTML and Markdown, escape-like text and padding to 4096 bytes. Its pending request gives the client a single sanitized folder line of at most ninety-six characters, ending with an ellipsis where the budget cut it, while keeping the literal markup.
 #[spec("control-plane/consent/009")]
 #[test]
 fn control_plane_consent_009_pending_labels_are_bounded_plain_text() {
@@ -2615,9 +2615,10 @@ fn control_plane_consent_009_pending_labels_are_bounded_plain_text() {
     assert_eq!(
         shown,
         format!(
-            "{clean_prefix}{}",
-            "x".repeat(96 - clean_prefix.chars().count())
-        )
+            "{clean_prefix}{}…",
+            "x".repeat(95 - clean_prefix.chars().count())
+        ),
+        "a folder cut by its budget ends with an ellipsis within the budget"
     );
     assert!(
         !shown

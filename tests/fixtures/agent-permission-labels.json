@@ -8,5 +8,73 @@
   "pane_raw": "agent\u202e\u200b\ufeff\u0085<b>bold</b> **md** \\x1b[31m",
   "clean_pane": "agent<b>bold</b> **md** \\x1b[31m",
   "pane_budget": 64,
-  "folder_budget": 96
+  "folder_budget": 96,
+  "budget_cases": [
+    {
+      "what": "a pane name one character over its budget",
+      "kind": "pane",
+      "raw": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "shown": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\u2026"
+    },
+    {
+      "what": "a pane name far over its budget",
+      "kind": "pane",
+      "raw": "coder-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "shown": "coder-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\u2026"
+    },
+    {
+      "what": "a pane name exactly at its budget, which gets no ellipsis",
+      "kind": "pane",
+      "raw": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+      "shown": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+    },
+    {
+      "what": "a wide-character pane name one character over its budget, counted in characters",
+      "kind": "pane",
+      "raw": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22",
+      "shown": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u2026"
+    },
+    {
+      "what": "a wide-character pane name exactly at its budget",
+      "kind": "pane",
+      "raw": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22",
+      "shown": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22"
+    },
+    {
+      "what": "a pane name at its budget once invisible and bidi characters are gone",
+      "kind": "pane",
+      "raw": "\u202errrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\u200b\ufeffrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "shown": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+    },
+    {
+      "what": "a folder one character over its budget",
+      "kind": "folder",
+      "raw": "/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "shown": "/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\u2026"
+    },
+    {
+      "what": "a folder far over its budget",
+      "kind": "folder",
+      "raw": "/srv/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "shown": "/srv/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\u2026"
+    },
+    {
+      "what": "a folder exactly at its budget, which gets no ellipsis",
+      "kind": "folder",
+      "raw": "/ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+      "shown": "/ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+    },
+    {
+      "what": "a wide-character folder one character over its budget",
+      "kind": "folder",
+      "raw": "/\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37",
+      "shown": "/\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\u2026"
+    },
+    {
+      "what": "a wide-character folder exactly at its budget",
+      "kind": "folder",
+      "raw": "/\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37",
+      "shown": "/\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37\uff37"
+    }
+  ]
 }

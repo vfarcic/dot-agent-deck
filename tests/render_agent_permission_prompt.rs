@@ -245,3 +245,72 @@ fn control_plane_consent_render_004_too_small_shows_a_notice_and_is_not_answerab
     let (notice, _) = render_to_buffer_answerable(&short_request, Choice::default(), 40, 4);
     insta::assert_snapshot!("stop_deck_too_small", shown(&notice));
 }
+
+/// Scenario: Draw the stop-deck question for a pane name and a folder longer than their character budgets, at every width from 40 to 200 columns. Each label ends with exactly one ellipsis inside its quotes, whether the budget or the row's width cut it, and at a width that holds the budget-cut label whole it is drawn as the shared fixture says.
+#[spec("control-plane/consent-render/005")]
+#[test]
+fn control_plane_consent_render_005_a_budget_cut_label_gets_one_ellipsis() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/agent-permission-labels.json")).unwrap();
+    let cut = |kind: &str| {
+        fixture["budget_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| {
+                c["kind"] == kind
+                    && c["shown"].as_str().unwrap().ends_with('…')
+                    && c["raw"].as_str().unwrap().is_ascii()
+            })
+            .map(|c| {
+                (
+                    c["raw"].as_str().unwrap().to_owned(),
+                    c["shown"].as_str().unwrap().to_owned(),
+                )
+            })
+            .unwrap()
+    };
+    let (pane_raw, pane_shown) = cut("pane");
+    let (folder_raw, folder_shown) = cut("folder");
+    let request = request(&pane_raw, &folder_raw);
+    let mut whole = [false, false];
+    for width in 40u16..=200 {
+        let screen = shown(&render_to_buffer(&request, Choice::default(), width, 40));
+        for (i, (prefixes, shown_label)) in [
+            (&["An agent in pane “", "Pane: “"][..], &pane_shown),
+            (&["Folder: “"][..], &folder_shown),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Some(label) = screen.lines().find_map(|line| {
+                prefixes
+                    .iter()
+                    .find_map(|p| line.split_once(p))
+                    .and_then(|(_, rest)| rest.split_once('”'))
+                    .map(|(label, _)| label.to_owned())
+            }) else {
+                assert!(screen.contains(TOO_SMALL), "{width}:\n{screen}");
+                continue;
+            };
+            assert_eq!(
+                label.matches('…').count(),
+                1,
+                "{width} columns: one ellipsis, at the end: {label:?}"
+            );
+            assert!(label.ends_with('…'), "{width}: {label:?}");
+            assert!(
+                shown_label.starts_with(label.trim_end_matches('…')),
+                "{width}: {label:?}"
+            );
+            if label == *shown_label {
+                whole[i] = true;
+            }
+        }
+    }
+    assert_eq!(
+        whole,
+        [true, true],
+        "some width draws each budget-cut label whole"
+    );
+}

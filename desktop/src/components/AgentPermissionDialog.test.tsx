@@ -15,9 +15,11 @@ import {
   AGENT_PERMISSION_CHANGED,
   answerShownAgentPermission,
   FOLDER_BUDGET,
+  folderLabel,
   labelLine,
   NO_AGENT_PERMISSION_QUESTION,
   PANE_NAME_BUDGET,
+  paneLabel,
   shownAgentPermissionToken,
 } from "../lib/agentPermissions";
 import type { AgentPermissionRequest, DeckFleet } from "../types";
@@ -28,6 +30,7 @@ const fixture = JSON.parse(readFileSync(resolve("../tests/fixtures/agent-permiss
   title: string; body: string; keep: string; allow: string;
   folder_prefix: string; clean_folder_prefix: string; pane_raw: string; clean_pane: string;
   pane_budget: number; folder_budget: number;
+  budget_cases: { what: string; kind: "pane" | "folder"; raw: string; shown: string }[];
 };
 
 function request(overrides: Partial<AgentPermissionRequest> = {}): AgentPermissionRequest {
@@ -54,6 +57,22 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(labelLine(fixture.pane_raw, PANE_NAME_BUDGET)).toBe(fixture.clean_pane);
     expect(labelLine(fixture.folder_prefix, FOLDER_BUDGET)).toBe(fixture.clean_folder_prefix);
     expect([...labelLine("x".repeat(500), FOLDER_BUDGET)]).toHaveLength(FOLDER_BUDGET);
+  });
+
+  /** Scenario: label each pane name and folder in the shared fixture's budget cases. One its budget cuts ends with an ellipsis within the budget, one that fits is unchanged, and the dialog shows exactly what the TUI shows. */
+  it("ends a label its budget cuts with an ellipsis, as the TUI does", () => {
+    expect(fixture.budget_cases.length).toBeGreaterThanOrEqual(4);
+    for (const { what, kind, raw, shown } of fixture.budget_cases) {
+      const [label, budget] = kind === "pane" ? [paneLabel, PANE_NAME_BUDGET] : [folderLabel, FOLDER_BUDGET];
+      expect(label(raw), what).toBe(shown);
+      expect([...label(raw)].length, what).toBeLessThanOrEqual(budget);
+      expect(label(shown), `${what}: applied twice`).toBe(shown);
+    }
+    const pane = fixture.budget_cases.find((c) => c.kind === "pane" && c.shown.endsWith("…"))!;
+    const folder = fixture.budget_cases.find((c) => c.kind === "folder" && c.shown.endsWith("…"))!;
+    render(<AgentPermissionDialog request={request({ paneName: pane.raw, folder: folder.raw })} onAnswer={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByTestId("agent-permission-pane").textContent).toContain(`“${pane.shown}”`);
+    expect(screen.getByTestId("agent-permission-folder").textContent).toBe(`Folder: “${folder.shown}”`);
   });
 
   /** Scenario: open the dialog for a pane whose name carries HTML and an RLO. The name shows as literal text, no element is created from it, and Keep it to me has the focus. */

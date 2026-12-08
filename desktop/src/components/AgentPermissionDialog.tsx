@@ -15,11 +15,11 @@ import {
   answeredMessage,
   DECK_LABEL_BUDGET,
   deckParts,
-  FOLDER_BUDGET,
+  folderLabel,
   folderParts,
   joinParts,
   labelLine,
-  PANE_NAME_BUDGET,
+  paneLabel,
   paneParts,
   publishAgentPermission,
   shortPaneParts,
@@ -173,8 +173,8 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
  * and `Esc` decides later. Keep has the focus when it opens, as in the TUI.
  *
  * The pane name and folder come from the deck and are shown as text nodes
- * only, through `labelLine` (one line, no control, bidi or invisible
- * characters, cut to a budget). Each answer button dispatches through the
+ * only, through `paneLabel` and `folderLabel` (one line, no control, bidi or
+ * invisible characters, cut to a budget with an ellipsis). Each answer button dispatches through the
  * voice action registry (CLAUDE.md rule 23): `keepDeckStopToMe` and
  * `letAgentsStopDeck` are the `keep_deck_stop_to_me` and
  * `let_agents_stop_deck` rows, which answer only while this dialog is on
@@ -306,9 +306,9 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
      dialog clips rather than scrolls, so focusing never moves what it shows. */
   useEffect(() => { keepButton.current?.focus({ preventScroll: true }); }, []);
 
-  const paneName = labelLine(request.paneName, PANE_NAME_BUDGET);
+  const paneName = paneLabel(request.paneName);
   const pane = shortPane ? shortPaneParts(paneName) : paneParts(paneName);
-  const folder = folderParts(labelLine(request.folder, FOLDER_BUDGET));
+  const folder = folderParts(folderLabel(request.folder));
 
   /** A button's answer; a click a key made before the keys arm, or while the question is not all in view, answers nothing. */
   const here = (allow: boolean, event: { detail: number }) => () => {

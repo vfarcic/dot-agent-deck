@@ -63,6 +63,21 @@ export function labelLine(raw: string, max: number): string {
   return out;
 }
 
+/**
+ * {@link labelLine} with `budget`, where a label the budget cuts keeps
+ * `budget - 1` characters and ends with `…` (`src/agent_permissions.rs::budget_label`).
+ * A label that fits is unchanged. Only the stop question's labels take it.
+ */
+function budgetLabel(raw: string, budget: number): string {
+  const clean = [...labelLine(raw, budget + 1)];
+  return clean.length <= budget ? clean.join("") : `${clean.slice(0, Math.max(budget - 1, 0)).join("")}…`;
+}
+
+/** The asking pane's name as the TUI shows it: through {@link labelLine}, cut to {@link PANE_NAME_BUDGET} with an ellipsis. */
+export function paneLabel(raw: string): string { return budgetLabel(raw, PANE_NAME_BUDGET); }
+/** The asking pane's folder, as {@link paneLabel} with {@link FOLDER_BUDGET}. */
+export function folderLabel(raw: string): string { return budgetLabel(raw, FOLDER_BUDGET); }
+
 /** A label line in three parts: the fixed words before the label, the label, and the fixed words after it. */
 export type LabelParts = { before: string; label: string; after: string };
 
@@ -71,7 +86,7 @@ export function joinParts(parts: LabelParts): string {
   return `${parts.before}${parts.label}${parts.after}`;
 }
 
-/** The pane line's parts, with the name already through {@link labelLine}. */
+/** The pane line's parts, with the name already through {@link paneLabel}. */
 export function paneParts(paneName: string): LabelParts {
   return { before: "An agent in pane “", label: paneName, after: "” asked to stop the deck." };
 }
@@ -85,7 +100,7 @@ export function shortPaneParts(paneName: string): LabelParts {
   return { before: "Pane: “", label: paneName, after: "”" };
 }
 
-/** The folder line's parts, with the folder already through {@link labelLine}. */
+/** The folder line's parts, with the folder already through {@link folderLabel}. */
 export function folderParts(folder: string): LabelParts {
   return { before: "Folder: “", label: folder, after: "”" };
 }
