@@ -74,8 +74,8 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/origin/002 — Hello classifies callers and force stop checks both listeners.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python agent and a person's shell probe; no real agent.
-- **Asserts:** Hello reports agent for the pane on both listeners, client for an outside person and an ordinary shell pane on the client listener. Agent daemon stop --force fails with refusal on either address without stopping the daemon; an ordinary shell pane still stops its daemon. Daemon exit is observed directly even if stopping it kills the reporting pane.
-- **Does not assert:** the consent UI/store, an allowed stop after consent, older CLIs or direct signals.
+- **Asserts:** Hello reports agent for the pane on both listeners, client for an outside person and an ordinary shell pane on the client listener. Agent daemon stop --force fails with refusal on either address without stopping the daemon. A failed Hello or one delayed beyond the ten-second timeout exits nonzero with a kill hint before consent and after Keep, leaving the daemon alive and consent unchanged. With Allow stored, a normal agent force stop exits the daemon on either listener; an ordinary shell pane still stops its daemon without consent. Daemon exit is observed directly even if stopping it kills the reporting pane.
+- **Does not assert:** the consent UI, older CLIs, malformed Hello replies or direct signals.
 - **Platform coverage:** mac+linux.
 
 ##### control-plane/origin/003 — Outside callers on the agent endpoint cannot mutate interrupted work.

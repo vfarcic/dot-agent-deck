@@ -20,9 +20,9 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 // Expected public words from the design, independent of production constants.
-const REFUSED: &str = "Refused: this request came from an agent in a deck pane, and only the TUI, the desktop app or a terminal outside the deck can make it. Ask the person to do it there.";
+const REFUSED: &str = "Refused: this request came from an agent in a deck pane, and it is left to the person, from the TUI, the desktop app or their own terminal. Ask the person to do it there.";
 const CLAIMLESS: &str = "refused: this close came from an agent's deck pane without that pane's identity, so it closes nothing. Run it with the pane's own environment, or ask the person to close it from the TUI, the desktop app or a terminal outside the deck.";
-const STOP_PENDING: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it, and DOT Deck has asked them in the TUI and the desktop app. You will get a deck message with their answer; nothing was stopped.";
+const STOP_PENDING: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it, and DOT Deck has asked them in the TUI or the desktop app they have open. You will get a deck message with their answer; nothing was stopped.";
 const STOP_PENDING_UNATTACHED: &str = "Refused: stopping the deck you run in is left to the person unless they let agents do it. DOT Deck will ask them the next time the TUI or the desktop app is open; you will get a deck message with their answer. Nothing was stopped.";
 const STOP_KEPT: &str = "Refused: the person keeps stopping the deck to themselves. Ask them to stop it from the TUI, the desktop app or a terminal outside the deck.";
 const STOP_KEEP_NOTICE: &str = "The person keeps stopping the deck to themselves, so the deck was not stopped. Ask them to stop it if it still needs stopping.";
@@ -1713,7 +1713,7 @@ fn assert_interrupted_endpoint_stays_restricted(op: &str) {
     eprintln!("{op}: agent endpoint refused without mutation; identical client request acted");
 }
 
-/// Scenario: An agent invokes daemon stop --force with its attach variable set to each listener in turn. Each command must fail without signaling its daemon, whereas a person's plain shell can still force stop its own fixture daemon.
+/// Scenario: An agent invokes daemon stop --force through each listener, including failed and timed-out Hello calls before consent and after Keep; each refusal leaves the daemon alive and an unchecked stop names the person's kill command. With Allow stored, a normal force stop succeeds, as does a person's plain shell without consent.
 #[spec("control-plane/origin/002")]
 #[test]
 fn control_plane_origin_002_force_stop_never_signals_from_either_agent_address() {
@@ -1755,6 +1755,75 @@ fn control_plane_origin_002_force_stop_never_signals_from_either_agent_address()
                 true
             );
         }
+        if !alive {
+            continue;
+        }
+        let pending = stop_pending(&plane);
+        for keep in [false, true] {
+            if keep {
+                assert_eq!(stop_answer(&plane, &pending, false)["ok"], true);
+                assert_stop_permission(&plane, false);
+            }
+            for hello in ["fail", "delay:11000"] {
+                let before = stop_hello(&plane);
+                let pid = plane.daemon.pid();
+                plane.enqueue(
+                    "force-agent",
+                    json!({"args":["daemon","stop","--force"],"endpoint":endpoint,
+                        "stop_hello":hello}),
+                );
+                {
+                    let daemon = RefCell::new(&mut plane.daemon);
+                    assert!(
+                        common::wait_until(
+                            std::time::Duration::from_secs(10) + common::child_boot_budget(),
+                            || reply_path.is_file() || !daemon.borrow_mut().is_alive_public()
+                        ),
+                        "unchecked force stop must reply or expose daemon exit: keep={keep} hello={hello} agent_endpoint={via_agent}"
+                    );
+                }
+                let alive = plane.daemon.is_alive_public();
+                let reply: Value = std::fs::read(&reply_path)
+                    .ok()
+                    .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+                    .unwrap_or_default();
+                assert!(
+                    reply["code"].as_i64().is_some_and(|code| code != 0)
+                        && reply.to_string().contains(&format!("kill {pid}"))
+                        && alive,
+                    "unchecked agent --force must fail, name kill {pid}, and leave daemon alive: keep={keep} hello={hello} agent_endpoint={via_agent} alive={alive}: {reply}"
+                );
+                let after = stop_hello(&plane);
+                for field in ["agent_permissions", "agent_permission_requests"] {
+                    assert_eq!(
+                        after[field], before[field],
+                        "unchecked stop must leave consent unchanged: {field} keep={keep} hello={hello} agent_endpoint={via_agent}"
+                    );
+                }
+            }
+        }
+
+        let mut allowed = Plane::new();
+        allowed.start("force-agent", false);
+        stop_ask(&allowed, "force-agent");
+        assert_eq!(
+            stop_answer(&allowed, &stop_pending(&allowed), true)["ok"],
+            true
+        );
+        assert_stop_permission(&allowed, true);
+        let endpoint = if via_agent {
+            agent_socket(&allowed.daemon.attach_socket)
+        } else {
+            allowed.daemon.attach_socket.clone()
+        };
+        allowed.enqueue(
+            "force-agent",
+            json!({"args":["daemon","stop","--force"],"endpoint":endpoint}),
+        );
+        assert!(
+            allowed.daemon.wait_for_exit(common::child_boot_budget()),
+            "normal agent --force must stop after Allow: agent_endpoint={via_agent}"
+        );
     }
     let mut plane = Plane::new();
     plane.shell_probe("force-person", None);
@@ -2492,7 +2561,7 @@ fn control_plane_consent_tui_001_keep_from_the_visible_prompt() {
     );
     assert!(
         reply.to_string().contains(STOP_PENDING),
-        "an attached current client can ask: {reply}"
+        "an attached current client can ask; expected {STOP_PENDING:?}: {reply}"
     );
     let grid = tui.snapshot_grid();
     for text in [
