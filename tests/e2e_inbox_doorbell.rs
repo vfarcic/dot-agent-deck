@@ -172,16 +172,32 @@ fn doorbell_067_a_busy_status_nothing_refreshes_is_rung_past() {
         status(&daemon, pane, "idle", "claude_code");
         status(&daemon, pane, "thinking", "claude_code");
     }
+    // The stuck pane's last report: nothing may be typed into it for a bound.
+    let quiet_from = std::time::Instant::now();
     let stuck_id = enqueue(&daemon, &stuck, BODY);
     let live_id = enqueue(&daemon, &live, BODY);
     armed(&daemon, &stuck, 0);
     armed(&daemon, &live, 0);
     // The control keeps its turn visibly alive for twice the bound, so only
     // the silence differs between the two panes.
+    // The heartbeat is the stimulus, a report every 250 ms, not a wait for
+    // a condition; each beat also looks at the stuck pane, so a ring typed
+    // into it before the bound is seen when it lands.
     let started = std::time::Instant::now();
+    let mut stuck_typed_after = None;
     while started.elapsed() < bound * 2 {
         status(&daemon, &live, "tool_start", "claude_code");
+        if stuck_typed_after.is_none() && !bytes(&stuck).is_empty() {
+            stuck_typed_after = Some(quiet_from.elapsed());
+        }
         std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Some(after) = stuck_typed_after {
+        assert!(
+            after >= bound - Duration::from_millis(100),
+            "the silent pane was typed into {after:?} after its last report, before the busy \
+             bound of {bound:?}"
+        );
     }
     assert!(
         bytes(&live).is_empty(),
@@ -193,10 +209,6 @@ fn doorbell_067_a_busy_status_nothing_refreshes_is_rung_past() {
     assert!(
         rung_line(&stuck, &stuck_id).is_some_and(|line| !line.contains(BODY)),
         "the line names the message and never carries its body"
-    );
-    assert!(
-        started.elapsed() >= bound - Duration::from_millis(100),
-        "rung before the busy bound passed"
     );
     // Silence alone is what admits the ring: the control is rung too once
     // its agent stops reporting.

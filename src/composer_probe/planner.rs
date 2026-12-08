@@ -215,6 +215,12 @@ pub enum Boundary {
 /// touched with no check able to read it, so the doorbell waited for the
 /// user's next key. A sequence the user leaves open past the ESC is not
 /// narrowed: it holds the deck's lines until a key ends it (Q87).
+///
+/// The residual (PR #2739 review): the bound is time since the PTY took the
+/// ESC, not proof the reader drained it. A reader that hasn't read its input
+/// for ten seconds is a stalled agent; there a Ctrl+G behind the ESC can still
+/// arrive as one key, the probe then gets no editor request, and it fails
+/// on its own schedule, typing nothing into the box.
 pub const LONE_ESCAPE_SETTLED: Duration = Duration::from_secs(10);
 
 impl Boundary {
@@ -313,6 +319,17 @@ impl Physical {
     pub fn probe_boundary(&self, now: Instant) -> Boundary {
         let since = self.escape_since.lock().unwrap_or_else(|e| e.into_inner());
         self.boundary().for_probe(*since, now)
+    }
+
+    /// Issue #2385: when a lone ESC the stream now sits after will have
+    /// stood alone long enough to admit a probe
+    /// ([`LONE_ESCAPE_SETTLED`]); `None` when the stream isn't after one.
+    pub fn lone_escape_settles_at(&self) -> Option<Instant> {
+        let since = self.escape_since.lock().unwrap_or_else(|e| e.into_inner());
+        (self.boundary() == Boundary::Escape)
+            .then_some(*since)
+            .flatten()
+            .map(|since| since + LONE_ESCAPE_SETTLED)
     }
 
     /// Resolve once the written stream is in ground: at once when it is
@@ -515,6 +532,11 @@ mod lone_escape_tests {
         assert!(physical.boundary().line_may_start());
         assert_eq!(physical.probe_boundary(just_before), Boundary::Escape);
         assert_eq!(physical.probe_boundary(settled), Boundary::Ground);
+        assert_eq!(
+            physical.lone_escape_settles_at(),
+            Some(settled),
+            "a check refused before then is due again then"
+        );
         // Another write that ends at a lone ESC starts the wait again.
         physical.set_at(Boundary::Escape, settled);
         assert_eq!(
@@ -523,6 +545,7 @@ mod lone_escape_tests {
         );
         // Ground forgets the ESC; an open sequence is never narrowed.
         physical.set_at(Boundary::Ground, settled);
+        assert_eq!(physical.lone_escape_settles_at(), None);
         physical.set_at(Boundary::Inside, settled);
         assert_eq!(
             physical.probe_boundary(settled + LONE_ESCAPE_SETTLED * 2),

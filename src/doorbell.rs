@@ -464,6 +464,15 @@ pub(crate) fn ring_admission_check(
                     );
                     return false;
                 }
+                if past_busy && registry.doorbell_turn_running_on_screen(&pane, &agent) {
+                    debug!(
+                        target: "doorbell",
+                        pane_id = %pane,
+                        agent_id = %agent,
+                        "doorbell still admitted? no: the screen shows the turn running"
+                    );
+                    return false;
+                }
                 if let Some(facts) = registry.inbox().try_doorbell_facts(&pane, &agent) {
                     let queued = facts.queued.contains(&selected);
                     let still = ring_admitted(&facts, &config, Instant::now(), rewake);
@@ -1224,6 +1233,11 @@ async fn run_tick(
         // estimate is real time, so it is read against the real clock even
         // where an e2e build's policy clock runs ahead.
         let due = dirty && registry.doorbell_nudge_due(&agent, Instant::now());
+        // Issue #2385: a busy card's screen that still shows its turn running
+        // is no stale status, however long nothing refreshed it.
+        let turn_running = admission.is_none()
+            && busy_admission.is_some()
+            && registry.doorbell_turn_running_on_screen(&pane, &agent);
         let (action, nudge, rering, admission, past_busy) = {
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry((pane.clone(), agent.clone())).or_default();
@@ -1240,7 +1254,8 @@ async fn run_tick(
             // Issue #2385: a busy status nothing refreshed past the busy
             // bound no longer keeps the doorbell from ringing either; the
             // ring still needs the empty ready composer on screen.
-            let (admission, past_busy) = ring_admission(admission, busy_admission, silent);
+            let (admission, past_busy) =
+                ring_admission(admission, busy_admission.filter(|_| !turn_running), silent);
             match slot.stall.observe(
                 inbox.queued.first().map(String::as_str),
                 waiting,
@@ -1339,7 +1354,14 @@ async fn run_tick(
             // Plan §2.2's evidence-refresh nudge: once per episode, between
             // attempts, for a screen that stays Dirty with nothing redrawing
             // it, once the agent's own redraw was due (O1).
-            let nudge = due && facts.idle && !facts.held && !working && slot.nudged.is_none();
+            // Issue #2385: past the busy bound a busy card no longer counts
+            // as working here either, or a stale screen it left would block
+            // the ring with nothing to redraw it.
+            let nudge = due
+                && facts.idle
+                && !facts.held
+                && (!working || past_busy)
+                && slot.nudged.is_none();
             if nudge {
                 slot.nudged = Some(input.turns);
             }

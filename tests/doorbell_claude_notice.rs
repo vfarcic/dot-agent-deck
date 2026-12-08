@@ -373,3 +373,35 @@ fn doorbell_067_the_interrupt_notice_leaves_the_composer_ready() {
         wrong.join("\n\n")
     );
 }
+
+/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw Claude Code's running-turn line (`✻ Cogitating… (esc to interrupt)`) on the row right above the composer's frame: the screen reads as a turn still running, so a ring past the busy bound waits. The recorded screen without it, and the same words drawn near the top of the transcript, far from the composer, do not (issue #2385).
+#[spec("inbox/doorbell/067")]
+#[test]
+fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
+    use dot_agent_deck::doorbell_screen::turn_running;
+    const RUNNING: &str = "✻ Cogitating… (esc to interrupt)";
+    for release in ["2.1.310", "2.1.312"] {
+        for size in ["24x80", "40x120"] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let real = frame(&stem, "transcript-quotation");
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &real),
+                "{stem}: the recorded idle screen"
+            );
+            let hint_row = upper_rule(&real) - 1;
+            let style = blank();
+            let mut g = real.clone();
+            draw(&mut g, hint_row, 0, RUNNING, &style);
+            assert!(
+                turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the hint above the composer"
+            );
+            let mut g = real.clone();
+            draw(&mut g, 1, 0, RUNNING, &style);
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the same words high in the transcript"
+            );
+        }
+    }
+}

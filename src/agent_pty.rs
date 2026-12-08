@@ -6880,6 +6880,12 @@ impl PaneWriter {
     ) -> crate::composer_probe::planner::Boundary {
         self.pty.physical.probe_boundary(now)
     }
+
+    /// Issue #2385: when the lone ESC this generation's stream sits after
+    /// will admit a probe; `None` when it isn't after one.
+    pub(crate) fn lone_escape_settles_at(&self) -> Option<std::time::Instant> {
+        self.pty.physical.lone_escape_settles_at()
+    }
 }
 
 /// PRD #1666 part 3, round 5-wake (Q24): a doorbell transaction's job on the

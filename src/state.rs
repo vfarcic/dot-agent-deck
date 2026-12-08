@@ -2725,6 +2725,12 @@ pub struct ProtocolRefusal {
 pub struct DoorbellAdmission {
     epoch: u64,
     readiness: ReadinessLevel,
+    /// Issue #2385: for an admission past the busy bound
+    /// ([`AppState::doorbell_admission_past_busy`]), the busy card's activity
+    /// it was decided on. An agent's own report that refreshes a busy card
+    /// moves no event epoch, so this is what voids the ring when the agent
+    /// turns out to be working after all. `None` for an idle admission.
+    activity: Option<CardActivity>,
 }
 
 impl DoorbellAdmission {
@@ -2739,13 +2745,17 @@ impl DoorbellAdmission {
     /// write is in flight (its own Idle arriving) does not stop it; any
     /// change to what the pane's cards present does.
     pub fn still_holds(&self, now: &DoorbellAdmission) -> bool {
-        now.epoch == self.epoch && now.readiness >= self.readiness
+        now.epoch == self.epoch && now.readiness >= self.readiness && now.activity == self.activity
     }
 
     /// An admission at `epoch`, for a test that needs one without an agent.
     #[cfg(test)]
     pub(crate) fn for_test(epoch: u64, readiness: ReadinessLevel) -> Self {
-        DoorbellAdmission { epoch, readiness }
+        DoorbellAdmission {
+            epoch,
+            readiness,
+            activity: None,
+        }
     }
 }
 
@@ -9177,6 +9187,7 @@ impl AppState {
             .then(|| DoorbellAdmission {
                 epoch: self.pane_event_epochs.get(pane_id).copied().unwrap_or(0),
                 readiness: self.doorbell_readiness(agent_id, pane_id).0,
+                activity: None,
             })
     }
 
@@ -9188,22 +9199,24 @@ impl AppState {
     /// unrefreshed past the busy bound ([`crate::doorbell::QuietClock`]). It
     /// carries the same event epoch and readiness as an idle admission, so a
     /// change to what the pane's cards present before a byte is written voids
-    /// it, as it voids an idle one.
+    /// it, as it voids an idle one, and the busy card's activity too, so a
+    /// report from the agent that refreshes it voids it as well.
     pub fn doorbell_admission_past_busy(
         &self,
         agent_id: &str,
         pane_id: &str,
     ) -> Option<DoorbellAdmission> {
-        let busy = matches!(
-            self.agent_status_and_activity(agent_id, pane_id),
+        let activity = match self.agent_status_and_activity(agent_id, pane_id) {
             Some((
                 SessionStatus::Thinking | SessionStatus::Working | SessionStatus::Compacting,
-                _
-            ))
-        );
-        (busy && self.pane_writable(pane_id) == Writable::Live).then(|| DoorbellAdmission {
+                activity,
+            )) => activity,
+            _ => return None,
+        };
+        (self.pane_writable(pane_id) == Writable::Live).then(|| DoorbellAdmission {
             epoch: self.pane_event_epochs.get(pane_id).copied().unwrap_or(0),
             readiness: self.doorbell_readiness(agent_id, pane_id).0,
+            activity: Some(activity),
         })
     }
 
@@ -27184,6 +27197,22 @@ mod tests {
         assert!(
             !decided.still_holds(&working),
             "a status change voids the admission a ring was decided on"
+        );
+        assert!(
+            working.still_holds(
+                &state
+                    .doorbell_admission_past_busy("agent-x", "pane-x")
+                    .unwrap()
+            ),
+            "asked again with nothing new, it holds"
+        );
+        apply(&mut state, EventType::ToolStart);
+        let refreshed = state
+            .doorbell_admission_past_busy("agent-x", "pane-x")
+            .expect("still Working");
+        assert!(
+            !working.still_holds(&refreshed),
+            "the agent's own report refreshing the busy card voids it, status unchanged"
         );
         apply(&mut state, EventType::WaitingForInput);
         assert!(

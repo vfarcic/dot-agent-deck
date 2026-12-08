@@ -1331,7 +1331,17 @@ impl AgentPtyRegistry {
                 ?widths,
                 "probe refused when scheduled"
             );
-            scheduling_refused(&input, refusal, ask, now);
+            // Issue #2385: a lone ESC still settling is no failed check:
+            // the next one is due when it has stood alone long enough.
+            match (refusal, w.lone_escape_settles_at()) {
+                (
+                    crate::composer_probe::admission::Refusal::OffGround(
+                        crate::composer_probe::planner::Boundary::Escape,
+                    ),
+                    Some(settles),
+                ) if ask != ProbeAsk::Lapse => input.probe_estimate(now, settles),
+                _ => scheduling_refused(&input, refusal, ask, now),
+            }
             return ProbeOutcome::Refused(format!("{refusal:?}"));
         }
         let (number, job) = match input.segment_open_probe(status.held_ops > 0, now) {

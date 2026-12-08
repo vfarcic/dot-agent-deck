@@ -608,6 +608,28 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
+/// Issue #2385: how many rows above the composer's prompt row
+/// [`turn_running`] reads for the hint.
+const TURN_HINT_ROWS: u16 = 6;
+
+/// Issue #2385: whether `grid` shows a turn still running: the
+/// `esc to interrupt` hint Claude Code and Codex draw beside their spinner, in
+/// the few rows just above the composer `profile` finds (not in the
+/// transcript further up, where an agent's own text could say it). `false`
+/// with no composer. A ring past the busy bound waits while it shows: the
+/// card's busy status went unrefreshed, but the screen says the agent is
+/// still working.
+pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
+    let Some(composer) = (profile.composer)(grid) else {
+        return false;
+    };
+    (composer.prompt_row.saturating_sub(TURN_HINT_ROWS)..composer.prompt_row).any(|row| {
+        grid.row_text(row)
+            .to_lowercase()
+            .contains("esc to interrupt")
+    })
+}
+
 /// Codex's dialogs (update, folder trust, hooks review, measured): a bold
 /// title at row 1, column 2, and a highlighted choice — `›` at column 0,
 /// bold and inverse, then `N.` — drawn to the right edge. Text that merely
