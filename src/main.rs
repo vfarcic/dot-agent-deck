@@ -580,6 +580,38 @@ enum Commands {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// PRD #2662 M2: run one deck agent for a daemon elsewhere — the process
+    /// a Substrate actor runs. Not run by hand: it boots empty and serves the
+    /// agent link on `--listen` until the daemon that claims it starts the
+    /// agent.
+    #[command(hide = true)]
+    AgentHost {
+        /// `tcp:<address>:<port>` or `unix:<absolute path>`.
+        #[arg(long)]
+        listen: String,
+        /// The host's own files (its listen address, its e2e controls).
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// The socket the agent's hooks connect to.
+        #[arg(long)]
+        hook_socket: Option<std::path::PathBuf>,
+        /// The agent's `HOME`.
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+        /// The agent's working directory.
+        #[arg(long)]
+        work: Option<std::path::PathBuf>,
+        /// Run the agent as this uid (through `setpriv`).
+        #[arg(long)]
+        agent_uid: Option<u32>,
+        /// The deck binary the agent's hooks run; this one by default.
+        #[arg(long)]
+        exe: Option<std::path::PathBuf>,
+        /// Exit, ending the agent, once the process that started the host is
+        /// gone.
+        #[arg(long)]
+        exit_with_parent: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3247,6 +3279,25 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(Commands::AgentHost {
+            listen,
+            state,
+            hook_socket,
+            home,
+            work,
+            agent_uid,
+            exe,
+            exit_with_parent,
+        }) => run_agent_host(
+            listen,
+            state,
+            hook_socket,
+            home,
+            work,
+            agent_uid,
+            exe,
+            exit_with_parent,
+        ),
         Some(Commands::Wrap { agent, command }) => {
             // Issue #243: the wrapper LOGS. Until this call it did not — the
             // subcommand went straight into `run_wrap`, so the two `tracing`
@@ -4953,6 +5004,68 @@ fn run_card_cli(action: CardAction) -> ExitCode {
         }
     };
     print_cli_output(output)
+}
+
+/// `dot-agent-deck agent-host` — PRD #2662 M2.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn run_agent_host(
+    listen: String,
+    state: std::path::PathBuf,
+    hook_socket: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+    work: Option<std::path::PathBuf>,
+    agent_uid: Option<u32>,
+    exe: Option<std::path::PathBuf>,
+    exit_with_parent: bool,
+) -> ExitCode {
+    use dot_agent_deck::agent_host;
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("DOT_AGENT_DECK_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+    let listen = match listen.parse::<agent_host::Listen>() {
+        Ok(listen) => listen,
+        Err(e) => {
+            eprintln!("dot-agent-deck agent-host: --listen {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let exe = exe
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from(agent_host::IMAGE_EXE));
+    agent_host::run(agent_host::HostOptions {
+        listen,
+        state,
+        hook_socket: hook_socket
+            .unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_HOOK_SOCKET)),
+        home: home.unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_HOME)),
+        work: work.unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_WORK)),
+        agent_uid,
+        exe,
+        exit_with_parent,
+    })
+}
+
+/// `dot-agent-deck agent-host` — PRD #2662 M2: the agent host runs in a
+/// Linux actor (or on a Unix test machine), never on Windows.
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+fn run_agent_host(
+    _listen: String,
+    _state: std::path::PathBuf,
+    _hook_socket: Option<std::path::PathBuf>,
+    _home: Option<std::path::PathBuf>,
+    _work: Option<std::path::PathBuf>,
+    _agent_uid: Option<u32>,
+    _exe: Option<std::path::PathBuf>,
+    _exit_with_parent: bool,
+) -> ExitCode {
+    eprintln!("dot-agent-deck agent-host: not supported on Windows; it runs in a Linux container");
+    ExitCode::from(2)
 }
 
 /// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.

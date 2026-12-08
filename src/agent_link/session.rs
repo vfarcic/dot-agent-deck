@@ -549,6 +549,37 @@ mod tests {
         drop(b);
     }
 
+    /// An idle link, where neither end has anything to send, still answers
+    /// the pinging end's pings, so it is not given up on.
+    #[tokio::test]
+    async fn an_idle_link_stays_up() {
+        let (a, b) = ws_pair().await;
+        let (d_end, h_end) = (
+            Arc::new(LinkEnd::new(Bound::DAEMON)),
+            Arc::new(LinkEnd::new(Bound::HOST)),
+        );
+        let (d_tx, _d_rx) = mpsc::unbounded_channel();
+        let (h_tx, _h_rx) = mpsc::unbounded_channel();
+        let host = tokio::spawn(async move {
+            pump(b, &h_end, 0, &h_tx, PumpOptions { ping_every: None }).await
+        });
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(600),
+            pump(
+                a,
+                &d_end,
+                0,
+                &d_tx,
+                PumpOptions {
+                    ping_every: Some(Duration::from_millis(20)),
+                },
+            ),
+        )
+        .await;
+        assert!(outcome.is_err(), "the idle link ended: {outcome:?}");
+        host.abort();
+    }
+
     /// A frame the codec refuses ends the connection with a protocol error.
     #[tokio::test]
     async fn a_bad_frame_ends_the_pump() {

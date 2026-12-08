@@ -17,6 +17,10 @@ compile_error!(
 // `devin_hooks_manage`, `antigravity_hooks_manage`); nothing outside the
 // crate calls it.
 mod agent_hook_config;
+// PRD #2662 M2: `dot-agent-deck agent-host`, the process that runs an agent
+// for a daemon elsewhere. Unix only.
+#[cfg(unix)]
+pub mod agent_host;
 // PRD #2662 M2: the wire between the daemon and an agent host.
 pub mod agent_link;
 pub mod agent_notice;

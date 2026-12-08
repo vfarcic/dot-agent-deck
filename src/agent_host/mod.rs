@@ -1,0 +1,559 @@
+//! PRD #2662 M2: `dot-agent-deck agent-host`, the process that runs one
+//! deck agent somewhere other than the daemon's machine — in a Substrate
+//! actor, or, for the e2e tier, beside the test.
+//!
+//! It boots empty: no agent and no session. The daemon reaches it over the
+//! agent link ([`crate::agent_link`]) on `GET /v1/link`; the first `ATTACH`
+//! claims the host with a session key every later attach must repeat, and
+//! the daemon's `START` then starts the agent on a PTY of the host's own.
+//! From then on the host relays the agent's output, its hooks and its exit
+//! to the daemon, and the daemon's keystrokes, size and signals to the
+//! agent, through a log that survives a cut link ([`crate::agent_link::log`]).
+//!
+//! - [`server`]: `/readyz` and the `/v1/link` upgrade (hyper).
+//! - [`agent`]: one generation of the agent on its PTY.
+//! - [`hooks`]: the hook socket the agent's hooks connect to.
+//! - [`procs`]: the process list `PROCS` answers with.
+//!
+//! Unix only: the agent's process group is signalled with `killpg`, and the
+//! hook socket is a Unix socket checked by its peer's uid.
+
+pub mod agent;
+pub mod hooks;
+#[cfg(test)]
+mod link_tests;
+pub mod procs;
+pub mod server;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::{Notify, mpsc};
+use tokio_tungstenite::WebSocketStream;
+
+use crate::agent_link::frame::{
+    Attach, Frame, Hello, HostState, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced,
+    negotiate,
+};
+use crate::agent_link::log::Bound;
+use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
+
+/// Where the host's hook socket is in an actor.
+pub const DEFAULT_HOOK_SOCKET: &str = "/run/dot-agent-deck/hook.sock";
+/// The agent's home in an actor, on the durable volume.
+pub const DEFAULT_HOME: &str = "/deck/home";
+/// The agent's working directory in an actor, on the durable volume.
+pub const DEFAULT_WORK: &str = "/deck/work";
+/// Where the deck's binary is in the agent image.
+pub const IMAGE_EXE: &str = "/usr/local/bin/dot-agent-deck";
+
+/// The file, in the host's state directory, that holds the address the
+/// host listens on once it is listening (for a `tcp:…:0` listen).
+pub const LISTEN_ADDR_FILE: &str = "listen-addr";
+
+/// In an `e2e` build only: while this file exists in the host's state
+/// directory, the host drops the daemon's connection and refuses new ones,
+/// so a test can cut the link and hold it down.
+pub const E2E_DROP_LINK_FILE: &str = "e2e-drop-link";
+
+/// In an `e2e` build only: the host keeps this JSON file in its state
+/// directory current — `attached`, `attaches` (attaches accepted since
+/// boot), `state` (`empty`, `running` or `exited`), `generation`,
+/// `out_tail` and `in_applied` — so a test can watch the host directly.
+pub const E2E_STATUS_FILE: &str = "e2e-host-status.json";
+
+/// How long the daemon has to send its `ATTACH` after the upgrade.
+const ATTACH_WAIT: Duration = Duration::from_secs(10);
+
+/// Where the host listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listen {
+    Tcp(SocketAddr),
+    Unix(PathBuf),
+}
+
+impl std::str::FromStr for Listen {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if let Some(addr) = value.strip_prefix("tcp:") {
+            return addr
+                .parse()
+                .map(Listen::Tcp)
+                .map_err(|e| format!("{value}: not a socket address ({e})"));
+        }
+        if let Some(path) = value.strip_prefix("unix:") {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(format!("{value}: the socket path must be absolute"));
+            }
+            return Ok(Listen::Unix(path));
+        }
+        Err(format!(
+            "{value}: say tcp:<address>:<port> or unix:<absolute path>"
+        ))
+    }
+}
+
+/// How the host runs.
+#[derive(Debug, Clone)]
+pub struct HostOptions {
+    pub listen: Listen,
+    /// The host's own files (its listen address, its log).
+    pub state: PathBuf,
+    /// The socket the agent's hooks connect to.
+    pub hook_socket: PathBuf,
+    /// The agent's `HOME`.
+    pub home: PathBuf,
+    /// The agent's working directory when `START` names none.
+    pub work: PathBuf,
+    /// Run the agent as this uid (through `setpriv`), and admit only it on
+    /// the hook socket; `None` runs it as the host's own user.
+    pub agent_uid: Option<u32>,
+    /// The deck binary the agent's hooks run (`DOT_AGENT_DECK_EXE`).
+    pub exe: PathBuf,
+    /// Exit (ending the agent's process group) once the process that
+    /// started the host is gone: the e2e direct provisioner's host, a child
+    /// of the daemon, never outlives it.
+    pub exit_with_parent: bool,
+}
+
+/// The host's state, shared by the server, the hook socket and the agent.
+pub struct Host {
+    pub options: HostOptions,
+    link: Arc<LinkEnd>,
+    inbound: mpsc::UnboundedSender<Inbound>,
+    /// The session key the first attach claimed the host with.
+    session_key: Mutex<Option<String>>,
+    /// Random per host process, read at the first attach (not at boot: an
+    /// actor resumed from a snapshot must not share it).
+    boot_id: Mutex<Option<String>>,
+    /// The live connection's cancel switch.
+    current: Mutex<Option<Arc<Notify>>>,
+    attached: AtomicBool,
+    /// Attaches accepted since the host started.
+    attaches: AtomicU32,
+    agent: agent::AgentSlot,
+    hooks: hooks::Pending,
+    next_conn: AtomicU32,
+}
+
+impl Host {
+    /// A host with no agent and no session, and the receiver of what its
+    /// links deliver, which [`Host::run_inbound`] consumes.
+    pub fn new(options: HostOptions) -> (Arc<Self>, mpsc::UnboundedReceiver<Inbound>) {
+        let (inbound, inbound_rx) = mpsc::unbounded_channel();
+        let host = Arc::new(Self {
+            options,
+            link: Arc::new(LinkEnd::new(Bound::HOST)),
+            inbound,
+            session_key: Mutex::new(None),
+            boot_id: Mutex::new(None),
+            current: Mutex::new(None),
+            attached: AtomicBool::new(false),
+            attaches: AtomicU32::new(0),
+            agent: agent::AgentSlot::default(),
+            hooks: hooks::Pending::default(),
+            next_conn: AtomicU32::new(1),
+        });
+        (host, inbound_rx)
+    }
+
+    /// Whether a daemon is attached right now.
+    pub fn attached(&self) -> bool {
+        self.attached.load(Ordering::SeqCst)
+    }
+
+    /// Append to the outbound log.
+    pub(crate) fn push(&self, body: Sequenced) {
+        // The host's bound never refuses: it drops the oldest output.
+        let _ = self.link.push(body);
+    }
+
+    fn next_conn(&self) -> u32 {
+        self.next_conn.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Serve one upgraded link connection until it ends or a newer one
+    /// replaces it.
+    pub async fn serve_link<S>(self: &Arc<Self>, mut ws: WebSocketStream<S>)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    {
+        let attach = match tokio::time::timeout(ATTACH_WAIT, session::recv(&mut ws)).await {
+            Ok(Ok(Frame::Attach(attach))) => attach,
+            Ok(Ok(_)) => {
+                refuse(
+                    &mut ws,
+                    LinkError::PROTOCOL,
+                    "the first frame must be ATTACH",
+                )
+                .await;
+                return;
+            }
+            Ok(Err(e)) => {
+                tracing::debug!(?e, "agent host: the link closed before ATTACH");
+                return;
+            }
+            Err(_) => {
+                refuse(&mut ws, LinkError::PROTOCOL, "no ATTACH in time").await;
+                return;
+            }
+        };
+        if let Err((code, message)) = self.admit(&attach) {
+            tracing::warn!(code, message, "agent host: refused an attach");
+            refuse(&mut ws, code, message).await;
+            return;
+        }
+        // A valid attach replaces the live connection: how a half-open one
+        // is recovered.
+        let cancel = Arc::new(Notify::new());
+        if let Some(previous) = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(Arc::clone(&cancel))
+        {
+            previous.notify_one();
+        }
+        let (state, generation) = self.agent.state();
+        let (out_head, out_tail) = self.link.out_range();
+        let hello = Hello {
+            link: LINK_VERSION,
+            min_link: MIN_LINK_VERSION,
+            host_version: env!("DAD_VERSION").to_string(),
+            boot_id: self.boot_id(),
+            state,
+            generation,
+            out_head,
+            out_tail,
+            in_applied: self.link.applied(),
+        };
+        if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
+            return;
+        }
+        self.attached.store(true, Ordering::SeqCst);
+        self.attaches.fetch_add(1, Ordering::SeqCst);
+        tracing::info!("agent host: a daemon attached");
+        let ended = tokio::select! {
+            ended = session::pump(ws, &self.link, attach.out_acked, &self.inbound, PumpOptions { ping_every: None }) => Some(ended),
+            () = cancel.notified() => None,
+        };
+        tracing::info!(?ended, "agent host: the link connection ended");
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            *current = None;
+            self.attached.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Drop the live connection, if any (the e2e link cut).
+    pub fn drop_link(&self) {
+        if let Some(cancel) = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            cancel.notify_one();
+        }
+        self.attached.store(false, Ordering::SeqCst);
+    }
+
+    fn boot_id(&self) -> String {
+        self.boot_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| {
+                crate::agent_link::random_hex(16).unwrap_or_else(|_| "unknown".to_string())
+            })
+            .clone()
+    }
+
+    /// Whether `attach` may attach: a link version both speak, and the
+    /// session key that claimed the host (the first attach claims it).
+    fn admit(&self, attach: &Attach) -> Result<(), (&'static str, String)> {
+        if negotiate(LINK_VERSION, MIN_LINK_VERSION, attach.link, attach.min_link).is_none() {
+            return Err((
+                LinkError::INCOMPATIBLE,
+                format!(
+                    "this agent host speaks link protocol {MIN_LINK_VERSION}..={LINK_VERSION}; the daemon speaks {}..={}",
+                    attach.min_link, attach.link
+                ),
+            ));
+        }
+        if attach.session_key.len() != 64
+            || !attach.session_key.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err((
+                LinkError::UNAUTHORIZED,
+                "the session key is not 256 bits of hex".into(),
+            ));
+        }
+        let mut key = self.session_key.lock().unwrap_or_else(|e| e.into_inner());
+        match key.as_deref() {
+            None => {
+                *key = Some(attach.session_key.clone());
+                Ok(())
+            }
+            Some(claimed) if crate::agent_link::keys_match(claimed, &attach.session_key) => Ok(()),
+            Some(_) => Err((
+                LinkError::UNAUTHORIZED,
+                "this agent host belongs to another session".into(),
+            )),
+        }
+    }
+
+    /// Apply what the links deliver, in order, until the host stops.
+    pub async fn run_inbound(self: Arc<Self>, mut inbound: mpsc::UnboundedReceiver<Inbound>) {
+        while let Some(item) = inbound.recv().await {
+            match item {
+                Inbound::Seq(Sequenced::Start(spec)) => {
+                    let host = Arc::clone(&self);
+                    // Spawning forks and may block: off the executor.
+                    let _ =
+                        tokio::task::spawn_blocking(move || host.agent.start(&host, spec)).await;
+                }
+                Inbound::Seq(Sequenced::In(bytes)) => self.agent.write(bytes),
+                Inbound::Seq(Sequenced::Signal { generation, signo }) => {
+                    self.agent.signal(generation, signo)
+                }
+                Inbound::Seq(other) => {
+                    tracing::warn!(
+                        ?other,
+                        "agent host: a host-bound frame the host does not take"
+                    );
+                }
+                Inbound::Control(Frame::Resize { rows, cols }) => self.agent.resize(rows, cols),
+                Inbound::Control(Frame::HookReply { conn, fin, bytes }) => {
+                    self.hooks.reply(conn, fin, bytes)
+                }
+                Inbound::Control(Frame::Procs { req }) => {
+                    let agent_pgid = self.agent.pgid();
+                    let procs = tokio::task::spawn_blocking(procs::list)
+                        .await
+                        .unwrap_or_default();
+                    self.link
+                        .control(Frame::ProcsReply(crate::agent_link::frame::ProcsReply {
+                            req,
+                            procs,
+                            agent_pgid,
+                        }));
+                }
+                Inbound::Control(Frame::Error(error)) => {
+                    tracing::warn!(?error, "agent host: the daemon reported an error");
+                }
+                Inbound::Control(other) => {
+                    tracing::debug!(?other, "agent host: ignoring a control frame");
+                }
+            }
+        }
+    }
+}
+
+async fn refuse<S>(ws: &mut WebSocketStream<S>, code: &str, message: impl Into<String>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let _ = session::send(ws, &Frame::Error(LinkError::new(code, message))).await;
+    let _ = ws.close(None).await;
+}
+
+/// `dot-agent-deck agent-host`: run until killed.
+pub fn run(options: HostOptions) -> std::process::ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("dot-agent-deck agent-host: cannot start its runtime: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(serve(options)) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dot-agent-deck agent-host: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Serve the host: the hook socket, the HTTP listener, and the inbound
+/// consumer. Returns only on a setup error.
+pub async fn serve(options: HostOptions) -> std::io::Result<()> {
+    std::fs::create_dir_all(&options.state)?;
+    let exit_with_parent = options.exit_with_parent;
+    let (host, inbound) = Host::new(options);
+    hooks::listen(&host)?;
+    tokio::spawn(Arc::clone(&host).run_inbound(inbound));
+    tokio::spawn(exit_on_terminate(Arc::clone(&host), exit_with_parent));
+    #[cfg(feature = "e2e")]
+    tokio::spawn(watch_drop_link(Arc::clone(&host)));
+    server::serve_http(host).await
+}
+
+/// End the agent's process group and exit on `SIGTERM`, `SIGINT`, or — with
+/// `with_parent` — once the host's parent is gone. Its agent runs in a
+/// session of its own, so it would otherwise outlive the host.
+async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut term), Ok(mut int)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) else {
+        tracing::warn!("agent host: cannot watch for SIGTERM");
+        return;
+    };
+    // SAFETY: `getppid(2)` has no preconditions.
+    let parent = unsafe { libc::getppid() };
+    let orphaned = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            // SAFETY: as above.
+            if with_parent && unsafe { libc::getppid() } != parent {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = term.recv() => tracing::info!("agent host: SIGTERM"),
+        _ = int.recv() => tracing::info!("agent host: SIGINT"),
+        () = orphaned => tracing::info!("agent host: its parent is gone"),
+    }
+    host.agent.kill_all();
+    std::process::exit(0);
+}
+
+/// In an `e2e` build: drop the link whenever [`E2E_DROP_LINK_FILE`]
+/// appears, and keep it down while the file exists ([`server`] refuses the
+/// upgrade meanwhile).
+#[cfg(feature = "e2e")]
+async fn watch_drop_link(host: Arc<Host>) {
+    let flag = host.options.state.join(E2E_DROP_LINK_FILE);
+    let status_path = host.options.state.join(E2E_STATUS_FILE);
+    let mut written = String::new();
+    loop {
+        if flag.exists() && host.attached() {
+            tracing::info!("agent host: e2e link cut");
+            host.drop_link();
+        }
+        let (state, generation) = host.agent.state();
+        let status = serde_json::json!({
+            "attached": host.attached(),
+            "attaches": host.attaches.load(Ordering::SeqCst),
+            "state": state,
+            "generation": generation,
+            "out_tail": host.link.out_range().1,
+            "in_applied": host.link.applied(),
+        })
+        .to_string();
+        if status != written {
+            let tmp = host.options.state.join(format!("{E2E_STATUS_FILE}.tmp"));
+            if std::fs::write(&tmp, &status).is_ok() && std::fs::rename(&tmp, &status_path).is_ok()
+            {
+                written = status;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Whether the e2e link cut holds the link down now.
+pub(crate) fn link_held_down(host: &Host) -> bool {
+    #[cfg(feature = "e2e")]
+    {
+        host.options.state.join(E2E_DROP_LINK_FILE).exists()
+    }
+    #[cfg(not(feature = "e2e"))]
+    {
+        let _ = host;
+        false
+    }
+}
+
+/// The state [`Hello`] reports.
+pub(crate) fn host_state(running: bool, started_any: bool) -> HostState {
+    match (running, started_any) {
+        (true, _) => HostState::Running,
+        (false, true) => HostState::Exited,
+        (false, false) => HostState::Empty,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_parses_tcp_and_absolute_unix_only() {
+        assert_eq!(
+            "tcp:127.0.0.1:0".parse::<Listen>(),
+            Ok(Listen::Tcp("127.0.0.1:0".parse().unwrap()))
+        );
+        assert_eq!(
+            "unix:/run/x.sock".parse::<Listen>(),
+            Ok(Listen::Unix(PathBuf::from("/run/x.sock")))
+        );
+        assert!("unix:rel.sock".parse::<Listen>().is_err());
+        assert!("0.0.0.0:80".parse::<Listen>().is_err());
+        assert!("tcp:nope".parse::<Listen>().is_err());
+    }
+
+    fn options() -> HostOptions {
+        HostOptions {
+            listen: Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: PathBuf::from("/nonexistent"),
+            hook_socket: PathBuf::from("/nonexistent/h.sock"),
+            home: PathBuf::from("/nonexistent"),
+            work: PathBuf::from("/nonexistent"),
+            agent_uid: None,
+            exe: PathBuf::from("/nonexistent"),
+            exit_with_parent: false,
+        }
+    }
+
+    fn attach(key: &str, link: u32, min_link: u32) -> Attach {
+        Attach {
+            link,
+            min_link,
+            daemon_version: "t".into(),
+            session_key: key.into(),
+            out_acked: 0,
+        }
+    }
+
+    /// The first attach claims the host; a later one must present the same
+    /// key, and a version with no overlap is refused before the key counts.
+    #[test]
+    fn the_first_attach_claims_the_host() {
+        let (host, _rx) = Host::new(options());
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        assert_eq!(host.admit(&attach(&a, 1, 1)), Ok(()));
+        assert_eq!(host.admit(&attach(&a, 1, 1)), Ok(()));
+        assert_eq!(
+            host.admit(&attach(&b, 1, 1)).unwrap_err().0,
+            LinkError::UNAUTHORIZED
+        );
+        assert_eq!(
+            host.admit(&attach(&a, 9, 9)).unwrap_err().0,
+            LinkError::INCOMPATIBLE
+        );
+        assert_eq!(
+            host.admit(&attach("short", 1, 1)).unwrap_err().0,
+            LinkError::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn host_state_reads_running_then_exited() {
+        assert_eq!(host_state(false, false), HostState::Empty);
+        assert_eq!(host_state(true, true), HostState::Running);
+        assert_eq!(host_state(false, true), HostState::Exited);
+    }
+}
