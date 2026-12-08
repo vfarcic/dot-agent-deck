@@ -246,6 +246,48 @@ async fn handle_connection(
         .expect("reply to scripted daemon request");
 }
 
+/// Scenario: Run each Substrate CLI command against a synthetic older daemon that omits its capability list. Each command exits 2 with an upgrade explanation, and the peer receives only handshakes, so no unsupported settings verb reaches it.
+#[spec("substrate/cli/002")]
+#[test]
+fn cli_002_substrate_commands_explain_an_older_daemon_and_exit_two() {
+    common::init_test_env();
+    let daemon = ScriptedDaemon::spawn(CapabilityScript::Silent);
+    for args in [
+        vec!["substrate", "show"],
+        vec![
+            "substrate",
+            "set",
+            "image",
+            "registry.example.test/agent:cli",
+        ],
+        vec!["substrate", "test"],
+    ] {
+        let output = std::process::Command::new(common::contained_deck_binary())
+            .args(&args)
+            .env_clear()
+            .env("HOME", daemon._dir.path())
+            .env("DOT_AGENT_DECK_STATE_DIR", daemon._dir.path())
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", daemon.path())
+            .env("OTEL_SDK_DISABLED", "true")
+            .output()
+            .expect("run Substrate CLI against synthetic older daemon");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(
+            stderr.contains("does not support Substrate settings")
+                && stderr.contains("older")
+                && stderr.contains("restart"),
+            "{stderr}"
+        );
+    }
+    let requests = daemon.requests();
+    assert!(!requests.is_empty(), "the CLI must reach the older daemon");
+    assert!(
+        requests.iter().all(|op| op == "hello"),
+        "unsupported verbs must not be sent: {requests:?}"
+    );
+}
+
 /// Scenario: Call the production project helpers against a socket peer that omits capabilities and prove its request log contains only Hello, then verify an advertising peer answers list-projects. Call the production restart helper against both an omitted capability field and a present set lacking restart-daemon; both must return Unsupported and log only Hello frames.
 #[spec("lifecycle/handshake/008")]
 #[test]

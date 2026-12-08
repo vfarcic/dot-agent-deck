@@ -16,6 +16,97 @@ use std::path::{Path, PathBuf};
 
 use spec::spec;
 
+/// Scenario: Start an isolated daemon without a cluster and set an image through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings and skipped checks.
+#[spec("substrate/cli/001")]
+#[test]
+fn cli_001_substrate_settings_round_trip_without_a_cluster() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let cli = |args: &[&str]| daemon.run_deck_cli(&daemon.home, args);
+    let output = cli(&[
+        "substrate",
+        "set",
+        "image",
+        "registry.example.test/agent:cli",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{}", text(&output));
+    let set: serde_json::Value = serde_json::from_slice(&output.stdout).expect("set JSON");
+    let output = cli(&["substrate", "show", "--json"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let shown: serde_json::Value = serde_json::from_slice(&output.stdout).expect("show JSON");
+    assert_eq!(
+        set, shown,
+        "set and show must return the daemon's same view"
+    );
+    let image = shown["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == "image")
+        .unwrap();
+    assert_eq!(image["value"], "registry.example.test/agent:cli");
+    assert_eq!(image["source"], "set");
+    let file = Path::new(shown["file"].as_str().expect("daemon settings path"));
+    assert!(
+        file.starts_with(&daemon.home),
+        "settings must belong to the isolated daemon: {}",
+        file.display()
+    );
+    let before = std::fs::read_to_string(file).expect("daemon wrote its file");
+    assert_eq!(
+        dot_agent_deck::substrate::settings::parse(&before)
+            .unwrap()
+            .image
+            .as_deref(),
+        Some("registry.example.test/agent:cli")
+    );
+    let refused = cli(&["substrate", "set", "size.memory", "lots"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("is not a size"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+
+    let tested = cli(&["substrate", "test", "--json"]);
+    assert_eq!(tested.status.code(), Some(1), "{}", text(&tested));
+    let report: serde_json::Value = serde_json::from_slice(&tested.stdout).expect("test JSON");
+    assert_eq!(report["ok"], false, "{report:#}");
+    let pieces = report["pieces"].as_array().unwrap();
+    let settings = pieces
+        .iter()
+        .find(|piece| piece["id"] == "settings")
+        .unwrap();
+    assert_eq!(settings["state"], "fail", "{report:#}");
+    assert_eq!(
+        settings["missing"],
+        serde_json::json!(["control_api", "router"])
+    );
+    for piece in pieces
+        .iter()
+        .filter(|piece| piece["id"] != "settings" && piece["id"] != "router_scope")
+    {
+        assert_eq!(piece["state"], "skipped", "{report:#}");
+    }
+    let human = cli(&["substrate", "test"]);
+    let output = String::from_utf8_lossy(&human.stdout);
+    assert_eq!(human.status.code(), Some(1));
+    for expected in [
+        "[FAIL] Settings: Not set: control_api, router.",
+        "Set each one with",
+        "[skip] Cluster:",
+        "[note] Router identity's reach:",
+        "The deck cannot use Substrate yet:",
+    ] {
+        assert!(
+            output.contains(expected),
+            "missing {expected:?}: {}",
+            text(&human)
+        );
+    }
+}
+
 /// The developer cluster's details, from the env file
 /// `scripts/substrate-kind.sh up` writes beside the kubeconfig.
 struct KindCluster {
