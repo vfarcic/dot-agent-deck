@@ -300,6 +300,20 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
   },
 };
 
+/**
+ * Why a change is unconfirmed when the daemon wrote it and closed the
+ * connection without answering: the Rust client's `ClientError::Unanswered`
+ * around its `Malformed` read, as the TUI capture's daemon makes it
+ * (`substrate-unconfirmed`).
+ */
+const FIXTURE_LOST_REPLY =
+  "no answer was read after the request was sent (malformed daemon response: daemon closed connection before sending RESP); unknown whether the daemon acted on it";
+
+/** The bridge's sentence for an unconfirmed change (`save_unconfirmed_sentence` in src/substrate/mod.rs), for a lost reply. */
+export function fixtureUnconfirmed(key: string): string {
+  return `${key} was not confirmed: ${FIXTURE_LOST_REPLY}. It may or may not have been saved; the settings shown are read again from the deck.`;
+}
+
 /** A daemon report as the Rust bridge hands it to the webview: each piece with its label and mark, and the verdict. */
 function bridged(report: DaemonReport): SubstrateReport {
   return {
@@ -315,11 +329,19 @@ function bridged(report: DaemonReport): SubstrateReport {
  * daemon's piece order and wording for a deck that is missing settings, and
  * `older` decks (every deck, when `true`) answering as a daemon that predates
  * the settings. `checkReport` makes every check answer that report instead,
- * and a save of a key in `heldSaves` is sent and never answered, as a daemon
- * still writing it would leave it.
+ * a save of a key in `heldSaves` is sent and never answered, as a daemon
+ * still writing it would leave it, and a save of a key in `unansweredSaves`
+ * is stored and answered as unconfirmed, as the bridge answers a write whose
+ * reply was lost.
  */
 export function fixtureSubstrateApi(
-  options: { older?: boolean | ReadonlySet<string>; file?: string; checkReport?: FixtureCheckReport; heldSaves?: ReadonlySet<string> } = {},
+  options: {
+    older?: boolean | ReadonlySet<string>;
+    file?: string;
+    checkReport?: FixtureCheckReport;
+    heldSaves?: ReadonlySet<string>;
+    unansweredSaves?: ReadonlySet<string>;
+  } = {},
 ): SubstrateApi {
   const stored = new Map<string, Map<string, string>>();
   const file = options.file ?? "/home/dev/.config/dot-agent-deck/substrate.toml";
@@ -356,6 +378,7 @@ export function fixtureSubstrateApi(
       } else {
         of(deckId).delete(key);
       }
+      if (options.unansweredSaves?.has(key)) return { state: "unconfirmed", message: fixtureUnconfirmed(key) };
       return { state: "answered", answer: view(deckId) };
     },
     async test(deckId) {

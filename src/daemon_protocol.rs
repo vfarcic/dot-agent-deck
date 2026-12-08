@@ -9646,6 +9646,12 @@ async fn handle_connection(
                     Err(_) => AttachResponse::err("the Substrate setting was not saved"),
                 }
             };
+            // The docs screenshots' lost reply: the change is written and
+            // the connection closes without its answer.
+            #[cfg(feature = "e2e")]
+            if resp.ok && crate::substrate::test_hooks::set_unanswered().await {
+                return Ok(());
+            }
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection => {
