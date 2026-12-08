@@ -11,7 +11,9 @@
  *
  * Once Save is sent, the edit cannot be cancelled until the daemon answers,
  * as in the TUI: the daemon may already have written it. A save's answer
- * changes only the edit that sent it.
+ * changes only the edit that sent it. A save that got no answer in time is
+ * not called refused: as in the TUI, the panel says it was not confirmed,
+ * closes the edit and reads the stored settings again.
  *
  * What it shows is what the TUI's Substrate connection form shows, in the same
  * words: each setting with its value and where the value comes from (`set`,
@@ -67,6 +69,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const [edit, setEdit] = useState<Edit | undefined>(undefined);
   const [saved, setSaved] = useState<string | undefined>(undefined);
+  /** The last save the daemon did not confirm, in the TUI's words. */
+  const [unconfirmed, setUnconfirmed] = useState<string | undefined>(undefined);
   const [check, setCheck] = useState<Check>({ state: "idle" });
   const [testAsked, setTestAsked] = useState(false);
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
@@ -80,6 +84,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     setLoaded({ state: "loading" });
     setEdit(undefined);
     setSaved(undefined);
+    setUnconfirmed(undefined);
     setCheck({ state: "idle" });
     // A check asked for by voice was for the deck shown then: choosing
     // another deck drops it. (On the first reading this runs before the
@@ -139,12 +144,30 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     const current = () => asked === generation.current && round === saveRound.current;
     const { key, value } = edit;
     setEdit({ ...edit, saving: true, refusal: undefined });
+    setUnconfirmed(undefined);
     api.set(shownDeck, key, value).then(
       (reply) => {
         if (!current()) return;
         if (reply.state === "unsupported") {
           setEdit(undefined);
           setLoaded({ state: "unsupported", message: reply.message });
+          return;
+        }
+        if (reply.state === "unconfirmed") {
+          // The daemon may have written it: say so, close the edit and show
+          // what is stored, as the TUI does.
+          setUnconfirmed(reply.message);
+          setEdit(undefined);
+          setCheck({ state: "idle" });
+          api.settings(shownDeck).then(
+            (stored) => {
+              if (asked !== generation.current) return;
+              setLoaded(stored.state === "unsupported" ? { state: "unsupported", message: stored.message } : { state: "ready", view: stored.answer });
+            },
+            (error: unknown) => {
+              if (asked === generation.current) setLoaded({ state: "failed", reason: reasonOf(error) });
+            },
+          );
           return;
         }
         const entry = reply.answer.entries.find((e) => e.key === key);
@@ -162,6 +185,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
 
   const beginEdit = (entry: SubstrateEntry) => {
     setSaved(undefined);
+    setUnconfirmed(undefined);
     // Start from the stored value; a default is not stored, so saving an
     // untouched edit does not pin it.
     setEdit({ key: entry.key, value: entry.source === "set" ? (entry.value ?? "") : "", saving: false });
@@ -302,7 +326,14 @@ export function SubstratePanel(_props: SettingsPanelProps) {
               <span>{`Problem: ${problem}`}</span>
             </p>
           ))}
-          {saved && <p className="settings-hint" role="status">{saved}</p>}
+          {unconfirmed ? (
+            <p className="settings-error" role="alert" data-testid="substrate-unconfirmed">
+              <AlertTriangle size={13} />
+              <span>{unconfirmed}</span>
+            </p>
+          ) : (
+            saved && <p className="settings-hint" role="status">{saved}</p>
+          )}
 
           <div className="substrate-check-head">
             <button

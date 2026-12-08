@@ -38,7 +38,10 @@
 //! states are tested without a cluster; [`run`] connects the pieces.
 
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use serde::{Deserialize, Serialize};
 
@@ -52,10 +55,19 @@ use super::settings::{Resolved, SubstrateSettings};
 pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long reading the kubeconfig (with the files it names) or the token
-/// file may take. The reads run off the async runtime, so a file on a
-/// stalled mount holds a blocking thread, not the daemon's workers, and the
-/// check reports it and moves on.
+/// file may take, waiting for a free [`FILE_WORKERS`] slot included. The
+/// reads run off the async runtime, so a file on a stalled mount holds a
+/// blocking thread, not the daemon's workers, and the check reports it and
+/// moves on.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many credential-file reads may run at once, over every check on the
+/// daemon. A read that outlives [`FILE_TIMEOUT`] keeps its slot until it
+/// really ends, so reads stuck on a stalled mount cannot pile up in the
+/// runtime's shared blocking pool however often the check is retried: once
+/// the slots are all held, a check waits for one within its timeout and then
+/// reports that earlier reads are still stuck.
+pub const FILE_WORKERS: usize = 2;
 
 /// How long the whole check may take on the daemon. The clients wait
 /// [`super::TEST_TIMEOUT`], longer than this, so a check that runs to its
@@ -257,6 +269,7 @@ pub fn kube_failure(id: PieceId, error: &KubeError) -> CheckPiece {
             PieceId::ControlApi => "Substrate does not seem to be installed in this cluster: install it with its own installer.".to_string(),
             _ => "The cluster does not serve what the deck needs; check the Kubernetes version Substrate requires.".to_string(),
         },
+        KubeError::Conflict(_) => "An object of the name the deck chose already exists, and the deck left it alone; test again (each test chooses a new name).".to_string(),
         KubeError::Api(_) => "Test again; if it keeps failing, the message above is the cluster's own.".to_string(),
     };
     CheckPiece::fail(id, message, remedy)
@@ -603,15 +616,42 @@ pub async fn run(
 
 /// The connection pieces, within `budget`: past it, the piece that was
 /// running fails and the rest are skipped. Cancelling the pieces runs their
-/// cleanup (the router identity's request is deleted on drop).
+/// cleanup (the router identity's request is deleted on drop, in the
+/// background), and a request whose delete had not answered is named in
+/// the report with how to delete it by hand.
 async fn run_within(budget: Duration, r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiece>) {
-    if tokio::time::timeout(budget, run_connection(r, env, pieces))
+    let outstanding = cluster::OutstandingRequest::default();
+    if tokio::time::timeout(budget, run_connection(r, env, &outstanding, pieces))
         .await
         .is_ok()
     {
         return;
     }
     out_of_time(budget, pieces);
+    if let Some(name) = outstanding.name() {
+        note_unconfirmed_delete(pieces, &name);
+    }
+}
+
+/// After [`out_of_time`]: the router identity's request `name` may still be
+/// in the cluster, because the check stopped before its delete answered.
+pub fn note_unconfirmed_delete(pieces: &mut [CheckPiece], name: &str) {
+    let Some(piece) = pieces.iter_mut().find(|p| p.id == PieceId::RouterIdentity) else {
+        return;
+    };
+    piece.message.push_str(&format!(
+        " Its PodCertificateRequest {name} was still being deleted when the check stopped, so its deletion is unconfirmed; the daemon goes on deleting it in the background."
+    ));
+    let remedy = piece.remedy.take().unwrap_or_default();
+    piece.remedy = Some(
+        format!(
+            "{remedy} If `kubectl -n {ns} get podcertificaterequest {name}` still finds it, {}",
+            not_deleted_remedy(name),
+            ns = cluster::SYSTEM_NAMESPACE
+        )
+        .trim()
+        .to_string(),
+    );
 }
 
 /// `pieces` completed after the check ran out of `budget`.
@@ -645,13 +685,63 @@ pub fn out_of_time(budget: Duration, pieces: &mut Vec<CheckPiece>) {
     }
 }
 
-/// `work` on a blocking thread, waited for at most [`FILE_TIMEOUT`]; `None`
-/// when it did not finish (it keeps its thread until it does, but the check
-/// goes on) or panicked.
-async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    match tokio::time::timeout(FILE_TIMEOUT, tokio::task::spawn_blocking(work)).await {
-        Ok(Ok(value)) => Some(value),
-        _ => None,
+/// Why [`off_runtime`] has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stalled {
+    /// Every [`FILE_WORKERS`] slot stayed held by earlier reads.
+    Busy,
+    /// The work did not finish in time (it keeps its thread and its slot
+    /// until it does, but the check goes on), or panicked.
+    Unfinished,
+}
+
+impl Stalled {
+    /// Why reading `what` has no answer, for the report.
+    fn reason(self, what: &str) -> String {
+        let secs = FILE_TIMEOUT.as_secs();
+        match self {
+            Self::Busy => format!(
+                "reading {what} could not start within {secs}s: earlier reads of credential files are still stuck (is a mount stalled?)"
+            ),
+            Self::Unfinished => format!("reading {what} did not finish within {secs}s"),
+        }
+    }
+}
+
+/// The slots every check's credential-file reads share.
+fn file_workers() -> &'static Arc<Semaphore> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(Semaphore::new(FILE_WORKERS)))
+}
+
+/// `work` on a blocking thread, in one of the [`FILE_WORKERS`] slots,
+/// waited for (the slot included) at most [`FILE_TIMEOUT`].
+async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Stalled> {
+    off_runtime_in(file_workers(), FILE_TIMEOUT, work).await
+}
+
+/// [`off_runtime`] with its slots and its limit given. The slot's permit is
+/// moved into the blocking closure, so it is held until the work really
+/// ends, not until the caller stops waiting.
+async fn off_runtime_in<T: Send + 'static>(
+    slots: &Arc<Semaphore>,
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Stalled> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let permit = match tokio::time::timeout_at(deadline, slots.clone().acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) | Err(_) => return Err(Stalled::Busy),
+    };
+    let job = tokio::task::spawn_blocking(move || {
+        let _slot = permit;
+        work()
+    });
+    match tokio::time::timeout_at(deadline, job).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(Stalled::Unfinished),
     }
 }
 
@@ -661,7 +751,12 @@ fn skip_rest(pieces: &mut Vec<CheckPiece>, from: &[PieceId], why: &str) {
     }
 }
 
-async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiece>) {
+async fn run_connection(
+    r: &Resolved,
+    env: &CheckEnv,
+    outstanding: &cluster::OutstandingRequest,
+    pieces: &mut Vec<CheckPiece>,
+) {
     use PieceId::*;
     // Kubeconfig.
     let paths = kube::kubeconfig_paths(
@@ -693,12 +788,7 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
         let context = r.context.clone();
         off_runtime(move || kube::load_kubeconfigs(&paths, context.as_deref()))
             .await
-            .unwrap_or_else(|| {
-                Err(KubeError::KubeconfigInvalid(format!(
-                    "reading {named} did not finish within {}s",
-                    FILE_TIMEOUT.as_secs()
-                )))
-            })
+            .unwrap_or_else(|stalled| Err(KubeError::KubeconfigInvalid(stalled.reason(&named))))
     };
     let cfg = match loaded {
         Ok(cfg) => cfg,
@@ -770,8 +860,9 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
     }
 
     // Router identity, then the router.
-    let (piece, identity) =
-        identity_report(cluster::request_router_identity(&kube, IDENTITY_TIMEOUT).await);
+    let (piece, identity) = identity_report(
+        cluster::request_router_identity_tracked(&kube, IDENTITY_TIMEOUT, outstanding).await,
+    );
     pieces.push(piece);
     match (identity, &ca, &r.router) {
         (_, _, None) => pieces.push(CheckPiece::skipped(
@@ -819,13 +910,10 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
                 let file = file.clone();
                 off_runtime(move || kube::read_regular_file(&file, kube::MAX_CREDENTIAL_BYTES))
                     .await
-                    .unwrap_or_else(|| {
+                    .unwrap_or_else(|stalled| {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
-                            format!(
-                                "reading it did not finish within {}s",
-                                FILE_TIMEOUT.as_secs()
-                            ),
+                            stalled.reason("it"),
                         ))
                     })
             };
@@ -1100,6 +1188,83 @@ mod tests {
         ] {
             assert_eq!(state(id), Some(PieceState::Skipped), "{id:?}");
         }
+    }
+
+    /// A check that stopped while its router identity request was still
+    /// being deleted names the request, says its deletion is unconfirmed,
+    /// and gives the command that deletes it by hand.
+    #[test]
+    fn a_check_out_of_time_names_a_request_whose_delete_is_unconfirmed() {
+        let mut pieces = vec![
+            CheckPiece::pass(PieceId::Kubeconfig, "ok"),
+            CheckPiece::pass(PieceId::Cluster, "ok"),
+            CheckPiece::pass(PieceId::ControlApi, "ok"),
+            CheckPiece::pass(PieceId::Atespace, "ok"),
+        ];
+        out_of_time(CHECK_BUDGET, &mut pieces);
+        note_unconfirmed_delete(&mut pieces, "dot-agent-deck-0123456789abcdef");
+        let piece = pieces
+            .iter()
+            .find(|p| p.id == PieceId::RouterIdentity)
+            .unwrap();
+        assert_eq!(piece.state, PieceState::Fail);
+        assert!(
+            piece.message.contains("The check stopped here"),
+            "{piece:?}"
+        );
+        assert!(
+            piece.message.contains("dot-agent-deck-0123456789abcdef")
+                && piece.message.contains("unconfirmed"),
+            "{piece:?}"
+        );
+        let remedy = piece.remedy.clone().unwrap_or_default();
+        assert!(
+            remedy.contains(
+                "kubectl -n ate-system delete podcertificaterequest dot-agent-deck-0123456789abcdef"
+            ),
+            "{remedy}"
+        );
+    }
+
+    /// Reads that outlive their deadline keep their slot until they really
+    /// end: retried checks cannot start more blocked reads than there are
+    /// slots, they report that earlier reads are stuck, and a slot frees up
+    /// once its read ends.
+    #[tokio::test]
+    async fn timed_out_reads_cannot_pile_up_past_the_slots() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let slots = Arc::new(Semaphore::new(1));
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let stuck = Arc::new(std::sync::Mutex::new(stuck));
+        let limit = Duration::from_millis(100);
+        let mut answers = Vec::new();
+        for _ in 0..4 {
+            let started = started.clone();
+            let stuck = stuck.clone();
+            answers.push(
+                off_runtime_in(&slots, limit, move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let _ = stuck.lock().unwrap().recv();
+                })
+                .await,
+            );
+        }
+        assert_eq!(answers[0], Err(Stalled::Unfinished));
+        assert!(
+            answers[1..].iter().all(|a| *a == Err(Stalled::Busy)),
+            "{answers:?}"
+        );
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "a retry started another blocked read"
+        );
+        assert!(Stalled::Busy.reason("x").contains("still stuck"));
+
+        release.send(()).unwrap();
+        let answer = off_runtime_in(&slots, Duration::from_secs(5), || 7).await;
+        assert_eq!(answer, Ok(7));
     }
 
     #[test]

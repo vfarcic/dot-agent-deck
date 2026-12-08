@@ -136,6 +136,36 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(test).toHaveBeenCalledWith("deck-build");
   });
 
+  /** Scenario: the deck writes the new image but its answer misses the deadline; the panel says the save was not confirmed rather than refused, closes the edit and shows the value the deck has stored. */
+  it("reports a save with no answer as unconfirmed and shows the stored value", async () => {
+    // The deck: what it stores. The panel's api writes to it, but answers
+    // the write as unconfirmed, as when the deck's answer is lost.
+    const deck = fixtureSubstrateApi();
+    const message = "image was not confirmed: the deck did not answer within 15s. It may or may not have been saved; the settings shown are read again from the deck.";
+    const api: SubstrateApi = {
+      settings: (deckId) => deck.settings(deckId),
+      set: async (deckId, key, value) => {
+        await deck.set(deckId, key, value);
+        return { state: "unconfirmed", message };
+      },
+      test: (deckId) => deck.test(deckId),
+    };
+    const settings = vi.spyOn(api, "settings");
+    await renderPanel(bridge(api));
+
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: IMAGE } });
+    const reads = settings.mock.calls.length;
+    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
+
+    expect(screen.getByTestId("substrate-unconfirmed")).toHaveTextContent(message);
+    expect(screen.queryByText(/was not saved/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("New value for image")).not.toBeInTheDocument();
+    expect(settings.mock.calls.length).toBe(reads + 1);
+    expect(row("image")).toHaveTextContent(IMAGE);
+    expect(within(row("image")).getByText("set", { exact: true })).toBeVisible();
+  });
+
   /** Scenario: Save is pressed and the daemon has not answered yet; Cancel and Escape do nothing, the edit stays open saving, and the daemon's answer closes it as saved. */
   it("cannot cancel an edit whose save was sent", async () => {
     const api = fixtureSubstrateApi();

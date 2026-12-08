@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import reports from "../../../tests/fixtures/substrate-check-reports.json";
-import { FIXTURE_CHECK_REPORTS, fixtureSubstrateApi, substrateDeckChoices } from "./substrate";
+import { FIXTURE_CHECK_REPORTS, fixtureSubstrateApi, normalizeSetReply, substrateDeckChoices } from "./substrate";
 
 const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
@@ -69,5 +69,15 @@ describe("the Substrate fixture (PRD #2662)", () => {
     await expect(api.set("deck", "router", "router.example.test:443")).resolves.toMatchObject({ state: "answered" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(answered).toBe(false);
+  });
+});
+
+describe("normalizeSetReply (PRD #2662)", () => {
+  /** Scenario: the bridge answers a change it could not confirm; the panel reads it as unconfirmed with the bridge's sentence, and still reads an answered change as before. */
+  it("reads an unconfirmed change and an answered one", () => {
+    expect(normalizeSetReply({ state: "unconfirmed", message: "image was not confirmed: x." })).toEqual({ state: "unconfirmed", message: "image was not confirmed: x." });
+    const answered = normalizeSetReply({ state: "answered", answer: { file: "f", entries: [], problems: [] } });
+    expect(answered).toEqual({ state: "answered", answer: { file: "f", entries: [], problems: [] } });
+    expect(() => normalizeSetReply({ state: "other" })).toThrow();
   });
 });

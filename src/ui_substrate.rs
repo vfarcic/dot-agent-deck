@@ -77,13 +77,25 @@ enum Answer {
     Saved {
         round: u64,
         key: String,
-        result: Result<GatedQuery<SubstrateSettingsView>, String>,
+        result: Result<GatedQuery<SubstrateSettingsView>, SaveFailure>,
     },
     /// The check asked for as check number `round`.
     Tested {
         round: u64,
         result: Result<GatedQuery<SubstrateTestReport>, String>,
     },
+}
+
+/// Why a save has no answer the form can show.
+#[derive(Debug)]
+enum SaveFailure {
+    /// Nothing was saved: the daemon refused it in its own words, or could
+    /// not be reached at all.
+    Refused(String),
+    /// The request went out, or may have, and no readable answer came back:
+    /// it may or may not have been saved. The form says so and reads the
+    /// stored settings again.
+    Unconfirmed(String),
 }
 
 /// The form's state, kept on `UiState` while the TUI runs.
@@ -225,6 +237,24 @@ fn reason(error: ClientError) -> String {
     }
 }
 
+/// A save's answer within `timeout`, a failure classified by whether the
+/// daemon may have written it ([`crate::substrate::save_unconfirmed`]).
+async fn bounded_save<T>(
+    timeout: Duration,
+    future: impl std::future::Future<Output = Result<T, ClientError>>,
+) -> Result<T, SaveFailure> {
+    match tokio::time::timeout(timeout, future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) if crate::substrate::save_unconfirmed(&error) => {
+            Err(SaveFailure::Unconfirmed(error.to_string()))
+        }
+        Ok(Err(error)) => Err(SaveFailure::Refused(reason(error))),
+        Err(_) => Err(SaveFailure::Unconfirmed(
+            crate::substrate::save_not_answered(timeout),
+        )),
+    }
+}
+
 /// `future`'s answer within `timeout`, with a failure as a sentence.
 async fn bounded<T>(
     timeout: Duration,
@@ -235,6 +265,16 @@ async fn bounded<T>(
         Ok(Err(error)) => Err(reason(error)),
         Err(_) => Err("the deck did not answer in time".into()),
     }
+}
+
+/// Ask the attached daemon for its settings again, keeping what the form
+/// shows until they arrive.
+fn reload(form: &SubstrateForm) {
+    form.send(|client| {
+        Box::pin(async move {
+            Answer::Loaded(bounded(SETTINGS_TIMEOUT, client.substrate_settings()).await)
+        })
+    });
 }
 
 /// Open the form and ask the attached daemon for its settings.
@@ -321,11 +361,29 @@ pub(super) fn drain(ui: &mut UiState) {
             }
             Answer::Saved {
                 key,
-                result: Err(why),
+                result: Err(SaveFailure::Refused(why)),
                 ..
             } => {
                 form.refusal = Some(format!("{key} was not saved: {why}"));
                 form.saving = false;
+            }
+            // The daemon may have written it: say so, close the edit and
+            // show the stored settings, as the desktop app does.
+            Answer::Saved {
+                key,
+                result: Err(SaveFailure::Unconfirmed(why)),
+                ..
+            } => {
+                form.refusal = Some(crate::substrate::save_unconfirmed_sentence(&key, &why));
+                form.editing = None;
+                form.saving = false;
+                form.saved = None;
+                // A report from before may no longer be about the settings.
+                form.report = None;
+                form.test_failed = None;
+                form.check_round += 1;
+                form.testing = false;
+                reload(form);
             }
             Answer::Tested { round, .. } if round != form.check_round => {}
             Answer::Tested {
@@ -476,7 +534,8 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             form.send(move |client| {
                 Box::pin(async move {
                     let result =
-                        bounded(SETTINGS_TIMEOUT, client.set_substrate_setting(&key, &value)).await;
+                        bounded_save(SETTINGS_TIMEOUT, client.set_substrate_setting(&key, &value))
+                            .await;
                     Answer::Saved { round, key, result }
                 })
             });
@@ -981,7 +1040,7 @@ mod tests {
                 Answer::Saved {
                     round: 0,
                     key: "size.memory".into(),
-                    result: Err("\"lots\" is not a usable size".into()),
+                    result: Err(SaveFailure::Refused("\"lots\" is not a usable size".into())),
                 },
             ))
             .unwrap();
@@ -992,6 +1051,87 @@ mod tests {
             ui.substrate.refusal.as_deref(),
             Some("size.memory was not saved: \"lots\" is not a usable size")
         );
+    }
+
+    /// The daemon writes the change and its answer misses the deadline: the
+    /// save is unconfirmed, not refused, and says it may have been saved.
+    #[tokio::test]
+    async fn a_save_whose_answer_misses_the_deadline_is_unconfirmed() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let committed = Arc::new(AtomicBool::new(false));
+        let daemon = {
+            let committed = committed.clone();
+            async move {
+                committed.store(true, Ordering::SeqCst);
+                std::future::pending::<Result<(), ClientError>>().await
+            }
+        };
+        let late = bounded_save(Duration::from_millis(20), daemon).await;
+        assert!(committed.load(Ordering::SeqCst));
+        assert!(
+            matches!(&late, Err(SaveFailure::Unconfirmed(why)) if why == "the deck did not answer within 0s"),
+            "{late:?}"
+        );
+        let cut = bounded_save(Duration::from_secs(1), async {
+            Err::<(), _>(ClientError::Unanswered("the connection broke".into()))
+        })
+        .await;
+        assert!(matches!(cut, Err(SaveFailure::Unconfirmed(_))), "{cut:?}");
+        let refused = bounded_save(Duration::from_secs(1), async {
+            Err::<(), _>(ClientError::Server("not a size".into()))
+        })
+        .await;
+        assert!(
+            matches!(&refused, Err(SaveFailure::Refused(why)) if why == "not a size"),
+            "{refused:?}"
+        );
+    }
+
+    /// An unconfirmed save closes the edit, says it was not confirmed (not
+    /// "not saved"), and drops a report that may be about the settings
+    /// before it, as the desktop app does.
+    #[test]
+    fn an_unconfirmed_save_closes_the_edit_and_says_it_may_have_been_saved() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.substrate.editing = Some("img@sha256:1".into());
+        ui.substrate.saving = true;
+        ui.substrate.report = Some(tested(true));
+        let generation = ui.substrate.generation;
+        let round = ui.substrate.save_round;
+        ui.substrate
+            .tx
+            .send((
+                generation,
+                Answer::Saved {
+                    round,
+                    key: "image".into(),
+                    result: Err(SaveFailure::Unconfirmed(
+                        "the deck did not answer within 15s".into(),
+                    )),
+                },
+            ))
+            .unwrap();
+        drain(&mut ui);
+        assert!(ui.substrate.editing.is_none());
+        assert!(!ui.substrate.saving);
+        assert!(ui.substrate.report.is_none());
+        assert_eq!(
+            ui.substrate.refusal.as_deref(),
+            Some(
+                crate::substrate::save_unconfirmed_sentence(
+                    "image",
+                    "the deck did not answer within 15s"
+                )
+                .as_str()
+            )
+        );
+        let said = ui.substrate.refusal.clone().unwrap();
+        assert!(said.starts_with("image was not confirmed:"), "{said}");
+        assert!(!said.contains("was not saved"), "{said}");
     }
 
     #[test]
@@ -1163,7 +1303,11 @@ mod tests {
         ui.substrate.editing = Some("new".into());
         let view = ui.substrate.settings.clone().unwrap();
         let generation = ui.substrate.generation;
-        for result in [Err("refused".to_string()), Ok(GatedQuery::Answered(view))] {
+        for result in [
+            Err(SaveFailure::Refused("refused".to_string())),
+            Err(SaveFailure::Unconfirmed("no answer".to_string())),
+            Ok(GatedQuery::Answered(view)),
+        ] {
             ui.substrate
                 .tx
                 .send((

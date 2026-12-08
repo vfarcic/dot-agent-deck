@@ -26,8 +26,10 @@
 # and the router at the KinD node's address on the kind network, which Docker
 # Engine on Linux routes to the host; Docker Desktop (macOS, and Docker
 # Desktop on Linux or Windows) keeps that network inside its own VM. `up` and
-# `atespace` refuse another OS, and `up` refuses a node address this machine
-# cannot reach.
+# `atespace` refuse another OS, and a Docker engine that is Docker Desktop or
+# is not on this machine, before they create or change anything; `up` also
+# refuses, before writing the env file, a node address this machine cannot
+# reach.
 #
 # Ownership: up records the cluster it creates (its node container's id) in
 # owner-<cluster> beside the kubeconfig, and up and down act only on a cluster
@@ -115,6 +117,30 @@ die() { printf '[substrate-kind] error: %s\n' "$*" >&2; exit 1; }
 refuse_non_linux() {
   [[ "$(uname -s)" == "Linux" ]] ||
     die "this script supports Linux with Docker Engine only, not $(uname -s): Docker Desktop keeps the kind network, and the node address the deck would be given, inside its own VM, where the deck cannot reach the control API or the router (docs/develop/substrate-kind.md)"
+}
+
+# Docker Engine on this machine only (see "Platform" above), checked before
+# anything is created: Docker Desktop for Linux passes the OS check, but keeps
+# the kind network inside its VM, and a remote engine (a tcp:// or ssh://
+# DOCKER_HOST or context) puts the node on another machine.
+refuse_unsupported_docker() {
+  command -v docker >/dev/null 2>&1 || die "docker is required and not on PATH"
+  local os ostype endpoint
+  os="$(docker info --format '{{.OperatingSystem}}' 2>/dev/null)" ||
+    die "cannot reach the Docker engine (docker info failed); start Docker Engine, then run this again"
+  ostype="$(docker info --format '{{.OSType}}' 2>/dev/null || true)"
+  case "${os}" in
+    *"Docker Desktop"*)
+      die "the active Docker engine is Docker Desktop (${os}), which keeps the kind network, and the node address the deck would be given, inside its own VM; switch to a local Docker Engine (docker context use default) and run this again (docs/develop/substrate-kind.md)" ;;
+  esac
+  [[ "${ostype}" == "linux" ]] ||
+    die "the active Docker engine runs ${ostype:-an unknown OS}, not Linux; this script needs a local Docker Engine on Linux (docs/develop/substrate-kind.md)"
+  endpoint="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)}"
+  case "${endpoint}" in
+    unix://*) ;;
+    *)
+      die "the active Docker engine is at ${endpoint:-an unknown endpoint}, not a local socket; the KinD node would run on another machine, whose kind network the deck cannot reach. Use a local Docker Engine (docker context use default, or unset DOCKER_HOST) and run this again" ;;
+  esac
 }
 
 # Whether this machine can open a TCP connection to $1:$2, trying for up to
@@ -347,7 +373,7 @@ write_env_file() {
   done
   # One NAME=value per line, read as data (docs/develop/substrate-kind.md):
   # a value holding a line break would end its line early.
-  for value in "${CLUSTER}" "${KUBECONFIG}" "${CONTEXT}" "${ATESPACE}"; do
+  for value in "${CLUSTER}" "${KUBECONFIG}" "${CONTEXT}" "${ATESPACE}" "${REGISTRY_PORT}"; do
     [[ "${value}" != *$'\n'* ]] || die "a setting holds a line break, which the env file cannot carry: ${value}"
   done
   cat >"${ENV_FILE}" <<EOF
@@ -359,6 +385,7 @@ DAD_SUBSTRATE_KIND_CONTEXT=${CONTEXT}
 DAD_SUBSTRATE_KIND_CONTROL_API=${ip}:${API_NODE_PORT}
 DAD_SUBSTRATE_KIND_ROUTER=${ip}:${ROUTER_NODE_PORT}
 DAD_SUBSTRATE_KIND_ATESPACE=${ATESPACE}
+DAD_SUBSTRATE_KIND_REGISTRY=localhost:${REGISTRY_PORT}
 DAD_SUBSTRATE_KIND_SUBSTRATE_VERSION=${SUBSTRATE_VERSION}
 EOF
   chmod 600 "${ENV_FILE}" "${KUBECONFIG}"
@@ -377,6 +404,7 @@ ensure_atespace() {
 
 cmd_up() {
   refuse_non_linux
+  refuse_unsupported_docker
   refuse_tmpfs
   ensure_tools
   ensure_source
@@ -489,6 +517,7 @@ case "${1:-}" in
   atespace)
     [[ -n "${2:-}" ]] || die "usage: $0 atespace <name>"
     refuse_non_linux
+    refuse_unsupported_docker
     ensure_tools
     ensure_source
     cluster_exists || die "no cluster named ${CLUSTER}; run up first"

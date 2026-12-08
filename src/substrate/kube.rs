@@ -20,7 +20,8 @@
 //! `current-context` sets it, and the first file to name a context, cluster
 //! or user supplies it. Every file is read only when it is a regular file of
 //! a bounded size ([`read_regular_file`]): a FIFO, a device or a directory
-//! named as a credential is refused rather than read. These fields are refused
+//! named as a credential is refused rather than read. The kubeconfig files
+//! together are bounded too ([`MAX_KUBECONFIG_TOTAL_BYTES`]). These fields are refused
 //! with their name rather than ignored: the cluster's `tls-server-name`,
 //! `proxy-url` and `insecure-skip-tls-verify: true`, and the user's
 //! `auth-provider`, `username`/`password`, the impersonation fields (`as`,
@@ -42,9 +43,23 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(30);
 /// The largest kubeconfig file the deck reads.
 pub const MAX_KUBECONFIG_BYTES: u64 = 16 << 20;
+/// The most kubeconfig bytes the deck reads in all, over every file
+/// `KUBECONFIG` names: a merged kubeconfig gets the budget of one file.
+pub const MAX_KUBECONFIG_TOTAL_BYTES: u64 = MAX_KUBECONFIG_BYTES;
 /// The largest file a kubeconfig names (a CA, a client certificate or key,
 /// a token file), and the largest control API token file.
 pub const MAX_CREDENTIAL_BYTES: u64 = 1 << 20;
+
+fn not_regular() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a regular file")
+}
+
+fn too_large(max: u64) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("it is larger than {max} bytes"),
+    )
+}
 
 /// The bytes of the regular file at `path`, at most `max` of them. Anything
 /// else — a FIFO, a socket, a device, a directory — is refused before it is
@@ -52,32 +67,43 @@ pub const MAX_CREDENTIAL_BYTES: u64 = 1 << 20;
 /// writes, and a file larger than `max` is refused rather than read whole.
 /// A missing file keeps [`std::io::ErrorKind::NotFound`].
 pub fn read_regular_file(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let not_regular =
-        || std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a regular file");
-    let too_large = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("it is larger than {max} bytes"),
-        )
-    };
     let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
         return Err(not_regular());
     }
     if meta.len() > max {
-        return Err(too_large());
+        return Err(too_large(max));
     }
-    let file = std::fs::File::open(path)?;
-    // What was opened, not what was looked at: the path may have been
-    // replaced in between.
-    if !file.metadata()?.is_file() {
+    read_opened_regular_file(path, max)
+}
+
+/// Open `path` and read it when what was opened is a regular file of at
+/// most `max` bytes. The path may have been replaced since
+/// [`read_regular_file`] looked at it, so the type is checked on the opened
+/// descriptor; on Unix the open does not block (`O_NONBLOCK`), so a FIFO
+/// swapped in returns at once and is refused instead of waiting for a
+/// writer. `O_NONBLOCK` changes nothing for a regular file's reads.
+fn read_opened_regular_file(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(not_regular());
+    }
+    if meta.len() > max {
+        return Err(too_large(max));
     }
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        return Err(too_large());
+        return Err(too_large(max));
     }
     Ok(bytes)
 }
@@ -101,6 +127,9 @@ pub enum KubeError {
     Forbidden(String),
     /// The resource or API is not there (404).
     NotFound(String),
+    /// A create named an object that already exists (409): the API server
+    /// stored nothing for it.
+    Conflict(String),
     /// Any other answer.
     Api(String),
 }
@@ -115,6 +144,7 @@ impl std::fmt::Display for KubeError {
             | Self::Unauthorized(s)
             | Self::Forbidden(s)
             | Self::NotFound(s)
+            | Self::Conflict(s)
             | Self::Api(s) => s,
         };
         f.write_str(text)
@@ -511,17 +541,40 @@ pub fn load_kubeconfig(path: &Path, context: Option<&str>) -> Result<KubeconfigC
 /// Read the kubeconfig files `paths` (in [`kubeconfig_paths`]'s order) and
 /// parse them merged. With several, a file that does not exist is skipped,
 /// as `kubectl` skips it; with one, or when none exists, it is
-/// [`KubeError::KubeconfigMissing`]. Blocking: the check runs it off the
-/// async runtime.
+/// [`KubeError::KubeconfigMissing`]. The files together may hold at most
+/// [`MAX_KUBECONFIG_TOTAL_BYTES`]; past that the merge is refused before
+/// anything is parsed. Blocking: the check runs it off the async runtime.
 pub fn load_kubeconfigs(
     paths: &[PathBuf],
     context: Option<&str>,
 ) -> Result<KubeconfigContext, KubeError> {
+    load_kubeconfigs_within(paths, context, MAX_KUBECONFIG_TOTAL_BYTES)
+}
+
+/// [`load_kubeconfigs`] with a total budget of `total` bytes.
+fn load_kubeconfigs_within(
+    paths: &[PathBuf],
+    context: Option<&str>,
+    total: u64,
+) -> Result<KubeconfigContext, KubeError> {
     let mut files = Vec::new();
+    let mut left = total;
     for path in paths {
-        match read_regular_file(path, MAX_KUBECONFIG_BYTES) {
-            Ok(bytes) => files.push((path.clone(), String::from_utf8_lossy(&bytes).into_owned())),
+        // Each file may use what the earlier files left of the budget, and
+        // never more than one file's limit.
+        let max = left.min(MAX_KUBECONFIG_BYTES);
+        match read_regular_file(path, max) {
+            Ok(bytes) => {
+                left = left.saturating_sub(bytes.len() as u64);
+                files.push((path.clone(), String::from_utf8_lossy(&bytes).into_owned()));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData && max < MAX_KUBECONFIG_BYTES => {
+                return Err(KubeError::KubeconfigInvalid(format!(
+                    "{} could not be read: the KUBECONFIG files together are larger than {total} bytes, the most the deck reads",
+                    path.display()
+                )));
+            }
             Err(e) => {
                 return Err(KubeError::KubeconfigInvalid(format!(
                     "{} could not be read: {e}",
@@ -719,6 +772,7 @@ impl KubeClient {
             )),
             403 => KubeError::Forbidden(format!("{what}: {message}")),
             404 => KubeError::NotFound(format!("{what}: {message}")),
+            409 => KubeError::Conflict(format!("{what}: {message}")),
             _ => KubeError::Api(format!("{what}: {status}: {message}")),
         })
     }
@@ -1239,6 +1293,71 @@ mod tests {
         assert!(
             matches!(&loaded, Err(KubeError::KubeconfigInvalid(m)) if m.contains("not a regular file")),
             "{loaded:?}"
+        );
+    }
+
+    /// A path replaced by a named pipe after [`read_regular_file`] looked at
+    /// it: the open does not wait for a writer, and the opened descriptor is
+    /// refused as not a regular file.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_swapped_in_after_the_look_is_refused_without_blocking() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, "a token").unwrap();
+        // What read_regular_file saw: a regular file.
+        assert!(std::fs::metadata(&path).unwrap().is_file());
+        // The swap, between the look and the open.
+        std::fs::remove_file(&path).unwrap();
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opened = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_opened_regular_file(&opened, MAX_CREDENTIAL_BYTES));
+        });
+        let answer = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("opening the swapped-in pipe blocked waiting for a writer");
+        let error = answer.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(error.to_string().contains("not a regular file"), "{error}");
+    }
+
+    /// The `KUBECONFIG` files together are bounded, not only each file: files
+    /// each under the per-file limit whose sum is over the total are refused
+    /// before anything is parsed, while a merge within it keeps the first
+    /// file's precedence and skips a missing file.
+    #[test]
+    fn the_kubeconfig_files_together_are_bounded() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::write(
+            &first,
+            "current-context: dev\ncontexts:\n- name: dev\n  context: {cluster: c, user: u}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &second,
+            "current-context: other\nclusters:\n- name: c\n  cluster: {server: \"https://k.example:6443\"}\nusers:\n- name: u\n  user: {token: t}\n",
+        )
+        .unwrap();
+        let sizes =
+            std::fs::metadata(&first).unwrap().len() + std::fs::metadata(&second).unwrap().len();
+        let paths = vec![first.clone(), dir.path().join("missing"), second.clone()];
+
+        let within = load_kubeconfigs_within(&paths, None, sizes).unwrap();
+        assert_eq!(within.context, "dev");
+        assert_eq!(within.credential, Credential::Token("t".into()));
+
+        let over = load_kubeconfigs_within(&paths, None, sizes - 1);
+        assert!(
+            matches!(&over, Err(KubeError::KubeconfigInvalid(m))
+                if m.contains("together are larger than") && m.contains(&second.display().to_string())),
+            "{over:?}"
         );
     }
 

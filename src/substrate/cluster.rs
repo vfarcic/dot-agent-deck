@@ -21,9 +21,16 @@
 //!   can still be deleted by that name. The request is deleted again once
 //!   the signer answered or gave up, or once its create failed in a way that
 //!   does not prove nothing was stored ([`IdentityAttempt::not_deleted`] says
-//!   when that delete failed).
+//!   when that delete failed). The create and the wait for the signer share
+//!   one deadline; the delete has a bound of its own ([`DELETE_TIMEOUT`]).
+//!   While a request may exist, its name is in the caller's
+//!   [`OutstandingRequest`], so a check cancelled at its own deadline can
+//!   still name it.
 
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use super::kube::{KubeClient, KubeError, clean};
 
@@ -183,16 +190,44 @@ pub fn request_name() -> String {
     format!("{REQUESTER}-{hex}")
 }
 
+/// How long deleting the check's request may take once the identity is
+/// settled. A delete still unanswered then is reported as unconfirmed, and
+/// goes on in the background.
+pub const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Whether a failed create proves the request was not stored: the API server
 /// refused it before storing it (the credentials, a permission, the API not
-/// there). Anything else — no answer, a timeout, a server error, an answer
-/// that is not the API's — leaves it unknown, and the check deletes the name
-/// it chose.
+/// there), or refused it because an object of that name already exists
+/// (409), which is someone else's and must not be deleted. Anything else —
+/// no answer, a timeout, a server error, an answer that is not the API's —
+/// leaves it unknown, and the check deletes the name it chose.
 fn create_refused(error: &KubeError) -> bool {
     matches!(
         error,
-        KubeError::Unauthorized(_) | KubeError::Forbidden(_) | KubeError::NotFound(_)
+        KubeError::Unauthorized(_)
+            | KubeError::Forbidden(_)
+            | KubeError::NotFound(_)
+            | KubeError::Conflict(_)
     )
+}
+
+/// The name of the check's `PodCertificateRequest` while it may exist in the
+/// cluster and its delete has not answered: set before the create is sent,
+/// cleared once the create is known to have stored nothing or the delete
+/// answered. Shared with the caller, so a check cancelled at its own
+/// deadline can still name the request whose delete is unconfirmed.
+#[derive(Debug, Clone, Default)]
+pub struct OutstandingRequest(Arc<Mutex<Option<String>>>);
+
+impl OutstandingRequest {
+    fn set(&self, name: Option<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = name;
+    }
+
+    /// The request that may still exist, if any.
+    pub fn name(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 /// What [`request_router_identity`] got, and whether it cleaned up.
@@ -215,10 +250,12 @@ pub struct NotDeleted {
 /// Deletes the request it names when dropped before [`Self::delete`]
 /// finished — the check was cancelled while it waited for the signer, or
 /// while its own DELETE was still in flight — on a task of its own, best
-/// effort: a runtime that is shutting down may not run it.
+/// effort: a runtime that is shutting down may not run it. A background
+/// delete that fails is logged with the request's name.
 struct DeleteOnDrop {
     kube: Option<KubeClient>,
     item: String,
+    outstanding: OutstandingRequest,
 }
 
 impl DeleteOnDrop {
@@ -232,6 +269,7 @@ impl DeleteOnDrop {
             .delete(&self.item, "deleting the PodCertificateRequest")
             .await;
         self.kube = None;
+        self.outstanding.set(None);
         match answer {
             Ok(_) | Err(KubeError::NotFound(_)) => Ok(()),
             Err(e) => Err(e),
@@ -243,6 +281,7 @@ impl DeleteOnDrop {
     /// Forget the request: nothing was stored under its name.
     fn disarm(mut self) {
         self.kube = None;
+        self.outstanding.set(None);
     }
 }
 
@@ -251,27 +290,57 @@ impl Drop for DeleteOnDrop {
         if let (Some(kube), Ok(handle)) = (self.kube.take(), tokio::runtime::Handle::try_current())
         {
             let item = std::mem::take(&mut self.item);
+            let outstanding = self.outstanding.clone();
             handle.spawn(async move {
-                let _ = kube
+                match kube
                     .delete(&item, "deleting the PodCertificateRequest")
-                    .await;
+                    .await
+                {
+                    Ok(_) | Err(KubeError::NotFound(_)) => outstanding.set(None),
+                    Err(error) => {
+                        let name = item.rsplit('/').next().unwrap_or(&item);
+                        tracing::warn!(
+                            request = name,
+                            namespace = SYSTEM_NAMESPACE,
+                            "the Substrate check's PodCertificateRequest could not be deleted in the background: {error}; delete it with `kubectl -n {SYSTEM_NAMESPACE} delete podcertificaterequest {name}`"
+                        );
+                    }
+                }
             });
         }
     }
 }
 
-/// Request a router identity and wait up to `timeout` for the signer, then
-/// delete the request, whatever the signer answered.
+/// Request a router identity, giving the create and the signer `timeout` in
+/// all, then delete the request, whatever the signer answered, within
+/// [`DELETE_TIMEOUT`].
 pub async fn request_router_identity(kube: &KubeClient, timeout: Duration) -> IdentityAttempt {
+    request_router_identity_tracked(kube, timeout, &OutstandingRequest::default()).await
+}
+
+/// [`request_router_identity`], keeping the name of a request that may still
+/// exist in `outstanding` while it does.
+pub async fn request_router_identity_tracked(
+    kube: &KubeClient,
+    timeout: Duration,
+    outstanding: &OutstandingRequest,
+) -> IdentityAttempt {
     let mut created = None;
-    let result = request_and_wait(kube, timeout, &mut created).await;
+    let result = request_and_wait(kube, timeout, outstanding, &mut created).await;
     let not_deleted = match created {
         None => None,
-        Some((name, guard)) => guard
-            .delete()
-            .await
-            .err()
-            .map(|error| NotDeleted { name, error }),
+        // A delete still unanswered at its bound drops the guard, whose
+        // drop goes on deleting in the background.
+        Some((name, guard)) => match tokio::time::timeout(DELETE_TIMEOUT, guard.delete()).await {
+            Ok(answer) => answer.err().map(|error| NotDeleted { name, error }),
+            Err(_) => Some(NotDeleted {
+                name,
+                error: KubeError::Unreachable(format!(
+                    "deleting it did not answer within {}s, so its deletion is unconfirmed; the deck goes on deleting it in the background",
+                    DELETE_TIMEOUT.as_secs()
+                )),
+            }),
+        },
     };
     IdentityAttempt {
         result,
@@ -282,6 +351,7 @@ pub async fn request_router_identity(kube: &KubeClient, timeout: Duration) -> Id
 async fn request_and_wait(
     kube: &KubeClient,
     timeout: Duration,
+    outstanding: &OutstandingRequest,
     created_request: &mut Option<(String, DeleteOnDrop)>,
 ) -> Result<RouterIdentity, IdentityError> {
     let version = if kube
@@ -333,24 +403,33 @@ async fn request_and_wait(
     body["metadata"]["name"] = serde_json::Value::String(name.clone());
     // Armed before the create is sent: should the reply be lost, or the
     // check be cancelled while it is in flight, the request may exist.
+    outstanding.set(Some(name.clone()));
     *created_request = Some((
         name.clone(),
         DeleteOnDrop {
             kube: Some(kube.clone()),
             item: item.clone(),
+            outstanding: outstanding.clone(),
         },
     ));
+    // One deadline for the create and the signer: a reply that arrives
+    // after it is not waited for. The guard above stays armed whichever
+    // future the deadline cancels.
     let started = Instant::now();
-    let created = match kube
-        .post(
+    let deadline = started + timeout;
+    let created = match tokio::time::timeout_at(
+        deadline,
+        kube.post(
             &base,
             &body,
             "creating a PodCertificateRequest in ate-system",
-        )
-        .await
+        ),
+    )
+    .await
     {
-        Ok(created) => created,
-        Err(e) => {
+        Err(_) => return Err(IdentityError::TimedOut(timeout)),
+        Ok(Ok(created)) => created,
+        Ok(Err(e)) => {
             if create_refused(&e)
                 && let Some((_, guard)) = created_request.take()
             {
@@ -364,7 +443,7 @@ async fn request_and_wait(
             "the cluster answered the create of {name} with another request"
         )));
     }
-    let chain_pem = wait_issued(kube, &item, started, timeout).await?;
+    let chain_pem = wait_issued(kube, &item, deadline, timeout).await?;
 
     use rustls::pki_types::{CertificateDer, pem::PemObject as _};
     let chain: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(chain_pem.as_bytes())
@@ -386,14 +465,17 @@ async fn request_and_wait(
 async fn wait_issued(
     kube: &KubeClient,
     item: &str,
-    started: Instant,
+    deadline: Instant,
     timeout: Duration,
 ) -> Result<String, IdentityError> {
     loop {
-        let pcr = kube
-            .get(item, "reading the PodCertificateRequest")
-            .await
-            .map_err(IdentityError::Kube)?;
+        let pcr = tokio::time::timeout_at(
+            deadline,
+            kube.get(item, "reading the PodCertificateRequest"),
+        )
+        .await
+        .map_err(|_| IdentityError::TimedOut(timeout))?
+        .map_err(IdentityError::Kube)?;
         for c in pcr["status"]["conditions"].as_array().into_iter().flatten() {
             if c["status"].as_str() != Some("True") {
                 continue;
@@ -417,10 +499,11 @@ async fn wait_issued(
                 _ => {}
             }
         }
-        if started.elapsed() >= timeout {
+        let now = Instant::now();
+        if now >= deadline {
             return Err(IdentityError::TimedOut(timeout));
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep_until((now + Duration::from_millis(500)).min(deadline)).await;
     }
 }
 
@@ -572,6 +655,7 @@ mod tests {
         DeleteOnDrop {
             kube: Some(kube.clone()),
             item: ITEM.into(),
+            outstanding: OutstandingRequest::default(),
         }
     }
 
@@ -799,5 +883,139 @@ mod tests {
             .filter(|(m, _)| m == "DELETE")
             .count();
         assert_eq!(deletes, 0);
+    }
+
+    fn deletes(api: &FakeApi) -> usize {
+        api.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "DELETE")
+            .count()
+    }
+
+    /// A create refused with 409 AlreadyExists stored nothing of the
+    /// check's: the object under that name is someone else's, so no DELETE
+    /// is sent and nothing is reported left behind.
+    #[tokio::test]
+    async fn a_create_conflict_deletes_nothing() {
+        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => Some((
+                409,
+                serde_json::json!({"kind": "Status", "reason": "AlreadyExists", "message": "already exists"}),
+            )),
+            _ => status(200, "ok"),
+        })
+        .await;
+        let outstanding = OutstandingRequest::default();
+        let attempt =
+            request_router_identity_tracked(&api.kube, Duration::from_secs(5), &outstanding).await;
+        assert!(
+            matches!(
+                attempt.result,
+                Err(IdentityError::Kube(KubeError::Conflict(_)))
+            ),
+            "{:?}",
+            attempt.result
+        );
+        assert!(attempt.not_deleted.is_none());
+        assert_eq!(outstanding.name(), None);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(deletes(&api), 0);
+    }
+
+    /// The signer's answer arrives after the deadline (the GET is still
+    /// unanswered when it passes): the check times out at the deadline, not
+    /// at the HTTP client's own timeout, and still deletes its request.
+    #[tokio::test]
+    async fn an_answer_after_the_deadline_times_out_at_the_deadline() {
+        let api = FakeApi::start(move |method, path, _, body| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => created(body),
+            ("GET", p) if p.starts_with(BASE) => None,
+            ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+            _ => status(404, "not found"),
+        })
+        .await;
+        let outstanding = OutstandingRequest::default();
+        let started = Instant::now();
+        let attempt =
+            request_router_identity_tracked(&api.kube, Duration::from_secs(1), &outstanding).await;
+        assert!(
+            matches!(attempt.result, Err(IdentityError::TimedOut(_))),
+            "{:?}",
+            attempt.result
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the check overran its 1s deadline: {:?}",
+            started.elapsed()
+        );
+        let name = posted_name(&api);
+        assert_eq!(api.count("DELETE", &format!("{BASE}/{name}")), 1);
+        assert!(attempt.not_deleted.is_none(), "{:?}", attempt.not_deleted);
+        assert_eq!(outstanding.name(), None);
+    }
+
+    /// The create itself is unanswered past the deadline: the check times
+    /// out at the deadline and deletes the name it chose, which the create
+    /// may have stored.
+    #[tokio::test]
+    async fn a_create_unanswered_past_the_deadline_still_deletes_the_request() {
+        let api = FakeApi::start(move |method, path, _, _| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => None,
+            ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+            _ => status(404, "not found"),
+        })
+        .await;
+        let started = Instant::now();
+        let attempt = request_router_identity(&api.kube, Duration::from_secs(1)).await;
+        assert!(
+            matches!(attempt.result, Err(IdentityError::TimedOut(_))),
+            "{:?}",
+            attempt.result
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let name = posted_name(&api);
+        assert_eq!(api.count("DELETE", &format!("{BASE}/{name}")), 1);
+    }
+
+    /// Cancelled while it waits for the signer, the attempt leaves the
+    /// request's name in the outstanding record for the caller to report,
+    /// and its guard deletes the request in the background, which clears it.
+    #[tokio::test]
+    async fn a_cancelled_attempt_names_its_outstanding_request() {
+        let api = FakeApi::start(move |method, path, _, body| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => discovery(),
+            ("POST", p) if p == BASE => created(body),
+            ("GET", p) if p.starts_with(BASE) => None,
+            ("DELETE", p) if p.starts_with(BASE) => status(200, "deleted"),
+            _ => status(404, "not found"),
+        })
+        .await;
+        let outstanding = OutstandingRequest::default();
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(500),
+            request_router_identity_tracked(&api.kube, Duration::from_secs(30), &outstanding),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "the attempt finished before it was cancelled"
+        );
+        let name = posted_name(&api);
+        assert_eq!(outstanding.name().as_deref(), Some(name.as_str()));
+        let item = format!("{BASE}/{name}");
+        assert!(
+            api.wait_for("DELETE", &item, 1).await,
+            "no background delete"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while outstanding.name().is_some() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(outstanding.name(), None);
     }
 }
