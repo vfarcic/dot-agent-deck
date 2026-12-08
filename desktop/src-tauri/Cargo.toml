@@ -262,7 +262,7 @@ tauri-plugin-notification = "2.8.0"
 # A trained voice-activity model, and the one that fits this file's rule for
 # what a dependency here may cost (the `cpal` entry above): pure Rust, no
 # dependency of its own, no build script, no C/C++ toolchain and no inference
-# runtime — the network is 40 KiB of weights compiled into the binary.
+# runtime — the network is 19 KiB of weights compiled into the binary.
 # MIT OR Apache-2.0. One lockfile entry. Optimised in debug builds by the
 # workspace's `[profile.dev.package.earshot]`, or every dev-build utterance
 # and every test that scores one pays seconds for it.
