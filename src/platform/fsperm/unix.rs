@@ -97,7 +97,7 @@ pub(crate) fn bind_staged_or_fallback(
     inside: &dyn Fn(&Path, BindRoute),
 ) -> std::io::Result<std::os::unix::net::UnixListener> {
     let bind = |path: &Path| {
-        let listener = std::os::unix::net::UnixListener::bind(path)?;
+        let listener = bind_std(path)?;
         inside(path, BindRoute::Staged);
         Ok(listener)
     };
@@ -108,13 +108,26 @@ pub(crate) fn bind_staged_or_fallback(
     }
 }
 
+/// `std`'s bind, then `listen` again with a backlog of `-1`, which lets the
+/// kernel apply its configured limit, as mio does for the tokio listener this
+/// replaces; a second `listen` on a listening socket only updates the backlog.
+fn bind_std(path: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::fd::AsRawFd;
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    // SAFETY: `listener` owns the listening socket; `listen` takes no pointers.
+    if unsafe { libc::listen(listener.as_raw_fd(), -1) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(listener)
+}
+
 /// The old bind: at `endpoint`, under the process-wide `0o177` flip.
 fn bind_fallback(
     endpoint: &Path,
     inside: &dyn Fn(&Path, BindRoute),
 ) -> std::io::Result<std::os::unix::net::UnixListener> {
     with_socket_umask(|| {
-        let listener = std::os::unix::net::UnixListener::bind(endpoint)?;
+        let listener = bind_std(endpoint)?;
         inside(endpoint, BindRoute::Fallback);
         Ok(listener)
     })
@@ -159,12 +172,20 @@ fn bind_with_fchmod(
         return Some(Err(std::io::Error::last_os_error()));
     }
     inside(endpoint, BindRoute::Fchmod);
-    // The backlog tokio's own `UnixListener::bind` uses.
-    // SAFETY: `fd` is the bound socket; `listen` takes no pointers.
-    if unsafe { libc::listen(fd.as_raw_fd(), 1024) } != 0 {
-        let error = std::io::Error::last_os_error();
-        let _ = std::fs::remove_file(endpoint);
+    // The kernel created the inode at `0o600` less the umask, which can only be
+    // narrower. Restate `0o600` before `listen`, so a umask that strips the
+    // owner's own bits never leaves a listening socket its owner cannot reach.
+    // Nothing can connect before `listen`, so no client sees the narrower mode.
+    if let Err(error) = set_endpoint_mode_owner_only(endpoint) {
         return Some(Err(error));
+    }
+    // `-1` lets the kernel apply its configured `somaxconn`, as mio does for
+    // the tokio listener this replaces. On a failure the socket file is left
+    // in place, unlinked by no path that might since name something else; the
+    // caller's stale-endpoint handling removes it on the next start.
+    // SAFETY: `fd` is the bound socket; `listen` takes no pointers.
+    if unsafe { libc::listen(fd.as_raw_fd(), -1) } != 0 {
+        return Some(Err(std::io::Error::last_os_error()));
     }
     Some(Ok(std::os::unix::net::UnixListener::from(fd)))
 }
