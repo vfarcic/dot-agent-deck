@@ -63,6 +63,25 @@ export function placeMenu(button: MenuBox, natural: MenuBox, viewport: { width: 
 }
 
 /**
+ * Whether any of `node` is still on screen: inside the window and inside every
+ * ancestor that clips what overflows it (a scrolled-away Table row is outside
+ * its section's scroll region, though still inside the window).
+ */
+export function shownInItsContainers(node: Element): boolean {
+  const box = node.getBoundingClientRect();
+  const doc = document.documentElement;
+  const within = (area: { left: number; top: number; right: number; bottom: number }) =>
+    box.right > area.left && box.left < area.right && box.bottom > area.top && box.top < area.bottom;
+  if (!within({ left: 0, top: 0, right: doc.clientWidth || window.innerWidth, bottom: doc.clientHeight || window.innerHeight })) return false;
+  for (let at = node.parentElement; at && at !== doc; at = at.parentElement) {
+    const style = getComputedStyle(at);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    if (!within(at.getBoundingClientRect())) return false;
+  }
+  return true;
+}
+
+/**
  * PR #2491 decision 2026-11-25 — the app's ⋯ ("More") menu: a button that
  * opens a small menu of items, used by every daemon section's header, by the
  * Dashboard's top bar and by a Table row (`OverviewRowCard`). One component,
@@ -168,12 +187,26 @@ export function MoreMenu({ label, title, items, menuLabel, testId, menuTestId, c
       }
     };
     place();
+    /* Capture: a scroll of any container (the Dashboard's body, a wide table's
+       region) moves the button, so the menu follows it — except the menu's own
+       scroll, which moves no button, and which `place` would reset by lifting
+       the height cap to measure (PR #2727 review). Fixed, the menu is no longer
+       clipped with its row, so a button scrolled out of sight closes it rather
+       than leave actions floating over other rows with nothing to say whose
+       they are. */
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menu.current?.contains(event.target)) return;
+      if (button.current && !shownInItsContainers(button.current)) {
+        latestSetOpen.current(false);
+        return;
+      }
+      place();
+    };
     window.addEventListener("resize", place);
-    /* Capture: a scroll of any container (the Dashboard's body, a wide table's region) moves the button. */
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, items]);
 

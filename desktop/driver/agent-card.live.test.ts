@@ -14,7 +14,7 @@
 // remove when Fleet graduates (issue #2608).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +41,7 @@ const pane = '[data-testid="agent-pane-overlay"]';
 const review = '[data-testid="agent-card-confirm"]';
 
 type CardAction = { id: string; label: string; prompt?: string; enabled: boolean };
-type CardDelivery = { action_id: string; message_id: string; state: string };
+type CardDelivery = { action_id: string; message_id: string; state: string; text: string };
 type CardEntry = {
   key: string;
   primary_action_id: string;
@@ -62,67 +62,128 @@ test("agent_card_action_001 a real agent's card action pressed in the window mak
   // its terminal is needed to start it: the only input the test sends through
   // the window is the card action. The binary is named by absolute path: the
   // agent's PATH can reach an installed deck of another version first.
-  const publish = `Use Bash to run exactly this one command, then stop and wait without doing anything else: ${daemonBinary} card publish --status waiting --summary Ready --action ${ACTION}`;
-  const command = `${claude} "${publish}" --ax-screen-reader --model ${MODEL} --allowedTools Bash Read Write`;
-  await withDeck("agent_card_action_001", { daemonFirst: false, defaultCommand: command, env: { PATH: pathWithoutDeckShims() } }, async (deck) => {
-    const sentinel = join(deck.project, SENTINEL);
-    // The user's catalog, in the sandbox deck's own config.toml (the harness
-    // wrote `default_dir` and `default_command` there).
-    const config = join(deck.sandbox, "config.toml");
-    writeFileSync(config, `${readFileSync(config, "utf8")}\n[[catalog.actions]]\nname = "${ACTION}"\ndescription = "Offer when the user may want the sentinel file."\nlabel = "${ACTION_LABEL}"\nprompt = ${JSON.stringify(ACTION_PROMPT)}\n`);
-    const auth = seedClaudeHome(deck.env.HOME as string, deck.project);
-    console.log(`agent_card_action_001: Claude authenticates with ${auth}`);
-    // The deck's hooks into the sandbox HOME, as the TUI's startup install
-    // would leave it: they carry Haiku's status, and the card action's
-    // delivery, to the sandbox daemon.
-    await exec(daemonBinary, ["hooks", "refresh"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
-    await deck.startDaemon();
-    await deck.element(connected, "the deck group to report connected");
+  // Each path is quoted for the shell it reaches: the binary inside the
+  // command Haiku runs, then the whole prompt inside the launch command.
+  const publish = `Use Bash to run exactly this one command, then stop and wait without doing anything else: ${shellQuote(daemonBinary)} card publish --status waiting --summary Ready --action ${ACTION}`;
+  const command = `${shellQuote(claude)} ${shellQuote(publish)} --ax-screen-reader --model ${MODEL} --allowedTools Bash Read Write`;
+  let home: string | undefined;
+  let secrets: string[] = [];
+  let auth: "oauth" | "api-key" | undefined;
+  let failed = true;
+  try {
+    await withDeck("agent_card_action_001", { daemonFirst: false, defaultCommand: command, env: { PATH: pathWithoutDeckShims() } }, async (deck) => {
+      home = deck.env.HOME as string;
+      const sentinel = join(deck.project, SENTINEL);
+      // The user's catalog, in the sandbox deck's own config.toml (the harness
+      // wrote `default_dir` and `default_command` there).
+      const config = join(deck.sandbox, "config.toml");
+      writeFileSync(config, `${readFileSync(config, "utf8")}\n[[catalog.actions]]\nname = "${ACTION}"\ndescription = "Offer when the user may want the sentinel file."\nlabel = "${ACTION_LABEL}"\nprompt = ${JSON.stringify(ACTION_PROMPT)}\n`);
+      const seeded = seedClaudeHome(home, deck.project);
+      auth = seeded.auth;
+      secrets = seeded.secrets;
+      console.log(`agent_card_action_001: Claude authenticates with ${auth}`);
+      // The daemon, and so the agent with Bash allowed, gets only what it needs:
+      // not the developer's other credentials. The window is already open, under
+      // the harness's environment, and starts no agent itself.
+      for (const name of Object.keys(deck.env)) if (!AGENT_ENV.test(name)) delete deck.env[name];
+      if (auth === "api-key") deck.env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+      // The deck's hooks into the sandbox HOME, as the TUI's startup install
+      // would leave it: they carry Haiku's status, and the card action's
+      // delivery, to the sandbox daemon.
+      await exec(daemonBinary, ["hooks", "refresh"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
+      await deck.startDaemon();
+      await deck.element(connected, "the deck group to report connected");
 
-    await deck.session.click(await deck.element('[data-testid="overview-new-agent"]'));
-    await deck.textOf('[data-testid="new-agent-current-path"]', (text) => text.trim() === deck.project, "the sandbox project");
-    await deck.session.click(await deck.element('[data-testid="new-agent-use-directory"]'));
-    await waitFor("the Command field to carry the Haiku command", async () => await deck.session.property(await deck.element('[data-testid="new-agent-command"]'), "value") === command);
-    await deck.session.click(await deck.element('[data-testid="new-agent-start"]'));
-    await deck.element(pane, "the started agent's pane");
+      await deck.session.click(await deck.element('[data-testid="overview-new-agent"]'));
+      await deck.textOf('[data-testid="new-agent-current-path"]', (text) => text.trim() === deck.project, "the sandbox project");
+      await deck.session.click(await deck.element('[data-testid="new-agent-use-directory"]'));
+      await waitFor("the Command field to carry the Haiku command", async () => await deck.session.property(await deck.element('[data-testid="new-agent-command"]'), "value") === command);
+      await deck.session.click(await deck.element('[data-testid="new-agent-start"]'));
+      await deck.element(pane, "the started agent's pane");
 
-    const card = await waitFor("Haiku's published card to offer Touch sentinel as its primary action", async () => {
-      const entry = (await cards(deck, daemonBinary)).find((candidate) => candidate.actions.some((action) => action.id === ACTION));
-      return entry?.report?.status === "waiting" && entry.primary_action_id === ACTION ? entry : undefined;
-    }, TURN_MS);
-    assert.equal(card.report?.source, "agent", "the report is the agent's own");
-    assert.equal(existsSync(sentinel), false, "no sentinel before the user pressed anything");
+      const card = await waitFor("Haiku's published card to offer Touch sentinel as its primary action", async () => {
+        const entry = (await cards(deck, daemonBinary)).find((candidate) => candidate.actions.some((action) => action.id === ACTION));
+        return entry?.report?.status === "waiting" && entry.primary_action_id === ACTION ? entry : undefined;
+      }, TURN_MS);
+      assert.equal(card.report?.source, "agent", "the report is the agent's own");
+      assert.equal(existsSync(sentinel), false, "no sentinel before the user pressed anything");
 
-    // Back to the Dashboard, on the Table view.
-    await deck.session.click(await deck.element(`${pane} [aria-label="Back to dashboard"]`));
-    await waitFor("the agent pane to close", async () => (await deck.session.find(pane)) === null);
-    const table = await deck.session.find('[data-testid="overview-mode-table"]');
-    if (table) await deck.session.click(table);
+      // Back to the Dashboard, on the Table view.
+      await deck.session.click(await deck.element(`${pane} [aria-label="Back to dashboard"]`));
+      await waitFor("the agent pane to close", async () => (await deck.session.find(pane)) === null);
+      const table = await deck.session.find('[data-testid="overview-mode-table"]');
+      if (table) await deck.session.click(table);
 
-    await deck.session.click(await deck.element('[data-testid="overview-row-menu"]', "the agent row's card menu"));
-    await deck.textOf('[data-testid="overview-row-primary"]', (text) => text.trim() === ACTION_LABEL, "the menu's primary action to read Touch sentinel");
-    await deck.session.click(await deck.element('[data-testid="overview-row-primary"]'));
+      await deck.session.click(await deck.element('[data-testid="overview-row-menu"]', "the agent row's card menu"));
+      await deck.textOf('[data-testid="overview-row-primary"]', (text) => text.trim() === ACTION_LABEL, "the menu's primary action to read Touch sentinel");
+      await deck.session.click(await deck.element('[data-testid="overview-row-primary"]'));
 
-    // The review shows exactly what Send sends, and sends nothing by itself.
-    await deck.element(review, "the action's review");
-    await deck.textOf('[data-testid="agent-card-confirm-prompt"]', (text) => text.includes(SENTINEL), "the review to show the action's exact text");
-    assert.equal(existsSync(sentinel), false, "the review alone must not make the agent act");
-    await deck.session.click(await deck.element('[data-testid="agent-card-confirm-send"]'));
-    const result = await deck.textOf('[data-testid="agent-card-action-result"]', (text) => text.startsWith("Sent"), "the review to say the action was sent");
-    const messageId = /message ([^)\s]+)\)/.exec(result)?.[1];
-    assert.ok(messageId, `the result names the delivered message: ${result}`);
+      // The review shows exactly what Send sends, and sends nothing by itself.
+      await deck.element(review, "the action's review");
+      await deck.textOf('[data-testid="agent-card-confirm-prompt"]', (text) => text.trim() === ACTION_PROMPT, "the review to show the action's exact text");
+      assert.equal(existsSync(sentinel), false, "the review alone must not make the agent act");
+      const before = (await cards(deck, daemonBinary)).find((candidate) => candidate.key === card.key);
+      assert.deepEqual(before?.recent_deliveries?.filter((delivery) => delivery.action_id === ACTION) ?? [], [], "opening the review must send nothing");
+      await deck.session.click(await deck.element('[data-testid="agent-card-confirm-send"]'));
+      const result = await deck.textOf('[data-testid="agent-card-action-result"]', (text) => text.startsWith("Sent"), "the review to say the action was sent");
+      const messageId = /message ([^)\s]+)\)/.exec(result)?.[1];
+      assert.ok(messageId, `the result names the delivered message: ${result}`);
 
-    await waitFor(`Haiku to create ${SENTINEL}`, async () => existsSync(sentinel), TURN_MS);
-    await waitFor("the card to record the delivery as delivered", async () => {
-      const entry = (await cards(deck, daemonBinary)).find((candidate) => candidate.key === card.key);
-      return entry?.recent_deliveries?.some((delivery) => delivery.action_id === ACTION && delivery.message_id === messageId && delivery.state === "delivered");
+      await waitFor(`Haiku to create ${SENTINEL}`, async () => existsSync(sentinel), TURN_MS);
+      // Exactly one delivery of the action: the one Send made, of the text the review showed.
+      const delivered = await waitFor("the card to record the delivery as delivered", async () => {
+        const entry = (await cards(deck, daemonBinary)).find((candidate) => candidate.key === card.key);
+        const ours = entry?.recent_deliveries?.filter((delivery) => delivery.action_id === ACTION) ?? [];
+        return ours.length > 0 && ours.every((delivery) => delivery.state === "delivered") ? ours : undefined;
+      });
+      assert.deepEqual(delivered.map(({ message_id, text }) => ({ message_id, text })), [{ message_id: messageId, text: ACTION_PROMPT }], "one delivery, the one Send made, of the reviewed text");
+      // What the user sees: the agent's pane, opened by the action, shows it at work.
+      if (await deck.session.find(review)) await deck.session.click(await deck.element('[data-testid="agent-card-confirm-close"]'));
+      await deck.element(pane, "the agent's pane, which the action opened");
+      await waitFor("the agent's terminal to show the sentinel", async () => (await deck.terminalTexts()).some(({ text }) => text.includes(SENTINEL)));
     });
-    // What the user sees: the agent's pane, opened by the action, shows it at work.
-    if (await deck.session.find(review)) await deck.session.click(await deck.element('[data-testid="agent-card-confirm-close"]'));
-    await deck.element(pane, "the agent's pane, which the action opened");
-    await waitFor("the agent's terminal to show the sentinel", async () => (await deck.terminalTexts()).some(({ text }) => text.includes(SENTINEL)));
-  });
+    failed = false;
+  } finally {
+    // The copied login ends with the test, passed or failed: a failed run
+    // keeps its sandbox for diagnosis, and that must not keep a usable token.
+    if (home) for (const file of [join(home, ".claude", ".credentials.json"), join(home, ".claude.json")]) rmSync(file, { force: true });
+    if (failed) redactEvidence(secrets, auth === "api-key");
+  }
 });
+
+/**
+ * What the daemon, and through it the agent, keeps of the harness's
+ * environment: the sandbox's own variables, the display, locale and
+ * certificate settings. Everything else, a developer's tokens included, is
+ * dropped before the daemon starts.
+ */
+const AGENT_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|TERM|TMPDIR|TZ|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|SSL_CERT_FILE|NIX_SSL_CERT_FILE|LC_[A-Z]+|XDG_[A-Z_]+|DOT_AGENT_DECK_[A-Z_]+)$/;
+
+/** `value` as one word for a POSIX shell. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Scrub a failed run's kept evidence (`Deck.preserve`, under the results
+ * directory) of every credential value and the API key's 20-character
+ * suffix, which Claude's approval prompt shows. With an API key, the
+ * screenshot is dropped too: a picture cannot be scrubbed.
+ */
+function redactEvidence(secrets: string[], apiKey: boolean): void {
+  const dir = join(process.env.DAD_DRIVER_RESULTS ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "driver-results"), "agent-card-action-001");
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name);
+    if (name.endsWith(".png")) {
+      if (apiKey) rmSync(file, { force: true });
+      continue;
+    }
+    let text = readFileSync(file, "utf8");
+    for (const secret of secrets) text = text.replaceAll(secret, "[REDACTED]");
+    writeFileSync(file, text);
+  }
+}
 
 /** The real `claude`'s path, or a skip (a failure under DOT_AGENT_DECK_REQUIRE_REAL_E2E=1) naming why it cannot run. */
 async function claudeOrSkip(): Promise<string | undefined> {
@@ -185,9 +246,10 @@ function hostClaudeAuth(): "oauth" | "api-key" | { skip: string } {
  * done, the project trusted, and the API-key prompt pre-answered — it defaults
  * to No, and an unattended agent would wait on it for ever.
  */
-function seedClaudeHome(home: string, project: string): "oauth" | "api-key" {
+function seedClaudeHome(home: string, project: string): { auth: "oauth" | "api-key"; secrets: string[] } {
   const oauth = hostOauth();
-  const key = process.env.ANTHROPIC_API_KEY;
+  // With a login, the key is not used at all: the daemon never gets it.
+  const key = oauth ? undefined : process.env.ANTHROPIC_API_KEY;
   mkdirSync(join(home, ".claude"), { recursive: true });
   if (oauth) writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }), { mode: 0o600 });
   let config: Record<string, unknown> = {};
@@ -200,14 +262,12 @@ function seedClaudeHome(home: string, project: string): "oauth" | "api-key" {
   for (const name of ["projects", "mcpServers", "env", "VISUAL", "EDITOR"]) delete config[name];
   config.hasCompletedOnboarding = true;
   config.projects = { [project]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 } };
-  if (key && key.length > 20) {
-    const id = key.slice(-20);
-    // With a login seeded, the key is declined so the login is what runs;
-    // with none, it is approved.
-    config.customApiKeyResponses = oauth ? { approved: [], rejected: [id] } : { approved: [id], rejected: [] };
-  }
+  if (key && key.length > 20) config.customApiKeyResponses = { approved: [key.slice(-20)], rejected: [] };
   writeFileSync(join(home, ".claude.json"), JSON.stringify(config), { mode: 0o600 });
-  return oauth ? "oauth" : "api-key";
+  const secrets = oauth
+    ? [oauth.accessToken as string]
+    : key ? [key, key.slice(-20)] : [];
+  return { auth: oauth ? "oauth" : "api-key", secrets: secrets.filter((value) => value.length >= 16) };
 }
 
 /** `card list` as the user runs it: the sandbox deck's sockets, no pane identity. */
