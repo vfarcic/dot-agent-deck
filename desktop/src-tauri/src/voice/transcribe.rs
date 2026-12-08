@@ -2615,6 +2615,39 @@ mod tests {
         }
     }
 
+    /// Scenario: the voice check on its own, before any backend reply is held
+    /// to it. Each non-speech sound that clears the audio gate holds no frame
+    /// of voice at all, and each short command, loud or quiet, holds at least
+    /// twice the voice the check asks for. The end-to-end test above stays
+    /// green even when this check lets a breath through, because a later guard
+    /// catches the artefact; this one fails instead (earshot 2.0 at a threshold
+    /// of 0.5 let a breath, a beep and a burst through).
+    #[test]
+    fn voice_transcribe_non_speech_holds_no_voice() {
+        for (sound, audio) in non_speech() {
+            let measure = human_voice::measure(&audio);
+            assert_eq!(
+                measure.voice,
+                Duration::ZERO,
+                "{sound} (peak score {})",
+                measure.peak_score
+            );
+        }
+        for (seed, (said, fixture)) in COMMANDS.iter().enumerate() {
+            for (level, peak, room) in [
+                ("loud", 3_000.0, 120.0),
+                ("quiet", 800.0, 80.0),
+                ("very quiet", 400.0, 64.0),
+            ] {
+                let voice = human_voice::measure(&spoken(fixture, peak, room, seed as u32)).voice;
+                assert!(
+                    voice >= human_voice::MIN_VOICE * 2,
+                    "{said} ({level}): {voice:?}"
+                );
+            }
+        }
+    }
+
     /// One utterance from `fixtures/speech/`: real (synthesised) speech
     /// scaled so its loudest 20 ms reaches `peak`, inside `room` of room tone
     /// with 600 ms before it and 900 ms after — what a finished segment holds.
