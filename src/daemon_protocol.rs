@@ -9626,6 +9626,8 @@ async fn handle_connection(
                      the desktop app, the TUI or the dot-agent-deck substrate command",
                 )
             } else {
+                #[cfg(feature = "e2e")]
+                crate::substrate::test_hooks::set_barrier().await;
                 let deck = registry.inbox().deck().to_string();
                 let edit = crate::substrate::settings::SubstrateSettingEdit { key, value };
                 let result = tokio::task::spawn_blocking(move || {
@@ -9661,8 +9663,17 @@ async fn handle_connection(
                 .await
                 {
                     Ok(Ok(settings)) => {
-                        let env = crate::substrate::check::CheckEnv::from_process();
-                        let report = crate::substrate::check::run(&settings, &deck, &env).await;
+                        #[cfg(feature = "e2e")]
+                        let fixture = crate::substrate::test_hooks::fixture_report().await;
+                        #[cfg(not(feature = "e2e"))]
+                        let fixture = None;
+                        let report = match fixture {
+                            Some(report) => report,
+                            None => {
+                                let env = crate::substrate::check::CheckEnv::from_process();
+                                crate::substrate::check::run(&settings, &deck, &env).await
+                            }
+                        };
                         AttachResponse {
                             substrate_test: Some(report),
                             ..AttachResponse::ok()

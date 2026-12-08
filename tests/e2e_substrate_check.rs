@@ -258,7 +258,11 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
         ("kubeconfig", kubeconfig.as_str()),
         ("context", cluster.context.as_str()),
         ("atespace", cluster.atespace.as_str()),
-        ("image", "localhost:5001/dot-agent-deck-agent:e2e"),
+        // Pinned by digest, as the setting requires; the check pulls nothing.
+        (
+            "image",
+            "localhost:5001/dot-agent-deck-agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+        ),
     ] {
         let set = cli(&["substrate", "set", key, value]);
         assert!(set.status.success(), "set {key}: {}", text(&set));

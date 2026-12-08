@@ -15,7 +15,7 @@
 //! kubeconfig = "/home/me/.kube/config"
 //! context = "kind-dad-substrate-2662"
 //! atespace = "dot-agent-deck-abcdefgh"
-//! image = "registry.example.com/deck-agent:1"
+//! image = "registry.example.com/deck-agent@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 //!
 //! [size]
 //! cpu = "2"
@@ -82,7 +82,9 @@ pub fn describe(key: &str) -> &'static str {
         "atespace" => {
             "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."
         }
-        "image" => "The container image an agent runs in by default.",
+        "image" => {
+            "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."
+        }
         "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
         "size.memory" => "The memory of each agent by default (4Gi).",
         "size.disk" => "The disk of each agent by default (20Gi).",
@@ -224,13 +226,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "kubeconfig" | "token_file" => validate_path(value).map(|()| value.to_string()),
         "context" => Ok(value.to_string()),
         "atespace" => validate_atespace(value).map(|()| value.to_string()),
-        "image" => {
-            if value.chars().any(char::is_whitespace) {
-                Err("an image reference has no spaces".into())
-            } else {
-                Ok(value.to_string())
-            }
-        }
+        "image" => validate_image(value).map(|()| value.to_string()),
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
@@ -281,6 +277,38 @@ pub fn validate_path(value: &str) -> Result<(), String> {
     } else {
         Err("give an absolute path, or one starting with ~/".into())
     }
+}
+
+/// How a person finds an image's digest, in the words every refusal of an
+/// unpinned image ends with.
+pub const IMAGE_DIGEST_HINT: &str =
+    "find its digest with `docker buildx imagetools inspect <image>` or `crane digest <image>`";
+
+/// An image reference pinned by digest, the form Substrate requires of an
+/// actor's image: `name@sha256:` and 64 lowercase hex digits (a tag before
+/// the `@` is allowed and ignored by the digest). A tag alone is refused,
+/// because Substrate refuses it when the deck starts an agent.
+pub fn validate_image(value: &str) -> Result<(), String> {
+    if value.chars().any(char::is_whitespace) {
+        return Err("an image reference has no spaces".into());
+    }
+    let Some((name, digest)) = value.rsplit_once('@') else {
+        return Err(format!(
+            "\"{value}\" is not pinned by digest: Substrate runs an image only by its digest, so give it as {value}@sha256:<digest>; {IMAGE_DIGEST_HINT}"
+        ));
+    };
+    if name.is_empty() || name.contains('@') {
+        return Err(format!(
+            "\"{value}\" is not an image reference: give it as name@sha256:<digest>"
+        ));
+    }
+    let hex = digest.strip_prefix("sha256:").unwrap_or("");
+    if hex.len() != 64 || !hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        return Err(format!(
+            "\"{digest}\" is not a sha256 digest: give sha256: and 64 lowercase hex digits; {IMAGE_DIGEST_HINT}"
+        ));
+    }
+    Ok(())
 }
 
 /// A Kubernetes short name, the form Substrate requires of an atespace:

@@ -46,7 +46,10 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
             },
         ),
         ("atespace", "team-a"),
-        ("image", "registry.example.com/agent:1"),
+        (
+            "image",
+            "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+        ),
         ("size.cpu", "500m"),
         ("size.memory", "8Gi"),
         ("size.disk", "40Gi"),
@@ -151,9 +154,10 @@ fn settings_002_defaults_name_the_atespace_from_the_deck() {
 /// Scenario: try to set each key to values the daemon must refuse (a scheme
 /// on an address, a missing port, an unbracketed IPv6 address or a host with
 /// extra colons, userinfo or a query, a relative path, a pasted kubeconfig
-/// with line breaks, an uppercase atespace, a zero or overflowing CPU, a size
-/// with no unit it knows, an unknown key) and see each refused with a reason
-/// and nothing changed; the accepted forms parse to Substrate's units, and a
+/// with line breaks, an uppercase atespace, an image not pinned by digest, a
+/// zero or overflowing CPU, a size with no unit it knows, an unknown key) and
+/// see each refused with a reason and nothing changed; the accepted forms,
+/// an image pinned by digest among them, parse to Substrate's units, and a
 /// settings file that is not valid is named as the thing to fix.
 #[spec("substrate/settings/003")]
 #[test]
@@ -176,6 +180,37 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("atespace", "-team", "starts and ends"),
         ("atespace", &"a".repeat(64), "63"),
         ("image", "my image", "spaces"),
+        (
+            "image",
+            "registry.example.com/agent:1",
+            "not pinned by digest",
+        ),
+        ("image", "registry.example.com/agent:1", "crane digest"),
+        (
+            "image",
+            "registry.example.com/agent",
+            "docker buildx imagetools inspect",
+        ),
+        (
+            "image",
+            "registry.example.com/agent@sha256:abc",
+            "64 lowercase hex",
+        ),
+        (
+            "image",
+            "registry.example.com/agent@sha256:6A1D6C1E0F4B2C7D8E9F00112233445566778899AABBCCDDEEFF001122334455",
+            "64 lowercase hex",
+        ),
+        (
+            "image",
+            "registry.example.com/agent@md5:abc",
+            "not a sha256 digest",
+        ),
+        (
+            "image",
+            "@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+            "not an image reference",
+        ),
         ("size.cpu", "0", "more than zero"),
         ("size.cpu", "two", "CPU"),
         ("size.cpu", "1e300", "more CPU than"),
@@ -207,6 +242,13 @@ fn settings_003_validation_refuses_with_a_reason() {
     assert_eq!((r.control_api, r.cpu_millicores), (None, 2000));
     // A file that is not TOML is refused by an edit rather than replaced.
     assert!(edit("this is = = not toml", "image", "x").is_err());
+    // An image pinned by digest is accepted, with or without a tag.
+    for ok in [
+        "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+        "localhost:5001/agent:e2e@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+    ] {
+        assert!(validate_value("image", ok).is_ok(), "{ok}");
+    }
     // The accepted address forms.
     for ok in ["172.18.0.2:30443", "[fd00::2]:30844", "api.example.com:443"] {
         assert!(validate_value("control_api", ok).is_ok(), "{ok}");
@@ -230,7 +272,8 @@ fn settings_003_validation_refuses_with_a_reason() {
         &path,
         &SubstrateSettingEdit {
             key: "image".into(),
-            value: "img".into(),
+            value: "img@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
+                .into(),
         },
     )
     .unwrap_err();

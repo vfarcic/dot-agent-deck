@@ -1609,10 +1609,13 @@ desktopScenario("agent-card-review-full-text", async (page) => {
 const SUBSTRATE_CONTROL_API = "substrate.example.test:443";
 const SUBSTRATE_ROUTER = "router.example.test:443";
 const SUBSTRATE_KUBECONFIG = "/home/dev/.kube/config";
-const SUBSTRATE_IMAGE = "registry.example.test/agent:1";
+// Pinned by digest, as the image setting requires.
+const SUBSTRATE_IMAGE = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
-async function openSubstrateSettings(page: Page): Promise<Locator> {
-  await page.goto("/?fixture=1&state=docs");
+// `scene` adds the fixture's Substrate options (`substrateFixtureOptions` in
+// desktop/src/lib/bridge.ts): a held save, or a named check report.
+async function openSubstrateSettings(page: Page, scene = ""): Promise<Locator> {
+  await page.goto(`/?fixture=1&state=docs${scene}`);
   await page.getByTestId("open-settings").click();
   await page.getByTestId("settings-section-substrate").click();
   const panel = page.getByTestId("settings-panel-substrate");
@@ -1662,4 +1665,42 @@ desktopScenario("substrate-check", async (page) => {
   await expect(report.getByTestId("substrate-piece-settings")).toContainText("Not set: image.");
   await expect(report).toContainText("The deck cannot use Substrate yet");
   await report.scrollIntoViewIfNeeded();
+});
+
+// The daemon has the save and has not answered (`substrate-hold=image`): the
+// edit stays open, saving, with Cancel disabled.
+desktopScenario("substrate-saving", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-hold=image");
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Edit image", exact: true }).click();
+  await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const row = panel.getByTestId("substrate-row-image");
+  await expect(row.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "Cancel" })).toBeDisabled();
+});
+
+// Every required setting set, then Test connection against the fixture's
+// report `report` (tests/fixtures/substrate-check-reports.json), with the
+// router's line in view.
+async function checkSubstrateAgainst(page: Page, report: string): Promise<Locator> {
+  const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
+  await fillSubstrate(panel);
+  await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
+  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
+  return panel.getByTestId("substrate-report");
+}
+
+desktopScenario("substrate-check-pass", async (page) => {
+  const report = await checkSubstrateAgainst(page, "router-pass");
+  await expect(report.getByTestId("substrate-piece-router")).toContainText("accepted the deck's identity");
+  await expect(report).toContainText("The deck can reach Substrate.");
+  await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
+});
+
+desktopScenario("substrate-check-router-fail", async (page) => {
+  const report = await checkSubstrateAgainst(page, "router-fail");
+  await expect(report.getByTestId("substrate-piece-router")).toContainText("did not confirm the deck's identity");
+  await expect(report).toContainText("The deck cannot use Substrate yet");
+  await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
 });

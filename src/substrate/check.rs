@@ -299,6 +299,19 @@ pub fn control_failure(error: &ControlError, address: &str) -> CheckPiece {
     }
 }
 
+/// The `kubeconfig` piece's sentence when it passed: `using` names the file
+/// (or the merged files), `credential` the kind of credential the context
+/// gives ([`kube::Credential::kind`]).
+pub fn kubeconfig_pass_message(using: &str, context: &str, credential: &str) -> String {
+    format!("Using {using}, context {context}, with {credential}.")
+}
+
+/// The `cluster` piece's sentence when the API server at `server` answered
+/// with its `version`.
+pub fn cluster_pass_message(server: &str, version: &str) -> String {
+    format!("The Kubernetes API at {server} answered (Kubernetes {version}).")
+}
+
 /// The `control_api` piece's sentence when it passed, authenticating as
 /// `principal`; `minted` when that is the token the check minted for
 /// `ate-client`, whose reach it then states.
@@ -706,11 +719,7 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
     };
     pieces.push(CheckPiece::pass(
         Kubeconfig,
-        format!(
-            "Using {using}, context {}, with {}.",
-            cfg.context,
-            cfg.credential.kind()
-        ),
+        kubeconfig_pass_message(&using, &cfg.context, cfg.credential.kind()),
     ));
 
     // Cluster.
@@ -729,10 +738,7 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
     match kube.server_version().await {
         Ok(version) => pieces.push(CheckPiece::pass(
             Cluster,
-            format!(
-                "The Kubernetes API at {} answered (Kubernetes {version}).",
-                cfg.server
-            ),
+            cluster_pass_message(&cfg.server, &version),
         )),
         Err(e) => {
             pieces.push(kube_failure(Cluster, &e));

@@ -28,7 +28,7 @@ dot-agent-deck substrate set router "$DAD_SUBSTRATE_KIND_ROUTER"
 dot-agent-deck substrate set kubeconfig "$DAD_SUBSTRATE_KIND_KUBECONFIG"
 dot-agent-deck substrate set context "$DAD_SUBSTRATE_KIND_CONTEXT"
 dot-agent-deck substrate set atespace "$DAD_SUBSTRATE_KIND_ATESPACE"
-dot-agent-deck substrate set image localhost:5001/<an image>
+dot-agent-deck substrate set image localhost:5001/<an image>@sha256:<its digest>   # crane digest localhost:5001/<an image>
 dot-agent-deck substrate test
 ```
 

@@ -32,6 +32,10 @@ async function renderPanel(value: SettingsBridge) {
 
 const row = (key: string) => screen.getByTestId(`substrate-row-${key}`);
 
+/** `name` pinned by digest, as the image setting requires. */
+const pinned = (name: string) => `${name}@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455`;
+const IMAGE = pinned("registry.example.test/agent");
+
 describe("Settings → Substrate (PRD #2662)", () => {
   /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words, required ones marked. */
   it("shows each setting with its value and where it comes from", async () => {
@@ -51,11 +55,11 @@ describe("Settings → Substrate (PRD #2662)", () => {
     await renderPanel(bridge(api));
 
     fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
-    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: "registry.example.test/agent:1" } });
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: IMAGE } });
     await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
 
-    expect(set).toHaveBeenCalledWith("deck-local", "image", "registry.example.test/agent:1");
-    expect(row("image")).toHaveTextContent("registry.example.test/agent:1");
+    expect(set).toHaveBeenCalledWith("deck-local", "image", IMAGE);
+    expect(row("image")).toHaveTextContent(IMAGE);
     expect(within(row("image")).getByText("set", { exact: true })).toBeVisible();
     expect(screen.getByText("Saved image.")).toBeVisible();
 
@@ -109,12 +113,12 @@ describe("Settings → Substrate (PRD #2662)", () => {
     const api = fixtureSubstrateApi();
     const settings = vi.spyOn(api, "settings");
     await renderPanel(bridge(api, [LOCAL, BUILD]));
-    await act(async () => { await api.set("deck-build", "image", "img:build"); });
+    await act(async () => { await api.set("deck-build", "image", pinned("img-build")); });
 
     await act(async () => { fireEvent.change(screen.getByLabelText("Deck"), { target: { value: "deck-build" } }); });
 
     expect(settings).toHaveBeenLastCalledWith("deck-build");
-    expect(row("image")).toHaveTextContent("img:build");
+    expect(row("image")).toHaveTextContent(pinned("img-build"));
   });
 
   /** Scenario: the app lists the selected deck first; the panel opens on it, and a check asked for by voice runs on that deck, not on another one the app also shows. */
@@ -142,21 +146,21 @@ describe("Settings → Substrate (PRD #2662)", () => {
     );
     await renderPanel(bridge(api));
     fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
-    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: "img:pending" } });
+    fireEvent.change(screen.getByLabelText("New value for image"), { target: { value: pinned("img-pending") } });
     await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Save" })); });
 
     const cancel = within(row("image")).getByRole("button", { name: "Cancel" });
     expect(cancel).toBeDisabled();
     fireEvent.click(cancel);
     fireEvent.keyDown(screen.getByLabelText("New value for image"), { key: "Escape" });
-    expect(screen.getByLabelText("New value for image")).toHaveValue("img:pending");
+    expect(screen.getByLabelText("New value for image")).toHaveValue(pinned("img-pending"));
     expect(within(row("image")).getByRole("button", { name: "Saving…" })).toBeDisabled();
 
     await act(async () => { release(); });
     await act(async () => {});
 
     expect(screen.queryByLabelText("New value for image")).not.toBeInTheDocument();
-    expect(row("image")).toHaveTextContent("img:pending");
+    expect(row("image")).toHaveTextContent(pinned("img-pending"));
     expect(screen.getByText("Saved image.")).toBeVisible();
   });
 
@@ -216,8 +220,8 @@ describe("Settings → Substrate (PRD #2662)", () => {
 
     fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
 
-    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("The container image an agent runs in by default.");
-    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("The container image an agent runs in by default.");
+    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires.");
+    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires.");
   });
 
   /** Scenario: a window with no deck bridge says it cannot reach a deck rather than rendering controls that do nothing. */

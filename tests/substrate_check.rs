@@ -5,9 +5,10 @@
 
 use dot_agent_deck::substrate::check::{
     AtespaceFinding, CheckPiece, PieceId, PieceState, SubstrateTestReport, atespace_piece,
-    control_failure, control_pass_message, identity_failure, identity_piece, kube_failure,
-    router_piece, scope_piece, settings_piece,
+    cluster_pass_message, control_failure, control_pass_message, identity_failure, identity_piece,
+    kube_failure, kubeconfig_pass_message, router_piece, scope_piece, settings_piece,
 };
+use dot_agent_deck::substrate::cluster::minted_token_principal;
 use dot_agent_deck::substrate::cluster::{IdentityError, NotDeleted};
 use dot_agent_deck::substrate::control::{ControlError, classify_status};
 use dot_agent_deck::substrate::kube::KubeError;
@@ -18,6 +19,9 @@ use dot_agent_deck::substrate::settings::SubstrateSettings;
 use spec::spec;
 
 dot_agent_deck_test_harness::link!();
+
+/// An image pinned by digest, as the `image` setting requires.
+const IMAGE: &str = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
 fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
     assert_eq!(piece.id, id, "{piece:?}");
@@ -51,7 +55,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     );
     assert_eq!(empty.missing, vec!["control_api", "router", "image"]);
     let mut complete = SubstrateSettings::default();
-    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", "img")] {
+    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", IMAGE)] {
         complete.apply(k, v).unwrap();
     }
     assert_eq!(settings_piece(&complete).state, PieceState::Pass);
@@ -237,7 +241,7 @@ fn check_002_report_order_totals_and_router_classification() {
     assert!(!report.ok);
 
     let mut complete = SubstrateSettings::default();
-    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", "img")] {
+    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", IMAGE)] {
         complete.apply(k, v).unwrap();
     }
     let good = SubstrateTestReport::from_pieces(
@@ -323,4 +327,80 @@ fn check_002_report_order_totals_and_router_classification() {
     ));
     let empty = tls_config(b"not a certificate", None).unwrap_err();
     assert!(empty.contains("no certificate"), "{empty}");
+}
+
+/// Scenario: read the connection check reports the docs screenshots show
+/// (`tests/fixtures/substrate-check-reports.json`: every piece passing, and
+/// the same with an unexpected router answer) and rebuild each piece from the
+/// daemon's own verdict functions for the same inputs: each sentence, state
+/// and remedy is the one the daemon would answer, so neither client's image
+/// shows wording the daemon never writes.
+#[spec("substrate/check/005")]
+#[test]
+fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/substrate-check-reports.json")).unwrap();
+    let atespace = "dot-agent-deck-k7m2q4xa";
+    let principal = minted_token_principal();
+    let mut complete = SubstrateSettings::default();
+    for (k, v) in [
+        ("control_api", "substrate.example.test:443"),
+        ("router", "router.example.test:443"),
+        ("image", IMAGE),
+    ] {
+        complete.apply(k, v).unwrap();
+    }
+    let passed = |id, message: String| CheckPiece {
+        id,
+        state: PieceState::Pass,
+        message,
+        remedy: None,
+        missing: vec![],
+    };
+    let common = || {
+        vec![
+            settings_piece(&complete),
+            passed(
+                PieceId::Kubeconfig,
+                kubeconfig_pass_message(
+                    "/home/dev/.kube/config",
+                    "substrate",
+                    "a client certificate",
+                ),
+            ),
+            passed(
+                PieceId::Cluster,
+                cluster_pass_message("https://substrate.example.test:6443", "v1.37.0"),
+            ),
+            passed(
+                PieceId::ControlApi,
+                control_pass_message("substrate.example.test:443", &principal, true),
+            ),
+            atespace_piece(
+                atespace,
+                &principal,
+                &AtespaceFinding::Found {
+                    actors: 0,
+                    editor: true,
+                },
+            ),
+            identity_piece(std::time::Duration::from_millis(512), None),
+            scope_piece(atespace),
+        ]
+    };
+    for (name, router_answer, ok) in [
+        ("router-pass", "HTTP/1.1 200 OK\r\n\r\n", true),
+        ("router-fail", "HTTP/1.1 502 Bad Gateway\r\n\r\n", false),
+    ] {
+        let mut pieces = common();
+        pieces.push(router_piece(
+            "router.example.test:443",
+            &classify_response(router_answer),
+        ));
+        let want = SubstrateTestReport::from_pieces(atespace.into(), pieces);
+        assert_eq!(want.ok, ok, "{name}");
+        let got: SubstrateTestReport = serde_json::from_value(fixtures[name].clone())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got, want, "{name} is not what the daemon answers");
+    }
 }

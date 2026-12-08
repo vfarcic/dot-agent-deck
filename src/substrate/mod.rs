@@ -24,6 +24,8 @@ pub mod control;
 pub mod kube;
 pub mod router;
 pub mod settings;
+#[cfg(feature = "e2e")]
+pub mod test_hooks;
 
 /// How long a client (the CLI, the TUI, the desktop app) waits for the
 /// daemon to read or write the Substrate settings, from connecting through

@@ -20498,7 +20498,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/settings/003 — Invalid settings are refused with a reason and change nothing.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** an address with a scheme or without a port, an unbracketed IPv6 host or one with extra colons, userinfo, a query or a space, a relative path, a pasted kubeconfig, an atespace that is not a short name, an image with a space, a zero, negative, overflowing or unparseable CPU, a size with an unknown unit and an unknown key are each refused naming why, leaving the settings unchanged; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
+- **Asserts:** an address with a scheme or without a port, an unbracketed IPv6 host or one with extra colons, userinfo, a query or a space, a relative path, a pasted kubeconfig, an atespace that is not a short name, an image with a space, an image given by tag alone (the reason says how to find its digest), a digest that is not `sha256:` and 64 lowercase hex digits, a zero, negative, overflowing or unparseable CPU, a size with an unknown unit and an unknown key are each refused naming why, leaving the settings unchanged; an image pinned by digest is accepted with or without a tag; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
 - **Does not assert:** how a client renders the refusal.
 - **Platform coverage:** mac+linux.
 
@@ -20530,4 +20530,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** a sender the daemon cannot place as a person has `test-substrate-connection` refused with `SUBSTRATE_TEST_AGENT_REFUSAL` and no report, and `set-substrate-setting` refused, before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/005 — The check reports the docs screenshots show are the daemon's own words.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** each report in `tests/fixtures/substrate-check-reports.json` (every piece passing, and the same with the router answering `502`) equals the report the daemon's verdict functions build for the same inputs, state, sentence and remedy alike, so the TUI capture (whose daemon answers the fixture) and the desktop fixture show no wording the daemon never writes.
+- **Does not assert:** that the desktop fixture's copy matches the file (`desktop/src/lib/substrate.test.ts` does), or a real cluster's answers (`substrate/check/003`).
 - **Platform coverage:** mac+linux.

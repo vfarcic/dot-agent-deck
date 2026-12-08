@@ -174,7 +174,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["context", false, undefined, "The kubeconfig context to use. Default: the kubeconfig's current context."],
   ["token_file", false, undefined, "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."],
   ["atespace", false, FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."],
-  ["image", true, undefined, "The container image an agent runs in by default."],
+  ["image", true, undefined, "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."],
   ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
   ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi)."],
@@ -190,17 +190,124 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if ((key === "size.memory" || key === "size.disk") && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return `"${value}" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`;
   if ((key === "size.memory" || key === "size.disk") && Number.parseFloat(value) === 0) return `"${value}" is not a usable size`;
   if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU amount: give cores (2, 1.5) or millicores (500m)`;
-  if (key === "image" && /\s/.test(value)) return "an image reference has no spaces";
+  if (key === "image") return imageRefusal(value);
   return undefined;
+}
+
+/** How a person finds an image's digest: `IMAGE_DIGEST_HINT` in `src/substrate/settings.rs`. */
+const IMAGE_DIGEST_HINT = "find its digest with `docker buildx imagetools inspect <image>` or `crane digest <image>`";
+
+/** The daemon's `validate_image`: an image must be pinned by digest, as Substrate requires. */
+function imageRefusal(value: string): string | undefined {
+  if (/\s/.test(value)) return "an image reference has no spaces";
+  const at = value.lastIndexOf("@");
+  if (at < 0) return `"${value}" is not pinned by digest: Substrate runs an image only by its digest, so give it as ${value}@sha256:<digest>; ${IMAGE_DIGEST_HINT}`;
+  const name = value.slice(0, at);
+  const digest = value.slice(at + 1);
+  if (!name || name.includes("@")) return `"${value}" is not an image reference: give it as name@sha256:<digest>`;
+  if (!/^sha256:[0-9a-f]{64}$/.test(digest)) return `"${digest}" is not a sha256 digest: give sha256: and 64 lowercase hex digits; ${IMAGE_DIGEST_HINT}`;
+  return undefined;
+}
+
+/** The check's piece labels and marks, as `src/substrate/check.rs` and `piece_mark` write them. */
+const PIECE_LABELS: Readonly<Record<string, string>> = {
+  settings: "Settings",
+  kubeconfig: "Kubeconfig",
+  cluster: "Cluster",
+  control_api: "Control API",
+  atespace: "Atespace",
+  router_identity: "Router identity",
+  router: "Router",
+  router_scope: "Router identity's reach",
+};
+const PIECE_MARKS: Readonly<Record<SubstratePieceState, string>> = { pass: "ok  ", fail: "FAIL", skipped: "skip", info: "note" };
+const VERDICT_OK = "The deck can reach Substrate.";
+const VERDICT_NOT_YET = "The deck cannot use Substrate yet: fix what failed above, then test again.";
+
+type DaemonPiece = { id: string; state: SubstratePieceState; message: string; remedy?: string };
+type DaemonReport = { ok: boolean; atespace: string; pieces: DaemonPiece[] };
+
+/** Names of the check reports the fixture can answer instead of its own (`substrate-check=<name>`). */
+export type FixtureCheckReport = "router-pass" | "router-fail";
+
+const FIXTURE_ROUTER_IDENTITY = "spiffe://cluster.local/ns/ate-system/sa/atenet-client";
+const FIXTURE_PRINCIPAL = "system:serviceaccount:ate-system:ate-client";
+const FIXTURE_SCOPE: DaemonPiece = {
+  id: "router_scope",
+  state: "info",
+  message: `The router identity (${FIXTURE_ROUTER_IDENTITY}) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity.`,
+};
+/** Every piece before the router, passing: the daemon's words for the docs' cluster. */
+const FIXTURE_REACHED_ROUTER: DaemonPiece[] = [
+  { id: "settings", state: "pass", message: "Every required setting is set." },
+  { id: "kubeconfig", state: "pass", message: "Using /home/dev/.kube/config, context substrate, with a client certificate." },
+  { id: "cluster", state: "pass", message: "The Kubernetes API at https://substrate.example.test:6443 answered (Kubernetes v1.37.0)." },
+  {
+    id: "control_api",
+    state: "pass",
+    message: `The control API at substrate.example.test:443 answered over verified TLS, authenticating as ${FIXTURE_PRINCIPAL}. In Substrate's default install that account is a bootstrap owner of the whole Substrate install, far more than the editor role on this deck's atespace; to give the deck a narrower token, set token_file (\`dot-agent-deck substrate set token_file <path>\`) to a token with the editor role on the atespace only.`,
+  },
+  { id: "atespace", state: "pass", message: `Atespace ${FIXTURE_ATESPACE} exists (0 actors now) and ${FIXTURE_PRINCIPAL} can create and manage actors in it (editor).` },
+  { id: "router_identity", state: "pass", message: `Obtained a client certificate for ${FIXTURE_ROUTER_IDENTITY} from a PodCertificateRequest in ate-system (512 ms).` },
+];
+
+/**
+ * The connection check reports the docs screenshots show, in the daemon's
+ * shape. `tests/fixtures/substrate-check-reports.json` holds the same, which
+ * the TUI capture's daemon answers and `substrate/check/005` rebuilds from the
+ * daemon's verdict functions; `substrate.test.ts` pins this copy to that file.
+ */
+export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonReport>> = {
+  "router-pass": {
+    ok: true,
+    atespace: FIXTURE_ATESPACE,
+    pieces: [
+      ...FIXTURE_REACHED_ROUTER,
+      {
+        id: "router",
+        state: "pass",
+        message: "The router at router.example.test:443 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable.",
+      },
+      FIXTURE_SCOPE,
+    ],
+  },
+  "router-fail": {
+    ok: false,
+    atespace: FIXTURE_ATESPACE,
+    pieces: [
+      ...FIXTURE_REACHED_ROUTER,
+      {
+        id: "router",
+        state: "fail",
+        message: "The router at router.example.test:443 did not confirm the deck's identity: it answered 502 (Bad Gateway), where Substrate's router answers 200 once it accepts the identity",
+        remedy: "Check that router (`dot-agent-deck substrate set router <host:port>`) points at Substrate's router's CONNECT-TLS listener; if it does, test again: a 5xx is the router's own trouble.",
+      },
+      FIXTURE_SCOPE,
+    ],
+  },
+};
+
+/** A daemon report as the Rust bridge hands it to the webview: each piece with its label and mark, and the verdict. */
+function bridged(report: DaemonReport): SubstrateReport {
+  return {
+    ok: report.ok,
+    atespace: report.atespace,
+    pieces: report.pieces.map((piece) => ({ ...piece, label: PIECE_LABELS[piece.id] ?? piece.id, mark: PIECE_MARKS[piece.state] })),
+    verdict: report.ok ? VERDICT_OK : VERDICT_NOT_YET,
+  };
 }
 
 /**
  * The browser preview's API: an in-memory settings file per deck, the
  * daemon's piece order and wording for a deck that is missing settings, and
  * `older` decks (every deck, when `true`) answering as a daemon that predates
- * the settings.
+ * the settings. `checkReport` makes every check answer that report instead,
+ * and a save of a key in `heldSaves` is sent and never answered, as a daemon
+ * still writing it would leave it.
  */
-export function fixtureSubstrateApi(options: { older?: boolean | ReadonlySet<string>; file?: string } = {}): SubstrateApi {
+export function fixtureSubstrateApi(
+  options: { older?: boolean | ReadonlySet<string>; file?: string; checkReport?: FixtureCheckReport; heldSaves?: ReadonlySet<string> } = {},
+): SubstrateApi {
   const stored = new Map<string, Map<string, string>>();
   const file = options.file ?? "/home/dev/.config/dot-agent-deck/substrate.toml";
   const OLDER = "This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart), then open this again.";
@@ -227,6 +334,7 @@ export function fixtureSubstrateApi(options: { older?: boolean | ReadonlySet<str
     },
     async set(deckId, key, value) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };
+      if (options.heldSaves?.has(key)) return new Promise<never>(() => {});
       const trimmed = value.trim();
       if (trimmed) {
         const refusal = fixtureRefusal(key, trimmed);
@@ -239,6 +347,7 @@ export function fixtureSubstrateApi(options: { older?: boolean | ReadonlySet<str
     },
     async test(deckId) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };
+      if (options.checkReport) return { state: "answered", answer: bridged(FIXTURE_CHECK_REPORTS[options.checkReport]) };
       const missing = ["control_api", "router", "image"].filter((key) => !of(deckId).has(key));
       const settings: SubstratePiece = missing.length
         ? {
@@ -277,7 +386,7 @@ export function fixtureSubstrateApi(options: { older?: boolean | ReadonlySet<str
       ];
       return {
         state: "answered",
-        answer: { ok: false, atespace: FIXTURE_ATESPACE, pieces, verdict: "The deck cannot use Substrate yet: fix what failed above, then test again." },
+        answer: { ok: false, atespace: FIXTURE_ATESPACE, pieces, verdict: VERDICT_NOT_YET },
       };
     },
   };

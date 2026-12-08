@@ -313,6 +313,21 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-saving",
+        description: "The Substrate connection settings just after Save, before the daemon has answered: the edit can no longer be cancelled.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-pass",
+        description: "The Substrate connection check passing every piece, the router included, against a fixture cluster.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-router-fail",
+        description: "The Substrate connection check reaching the router and failing it on an unexpected answer, with its remedy.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],

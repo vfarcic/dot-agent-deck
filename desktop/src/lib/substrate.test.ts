@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { substrateDeckChoices } from "./substrate";
+import reports from "../../../tests/fixtures/substrate-check-reports.json";
+import { FIXTURE_CHECK_REPORTS, fixtureSubstrateApi, substrateDeckChoices } from "./substrate";
+
+const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
 describe("substrateDeckChoices (PRD #2662)", () => {
   /** Scenario: with another deck listed before the selected one, the Substrate panel is offered the selected deck first, so it opens on it. */
@@ -21,5 +24,50 @@ describe("substrateDeckChoices (PRD #2662)", () => {
     ]);
     expect(substrateDeckChoices(fleet, "gone").map((deck) => deck.id)).toEqual(["a", "b"]);
     expect(substrateDeckChoices(fleet, "a").map((deck) => deck.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("the Substrate fixture (PRD #2662)", () => {
+  /** Scenario: the check reports the preview answers for the docs screenshots are the ones in tests/fixtures/substrate-check-reports.json, which the TUI capture's daemon answers and substrate/check/005 rebuilds from the daemon's verdict functions. */
+  it("answers the same check reports as the TUI's docs capture", () => {
+    expect(FIXTURE_CHECK_REPORTS["router-pass"]).toEqual(reports["router-pass"]);
+    expect(FIXTURE_CHECK_REPORTS["router-fail"]).toEqual(reports["router-fail"]);
+  });
+
+  /** Scenario: with substrate-check=router-pass the check answers every piece passing, with the daemon's labels, marks and verdict; router-fail fails only the router, with its remedy. */
+  it("answers a named check report with the bridge's labels and marks", async () => {
+    const pass = await fixtureSubstrateApi({ checkReport: "router-pass" }).test("deck");
+    if (pass.state !== "answered") throw new Error("answered");
+    expect(pass.answer.ok).toBe(true);
+    expect(pass.answer.verdict).toBe("The deck can reach Substrate.");
+    expect(pass.answer.pieces.find((p) => p.id === "router")).toMatchObject({ label: "Router", mark: "ok  ", state: "pass" });
+    expect(pass.answer.pieces.find((p) => p.id === "router_scope")).toMatchObject({ label: "Router identity's reach", mark: "note" });
+
+    const fail = await fixtureSubstrateApi({ checkReport: "router-fail" }).test("deck");
+    if (fail.state !== "answered") throw new Error("answered");
+    expect(fail.answer.ok).toBe(false);
+    expect(fail.answer.verdict).toBe("The deck cannot use Substrate yet: fix what failed above, then test again.");
+    expect(fail.answer.pieces.filter((p) => p.state === "fail").map((p) => p.id)).toEqual(["router"]);
+    expect(fail.answer.pieces.find((p) => p.id === "router")?.remedy).toContain("CONNECT-TLS listener");
+  });
+
+  /** Scenario: an image given by tag alone is refused, as the daemon refuses it, with how to find its digest; the same image pinned by digest is saved. */
+  it("refuses an image that is not pinned by digest", async () => {
+    const api = fixtureSubstrateApi();
+    await expect(api.set("deck", "image", "registry.example.test/agent:1")).rejects.toThrow(/not pinned by digest.*crane digest/);
+    await expect(api.set("deck", "image", "registry.example.test/agent@sha256:abc")).rejects.toThrow("64 lowercase hex digits");
+    const saved = await api.set("deck", "image", `registry.example.test/agent@${DIGEST}`);
+    if (saved.state !== "answered") throw new Error("answered");
+    expect(saved.answer.entries.find((e) => e.key === "image")).toMatchObject({ source: "set", value: `registry.example.test/agent@${DIGEST}` });
+  });
+
+  /** Scenario: with substrate-hold=image a save of image is sent and never answered, while a save of another key is answered at once. */
+  it("leaves a held key's save unanswered", async () => {
+    const api = fixtureSubstrateApi({ heldSaves: new Set(["image"]) });
+    let answered = false;
+    void api.set("deck", "image", `img@${DIGEST}`).then(() => { answered = true; });
+    await expect(api.set("deck", "router", "router.example.test:443")).resolves.toMatchObject({ state: "answered" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(answered).toBe(false);
   });
 });

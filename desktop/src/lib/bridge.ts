@@ -3763,15 +3763,28 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
  */
 const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "docs-added", "voice-pages", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
 
+/** The Substrate fixture's options from the preview's URL. */
+function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubstrateApi>[0] {
+  const params = new URLSearchParams(search);
+  const check = params.get("substrate-check");
+  const hold = params.get("substrate-hold");
+  return {
+    older: params.get("substrate") === "older",
+    checkReport: check === "router-pass" || check === "router-fail" ? check : undefined,
+    heldSaves: hold ? new Set([hold]) : undefined,
+  };
+}
+
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
   /**
    * PRD #2662: an in-memory Substrate settings file per deck. `substrate=older`
-   * answers every deck as a daemon that predates the settings.
+   * answers every deck as a daemon that predates the settings;
+   * `substrate-check=router-pass` or `router-fail` makes the check answer that
+   * report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
+   * that key unanswered.
    */
-  readonly substrate = fixtureSubstrateApi({
-    older: new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("substrate") === "older",
-  });
+  readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**
    * PRD #1666 §6.4: the preview answers Retry and Cancel as a daemon that
    * applied them would, so a fixture tile listing deck messages shows the

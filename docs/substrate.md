@@ -7,7 +7,7 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 - **A Kubernetes cluster with Substrate installed.** DOT Deck does not install or operate Substrate; install it with [Substrate's own installer](https://github.com/agent-substrate/substrate). DOT Deck is tested against Substrate 1.0.1.
 - **A kubeconfig on the deck's machine** that can reach the cluster. The deck uses it to read the cluster's certificate authority, to get a token for Substrate's control API, and to obtain the router identity described in [What the router identity reaches](#what-the-router-identity-reaches). The deck reads tokens, client certificates and `exec` credential plugins (the form cloud providers use). It refuses a kubeconfig that turns off certificate checks (`insecure-skip-tls-verify`), uses impersonation (`as`, `as-groups`), an `auth-provider`, or a username and password, and says which.
 - **The two Substrate addresses the deck's machine can reach**: the control API and the router, each as `host:port`.
-- **A container image** for the deck's agents to run in.
+- **A container image** for the deck's agents to run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`.
 
 A deck's settings belong to its daemon and are stored on the deck's machine, in `substrate.toml` beside the daemon's `config.toml` (`~/.config/dot-agent-deck/substrate.toml` on Linux). A deck on another machine is configured the same way from any client attached to it, and its settings are kept on that machine. No setting holds a secret: each is an address, a path on the deck's machine, or a name.
 
@@ -65,7 +65,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `context` | no | the kubeconfig's current context | The kubeconfig context to use. |
 | `token_file` | no | a token minted through the kubeconfig for Substrate's `ate-client` service account (see [The control API token](#the-control-api-token)) | A file on the deck's machine holding a control API token with the editor role on the atespace. |
 | `atespace` | no | `dot-agent-deck-<deck id>` | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
-| `image` | yes | — | The container image an agent runs in by default. |
+| `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Each agent's disk by default. |
@@ -97,7 +97,7 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Control API | Substrate's control API answers over verified TLS with the deck's token | Check `control_api` and that Substrate is installed; the kubeconfig's user needs to read the cluster's certificate bundles and, without `token_file`, to mint the `ate-client` token. |
 | Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace (`kubectl ate create atespace <name>`) and grant the deck's identity the editor role on it, or set `atespace` to one you can use. |
 | Router identity | the cluster issues the deck its router certificate | The kubeconfig's user needs to create, read and delete pod certificate requests in `ate-system`, and the Substrate install must allow clients outside the cluster. |
-| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. Any other answer, such as a server error, fails this line and names what the router said. |
+| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. A pass proves the deck's identity and its route to the router, not that any agent is reachable. | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. Any other answer, such as a server error, fails this line and names what the router said. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow.
 
