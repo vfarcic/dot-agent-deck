@@ -1,7 +1,7 @@
 //! L1 rendering contract for the Substrate connection form.
 //!
 //! The ui seam uses the same TestBackend wrapper as the other modal seams.
-//! Snapshots are pending: accept only after the actual renderer is implemented.
+//! Accepted snapshots cover setting sources, check results and older-daemon guidance.
 //!
 //! Expected seam in ui.rs:
 //! render_substrate_connection_to_buffer(

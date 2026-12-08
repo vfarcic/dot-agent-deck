@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use spec::spec;
 
-/// Scenario: Start an isolated daemon without a cluster and set an image through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings and skipped checks.
+/// Scenario: Start an isolated daemon without a cluster and set an image through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings, a missing kubeconfig path with a remedy, skipped dependent checks and router-scope information.
 #[spec("substrate/cli/001")]
 #[test]
 fn cli_001_substrate_settings_round_trip_without_a_cluster() {
@@ -83,10 +83,39 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
         settings["missing"],
         serde_json::json!(["control_api", "router"])
     );
-    for piece in pieces
+    let kubeconfig = pieces
         .iter()
-        .filter(|piece| piece["id"] != "settings" && piece["id"] != "router_scope")
-    {
+        .find(|piece| piece["id"] == "kubeconfig")
+        .unwrap();
+    let missing_path = daemon.home.join(".kube/config");
+    assert_eq!(kubeconfig["state"], "fail", "{report:#}");
+    assert!(
+        kubeconfig["message"]
+            .as_str()
+            .unwrap()
+            .contains(missing_path.to_str().unwrap()),
+        "{report:#}"
+    );
+    assert!(
+        kubeconfig["remedy"]
+            .as_str()
+            .unwrap()
+            .contains("dot-agent-deck substrate set kubeconfig"),
+        "{report:#}"
+    );
+    let scope = pieces
+        .iter()
+        .find(|piece| piece["id"] == "router_scope")
+        .unwrap();
+    assert_eq!(scope["state"], "info", "{report:#}");
+    for id in [
+        "cluster",
+        "control_api",
+        "atespace",
+        "router_identity",
+        "router",
+    ] {
+        let piece = pieces.iter().find(|piece| piece["id"] == id).unwrap();
         assert_eq!(piece["state"], "skipped", "{report:#}");
     }
     let human = cli(&["substrate", "test"]);
@@ -95,6 +124,9 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     for expected in [
         "[FAIL] Settings: Not set: control_api, router.",
         "Set each one with",
+        "[FAIL] Kubeconfig: there is no kubeconfig at",
+        missing_path.to_str().unwrap(),
+        "dot-agent-deck substrate set kubeconfig",
         "[skip] Cluster:",
         "[note] Router identity's reach:",
         "The deck cannot use Substrate yet:",

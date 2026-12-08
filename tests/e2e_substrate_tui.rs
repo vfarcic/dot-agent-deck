@@ -24,7 +24,7 @@ fn settings(deck: &TuiDeck) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("daemon settings JSON")
 }
 
-/// Scenario: Open Substrate connection from an empty dashboard, edit and cancel an image value, and try an invalid memory size. Test the connection to see missing settings and skipped pieces, then close the form and verify that the daemon saved only the accepted image.
+/// Scenario: Open Substrate connection from an empty dashboard, edit and cancel an image value, and try an invalid memory size. Test the connection to see missing settings, a missing kubeconfig path with a remedy, skipped dependent pieces and router-scope information, then close the form and verify that the daemon saved only the accepted image.
 #[spec("substrate/tui/001")]
 #[test]
 fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
@@ -136,8 +136,15 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
         grid.contains("Set each one with"),
         "the remedy must be visible:\n{grid}"
     );
+    let missing_path = deck.home_dir().join(".kube/config");
+    for expected in [
+        "[FAIL] Kubeconfig: there is no kubeconfig at",
+        missing_path.to_str().unwrap(),
+        "dot-agent-deck substrate set kubeconfig",
+    ] {
+        assert!(grid.contains(expected), "missing {expected:?}:\n{grid}");
+    }
     for label in [
-        "Kubeconfig",
         "Cluster",
         "Control API",
         "Atespace",
