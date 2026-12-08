@@ -14,7 +14,8 @@ use std::sync::Mutex;
 static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Bind a socket at `endpoint` so that no other user can reach it before it is
-/// `0o600`, **without changing the process umask** (issue #2734).
+/// `0o600`, on the ordinary path **without changing the process umask** (issue
+/// #2734; the fallback below is the exception).
 ///
 /// `bind` is called with the path to bind at (typically `UnixListener::bind`)
 /// and must create the socket inode there. It is first called with a path
@@ -40,10 +41,12 @@ static UMASK_LOCK: Mutex<()> = Mutex::new(());
 /// handling of a path already in use is unchanged.
 ///
 /// **The fallback, and what it keeps.** When the staging route cannot be taken
-/// for a reason other than `endpoint` existing — the staging path is longer
-/// than a socket address holds while `endpoint` is not (it adds a few bytes
-/// for an endpoint whose file name is under nine characters), or the
-/// filesystem refuses a hard link — this binds at `endpoint` the old way,
+/// for a reason other than `endpoint` existing — `endpoint` itself is too long
+/// for a socket address, the staging path is too long while `endpoint` is not
+/// (it adds a few bytes for an endpoint whose file name is under nine
+/// characters), `endpoint`'s directory lets another user rename entries in it
+/// (writable by group or other without the sticky bit), or the filesystem
+/// refuses a hard link — this binds at `endpoint` the old way,
 /// through [`with_socket_umask`], so such an endpoint binds exactly as it did
 /// before and keeps the old window. A process killed between the staging
 /// `mkdir` and its removal leaves an empty-or-socket `.s…` directory beside
@@ -76,11 +79,28 @@ enum Staged<T> {
 fn bind_via_staging<T>(endpoint: &Path, bind: &impl Fn(&Path) -> std::io::Result<T>) -> Staged<T> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
+    // `link(2)` does not apply the socket-address limit `bind(2)` does, so an
+    // endpoint too long to connect to would otherwise be published through a
+    // staging path short enough to bind. Leave it to the fallback, whose
+    // direct bind at `endpoint` refuses it exactly as before.
+    if endpoint.as_os_str().len() > max_socket_path_len() {
+        return Staged::Unavailable;
+    }
     let parent = match endpoint.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         Some(_) => Path::new("."),
         None => return Staged::Unavailable,
     };
+    // Everything below names the staging directory and its socket by path
+    // again after creating them. That is sound only when no other user can
+    // rename entries in `parent`: one who could would swap a symlink in and
+    // redirect the `chmod`s onto files this user owns. A parent writable by
+    // group or other is safe only with the sticky bit, which limits renaming
+    // an entry to its owner (as in `/tmp`); without it, take the fallback.
+    match std::fs::metadata(parent) {
+        Ok(meta) if meta.is_dir() && parent_keeps_entries_ours(meta.permissions().mode()) => {}
+        _ => return Staged::Unavailable,
+    }
     let Some(dir) = (0..8).find_map(|attempt| {
         let dir = parent.join(staging_name(attempt));
         // `mkdir(2)` does not follow a symlink at its final component, and a
@@ -116,6 +136,20 @@ fn bind_via_staging<T>(endpoint: &Path, bind: &impl Fn(&Path) -> std::io::Result
         }
         Err(_) => Staged::Unavailable,
     }
+}
+
+/// Whether a directory of `mode` stops other users renaming the entries this
+/// user creates in it: it is writable by its owner alone, or it is sticky.
+fn parent_keeps_entries_ours(mode: u32) -> bool {
+    mode & 0o022 == 0 || mode & 0o1000 != 0
+}
+
+/// The longest path a filesystem socket can be bound or connected at:
+/// `sun_path` less its terminating NUL (107 on Linux, 103 on macOS).
+fn max_socket_path_len() -> usize {
+    // SAFETY: all-zero is a valid `sockaddr_un`; only its field size is read.
+    let addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_path.len() - 1
 }
 
 /// A staging directory name unlikely to be taken: short, because it lengthens
@@ -1320,13 +1354,14 @@ mod tests {
     /// Hold `bind` open inside [`bind_owner_only`], the production bind path,
     /// on one thread while another creates a directory, as the daemon's trust
     /// store does. Returns the sandbox (holding `project-trust`), the
-    /// endpoint and its listener.
+    /// endpoint, its listener, and every path `bind` was called with.
     fn bind_while_another_thread_makes_a_dir(
         endpoint_name: &'static str,
     ) -> (
         tempfile::TempDir,
         std::path::PathBuf,
         std::os::unix::net::UnixListener,
+        Vec<std::path::PathBuf>,
     ) {
         use std::os::unix::fs::DirBuilderExt;
         let root = sandbox();
@@ -1338,7 +1373,9 @@ mod tests {
             let endpoint = endpoint.clone();
             std::thread::spawn(move || {
                 let held = std::sync::atomic::AtomicBool::new(false);
-                bind_owner_only(&endpoint, |path| {
+                let called = std::sync::Mutex::new(Vec::new());
+                let bound = bind_owner_only(&endpoint, |path| {
+                    called.lock().unwrap().push(path.to_path_buf());
                     let listener = std::os::unix::net::UnixListener::bind(path)?;
                     // Hold the window open on the first call only: a fallback
                     // bind, if one happens, needs no second rendezvous.
@@ -1347,7 +1384,8 @@ mod tests {
                         done_rx.recv().unwrap();
                     }
                     Ok(listener)
-                })
+                });
+                bound.map(|listener| (listener, called.into_inner().unwrap()))
             })
         };
         inside_rx.recv().expect("the binder is inside its bind");
@@ -1356,8 +1394,8 @@ mod tests {
             .create(&made)
             .expect("create the directory");
         done_tx.send(()).unwrap();
-        let listener = binder.join().expect("binder").expect("bind");
-        (root, endpoint, listener)
+        let (listener, called) = binder.join().expect("binder").expect("bind");
+        (root, endpoint, listener, called)
     }
 
     /// Issue #2734, at the production seam.
@@ -1369,7 +1407,16 @@ mod tests {
     /// `0o600`, and no staging directory may be left beside it.
     #[test]
     fn a_socket_bind_does_not_reach_another_threads_directories() {
-        let (root, endpoint, listener) = bind_while_another_thread_makes_a_dir("daemon.sock");
+        let (root, endpoint, listener, called) =
+            bind_while_another_thread_makes_a_dir("daemon.sock");
+
+        // The bind ran once, at a staging path, never at the endpoint: the
+        // old flip at the endpoint would leave the directory below intact
+        // under Linux's test-only per-thread umask, so its mode alone cannot
+        // tell the two apart there.
+        assert_eq!(called.len(), 1, "bound once: {called:?}");
+        assert_ne!(called[0], endpoint, "bound at a staging path");
+        assert_eq!(called[0].parent().unwrap().parent(), Some(root.path()));
 
         let made = root.path().join("project-trust");
         assert_eq!(
@@ -1423,10 +1470,8 @@ mod tests {
     /// fallback.
     #[test]
     fn bind_owner_only_falls_back_when_the_staging_path_is_too_long() {
-        // `sun_path` holds 104 bytes on macOS and 108 on Linux, NUL included.
-        let limit = std::mem::size_of::<libc::sockaddr_un>()
-            - std::mem::size_of::<libc::sa_family_t>()
-            - if cfg!(target_os = "macos") { 1 } else { 0 };
+        // `limit` is `sun_path`'s size: a path must be shorter, for its NUL.
+        let limit = max_socket_path_len() + 1;
         let root = sandbox();
         let mut parent = root.path().to_path_buf();
         // The endpoint is `<parent>/a`, two bytes past the parent; staging is
@@ -1455,6 +1500,81 @@ mod tests {
             1,
             "no staging left"
         );
+    }
+
+    /// Every path `bind` is called with when binding `endpoint`, and the result.
+    fn paths_bound_for(
+        endpoint: &Path,
+    ) -> (
+        std::io::Result<std::os::unix::net::UnixListener>,
+        Vec<std::path::PathBuf>,
+    ) {
+        let called = std::sync::Mutex::new(Vec::new());
+        let bound = bind_owner_only(endpoint, |path| {
+            called.lock().unwrap().push(path.to_path_buf());
+            std::os::unix::net::UnixListener::bind(path)
+        });
+        (bound, called.into_inner().unwrap())
+    }
+
+    /// An endpoint too long to connect to is refused as a direct bind refuses
+    /// it, and never published through a staging path short enough to bind.
+    #[test]
+    fn bind_owner_only_refuses_an_endpoint_too_long_to_connect_to() {
+        let root = sandbox();
+        let base = root.path().as_os_str().len();
+        let name = "n".repeat(max_socket_path_len() + 1 - base);
+        let endpoint = root.path().join(name);
+        assert!(endpoint.as_os_str().len() > max_socket_path_len());
+
+        let (bound, called) = paths_bound_for(&endpoint);
+
+        assert!(
+            bound.is_err(),
+            "an endpoint nobody can connect to is refused"
+        );
+        assert_eq!(
+            called,
+            std::slice::from_ref(&endpoint),
+            "only the direct bind ran"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    /// A directory other users may write without the sticky bit lets them
+    /// rename the staging entry, so the staging route is not taken there; a
+    /// sticky one, like `/tmp`, keeps it.
+    #[test]
+    fn bind_owner_only_stages_only_where_other_users_cannot_rename_entries() {
+        assert!(parent_keeps_entries_ours(0o700));
+        assert!(parent_keeps_entries_ours(0o755));
+        assert!(parent_keeps_entries_ours(0o1777));
+        assert!(!parent_keeps_entries_ours(0o775));
+        assert!(!parent_keeps_entries_ours(0o777));
+
+        let root = sandbox();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        chmod(&shared, 0o777);
+        let endpoint = shared.join("daemon.sock");
+        let (bound, called) = paths_bound_for(&endpoint);
+        let _listener = bound.expect("the fallback binds");
+        assert_eq!(
+            called,
+            std::slice::from_ref(&endpoint),
+            "no staging in a shared directory"
+        );
+        assert_eq!(mode_of(&endpoint), 0o600);
+
+        let sticky = root.path().join("sticky");
+        std::fs::create_dir(&sticky).unwrap();
+        chmod(&sticky, 0o1777);
+        let endpoint = sticky.join("daemon.sock");
+        let (bound, called) = paths_bound_for(&endpoint);
+        let _listener = bound.expect("the staging route binds");
+        assert_eq!(called.len(), 1);
+        assert_ne!(called[0], endpoint, "staged in a sticky directory");
+        assert_eq!(mode_of(&endpoint), 0o600);
     }
 
     #[test]

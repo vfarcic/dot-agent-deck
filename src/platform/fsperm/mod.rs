@@ -212,7 +212,9 @@ pub(crate) const SITE_AUDIT: &[PermissionSite] = &[
         function: "bind_owner_only",
         unix: "bind(2) inside a fresh 0o700 staging directory, chmod the socket 0o600, then \
                link(2) it to the endpoint, so it is never reachable by another user at a wider \
-               mode and the process umask is never touched (issue #2734)",
+               mode without the process umask being touched (issue #2734); the old \
+               umask(0o177) flip remains only as the fallback for an endpoint the staging \
+               route cannot serve",
         windows: WindowsCounterpart::JustifiedNoOp(
             "there is no window to close: the pipe's owner-only security descriptor is an \
              argument to CreateNamedPipeW, so the object never exists with any other DACL. \
