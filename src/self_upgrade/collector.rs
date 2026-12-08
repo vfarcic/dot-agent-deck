@@ -32,7 +32,8 @@ use super::execute::{
     ReleaseSource, Staging, UNSYNCED_WARNING, atomic_replace, download_verified, write_new_file,
 };
 use super::{
-    CommandOutput, CopyKind, Host, Outcome, PlanAction, PlanLine, UpgradeError, UpgradePlan, plan,
+    CommandOutput, CopyKind, Host, InstallMethod, Outcome, PlanAction, PlanLine, Platform,
+    UpgradeError, UpgradePlan, plan,
 };
 
 /// The collector's file name, as every install method names it.
@@ -189,6 +190,19 @@ pub(crate) fn survey(
     let Some((cli, mode)) = changed_cli(plan, outcome) else {
         return Ok(Finding::NotApplicable);
     };
+    look_beside(host, plan, platform, &cli, mode)
+}
+
+/// Look for a collector in the folder of the downloaded CLI at `cli`, which
+/// `mode` says whether the user can write to, and decide what to do with it
+/// against `plan`'s release.
+fn look_beside(
+    host: &dyn Host,
+    plan: &UpgradePlan,
+    platform: Platform,
+    cli: &Path,
+    mode: Mode,
+) -> Result<Finding, UpgradeError> {
     let Some(cli_dir) = cli.parent().map(Path::to_path_buf) else {
         return Ok(Finding::NotApplicable);
     };
@@ -240,6 +254,100 @@ pub(crate) fn survey(
         mode,
         asset,
     })
+}
+
+/// Issue #2465: offer to upgrade, on its own, a release collector that is
+/// behind the downloaded CLI `plan` finds up to date. The upgrade of a CLI
+/// upgrades the collector beside it ([`after_upgrade`]), so without this a
+/// collector left behind (by an upgrade from a release without that step, or
+/// by a collector step that failed) would wait for the next release.
+///
+/// Returns `plan` as it is unless it is for a downloaded CLI on Linux that is
+/// up to date at a known release, and a collector in its folder, which the
+/// upgrade owns as [`after_upgrade`] would, reports a release older than
+/// `plan`'s; then its action is [`PlanAction::UpgradeCollector`]. Runs that
+/// collector's `--version`, so a client calls it at check time, off its render
+/// thread, after [`plan::plan`], which stays pure. A collector that cannot be
+/// read leaves the plan as it is: the check offers nothing it could not verify.
+pub fn offer(host: &dyn Host, mut plan: UpgradePlan) -> UpgradePlan {
+    if plan.action != PlanAction::UpToDate
+        || plan.installation.copy != CopyKind::Cli
+        || crate::version::is_unknown_version(&plan.installation.version)
+    {
+        return plan;
+    }
+    let Some(platform) = plan.installation.platform.filter(|p| p.is_linux()) else {
+        return plan;
+    };
+    let (cli, mode) = match &plan.installation.method {
+        InstallMethod::DownloadedWritable { binary } => (binary.clone(), Mode::Replace),
+        InstallMethod::DownloadedNonWritable { binary } => (binary.clone(), Mode::Stage),
+        _ => return plan,
+    };
+    if let Ok(Finding::Behind {
+        path,
+        version,
+        mode,
+        asset,
+    }) = look_beside(host, &plan, platform, &cli, mode)
+    {
+        plan.action = PlanAction::UpgradeCollector {
+            target: path,
+            current: version,
+            asset: asset.to_string(),
+            writable: mode == Mode::Replace,
+        };
+    }
+    plan
+}
+
+/// Carry out a [`PlanAction::UpgradeCollector`] plan the user confirmed:
+/// upgrade that collector to the plan's release with the same checks as
+/// [`after_upgrade`], restarting its user service when it runs that file.
+/// Every await is a download, before the collector is changed.
+pub(crate) async fn upgrade_alone(
+    host: &dyn Host,
+    plan: &UpgradePlan,
+    source: &ReleaseSource,
+    staging_root: &Path,
+) -> Report {
+    let PlanAction::UpgradeCollector {
+        target,
+        current,
+        asset,
+        writable,
+    } = &plan.action
+    else {
+        return Report::failed("the plan does not offer the collector");
+    };
+    let mode = if *writable {
+        Mode::Replace
+    } else {
+        Mode::Stage
+    };
+    upgrade(
+        host,
+        plan,
+        source,
+        staging_root,
+        target,
+        current,
+        mode,
+        asset,
+        Step::Alone,
+    )
+    .await
+}
+
+/// Whether the collector is upgraded after the CLI, or on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// After an upgrade of the CLI beside it, which the result has just
+    /// described, provenance included.
+    AfterCli,
+    /// On its own, beside a CLI that is up to date: the result says how the
+    /// download was checked.
+    Alone,
 }
 
 /// The first collector on `PATH`, when it is not `beside` (the one in the
@@ -325,6 +433,7 @@ pub async fn after_upgrade(
                 &version,
                 mode,
                 asset,
+                Step::AfterCli,
             )
             .await
         }
@@ -347,19 +456,19 @@ async fn upgrade(
     previous: &str,
     mode: Mode,
     asset: &str,
+    step: Step,
 ) -> Report {
     let version = plan.latest.as_str();
-    // Once the CLI is installed (now, or by the staged command the user
-    // runs), a later upgrade plans it as up to date and does not come back
-    // for the collector (#2465): the user replaces it by hand instead of
-    // being told to try again.
+    // A collector left behind is offered again ([`offer`], issue #2465):
+    // beside an older CLI with the CLI's upgrade, beside a current one on
+    // its own.
     let failed = |error: UpgradeError| Report {
         lines: vec![
             PlanLine::Text(format!(
                 "The resource collector at {} was not upgraded and stays on v{previous}: {error}",
                 path.display()
             )),
-            PlanLine::Text(manual_line(asset, version, path)),
+            PlanLine::Text(RETRY_LINE.to_string()),
         ],
         ok: false,
     };
@@ -392,12 +501,21 @@ async fn upgrade(
                 Ok(synced) => synced,
                 Err(error) => return failed(error),
             };
-            let mut lines = vec![PlanLine::Text(format!(
-                "Upgraded the resource collector at {} from v{previous} to v{version}, checked the same way.",
-                path.display()
-            ))];
+            let mut lines = vec![PlanLine::Text(match step {
+                Step::AfterCli => format!(
+                    "Upgraded the resource collector at {} from v{previous} to v{version}, checked the same way.",
+                    path.display()
+                ),
+                Step::Alone => format!(
+                    "Upgraded the resource collector at {} from v{previous} to v{version}.",
+                    path.display()
+                ),
+            })];
             if !synced {
                 lines.push(PlanLine::Text(UNSYNCED_WARNING.to_string()));
+            }
+            if step == Step::Alone {
+                lines.push(PlanLine::Text(downloaded.provenance.message()));
             }
             lines.extend(restart(host, path, previous, version));
             Report::said(lines)
@@ -419,6 +537,9 @@ async fn upgrade(
                 "Downloaded and checked v{version} of the resource collector at {}, which you cannot write to.",
                 path.display()
             ))];
+            if step == Step::Alone {
+                lines.push(PlanLine::Text(downloaded.provenance.message()));
+            }
             match command {
                 Some(command) => {
                     staging.keep();
@@ -435,6 +556,9 @@ async fn upgrade(
         }
     }
 }
+
+/// What follows a collector step that failed: it is offered again.
+pub const RETRY_LINE: &str = "Fix the reason and upgrade again: a resource collector behind the CLI is offered again, on its own once the CLI is up to date.";
 
 /// How to replace the collector at `path` by hand with `asset` of release
 /// `version`.
@@ -1148,13 +1272,180 @@ mod tests {
             lines[0].contains("does not match checksums.txt"),
             "{lines:?}"
         );
-        // A later upgrade sees the CLI current and does not come back for the
-        // collector, so the result says how to replace it by hand.
+        // Issue #2465: the result says to try again, not to replace it by
+        // hand, since a later check offers it on its own.
+        assert_eq!(lines[1], RETRY_LINE, "{lines:?}");
+        assert_eq!(std::fs::read(&beside).unwrap(), b"old collector");
+
+        // The retry: the CLI is now current, so a check plans it up to date,
+        // and `offer` turns that plan into the collector's own upgrade, which
+        // runs through `execute` like any other plan.
+        let mut current = plan.clone();
+        current.installation.version = "0.49.5".into();
+        current.installation.method = InstallMethod::DownloadedWritable {
+            binary: cli.clone(),
+        };
+        current.action = PlanAction::UpToDate;
+        let current = offer(&host, current);
+        assert_eq!(
+            current.action,
+            PlanAction::UpgradeCollector {
+                target: beside.clone(),
+                current: "0.49.3".into(),
+                asset: asset.into(),
+                writable: true,
+            }
+        );
+        let source = ReleaseSource {
+            download_base: serve(vec![
+                (format!("/download/v0.49.5/{asset}"), new.clone()),
+                (
+                    "/download/v0.49.5/checksums.txt".into(),
+                    format!("{}  {asset}\n", verify::sha256_hex(&new)).into_bytes(),
+                ),
+            ]),
+            ..source
+        };
+        let outcome = runtime
+            .block_on(crate::self_upgrade::execute::execute(
+                &host,
+                &current,
+                &source,
+                &staging_root,
+            ))
+            .expect("the collector's own upgrade runs");
+        let lines = texts(&outcome.items());
+        assert!(outcome.upgraded(), "{lines:?}");
+        assert!(!outcome.installed(), "the CLI did not move");
+        assert_eq!(outcome.tui_restart_line("0.49.5"), None);
+        assert_eq!(std::fs::read(&beside).unwrap(), new, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!(
+                "Upgraded the resource collector at {} from v0.49.3 to v0.49.5.",
+                beside.display()
+            )
+        );
         assert!(
-            lines[1].starts_with("Replace it by hand: download `dot-agent-deck-collector-linux-amd64` from release v0.49.5"),
+            lines[1].starts_with("Build provenance was not checked"),
+            "the result says how the download was checked: {lines:?}"
+        );
+        assert!(lines[2].starts_with("Restarted the"), "{lines:?}");
+        // After it, nothing more is said about the collector, and the hooks
+        // are not refreshed: the CLI did not change.
+        let after = runtime.block_on(after_upgrade(
+            &host,
+            &current,
+            &outcome,
+            &source,
+            &staging_root,
+        ));
+        assert!(after.ok && after.lines.is_empty(), "{:?}", after.lines);
+        assert!(
+            crate::self_upgrade::agent_hooks::after_upgrade(&host, &current, &outcome).is_empty()
+        );
+    }
+
+    /// Issue #2465: a check offers a release collector that is behind a
+    /// current downloaded CLI on Linux on its own, writable or staged, with a
+    /// headline and a question of its own; anything else stays as planned.
+    #[test]
+    fn collector_010_a_collector_behind_a_current_cli_is_offered_on_its_own() {
+        let current = |method: InstallMethod| {
+            let mut plan = cli_plan(Platform::LinuxAmd64, PlanAction::UpToDate);
+            plan.installation.version = "0.49.5".into();
+            plan.installation.method = method;
+            plan
+        };
+        let in_writable_folder = || {
+            current(InstallMethod::DownloadedWritable {
+                binary: PathBuf::from(CLI),
+            })
+        };
+        let host = collector_at(FakeHost::new(), BESIDE, "0.49.3");
+        let offered = offer(&host, in_writable_folder());
+        assert_eq!(
+            offered.action,
+            PlanAction::UpgradeCollector {
+                target: PathBuf::from(BESIDE),
+                current: "0.49.3".into(),
+                asset: "dot-agent-deck-collector-linux-amd64".into(),
+                writable: true,
+            }
+        );
+        assert!(offered.is_actionable());
+        assert_eq!(
+            offered.headline(),
+            "Resource collector (dot-agent-deck-collector): update available: v0.49.5 (current: v0.49.3)"
+        );
+        assert_eq!(
+            offered.confirm_question().as_deref(),
+            Some("Upgrade the resource collector (dot-agent-deck-collector) to v0.49.5?")
+        );
+        let lines = offered.lines();
+        assert!(
+            lines[1].contains("is up to date (v0.49.5), but the resource collector beside it")
+                && lines[1].contains("Upgrading it leaves the CLI as it is."),
             "{lines:?}"
         );
-        assert_eq!(std::fs::read(&beside).unwrap(), b"old collector");
+        assert!(
+            lines[2].contains("restarts the dot-agent-deck-collector.service"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[3].contains("Build provenance will NOT be checked"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            offered.daemon_line(),
+            None,
+            "the daemon's binary does not move"
+        );
+        assert_eq!(plan_line(&offered), None, "no second collector line");
+
+        let staged = offer(
+            &host,
+            current(InstallMethod::DownloadedNonWritable {
+                binary: PathBuf::from(CLI),
+            }),
+        );
+        let PlanAction::UpgradeCollector { writable, .. } = staged.action else {
+            panic!("a collector beside a CLI in a folder you cannot write is offered staged");
+        };
+        assert!(!writable);
+        assert!(
+            staged.lines()[2].contains("command to install it"),
+            "{:?}",
+            staged.lines()
+        );
+
+        // Left as planned: a collector at the release, none, a CLI that is
+        // behind (its upgrade carries the collector), a Homebrew CLI, a
+        // desktop copy, macOS, and a CLI that does not know its release.
+        let at_release = collector_at(FakeHost::new(), BESIDE, "0.49.5");
+        assert_eq!(
+            offer(&at_release, in_writable_folder()).action,
+            PlanAction::UpToDate
+        );
+        assert_eq!(
+            offer(&FakeHost::new(), in_writable_folder()).action,
+            PlanAction::UpToDate
+        );
+        assert_eq!(offer(&host, replace_plan()), replace_plan());
+        let brewed = current(InstallMethod::Homebrew {
+            formula: crate::self_upgrade::HomebrewFormula::Stable,
+            prefix: PathBuf::from("/home/linuxbrew/.linuxbrew"),
+        });
+        assert_eq!(offer(&host, brewed.clone()), brewed);
+        let mut desktop = in_writable_folder();
+        desktop.installation.copy = CopyKind::Desktop;
+        assert_eq!(offer(&host, desktop.clone()), desktop);
+        let mut mac = in_writable_folder();
+        mac.installation.platform = Some(Platform::MacosArm64);
+        assert_eq!(offer(&host, mac.clone()), mac);
+        let mut unknown = in_writable_folder();
+        unknown.installation.version = "0.49.5+unknown".into();
+        assert_eq!(offer(&host, unknown.clone()), unknown);
     }
 
     /// A staging root an upgrade accepts: a private directory of the user's.
