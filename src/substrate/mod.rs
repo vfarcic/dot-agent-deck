@@ -43,6 +43,33 @@ pub const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120
 /// names the exit code's meaning.
 pub const OLDER_DAEMON: &str = "This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart), then open this again.";
 
+/// Whether a failed save leaves it unknown whether the daemon wrote it: the
+/// request went out, or may have, and no readable answer came back (it timed
+/// out, the connection broke after sending, or the answer could not be
+/// read). Only a refusal in the daemon's words, or a daemon that could not
+/// be reached at all, means nothing was saved.
+pub fn save_unconfirmed(error: &crate::daemon_client::ClientError) -> bool {
+    use crate::daemon_client::ClientError;
+    matches!(
+        error,
+        ClientError::TimedOut(_) | ClientError::Unanswered(_) | ClientError::Malformed(_)
+    )
+}
+
+/// Why a save got no answer when the client stopped waiting after `timeout`.
+pub fn save_not_answered(timeout: std::time::Duration) -> String {
+    format!("the deck did not answer within {}s", timeout.as_secs())
+}
+
+/// What the TUI and the desktop app say about a save of `key` that the
+/// daemon did not confirm, `why` being why there was no answer. Both reload
+/// the stored settings after saying it.
+pub fn save_unconfirmed_sentence(key: &str, why: &str) -> String {
+    format!(
+        "{key} was not confirmed: {why}. It may or may not have been saved; the settings shown are read again from the deck."
+    )
+}
+
 /// The connection check's last sentence when every piece passed, as the CLI,
 /// the TUI and the desktop app write it.
 pub const VERDICT_OK: &str = "The deck can reach Substrate.";

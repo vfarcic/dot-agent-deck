@@ -2,7 +2,7 @@
 
 PRD #2662 makes the deck a client of [Agent Substrate](https://github.com/agent-substrate/substrate). `scripts/substrate-kind.sh` gives a developer a local KinD cluster with Substrate installed, pinned to the version the deck is tested against, and the details the deck needs to reach it. Nothing in CI runs it, and the deck never installs Substrate for a user: a user brings a cluster.
 
-**Linux with Docker Engine only.** The script writes the KinD node's address on the `kind` Docker network as the control API's and the router's address, and only Docker Engine on Linux routes that network to the host. Docker Desktop (macOS, and Docker Desktop on Linux or Windows) keeps it inside its own VM, where the deck's daemon cannot reach it, so `up` and `atespace` refuse another OS, and `up` refuses, before writing the env file, a node address this machine cannot open a connection to.
+**Linux with Docker Engine only.** The script writes the KinD node's address on the `kind` Docker network as the control API's and the router's address, and only Docker Engine on Linux routes that network to the host. Docker Desktop (macOS, and Docker Desktop on Linux or Windows) keeps it inside its own VM, where the deck's daemon cannot reach it, so `up` and `atespace` refuse another OS, and an active Docker engine that is Docker Desktop, is not Linux or is not on a local socket (a `tcp://` or `ssh://` `DOCKER_HOST` or context), before they create or change anything. `up` also refuses, before writing the env file, a node address this machine cannot open a connection to.
 
 ## Use it
 
@@ -28,7 +28,12 @@ dot-agent-deck substrate set router "$DAD_SUBSTRATE_KIND_ROUTER"
 dot-agent-deck substrate set kubeconfig "$DAD_SUBSTRATE_KIND_KUBECONFIG"
 dot-agent-deck substrate set context "$DAD_SUBSTRATE_KIND_CONTEXT"
 dot-agent-deck substrate set atespace "$DAD_SUBSTRATE_KIND_ATESPACE"
-dot-agent-deck substrate set image localhost:5001/<an image>@sha256:<its digest>   # crane digest localhost:5001/<an image>
+# The image must be pinned by digest. Name an image you pushed to the cluster's local registry;
+# the registry's address follows KIND_REGISTRY_PORT (an env file from an older up lacks it).
+image_name='counter'
+registry="${DAD_SUBSTRATE_KIND_REGISTRY:-localhost:${KIND_REGISTRY_PORT:-5001}}"
+digest="$(crane digest "${registry}/${image_name}")"
+dot-agent-deck substrate set image "${registry}/${image_name}@${digest}"
 dot-agent-deck substrate test
 ```
 

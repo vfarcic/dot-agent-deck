@@ -59,10 +59,17 @@ export interface SubstrateReport {
 /** A deck's answer, or that its daemon predates the settings (`message` says what to do). */
 export type SubstrateReply<T> = { state: "answered"; answer: T } | { state: "unsupported"; message: string };
 
+/**
+ * A change's answer: also `unconfirmed` when the request went out and no
+ * readable answer came back in time, so it may or may not have been saved
+ * (`message` is the TUI's sentence for it).
+ */
+export type SubstrateSetReply = SubstrateReply<SubstrateSettingsView> | { state: "unconfirmed"; message: string };
+
 /** The three daemon verbs, per deck. A refusal rejects with the daemon's reason. */
 export interface SubstrateApi {
   settings(deckId: string): Promise<SubstrateReply<SubstrateSettingsView>>;
-  set(deckId: string, key: string, value: string): Promise<SubstrateReply<SubstrateSettingsView>>;
+  set(deckId: string, key: string, value: string): Promise<SubstrateSetReply>;
   test(deckId: string): Promise<SubstrateReply<SubstrateReport>>;
 }
 
@@ -144,6 +151,12 @@ export function normalizeReply<T>(value: unknown, answer: (value: unknown) => T)
   throw new Error("the deck's answer could not be read");
 }
 
+/** A change's reply from the wire: an unconfirmed change, or any other reply. */
+export function normalizeSetReply(value: unknown): SubstrateSetReply {
+  if (isRecord(value) && value.state === "unconfirmed") return { state: "unconfirmed", message: str(value.message) };
+  return normalizeReply(value, normalizeSettingsView);
+}
+
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** The live API, over the three Tauri commands. */
@@ -153,7 +166,7 @@ export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {
       return normalizeReply(await (await invoke())<unknown>("substrate_settings", { deckId }), normalizeSettingsView);
     },
     async set(deckId, key, value) {
-      return normalizeReply(await (await invoke())<unknown>("substrate_set", { deckId, key, value }), normalizeSettingsView);
+      return normalizeSetReply(await (await invoke())<unknown>("substrate_set", { deckId, key, value }));
     },
     async test(deckId) {
       return normalizeReply(await (await invoke())<unknown>("substrate_test", { deckId }), normalizeReport);

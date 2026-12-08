@@ -31,12 +31,16 @@ pub(crate) const SETTINGS_TIMEOUT: Duration = dot_agent_deck::substrate::SETTING
 /// for it: the CLI's and the TUI's.
 pub(crate) const TEST_TIMEOUT: Duration = dot_agent_deck::substrate::TEST_TIMEOUT;
 
-/// A deck's answer, or that its daemon predates the settings.
+/// A deck's answer, or that its daemon predates the settings. A change
+/// ([`set`]) can also be `Unconfirmed`: the request went out, or may have,
+/// and no readable answer came back, so it may or may not have been saved;
+/// `message` is the sentence the TUI shows for the same outcome.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum SubstrateReply<T> {
     Answered { answer: T },
     Unsupported { message: String },
+    Unconfirmed { message: String },
 }
 
 /// One piece of the check as the webview shows it.
@@ -163,19 +167,43 @@ pub(crate) async fn settings(
 
 /// Set `key` to `value` in the deck's settings (empty clears it), answering
 /// the settings afterwards. A refusal is the daemon's reason; nothing was
-/// written. No pane claim: the desktop is the person's client.
+/// written. A request that got no readable answer in time is
+/// [`SubstrateReply::Unconfirmed`], not a refusal: the daemon may have
+/// written it. No pane claim: the desktop is the person's client.
 pub(crate) async fn set(
     client: &DaemonClient,
     key: &str,
     value: &str,
 ) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
-    reply(
-        "SetSubstrateSetting",
+    set_within(
+        key,
         SETTINGS_TIMEOUT,
         client.set_substrate_setting(key, value),
-        scrubbed,
     )
     .await
+}
+
+/// [`set`]'s answer to `request`, within `timeout`.
+async fn set_within(
+    key: &str,
+    timeout: Duration,
+    request: impl Future<Output = Result<GatedQuery<SubstrateSettingsView>, ClientError>>,
+) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
+    let unconfirmed = |why: &str| SubstrateReply::Unconfirmed {
+        message: safe_message(dot_agent_deck::substrate::save_unconfirmed_sentence(
+            &safe_display_text(key),
+            why,
+        )),
+    };
+    match tokio::time::timeout(timeout, request).await {
+        Ok(Err(error)) if dot_agent_deck::substrate::save_unconfirmed(&error) => {
+            Ok(unconfirmed(&error.to_string()))
+        }
+        Err(_) => Ok(unconfirmed(&dot_agent_deck::substrate::save_not_answered(
+            timeout,
+        ))),
+        Ok(answer) => reply("SetSubstrateSetting", timeout, async { answer }, scrubbed).await,
+    }
 }
 
 /// Run the connection check on the deck's daemon.
@@ -319,5 +347,62 @@ mod tests {
             silent,
             "the deck did not answer SetSubstrateSetting within 0s"
         );
+    }
+
+    /// A change the daemon committed but whose answer missed the deadline
+    /// is unconfirmed, in the TUI's words, not a refusal; a refusal stays
+    /// the daemon's reason, and a lost connection after sending is
+    /// unconfirmed too.
+    #[tokio::test]
+    async fn a_change_whose_answer_misses_the_deadline_is_unconfirmed() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let committed = Arc::new(AtomicBool::new(false));
+        let daemon = {
+            let committed = committed.clone();
+            async move {
+                committed.store(true, Ordering::SeqCst);
+                std::future::pending::<Result<GatedQuery<SubstrateSettingsView>, ClientError>>()
+                    .await
+            }
+        };
+        let late = set_within("image", Duration::from_millis(20), daemon)
+            .await
+            .unwrap();
+        assert!(
+            committed.load(Ordering::SeqCst),
+            "the stand-in daemon wrote it"
+        );
+        assert_eq!(
+            late,
+            SubstrateReply::Unconfirmed {
+                message: dot_agent_deck::substrate::save_unconfirmed_sentence(
+                    "image",
+                    "the deck did not answer within 0s"
+                ),
+            }
+        );
+        let SubstrateReply::Unconfirmed { message } = late else {
+            unreachable!()
+        };
+        assert!(
+            message.starts_with("image was not confirmed:")
+                && message.contains("may or may not have been saved"),
+            "{message}"
+        );
+
+        let cut = set_within("image", Duration::from_secs(1), async {
+            Err(ClientError::Unanswered("the connection broke".into()))
+        })
+        .await
+        .unwrap();
+        assert!(matches!(cut, SubstrateReply::Unconfirmed { .. }), "{cut:?}");
+
+        let refused = set_within("image", Duration::from_secs(1), async {
+            Err(ClientError::Server("a tag alone is not a digest".into()))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refused, "a tag alone is not a digest");
     }
 }
