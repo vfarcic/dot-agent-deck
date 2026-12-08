@@ -777,7 +777,7 @@ fn claude_058_live_a_turn_ended_by_an_api_error_still_wakes_for_the_next_message
     claude.assert_witnessed(&next, true);
 }
 
-/// Scenario: Run interactive Haiku idle in a deck pane the deck installs its editor helper into, with the busy bound shortened to five seconds, and post a task that has it run a long `sleep` through its Bash tool, typing nothing into the pane: Claude Code's own wake hands it over and starts the turn. Once the card reads busy, press Esc in the pane, which interrupts the turn without Claude Code's `Stop` hook, so no wake-up is left armed and the card keeps reading busy. Then post a directive task naming a sentinel, still typing nothing: once the agent has sent nothing for the bound, the deck must check the input box the Esc touched and ring its doorbell, and Haiku writes the sentinel once and the task is acknowledged with one delivery (issue #2385). SKIP when the deck's Claude Code facts are not Go or the deck cannot check the box here.
+/// Scenario: Run interactive Haiku idle in a deck pane the deck installs its editor helper into, with the busy bound shortened to five seconds, and post a task that has it run a long-running command through its Bash tool, typing nothing into the pane: Claude Code's own wake hands it over and starts the turn. Once the card reads busy, press Esc in the pane, which interrupts the turn without Claude Code's `Stop` hook, so no wake-up is left armed and the card keeps reading busy. Then post a directive task naming a sentinel, still typing nothing: once the agent has sent nothing for the bound, the deck must check the input box the Esc touched and ring its doorbell, Claude Code's prompt hook hands the task over, and Haiku writes the sentinel once and the task is acknowledged with one delivery (issue #2385). SKIP when the deck's Claude Code facts are not Go or the deck cannot check the box here.
 #[spec("inbox/claude/059")]
 #[test]
 #[cfg(target_os = "linux")]
@@ -792,13 +792,15 @@ fn claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message(
 
     // The turn a deck message starts, which the user interrupts.
     let first = claude.post(
-        "Use the Bash tool to run exactly: sleep 300. Wait for it to finish, then reply \
-         DONE-esc-first and end your turn.",
+        // Not a bare `sleep`, which Claude Code refuses to run in the
+        // foreground: the Esc has to land while the tool runs.
+        "Use the Bash tool, in the foreground, to run exactly: timeout 300 tail -f /dev/null. \
+         Wait for it to finish, then reply DONE-esc-first and end your turn.",
     );
     assert!(
         common::wait_until(budget(), || deliveries(&claude, &first) >= 1
             && claude.deck.snapshot_grid().contains("esc to interrupt")
-            && claude.deck.snapshot_grid().contains("sleep 300")),
+            && claude.deck.snapshot_grid().contains("tail -f /dev/null")),
         "the first task must be handed over and its Bash tool start; {}",
         claude.evidence()
     );
@@ -828,13 +830,22 @@ fn claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message(
 
     // The user's symptom: the next message must still reach the agent.
     let name = "esc-interrupted-next-7c2e41.txt";
-    let next = claude.post(&claude.directive(name));
-    claude.done(&next, name, false);
+    // Measured: right after an interrupt Haiku tends to ask before acting on
+    // the next task, or to run the rung line's fetch instead, so the task
+    // says it is new and wants no confirmation.
+    let next = claude.post(&format!(
+        "This is a new task, separate from the one that was interrupted; do it now without \
+         asking. {}",
+        claude.directive(name)
+    ));
     assert!(
-        claude.log().contains("doorbell rang"),
+        common::wait_until(budget(), || claude.log().contains("doorbell rang")),
         "the deck's doorbell woke the interrupted agent; {}",
         claude.evidence()
     );
+    // Claude Code's prompt hook hands the task over with the rung line.
+    claude.assert_witnessed(&next, false);
+    claude.done(&next, name, false);
 }
 
 /// Scenario: Run interactive Haiku in a project whose own `UserPromptSubmit` hook blocks the first prompt carrying a deck doorbell line, kill the scratch pane's waiter, and post a directive task naming a sentinel (SKIP when the deck's Claude Code facts are not Go). The doorbell rings and that prompt is blocked, so Claude runs no turn and puts the line back in its input box; the card must read Idle again with the doorbell held as awaiting a prompt. Pressing Enter in the pane sends the line, Haiku writes the sentinel once, and the task is acknowledged with two deliveries.

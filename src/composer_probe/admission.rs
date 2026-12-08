@@ -32,10 +32,14 @@
 //!    except for a Claude lapse retry, whose gate holds only its lapsed probe
 //!    with nothing behind it (core §4.7–§4.8);
 //! 6. no human ticket is outstanding (core §4.8);
-//! 7. the written stream is in **strict** ground (core §4.8): a lone ESC, a
-//!    paste or an unfinished sequence gets no probe. This is not the
-//!    doorbell's start predicate, whose lone-ESC exception (Q35-16's review,
-//!    `super::planner::Boundary::Escape`) is never probe permission;
+//! 7. the written stream is in **strict** ground (core §4.8): a paste or an
+//!    unfinished sequence gets no probe, and neither does a lone ESC while it
+//!    could still begin a sequence. This is not the doorbell's start
+//!    predicate, whose lone-ESC exception (Q35-16's review,
+//!    `super::planner::Boundary::Escape`) is no probe permission; the one
+//!    narrowing is a lone ESC that has stood alone for
+//!    `super::planner::LONE_ESCAPE_SETTLED` (issue #2385), which the caller
+//!    passes in as ground (`super::planner::Boundary::for_probe`);
 //! 8. for a lapse retry, nothing entered the box since the lapsed probe's own
 //!    byte (`epoch == E0 + 1`, R5 §3.2) and `B` doesn't hold (A1 §3.5);
 //! 9. the keymap sources still leave Ctrl+G on the external editor

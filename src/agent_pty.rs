@@ -6870,6 +6870,16 @@ impl PaneWriter {
     pub(crate) fn physical_boundary(&self) -> crate::composer_probe::planner::Boundary {
         self.pty.physical.boundary()
     }
+
+    /// Issue #2385: the boundary a probe is admitted on at `now`: a lone ESC
+    /// that has stood alone long enough reads as ground
+    /// ([`crate::composer_probe::planner::Boundary::for_probe`]).
+    pub(crate) fn probe_boundary(
+        &self,
+        now: std::time::Instant,
+    ) -> crate::composer_probe::planner::Boundary {
+        self.pty.physical.probe_boundary(now)
+    }
 }
 
 /// PRD #1666 part 3, round 5-wake (Q24): a doorbell transaction's job on the
@@ -7616,6 +7626,7 @@ impl PtyWriterThread {
                             &state,
                             &crate::doorbell_txn::StartCtx {
                                 boundary: tracker.boundary(),
+                                escape_since: tracker.escape_since(),
                                 retired: recorder.retired.load(Ordering::SeqCst),
                                 now: Instant::now(),
                             },

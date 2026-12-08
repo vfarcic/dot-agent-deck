@@ -41,7 +41,9 @@
 //! xterm.js or an agent's input reader treats the bytes (P-PASTE is
 //! unmeasured), and this commit lets paste mode suppress no candidate.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
@@ -191,13 +193,46 @@ pub enum Boundary {
     /// only: a probe never starts here, and Q35-19's probes use the strict
     /// ground predicate ([`Physical::until_ground`], [`Framing::at_ground`]),
     /// never [`Physical::until_line`] or [`Self::line_may_start`], which are
-    /// no permission to probe.
+    /// no permission to probe. The one narrowing (issue #2385, the
+    /// maintainer's decision of 2026-12-08): a lone ESC that has stood alone
+    /// for [`LONE_ESCAPE_SETTLED`] admits a probe ([`Self::for_probe`]).
     Escape,
     /// In ground, outside any paste, string or escape sequence.
     Ground,
 }
 
+/// Issue #2385 (narrowing Q35-16, the maintainer's decision of 2026-12-08):
+/// how long a lone ESC must stand with nothing written after it before a
+/// probe may start behind it ([`Boundary::for_probe`]).
+///
+/// The hazard Q35-16 guards is a probe's Ctrl+G pairing with the ESC: the
+/// agent's reader taking them as one key while it still waits for the rest
+/// of a sequence the ESC may begin. Claude Code stops waiting after 50 ms, or
+/// 2 s for what may be a terminal's reply ([`InputGrammar`]); a key's bytes
+/// reach the pane in one write from a deck client. Ten seconds is five times
+/// the longest of those waits, so by then the reader has long taken the ESC as
+/// the Escape key. Without it, an Escape that interrupted a turn left the box
+/// touched with no check able to read it, so the doorbell waited for the
+/// user's next key. A sequence the user leaves open past the ESC is not
+/// narrowed: it holds the deck's lines until a key ends it (Q87).
+pub const LONE_ESCAPE_SETTLED: Duration = Duration::from_secs(10);
+
 impl Boundary {
+    /// The boundary a probe is admitted on (core §4.8, Q35-16 as narrowed by
+    /// issue #2385): ground for a lone ESC that has stood alone since
+    /// `escape_since` for [`LONE_ESCAPE_SETTLED`] at `now`, otherwise `self`.
+    /// A doorbell line's own start ([`Self::line_may_start`]) is unchanged.
+    pub fn for_probe(self, escape_since: Option<Instant>, now: Instant) -> Self {
+        match (self, escape_since) {
+            (Self::Escape, Some(since))
+                if now.saturating_duration_since(since) >= LONE_ESCAPE_SETTLED =>
+            {
+                Self::Ground
+            }
+            _ => self,
+        }
+    }
+
     /// Where `framing`'s stream ends.
     pub fn of(framing: &Framing) -> Self {
         if framing.at_ground() {
@@ -222,6 +257,10 @@ impl Boundary {
 #[derive(Debug)]
 pub struct Physical {
     boundary: AtomicU8,
+    /// Issue #2385: when the last write that left the stream at
+    /// [`Boundary::Escape`] returned, while it still is; set and read under
+    /// this lock together with the boundary ([`Self::probe_boundary`]).
+    escape_since: Mutex<Option<Instant>>,
     wake: Notify,
 }
 
@@ -229,6 +268,7 @@ impl Default for Physical {
     fn default() -> Self {
         Self {
             boundary: AtomicU8::new(Boundary::Ground as u8),
+            escape_since: Mutex::new(None),
             wake: Notify::new(),
         }
     }
@@ -253,10 +293,26 @@ impl Physical {
     /// returned. A move to a more settled boundary wakes every waiter
     /// registered before it.
     pub fn set(&self, boundary: Boundary) {
-        let was = self.boundary.swap(boundary as u8, Ordering::SeqCst);
+        self.set_at(boundary, Instant::now());
+    }
+
+    /// [`Self::set`] for a write that returned at `now`.
+    pub fn set_at(&self, boundary: Boundary, now: Instant) {
+        let was = {
+            let mut since = self.escape_since.lock().unwrap_or_else(|e| e.into_inner());
+            *since = (boundary == Boundary::Escape).then_some(now);
+            self.boundary.swap(boundary as u8, Ordering::SeqCst)
+        };
         if (boundary as u8) > was {
             self.wake.notify_waiters();
         }
+    }
+
+    /// Issue #2385: the boundary a probe is admitted on at `now`
+    /// ([`Boundary::for_probe`]).
+    pub fn probe_boundary(&self, now: Instant) -> Boundary {
+        let since = self.escape_since.lock().unwrap_or_else(|e| e.into_inner());
+        self.boundary().for_probe(*since, now)
     }
 
     /// Resolve once the written stream is in ground: at once when it is
@@ -369,6 +425,9 @@ impl InputGrammar {
 #[derive(Debug, Default)]
 pub struct PhysicalTracker {
     framing: Framing,
+    /// Issue #2385: when the last write that left the stream at a lone ESC
+    /// returned, while it still is.
+    escape_since: Option<Instant>,
 }
 
 impl PhysicalTracker {
@@ -399,11 +458,89 @@ impl PhysicalTracker {
             }
             self.framing.feed(byte, |_| {});
         }
-        physical.set(Boundary::of(&self.framing));
+        let boundary = Boundary::of(&self.framing);
+        let now = Instant::now();
+        self.escape_since = (boundary == Boundary::Escape).then_some(now);
+        physical.set_at(boundary, now);
     }
 
     /// Where the bytes taken so far end.
     pub fn boundary(&self) -> Boundary {
         Boundary::of(&self.framing)
+    }
+
+    /// Issue #2385: when the last write that left the stream at a lone ESC
+    /// returned, while it still is ([`Boundary::for_probe`]).
+    pub fn escape_since(&self) -> Option<Instant> {
+        self.escape_since
+    }
+}
+
+#[cfg(test)]
+mod lone_escape_tests {
+    use super::*;
+
+    /// Issue #2385 (Q35-16 as narrowed): a lone ESC admits a probe only once
+    /// it has stood alone for [`LONE_ESCAPE_SETTLED`]; ground and an open
+    /// sequence read as they are, and a doorbell line's start is unchanged.
+    #[test]
+    fn a_lone_escape_admits_a_probe_only_once_it_has_stood_alone() {
+        let t0 = Instant::now();
+        let settled = t0 + LONE_ESCAPE_SETTLED;
+        let just_before = settled - Duration::from_millis(1);
+        assert_eq!(
+            Boundary::Escape.for_probe(Some(t0), just_before),
+            Boundary::Escape
+        );
+        assert_eq!(
+            Boundary::Escape.for_probe(Some(t0), settled),
+            Boundary::Ground
+        );
+        assert_eq!(
+            Boundary::Escape.for_probe(None, settled),
+            Boundary::Escape,
+            "no time known, no narrowing"
+        );
+        assert_eq!(
+            Boundary::Inside.for_probe(Some(t0), settled),
+            Boundary::Inside,
+            "an open sequence is never narrowed (Q87)"
+        );
+        assert_eq!(Boundary::Ground.for_probe(None, t0), Boundary::Ground);
+
+        // The physical boundary: an ESC written, then nothing.
+        let physical = Physical::default();
+        physical.set_at(Boundary::Escape, t0);
+        assert_eq!(physical.boundary(), Boundary::Escape);
+        assert!(physical.boundary().line_may_start());
+        assert_eq!(physical.probe_boundary(just_before), Boundary::Escape);
+        assert_eq!(physical.probe_boundary(settled), Boundary::Ground);
+        // Another write that ends at a lone ESC starts the wait again.
+        physical.set_at(Boundary::Escape, settled);
+        assert_eq!(
+            physical.probe_boundary(settled + Duration::from_secs(1)),
+            Boundary::Escape
+        );
+        // Ground forgets the ESC; an open sequence is never narrowed.
+        physical.set_at(Boundary::Ground, settled);
+        physical.set_at(Boundary::Inside, settled);
+        assert_eq!(
+            physical.probe_boundary(settled + LONE_ESCAPE_SETTLED * 2),
+            Boundary::Inside
+        );
+
+        // The writer thread's tracker records when the ESC was written.
+        let mut tracker = PhysicalTracker::default();
+        let physical = Physical::default();
+        tracker.written(b"\x1b", &physical);
+        assert_eq!(tracker.boundary(), Boundary::Escape);
+        let since = tracker.escape_since().expect("a lone ESC records its time");
+        assert_eq!(
+            Boundary::Escape.for_probe(Some(since), since + LONE_ESCAPE_SETTLED),
+            Boundary::Ground
+        );
+        tracker.written(b"a", &physical);
+        assert_eq!(tracker.escape_since(), None);
+        assert_eq!(physical.probe_boundary(Instant::now()), Boundary::Ground);
     }
 }
