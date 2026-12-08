@@ -1787,9 +1787,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       /* PRD #1885 — the review dialog's Approve and start, wherever it is open:
          over the New agent dialog or over the Runs screen. With none open it
          answers that there is nothing to approve. Bound to the review that
-         was on screen when the words were DECLARED (its token): one cancelled
-         and replaced, or re-shown with new text, while the words were being
-         worked out is not approved (PRD #1885 review, auditor 3). */
+         was on screen while the words were SPOKEN (its token, as the voice
+         panel declares it): one cancelled and replaced, or re-shown with new
+         text, while the words were spoken or worked out is not approved
+         (PRD #1885 review, auditor 3; PR #2733 review). */
       approveProjectCommands: () => approveShownReview(declaredTrustReview),
       /* Issue #2511 — the "approval waiting" marker, while it shows; with no
          approval waiting it answers that none is. */
@@ -1801,9 +1802,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       dismissStarPrompt: () => chooseShownStarPrompt("dismiss"),
       /* PRD #1886 part B — the stop-deck question's answers, while it is
          showing; with none showing each answers that it is not. Bound to the
-         question that was on screen when the words were DECLARED (its deck
-         and id): one another client answered meanwhile, replaced by the next
-         deck's, is not answered (PRD #1886 review, Qodo 1 / Greptile P1). */
+         question that was on screen while the words were SPOKEN (its deck
+         and id, as the voice panel declares it): one another client answered
+         meanwhile, replaced by the next deck's, is not answered (PRD #1886
+         review, Qodo 1 / Greptile P1; PR #2733 review). */
       keepDeckStopToMe: () => answerShownAgentPermission(false, declaredAgentPermission),
       letAgentsStopDeck: () => answerShownAgentPermission(true, declaredAgentPermission),
       /* PRD #211 — the Antigravity notice's buttons, while it is showing;

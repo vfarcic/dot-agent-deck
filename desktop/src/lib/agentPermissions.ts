@@ -21,7 +21,11 @@ export const AGENT_PERMISSION_KEYS_ARM_MS = 400;
 
 export const NO_AGENT_PERMISSION_QUESTION = "Nothing was answered: no deck is asking whether agents may stop it.";
 export const AGENT_PERMISSION_COVERED = "Nothing was answered: something is open over the question.";
-export const AGENT_PERMISSION_CHANGED = "Nothing was answered: the question on screen changed after you spoke. Read it, then answer again.";
+/**
+ * A spoken answer whose question changed while the microphone was taking those
+ * words, or after: it may be about either question, so it answers neither.
+ */
+export const AGENT_PERMISSION_CHANGED = "Nothing was answered: the question on screen changed around the time you spoke. Read it, then answer again.";
 
 /** The status line after the user answered, the TUI's. */
 export function answeredMessage(allowed: boolean): string {
@@ -91,8 +95,9 @@ let published: PublishedAgentPermission | undefined;
 
 /**
  * The identity of the question on screen, its deck and its id there, or
- * `undefined` with none. The voice surface reads it when an utterance is
- * DECLARED, so the answer goes to the question the user was looking at.
+ * `undefined` with none. The voice surface reads it when a recording segment
+ * starts and notes every change while the words are spoken, so an answer goes
+ * to the question the user was looking at, or to none.
  */
 export function shownAgentPermissionToken(): string | undefined {
   return published?.token;
@@ -100,11 +105,12 @@ export function shownAgentPermissionToken(): string | undefined {
 
 /**
  * A spoken answer: give it to the question on screen when that is the one
- * `declared` names (read when the words were declared), or say why not. With
- * no question showing it answers nothing and says so; with another question
- * showing than the one declared (another client answered the first, and the
- * next deck's took its place), or one that appeared after the words were
- * spoken, it answers nothing and says the question changed.
+ * `declared` names (the question the words were spoken against), or say why
+ * not. With no question showing it answers nothing and says so; with another
+ * question showing than the one declared (another client answered the first,
+ * and the next deck's took its place), or with a `declared` the voice surface
+ * marked as spoken while the question changed, it answers nothing and says the
+ * question changed.
  */
 export function answerShownAgentPermission(allow: boolean, declared: string | undefined): string | undefined {
   if (!published) return NO_AGENT_PERMISSION_QUESTION;

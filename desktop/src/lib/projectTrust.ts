@@ -48,9 +48,9 @@ export const REVIEW_APPROVING = "Those project commands are already being approv
 /**
  * What voice's approve answers when the review on screen is not the one the
  * words were spoken against: it was cancelled and another opened, or its text
- * changed and was shown again.
+ * changed and was shown again, while the words were spoken or after.
  */
-export const REVIEW_CHANGED = "Nothing was approved: the project commands on screen changed after you spoke. Review them, then approve again.";
+export const REVIEW_CHANGED = "Nothing was approved: the project commands on screen changed around the time you spoke. Review them, then approve again.";
 /** What voice's approve answers when something is drawn over the review. */
 export const REVIEW_COVERED = "Nothing was approved: something is open over the project commands review.";
 /** Shown in the dialog while an approval is on its way to the deck. */
