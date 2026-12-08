@@ -64,7 +64,7 @@ The app uses the TUI's words for statuses, on the table, the cards and the count
 | --- | --- |
 | **THINKING**, **WORKING**, **COMPACTING** | Busy: reasoning, running a tool, or compacting its conversation. |
 | **NEEDS INPUT** | Waiting for you. Answer in its pane, or from the app or by voice when the deck knows the question; its row then shows `QUESTION` and how long it has waited, and the app sends a notification once it has waited 10 minutes ([When a question waits](../session-management.md#when-a-question-waits)). |
-| **WAITING** | Its turn ended while a command it started is still running (a hollow mark). It turns **IDLE** when the command ends ([Work left running after a turn](../session-management.md#work-left-running-after-a-turn)). |
+| **WAITING** | Its turn ended while a command or subagent it started is still running (a hollow mark). It turns **IDLE** when they end ([Work left running after a turn](../session-management.md#work-left-running-after-a-turn)). |
 | **IDLE** | Finished its turn and waiting for a prompt. |
 | **ERROR** | Something went wrong, including a message the deck could not deliver. Read the notice and open the pane. |
 | **BLOCKED** | The provider refused it: a usage limit or credit pool is exhausted. The pane says which limit. |

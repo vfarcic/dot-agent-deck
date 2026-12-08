@@ -1,7 +1,7 @@
 <!-- Source of truth for the harness Test-Case Catalog. Parsed by
      `cargo xtask linkage-check` and `cargo xtask docs` (PRD #77
      Decision 7 / Decision 30). Relocated here from
-     prds/77-tui-testing-harness.md so the tooling no longer depends on a
+     https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/77-tui-testing-harness.md so the tooling no longer depends on a
      PRD's location/lifecycle. Entry format: `##### <area>/<sub>/<NNN> — <headline>`
      followed by `- **Layer:** …` bullets; the `## Test Case Catalog`
      heading is the section the parser keys on — keep it. An ID heads
@@ -4244,7 +4244,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Layer:** L1.
 - **Agent:** none (the same real `sleep` grandchild `status/shell-activity/001` spawns and `setsid()`s — no agent involved).
 - **Asserts:** with the test's own pid named as the sample's root, `process_table(&[root_pid])` returns `CommandLine::Read` carrying the uniquely-marked full argv for the real `setsid()`'d grandchild; `CommandLine::NotSampled` for `mid`, a real child of the test in the test's OWN POSIX session (so the scoping is by session, not merely by descendancy); and `NotSampled` for every other row in the table, asserted by enumerating the rows that carry a command line and requiring the grandchild to be the only one. Also asserts `shell_tool_candidates()` reports exactly that one pid, since the scoping stops **at** the session boundary rather than descending past it — a process below the grandchild would inherit its session and must still not be read, which is what keeps a Bash-tool call's whole build tree out of the argv phase. Then, with **no** roots, `process_table(&[])` returns `NotSampled` for every row including the grandchild — which is what makes the previous claims a property of the roots rather than an accident of this process tree.
-- **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in `prds/386-descendant-scan-shell-activity-signal.md` (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
+- **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in [`prds/done/386-descendant-scan-shell-activity-signal.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md) (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
 - **Platform coverage:** mac+linux (real-process assertion; not run on Windows, where `process_table()` is unconditionally `None`).
 
 #### status/subagent
@@ -4329,8 +4329,9 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/background/008 — Real interactive Haiku subagent work stays visible after the main Stop and clears on its paired stop (#1678).
 - **Layer:** L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2; e2e + e2e-live + Unix).
 - **Agent:** real interactive Claude Haiku plus one real Haiku subagent, onboarding/trust seeded and allowedTools Bash Agent.
-- **Asserts:** one background Agent receives three exact slow Bash commands writing unique start/completion sentinels at absolute paths in the fixture directory (the start timeout reports observed Bash hook commands and cwd); after main Stop the rendered card reads Idle with 1 subagent (command counts may coexist, and a subagent command first sampled within the main turn makes it read Waiting instead, issue #1757); only the matching SubagentStop ends the wait, tolerating unpaired internal stops; completion sentinel and cleared indicator follow.
+- **Asserts:** one background Agent receives three exact slow Bash commands writing unique start/completion sentinels at absolute paths in the fixture directory (the start timeout reports observed Bash hook commands and cwd); after main Stop the card's own title row reads Waiting while its row's background line counts 1 subagent and no command, so only the subagent the main turn that just ended started can be holding it (issue #2690; the subagent's own Bash calls count as commands, so the check waits for a moment between them); only the matching SubagentStop ends the wait, tolerating unpaired internal stops; completion sentinel, then Idle with the indicator cleared and no Waiting, follow.
 - **Does not assert:** exact Claude transcript phrasing, desktop, other agent integrations.
+- **Verified load-bearing (issue #2690):** red (the card's title row read Idle) with subagents left out of `awaited`, 2026-12-08.
 
 ##### status/background/009 — A shell-activity sample that answers after its spawn was replaced touches neither the successor's card nor the broadcast (#1678).
 - **Layer:** unit, in-module (`src/daemon.rs`, `run_shell_activity_monitor_with` with a stub sampler on tokio's paused clock; fast tier).
@@ -4339,10 +4340,10 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** the resumed (retained-sample) path's identity filter (`shell_activity_monitor_ignores_a_pane_that_appeared_after_the_sample_started`), the end-to-end replacement through the real binary (006), desktop.
 - **Platform coverage:** mac+linux.
 
-##### status/background/010 — An OpenCode child session counts as a background subagent and leaves the card's status alone (#1678).
+##### status/background/010 — An OpenCode child session counts as a background subagent, and the turn that started it ends as Waiting (#1678, #2690).
 - **Layer:** L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1).
 - **Agent:** none; daemon-owned stand-in pane typed OpenCode, with payloads shaped like the deck's OpenCode plugin's through the real `hook --agent opencode` CLI.
-- **Asserts:** a child's `subagent.start` and tagged tool call leave a live turn on Thinking with no background; the root's idle broadcast carries 1 subagent and the rendered card reads Idle with Background: 1 subagent; the same child going busy again and calling a tool neither double-counts nor turns the card Working; the child's `subagent.stop` clears the line while the card stays Idle.
+- **Asserts:** a child's `subagent.start` and tagged tool call leave a live turn on Thinking with no background; the root's idle broadcast carries 1 subagent and the card reads Waiting, rendered with Background: 1 subagent (issue #2690: the turn that just ended started the child); the same child going busy again and calling a tool neither double-counts nor moves the card off Waiting; the child's `subagent.stop` clears the line and returns the card to Idle.
 - **Does not assert:** the plugin's mapping of OpenCode's own session events (011), a real OpenCode run, desktop.
 
 ##### status/background/011 — The OpenCode plugin pairs a child session's lifecycle into one subagent start and stop (#1678).
@@ -4412,13 +4413,14 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 
 #### status/waiting
 
-##### status/waiting/001 — Only a command started in the turn that just ended counts as awaited, and that card reads Waiting (issue #1757).
+##### status/waiting/001 — Only a command or subagent started in the turn that just ended counts as awaited, and that card reads Waiting (issues #1757, #2690).
 - **Layer:** L1 unit (`src/state.rs`, fast tier).
 - **Agent:** none; Claude-shaped turn reports and command samples fed to one pane's background record at fixed times, and to a daemon-owned `AppState` with an ownership stub.
-- **Asserts:** in a pane's first turn every sampled command counts; a command first sampled during an earlier turn does not; a command first sampled after Stop but at or after the turn's start does; only an ended turn followed by a new one moves the turn's start (a tool call inside the turn, a repeated Idle and a subagent's events do not); a subagent alone is never awaited. The daemon's card reads Waiting with `awaited` 1, returns to Idle when a sample shows the command gone, moves to Thinking on a new turn, and reads Idle with its background line when the command is carried over into a later turn's end. Issue #2505: two turns Claude Code opens with a `<task-notification>` prompt and ends while the command still runs keep the card Waiting (`awaited` 1), and the command's exit returns it to Idle; a typed prompt's turn, and a deck message's turn carrying the daemon's deck-message marker over a `<task-notification>` prompt, start a new chain, so the same carried-over command reads Idle with its background line. Issue #2542 (`status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain`): on a daemon-owned OpenCode pane, two prompt-less busy reports carrying the hook CLI's harness-turn mark, each ended while the command still runs, keep the card Waiting (`awaited` 1); the same prompt-less report without the mark starts a new chain, so the carried-over command reads Idle with its background line.
+- **Asserts:** in a pane's first turn every sampled command counts; a command first sampled during an earlier turn does not; a command first sampled after Stop but at or after the turn's start does; only an ended turn followed by a new one moves the turn's start (a tool call inside the turn, a repeated Idle and a subagent's events do not); a subagent started in the turn that just ended is awaited, and is no longer once a later turn ends; one whose start is applied after the Idle, also in the Idle's millisecond, is not, and in a turn that starts and ends in one millisecond the order events are applied in decides (issue #2690). The daemon's card reads Waiting with `awaited` 1, returns to Idle when a sample shows the command gone, moves to Thinking on a new turn, and reads Idle with its background line when the command is carried over into a later turn's end. Issue #2505: two turns Claude Code opens with a `<task-notification>` prompt and ends while the command still runs keep the card Waiting (`awaited` 1), and the command's exit returns it to Idle; a typed prompt's turn, and a deck message's turn carrying the daemon's deck-message marker over a `<task-notification>` prompt, start a new chain, so the same carried-over command reads Idle with its background line. Issue #2542 (`status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain`): on a daemon-owned OpenCode pane, two prompt-less busy reports carrying the hook CLI's harness-turn mark, each ended while the command still runs, keep the card Waiting (`awaited` 1); the same prompt-less report without the mark starts a new chain, so the carried-over command reads Idle with its background line. Issue #2690 (`status_waiting_001_daemon_card_waits_on_this_turns_subagents`): on daemon-owned Claude Code, Codex and OpenCode panes, a turn that starts two subagents and ends while they run reads Waiting (`subagents` 2, `awaited` 2); one stopping, followed on Claude Code by a `<task-notification>` turn and on OpenCode by a harness-marked turn, keeps it Waiting; the last stopping returns it to Idle with no background; a subagent started in one turn and still running when a later typed turn ends reads Idle with `subagents` 1, `awaited` 0.
 - **Does not assert:** the shell-activity monitor's sampling (`status/background/006`), a client's fold (002), rendering (004), the plugin or hook CLI setting the mark (`status/waiting/007`, and the plugin's own `opencode_v2_marks_a_turn_it_started_itself`).
 - **Verified load-bearing (issue #2505):** red (Idle where Waiting is expected) with the harness-turn check on the turn-start stamp removed, and red on the deck-message control with the deck-message exclusion removed.
 - **Verified load-bearing (issue #2542):** the OpenCode case red (Idle where Waiting is expected) with the harness-turn mark's check removed from `opens_harness_turn`.
+- **Verified load-bearing (issue #2690):** the subagent case red (Idle where Waiting is expected, on its first agent) before `aggregate` counted this turn's subagents in `awaited`.
 - **Platform coverage:** mac+linux+windows.
 
 ##### status/waiting/002 — A client folds Idle plus an awaited command into Waiting, and back to Idle when a newer aggregate clears it (issue #1757).
@@ -7062,7 +7064,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 
 ### Render contract (PRD #84)
 
-The rendering-contract reproducers for the PRD #84 (`prds/done/84-rendering-layer-rework.md`)
+The rendering-contract reproducers for the PRD #84 ([`prds/done/84-rendering-layer-rework.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/84-rendering-layer-rework.md))
 rework: one reproducer per known render-path defect, each the RED side of a TDD chain that
 goes GREEN at M4 (layout-driven PTY resize) or M5 (1:1 `TerminalWidget`). They target the
 `src/terminal_widget.rs` `min(area, screen)` col clamp + cursor-anchored row window (removed
@@ -10095,6 +10097,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the one-hour floor itself (`upgrade/upgrade-dialog/016`), a real suspend and resume.
 - **Platform coverage:** mac+linux.
 
+##### upgrade/tui-upgrade/006 — The badge offers a collector behind a current CLI, and the dialog upgrades it alone.
+- **Layer:** L2 (lane 1, real TUI under portable-pty as a copy reporting the release, fake release server serving both release scripts, an old collector script beside the running copy).
+- **Agent:** none.
+- **Asserts:** the footer shows `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1) · u to upgrade`; `u` opens the dialog asking `Upgrade the resource collector (dot-agent-deck-collector) to v<release>?`; after Down + Enter the collector file becomes the served collector, the dialog shows `Upgraded the resource collector`, the CLI is unchanged, and no `Quit the TUI and start it again` line appears (issue #2465).
+- **Does not assert:** the service restart (`upgrade/tui-upgrade/004`), the badge clearing after the next check, the desktop app (`local_upgrade_019`–`020`).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
 #### upgrade/cli-upgrade
 
 ##### upgrade/cli-upgrade/001 — `upgrade --check` prints the plan and changes nothing.
@@ -10179,6 +10188,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** exit 0; the collector is unchanged; `Downloaded and checked v<release> of the resource collector at <path>, which you cannot write to.`; a `sudo install -m 0755 … <path>` line with its `sha256sum -c -` check; and that a running collector keeps its old version until restarted once installed (issue #2064).
 - **Does not assert:** the desktop app's password prompt, which installs the CLI and leaves the same command for the collector. Prints `SKIP:` when run as root, which can write the folder.
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/013 — A collector behind a CLI that is already current is offered on its own and upgraded.
+- **Layer:** L2 (lane 1, real subprocess as a copy reporting the release, fake release server serving both release scripts under one `checksums.txt`, an old collector script beside the CLI).
+- **Agent:** none.
+- **Asserts:** exit 0; the collector is the served collector byte for byte and the CLI is unchanged; the plan's headline `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1)`, the question `Upgrade the resource collector (dot-agent-deck-collector) to v<release>? yes (--yes)`, `Upgraded the resource collector at <path> from v0.0.1 to v<release>.`, and no line about the daemon (issue #2465).
+- **Does not assert:** the staged (read-only folder) form and which plans `offer` leaves alone (`self_upgrade::collector` unit test `collector_010`), the service restart (`upgrade/cli-upgrade/009`, same code).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/014 — A collector step that failed is retried by the next upgrade.
+- **Layer:** L2 (lane 1, two real subprocesses: the first as an old copy against a release whose collector does not match its `checksums.txt`, the second as the current copy against one whose collector matches).
+- **Agent:** none.
+- **Asserts:** the first run exits non-zero, upgrades the CLI, leaves the collector byte for byte, says `The resource collector at <path> was not upgraded and stays on v0.0.1:` and `Fix the reason and upgrade again`, and never `Replace it by hand`; the second run exits 0, replaces the collector with the served one and says `Upgraded the resource collector at <path> from v0.0.1 to v<release>.` (issue #2465).
+- **Does not assert:** the TUI and desktop clients' retry (`upgrade/tui-upgrade/006`, desktop `local_upgrade_019`), other failure reasons (core unit tests).
 - **Platform coverage:** linux (prints `SKIP:` on macOS).
 
 ### Remote diagnostics (PRD #345)

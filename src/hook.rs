@@ -9287,7 +9287,8 @@ mod opencode_child_permission_tests {
     }
 
     /// The root's turn starts, a child session goes active, and the root's
-    /// turn ends with the child still running.
+    /// turn ends with the child still running, so the card reads Waiting
+    /// (issue #2690).
     fn root_ended_with_child_running(state: &mut AppState) {
         send(state, serde_json::json!({"event": "session.created"}));
         send(
@@ -9302,7 +9303,7 @@ mod opencode_child_permission_tests {
             state,
             serde_json::json!({"event": "session.status", "status": "idle"}),
         );
-        assert_eq!(card(state), (SessionStatus::Idle, 1), "precondition");
+        assert_eq!(card(state), (SessionStatus::Waiting, 1), "precondition");
     }
 
     fn ask(subagent: Option<&str>) -> serde_json::Value {
@@ -9323,10 +9324,11 @@ mod opencode_child_permission_tests {
 
     /// Scenario: after the root's turn ended, a running child session asks for
     /// permission and the user answers it. The card shows Needs Input and then
-    /// Idle again, the background subagent stays shown, and the root's turn is
-    /// not restarted: a later child report still leaves the card Idle.
+    /// Waiting again, the background subagent stays shown, and the root's turn
+    /// is not restarted: a later child report still leaves the card Waiting,
+    /// and the child's stop returns it to Idle.
     #[test]
-    fn opencode_child_permission_reply_after_the_turn_ended_returns_the_card_to_idle() {
+    fn opencode_child_permission_reply_after_the_turn_ended_returns_the_card_to_waiting() {
         let (mut state, _ownership) = daemon();
         root_ended_with_child_running(&mut state);
         send(&mut state, ask(Some("child")));
@@ -9334,12 +9336,12 @@ mod opencode_child_permission_tests {
         send(&mut state, reply(Some("child")));
         assert_eq!(
             card(&state),
-            (SessionStatus::Idle, 1),
+            (SessionStatus::Waiting, 1),
             "the answer ends the subagent's wait without restarting the root's turn"
         );
         // A reply with no wait outstanding changes nothing.
         send(&mut state, reply(Some("child")));
-        assert_eq!(card(&state), (SessionStatus::Idle, 1));
+        assert_eq!(card(&state), (SessionStatus::Waiting, 1));
         send(
             &mut state,
             serde_json::json!({"event": "subagent.stop", "subagent_id": "child"}),
@@ -9423,7 +9425,8 @@ mod opencode_child_permission_tests {
     /// Scenario (Qodo / Greptile on PR #1688): after the root's turn ended,
     /// child A asks for permission and child B, which never asked, then
     /// finishes a tool call. A's prompt is still unanswered, so the card stays
-    /// on Needs Input; A's own tool end (the control) then releases it to Idle.
+    /// on Needs Input; A's own tool end (the control) then releases it to
+    /// Waiting, since A still runs from the turn that ended.
     #[test]
     fn opencode_child_permission_another_childs_tool_end_keeps_the_prompt() {
         let (mut state, _ownership) = daemon();
@@ -9446,7 +9449,7 @@ mod opencode_child_permission_tests {
         send(&mut state, tool_end("child"));
         assert_eq!(
             card(&state),
-            (SessionStatus::Idle, 2),
+            (SessionStatus::Waiting, 2),
             "the asking child's own tool end releases its share"
         );
     }
@@ -9502,7 +9505,7 @@ mod opencode_child_permission_tests {
             "the second oversized child's prompt is still open"
         );
         send(&mut state, reply(Some(&second)));
-        assert_eq!(card(&state), (SessionStatus::Idle, 1));
+        assert_eq!(card(&state), (SessionStatus::Waiting, 1));
     }
 
     /// Scenario (audit AU-7, the mixed-version pairing): during the root's

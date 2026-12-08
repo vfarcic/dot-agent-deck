@@ -28,8 +28,9 @@ type RunHealth = "healthy" | "attention" | "failed" | "idle";
  * The status an agent is shown in. `needs_input` and `idle` are the TUI's
  * Needs Input and Idle (issue #1676): an agent waiting on the user and one that
  * finished its turn are two states, never one. `waiting` is the TUI's Waiting
- * (issue #1757): the agent's turn ended while a command it started in that turn
- * still runs — its work is not done, but nothing needs the user.
+ * (issue #1757): the agent's turn ended while a command or subagent (issue
+ * #2690) it started in that turn still runs — its work is not done, but
+ * nothing needs the user.
  */
 export type AgentStatus = "queued" | "running" | "needs_input" | "waiting" | "idle" | "passed" | "failed" | "stopped" | "blocked";
 

@@ -1410,10 +1410,12 @@ pub struct BackgroundWork {
     pub since_ms: Option<i64>,
     /// Issue #1757: how many of [`Self::commands`] the agent started in the
     /// turn that just ended — first sampled at or after that turn's start (and
-    /// no later than shortly after its end, the sampling grace). A client folds
-    /// an `Idle` card with `awaited > 0` into
-    /// [`crate::state::SessionStatus::Waiting`]. Counts commands only, never
-    /// subagents.
+    /// no later than shortly after its end, the sampling grace) — plus, since
+    /// issue #2690, how many of [`Self::subagents`] it started in that turn. A
+    /// client folds an `Idle` card with `awaited > 0` into
+    /// [`crate::state::SessionStatus::Waiting`], so a client of either release
+    /// reads the daemon's count the same way; only the count, never this field,
+    /// says what is shown on the Background line.
     ///
     /// The additive rung of CLAUDE.md rule 18, so no `PROTOCOL_VERSION` bump:
     /// `#[serde(default)]` reads an older daemon's aggregate as 0 (the card

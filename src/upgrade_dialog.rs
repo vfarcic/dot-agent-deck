@@ -139,10 +139,14 @@ pub async fn check() -> Result<UpgradeCheck, UpgradeError> {
         .releases_for(&running, other.as_ref())
         .await?;
     let plans = tokio::task::spawn_blocking(move || {
-        let options = PlanOptions::terminal(&SystemHost::default());
+        let host = SystemHost::default();
+        let options = PlanOptions::terminal(&host);
         discover::app_first(&running, other.as_ref())
             .into_iter()
             .map(|copy| plan::plan(copy, &releases, &options))
+            // Issue #2465: a release collector behind a current CLI is
+            // offered on its own, with a badge of its own words.
+            .map(|plan| crate::self_upgrade::collector::offer(&host, plan))
             .collect()
     })
     .await

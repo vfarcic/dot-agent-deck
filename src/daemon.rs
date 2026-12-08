@@ -5364,7 +5364,7 @@ fn classify_owned(
 // responsiveness, which is the wrong trade for a badge a user watches. The full
 // measurement — including the 19-20s field sample this is a response to, and
 // what could NOT be reproduced — is in
-// `prds/386-descendant-scan-shell-activity-signal.md` (M5).
+// `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md` (M5).
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 // Issue #429: an upper bound on how long a tick WAITS for a sample —

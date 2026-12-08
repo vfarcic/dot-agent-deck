@@ -98,6 +98,11 @@
 /// rule 2's and rule 5's gates a change needs — the full gates for code or a
 /// build input, the tests that read them for text.
 mod affected_checks;
+/// `.github/scripts/apt-debs-cache.sh`'s hash check on a restored .deb cache,
+/// driven under `bash` with stand-ins for `sudo`, `apt-get`, `apt-cache` and
+/// `dpkg-query`. Tests only, and Linux only, like `apt_prefetch` below.
+#[cfg(all(test, target_os = "linux"))]
+mod apt_debs_cache;
 /// `.github/scripts/apt-prefetch.sh`'s mirror fallback, driven under `bash`
 /// with stand-ins for `sudo`, `timeout` and `apt-get`. Tests only, and Linux
 /// only: the script runs on Ubuntu jobs and edits the mirror list with GNU
@@ -228,8 +233,8 @@ mod pr_review_verdict;
 /// repository standing in for the remote.
 #[cfg(all(test, unix))]
 mod pr_screenshots;
-/// Issue #1591: where a PRD lives — its `prds/` file when one exists, else its
-/// issue body — is decided by `.claude/skills/prd-start/prd-source.sh`, and
+/// Issues #1591 and #1821: whether an issue body is a PRD is decided by
+/// `.claude/skills/prd-start/prd-source.sh`, and
 /// each PRD skill fork replaced its `dot-ai` mirror. Tests only, and Unix only:
 /// the scripts are driven under `bash` against offline `gh` and `git` stand-ins.
 #[cfg(all(test, unix))]
@@ -364,7 +369,7 @@ use std::process::ExitCode;
 use regex::Regex;
 
 // The Test-Case Catalog's permanent home. Relocated out of
-// `prds/77-tui-testing-harness.md` (PRD #77 was archived to `prds/done/`,
+// `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/77-tui-testing-harness.md` (PRD #77 was archived to `prds/done/`,
 // which broke the old hardcoded path) into a PRD-lifecycle-independent file.
 const CATALOG_PATH: &str = "tests/CATALOG.md";
 const ALLOWLIST_PATH: &str = "xtask/linkage-check/m2.allowlist";

@@ -7245,7 +7245,7 @@ fn keyevent_to_pane_bytes(key: &KeyEvent, application_cursor: bool) -> Option<Ve
 /// the bytes this encoder produced — so it has to recover which keypress made
 /// them. It used to answer "any CR or LF", which contradicts the encoder
 /// directly above it and the acceptance matrix that shaped it
-/// (`prds/done/227-modifier-aware-pane-key-forwarding.md:36-43`: real agents,
+/// (`https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/227-modifier-aware-pane-key-forwarding.md#L36-L43`: real agents,
 /// tmux-rendered screens, submit vs. newline distinguished by whether the draft
 /// stayed in one input box):
 ///
@@ -49602,7 +49602,8 @@ mod tests {
 
     /// PRD #220 seed scope: the seed teaches DOT Deck MECHANICS, not work
     /// methodology. The planner framing was cut deliberately (see the Design
-    /// record in `prds/220-…md`), and "NEVER do the work yourself" in particular
+    /// record in `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/220-dispatcher-mode-worktree-dispatch.md`),
+    /// and "NEVER do the work yourself" in particular
     /// forbade the pane from doing anything else the user asked. Pinned so it
     /// cannot drift back in.
     #[test]

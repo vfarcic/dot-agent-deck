@@ -24193,7 +24193,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         // (key, submits?, why) — the four rows of
-        // `prds/done/227-modifier-aware-pane-key-forwarding.md:36-43`.
+        // `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/227-modifier-aware-pane-key-forwarding.md#L36-L43`.
         let matrix = [
             (
                 KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
