@@ -6487,11 +6487,12 @@ command = "vim"
         }
     }
 
-    /// How long a racing test's clients wait for the lock: more than the
-    /// whole star-prompt racing test took under deliberate CPU and disk
-    /// starvation (73 s at worst, issue #2726), against the 2 s the clients
-    /// wait in use, so under load like that these tests fail on a lost
-    /// update rather than on the deadline.
+    /// How long a racing test's clients wait for the lock (issue #2726): more
+    /// than the whole star-prompt racing test took under deliberate CPU and
+    /// disk starvation (73 s at worst, in PR #2730's reproduction runs),
+    /// against the 2 s the clients wait in use. No one wait in a run can
+    /// outlast the run itself, so under load like that these tests fail on
+    /// a lost update rather than on the deadline.
     const RACING_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
     /// PRD #211: starts racing on the shared file lose no count and no
