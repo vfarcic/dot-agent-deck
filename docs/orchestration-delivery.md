@@ -22,7 +22,7 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `waiting: the deck can't check this agent's input box. Check its pane.` | Send the agent a prompt, and clear a prompt recalled with Up. For the causes that last until the agent restarts, see [Claude Code](#how-the-deck-checks-claude-codes-input-box) and [Codex](#how-the-deck-checks-codexs-input-box). |
 | `waiting: a paste into its input has not finished.` | Finish or cancel the paste. |
 | `not yet taken: the agent may be waiting at a prompt. Check its pane.` | Answer the permission prompt or dialog in its pane, or send it a prompt. |
-| `not taken: the agent shows as busy but has sent nothing for a while. …` | If the pane shows it idle, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
+| `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped its turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
 | `waiting: the agent did not take the deck's Enter. Send it a prompt.` | Send the agent a prompt. |
 | `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until you submit or clear the box. |

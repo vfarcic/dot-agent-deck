@@ -292,6 +292,19 @@ slow-timeout = { period = "60s", terminate-after = 40 }
 filter = 'test(=doorbell_010_live_history_enter_recovers_the_doorbell) | test(=claude_014_live_killed_waiter_falls_back_to_injection)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# Issue #2385: `inbox/claude/059` starts an installed Haiku Claude, waits for a
+# deck-started turn's Bash tool, interrupts it, then waits out the busy bound,
+# the deck's input-box check and a second Haiku turn. On a box at load1 ~37 on
+# 16 CPUs an early version was SIGKILLed at the 180s default before its own
+# waits could report (2026-12-08); its passing runs take 20-50s. 4 x 60s:
+# the window stays under the test daemon's 300s lifetime cap, so a slow run is
+# killed here, with nextest's report, before its daemon goes away under it
+# (PR #2739 review). The filter tracks the test function name; update it with
+# any rename.
+[[profile.default.overrides]]
+filter = 'test(=claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # Issue #2505: `status/waiting/008`'s task-notification case starts a real
 # Haiku Claude, waits out a 20-ping background command and the turn Claude Code
 # opens to report it, then a 150-ping one (about 150s) before its last checks.
