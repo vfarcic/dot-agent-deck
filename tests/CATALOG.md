@@ -26,8 +26,8 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
-- **Asserts:** every pre-consent client-only AttachRequest in the design's Refused set returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates its request shapes before sending them. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
-- **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements. The additive AnswerAgentPermission request is probed as raw JSON until its enum variant exists.
+- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
+- **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements.
 - **Platform coverage:** mac+linux.
 
 ##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
@@ -76,6 +76,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** synthetic Python agent and a person's shell probe; no real agent.
 - **Asserts:** Hello reports agent for the pane on both listeners, client for an outside person and an ordinary shell pane on the client listener. Agent daemon stop --force fails with refusal on either address without stopping the daemon; an ordinary shell pane still stops its daemon. Daemon exit is observed directly even if stopping it kills the reporting pane.
 - **Does not assert:** the consent UI/store, an allowed stop after consent, older CLIs or direct signals.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/origin/003 — Outside callers on the agent endpoint cannot mutate interrupted work.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python dispatched agents and an outside harness process; no real agent.
+- **Asserts:** claimless ReclaimInterrupted, DismissInterrupted with all, RestoreInterrupted, StartOverInterrupted and SendSavedTask on the agent endpoint return their agent-caller refusal against genuine interrupted units or a held saved task. Interrupted items, restored panes, worktrees and inbox delivery remain unchanged. Identical requests on the client endpoint reclaim, dismiss, restore, start over or deliver the saved task successfully.
+- **Does not assert:** descriptor transfer, pid reuse, real-agent resumption or the shared client-only refusal (the interrupted-work verbs have their own refusal).
 - **Platform coverage:** mac+linux.
 
 #### control-plane/lifecycle

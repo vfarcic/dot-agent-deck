@@ -62,7 +62,13 @@ impl Plane {
             ),
         )
         .unwrap();
+        let path = format!(
+            "{}:{}",
+            root.path().display(),
+            std::env::var("PATH").unwrap()
+        );
         let daemon = inbox::daemon(&[
+            ("PATH", &path),
             (
                 "DOT_AGENT_DECK_ATTACH_SOCKET",
                 root.path().join(name).to_str().unwrap(),
@@ -88,13 +94,23 @@ impl Plane {
     }
 
     fn restart(&mut self) {
+        self.restart_with_auto_restore("off");
+    }
+
+    fn restart_with_auto_restore(&mut self, auto_restore: &str) {
         // SAFETY: this fixture owns and holds the exact daemon child.
         assert_eq!(
             unsafe { libc::kill(self.daemon.pid() as libc::pid_t, libc::SIGTERM) },
             0
         );
         assert!(self.daemon.wait_for_exit(common::child_boot_budget()));
+        let path = format!(
+            "{}:{}",
+            self.root.path().display(),
+            std::env::var("PATH").unwrap()
+        );
         let next = inbox::daemon(&[
+            ("PATH", &path),
             (
                 "DOT_AGENT_DECK_ATTACH_SOCKET",
                 self.daemon.attach_socket.to_str().unwrap(),
@@ -107,7 +123,7 @@ impl Plane {
                 "DOT_AGENT_DECK_CONFIG",
                 self.root.path().join("config.toml").to_str().unwrap(),
             ),
-            ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+            ("DOT_AGENT_DECK_AUTO_RESTORE", auto_restore),
             (
                 "DOT_AGENT_DECK_STATE_DIR",
                 self.root.path().join("state").to_str().unwrap(),
@@ -401,6 +417,7 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"subscribe-events"}),
         json!({"op":"subscribe-events-with-snapshot"}),
         json!({"op":"subscribe-turn-replies", "id":id}),
+        json!({"op":"watch-agent-permissions"}),
         json!({"op":"run-now", "name":"control-plane-fire"}),
         json!({"op":"dispatch-worktree-close-preview", "pane_ids":[pane]}),
         json!({"op":"list-projects"}),
@@ -438,7 +455,6 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"cancel-typed-press", "delivery_id":"absent"}),
         json!({"op":"typed-press-status", "request_id":"absent"}),
         json!({"op":"fleet-control", "dispatcher_pane_id":pane,"revision":1,"source_component_id":"absent","text":"forbidden","request_id":"refuse-control"}),
-        // Additive consent-answer wire; only its agent refusal is part A.
         json!({"op":"answer-agent-permission", "request_id":"absent-permission-request", "key":"stop-deck","allow":true}),
     ]
 }
@@ -483,13 +499,10 @@ fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_anc
         }
     }
     requests.sort_by_key(|r| r["op"] == "stop-agent");
-    // Validate the existing wire shapes before probing. The design's additive
-    // AnswerAgentPermission is sent raw until its enum variant is implemented.
+    // Validate every wire shape before probing, including consent operations.
     for request in &requests {
-        if request["op"] != "answer-agent-permission" {
-            serde_json::from_value::<AttachRequest>(request.clone())
-                .unwrap_or_else(|e| panic!("invalid fixture {}: {e}", request["op"]));
-        }
+        serde_json::from_value::<AttachRequest>(request.clone())
+            .unwrap_or_else(|e| panic!("invalid fixture {}: {e}", request["op"]));
     }
     let mut failures = Vec::new();
     // Collect the whole table, including handlers the pre-gate build serves
@@ -1413,6 +1426,291 @@ fn control_plane_origin_002_hello_reports_caller_class_on_both_endpoints() {
         false,
     );
     assert_eq!(hello["body"]["caller_class"], "client");
+}
+
+/// Scenario: An outside process connects to the agent endpoint without a pane claim and tries reclaim, dismiss-all, restore, start-over and send-saved-task against genuine interrupted work or a held saved task. Each request must retain its agent-caller refusal and leave the work, panes and inbox unchanged, while the identical request on the client endpoint acts successfully.
+#[spec("control-plane/origin/003")]
+#[test]
+fn control_plane_origin_003_external_agent_endpoint_cannot_mutate_interrupted_work() {
+    for op in [
+        "reclaim-interrupted",
+        "dismiss-interrupted",
+        "restore-interrupted",
+        "start-over-interrupted",
+        "send-saved-task",
+    ] {
+        assert_interrupted_endpoint_stays_restricted(op);
+    }
+}
+
+fn outside_request(endpoint: &Path, request: &Value) -> Value {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    // This is the harness process, never a descendant of a sandbox pane.
+    let mut stream = UnixStream::connect(endpoint).unwrap();
+    stream
+        .set_read_timeout(Some(common::child_boot_budget()))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(common::child_boot_budget()))
+        .unwrap();
+    let body = serde_json::to_vec(request).unwrap();
+    stream.write_all(&[KIND_REQ]).unwrap();
+    stream
+        .write_all(&(body.len() as u32).to_be_bytes())
+        .unwrap();
+    stream.write_all(&body).unwrap();
+    let mut header = [0; 5];
+    stream.read_exact(&mut header).unwrap();
+    assert_eq!(header[0], KIND_RESP, "{} must answer RESP", request["op"]);
+    let mut body = vec![0; u32::from_be_bytes(header[1..].try_into().unwrap()) as usize];
+    stream.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn assert_interrupted_endpoint_stays_restricted(op: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    const TASK: &str = "CONTROL-PLANE-SAVED-TASK-1886: inspect this fixture once.";
+    const HOUSEKEEPING_REFUSED: &str = "Refused: this request came from an agent in a deck pane, and reclaiming or dismissing interrupted work is left to the person. Do it from the deck or from a terminal.";
+    const RESTORE_REFUSED: &str = "Refused: this request came from an agent in a deck pane, and restoring agents is left to the person. Do it from the deck or from a terminal.";
+
+    let mut plane = Plane::new();
+    // A named agent executable lets the real restore command builder append
+    // its normal arguments. Both names run only our credential-free Python.
+    let agent = if op == "send-saved-task" {
+        "devin"
+    } else {
+        "claude"
+    };
+    let executable = plane.root.path().join(agent);
+    std::fs::write(
+        &executable,
+        format!("#!/bin/sh\n{} \"$@\"\n", plane.command),
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let command = format!("exec {agent}");
+    std::fs::write(plane.repo.join(".git/info/exclude"), "/.dot-agent-deck/\n").unwrap();
+    plane.start("origin-dispatcher", false);
+    let dispatched = plane.cli(
+        "origin-dispatcher",
+        &[
+            "dispatch",
+            "origin-unit",
+            "--single",
+            "--command",
+            &command,
+            "--agent",
+            agent,
+            "--task",
+            TASK,
+        ],
+        false,
+        false,
+    );
+    ok_cli(&dispatched);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || plane
+            .records()
+            .iter()
+            .any(|r| r["cwd"] != json!(plane.repo))),
+        "dispatch must finish creating its worktree and agent: {dispatched}"
+    );
+    let unit = plane
+        .records()
+        .into_iter()
+        .find(|r| r["cwd"] != json!(plane.repo))
+        .expect("dispatch must create its worktree and agent");
+    let original = plane.ready(unit["pane_id_env"].as_str().unwrap());
+    let worktree = PathBuf::from(unit["cwd"].as_str().unwrap());
+    let state = plane.root.path().join("state");
+    let attempt = journal::wait_for(&state, "the dispatched attempt", |lines| {
+        journal::attempt_of(lines, original["agent"].as_str().unwrap()).cloned()
+    });
+    plane.restart_with_auto_restore(if op == "send-saved-task" { "on" } else { "off" });
+    let list_request = json!({"op":"list-interrupted-work", "git":false});
+    let before = if op == "send-saved-task" {
+        let observed = RefCell::new(Value::Null);
+        assert!(
+            common::wait_until(common::child_boot_budget(), || {
+                *observed.borrow_mut() = plane.person(list_request.clone());
+                observed.borrow()["interrupted_work"]["auto_restore"]["phase"] == "settled"
+            }),
+            "automatic start-over must settle: {}",
+            observed.borrow()
+        );
+        observed.into_inner()
+    } else {
+        plane.person(list_request.clone())
+    };
+    let items = &before["interrupted_work"]["items"];
+    let id = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| {
+            item["agents"].as_array().is_some_and(|agents| {
+                agents
+                    .iter()
+                    .any(|agent| agent["attempt"] == attempt["attempt"])
+            })
+        })
+        .map(|item| item["id"].clone());
+    let saved = before["interrupted_work"]["auto_restore"]["outcomes"]
+        .as_array()
+        .and_then(|outcomes| {
+            outcomes
+                .iter()
+                .find(|o| o["attempt"] == attempt["attempt"] && o["saved_task_held"] == true)
+        });
+    if op == "send-saved-task" {
+        assert!(
+            saved.is_some(),
+            "fixture must hold a real saved task: {before}"
+        );
+    } else {
+        assert!(
+            id.is_some(),
+            "fixture must contain the interrupted unit: {before}"
+        );
+    }
+    let hello = json!({"op":"hello", "client_version":PROTOCOL_VERSION});
+    let agent_endpoint = agent_socket(&plane.daemon.attach_socket);
+    assert_eq!(
+        outside_request(&agent_endpoint, &hello)["caller_class"],
+        "agent"
+    );
+    let client = plane.person(hello);
+    assert_eq!(client["caller_class"], "client");
+    let request = match op {
+        "reclaim-interrupted" => json!({"op":op, "id":id.unwrap()}),
+        "dismiss-interrupted" => json!({"op":op, "all":true}),
+        "restore-interrupted" => {
+            json!({"op":op, "id":id.unwrap(), "agents":[attempt["attempt"]], "mode":"continue"})
+        }
+        "start-over-interrupted" => json!({"op":op, "id":id.unwrap(), "agent":attempt["attempt"]}),
+        "send-saved-task" => {
+            json!({"op":op, "agent":saved.unwrap()["successor_agent"], "instance":client["instance_id"]})
+        }
+        _ => unreachable!(),
+    };
+    serde_json::from_value::<AttachRequest>(request.clone()).expect("valid person-only wire shape");
+    let identities = || {
+        plane
+            .records()
+            .into_iter()
+            .map(|r| (r["id"].clone(), r["pane_id_env"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let records = identities();
+    let inbox_request = json!({"op":"list-inbox", "bodies":true});
+    let mail = plane.person(inbox_request.clone())["inbox_messages"].clone();
+    let refused = outside_request(&agent_endpoint, &request);
+    let (refusal, sentence) = match op {
+        "reclaim-interrupted" => (
+            &refused["interrupted_reclaim"]["refusal"],
+            HOUSEKEEPING_REFUSED,
+        ),
+        "dismiss-interrupted" => (
+            &refused["interrupted_dismiss"]["refusal"],
+            HOUSEKEEPING_REFUSED,
+        ),
+        "restore-interrupted" => (
+            &refused["interrupted_restore"]["refused"][0],
+            RESTORE_REFUSED,
+        ),
+        "start-over-interrupted" => (
+            &refused["interrupted_start_over"]["refused"],
+            RESTORE_REFUSED,
+        ),
+        "send-saved-task" => (&Value::Null, RESTORE_REFUSED),
+        _ => unreachable!(),
+    };
+    if op == "send-saved-task" {
+        assert_eq!(
+            refused["ok"], false,
+            "{op} must refuse the agent endpoint: {refused}"
+        );
+        assert_eq!(
+            refused["error"], sentence,
+            "{op} must use its agent-caller refusal: {refused}"
+        );
+    } else {
+        assert_eq!(
+            refusal["reason"], "agent-caller",
+            "{op} must retain accepted agent authority: {refused}"
+        );
+        assert_eq!(refusal["message"], sentence, "{op}: {refused}");
+    }
+    let after = plane.person(list_request.clone());
+    assert_eq!(
+        after["interrupted_work"]["items"], *items,
+        "{op} must leave interrupted work listed"
+    );
+    assert_eq!(
+        after["interrupted_work"]["auto_restore"]["outcomes"],
+        before["interrupted_work"]["auto_restore"]["outcomes"],
+        "{op} must leave the saved task held"
+    );
+    assert_eq!(identities(), records, "{op} must restore or start no pane");
+    assert_eq!(
+        plane.person(inbox_request.clone())["inbox_messages"],
+        mail,
+        "{op} must send no task"
+    );
+    assert!(worktree.is_dir(), "{op} must not reclaim the worktree");
+
+    // The identical claimless request acts when accepted on the client socket.
+    let control = plane.person(request);
+    if op == "restore-interrupted" && control["interrupted_restore"]["restored"] == json!([]) {
+        for entry in std::fs::read_dir(plane.root.path()).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("ready-") {
+                eprintln!(
+                    "restore fixture: {}",
+                    std::fs::read_to_string(entry.path()).unwrap()
+                );
+            }
+        }
+    }
+    match op {
+        "reclaim-interrupted" => {
+            assert_eq!(
+                control["interrupted_reclaim"]["verdict"], "removed",
+                "client control: {control}"
+            );
+            assert!(!worktree.exists());
+        }
+        "dismiss-interrupted" => assert!(
+            !control["interrupted_dismiss"]["dismissed"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "client control: {control}"
+        ),
+        "restore-interrupted" => assert_eq!(
+            control["interrupted_restore"]["restored"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "client control: {control}"
+        ),
+        "start-over-interrupted" => assert!(
+            control["interrupted_start_over"]["started"].is_object(),
+            "client control: {control}"
+        ),
+        "send-saved-task" => {
+            assert_eq!(control["ok"], true, "client control: {control}");
+            assert!(
+                plane.person(inbox_request).to_string().contains(TASK),
+                "client must deliver the saved task"
+            );
+        }
+        _ => unreachable!(),
+    }
+    eprintln!("{op}: agent endpoint refused without mutation; identical client request acted");
 }
 
 /// Scenario: An agent invokes daemon stop --force with its attach variable set to each listener in turn. Each command must fail without signaling its daemon, whereas a person's plain shell can still force stop its own fixture daemon.

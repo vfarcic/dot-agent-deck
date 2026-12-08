@@ -15,6 +15,10 @@ import uuid
 root, deck = pathlib.Path(sys.argv[1]), sys.argv[2]
 pane = os.environ["DOT_AGENT_DECK_PANE_ID"]
 session = str(uuid.uuid4())
+if "--resume" in sys.argv[3:]:
+    session = sys.argv[sys.argv.index("--resume") + 1]
+elif "--session-id" in sys.argv[3:]:
+    session = sys.argv[sys.argv.index("--session-id") + 1]
 signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
 signal.alarm(300)
 
@@ -134,10 +138,11 @@ if len(sys.argv) > 3 and sys.argv[3] == "person-handoff":
     sys.exit(0)
 
 if not os.environ.get("CONTROL_PLANE_NO_HOOK"):
-    hook("SessionStart")
+    hook("SessionStart", source="resume" if "--resume" in sys.argv[3:] else "startup")
     hook("UserPromptSubmit", prompt="CONTROL-PLANE-PRIVATE-PROMPT-1886")
 write_json("ready", {"agent": os.environ["DOT_AGENT_DECK_AGENT_ID"],
                      "pane": pane, "pid": os.getpid(),
+                     "session": session, "argv": sys.argv[3:],
                      "attach": os.environ.get("DOT_AGENT_DECK_ATTACH_SOCKET")})
 tty.setraw(0)
 print("CONTROL-PLANE-READY\r", flush=True)
