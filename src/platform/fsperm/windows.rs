@@ -91,12 +91,16 @@ fn file_sddl(sid: &str) -> String {
 /// window between "endpoint exists" and "endpoint is owner-only" to close. The
 /// pipe's security descriptor ([`pipe_security_descriptor`]) is supplied to
 /// `CreateNamedPipeW` itself, which is strictly stronger than the Unix
-/// umask-before-`bind` dance: the object never exists with any other DACL.
+/// staging-directory bind: the object never exists with any other DACL.
 ///
 /// Justified no-op (PRD #163 Edge Cases: every `cfg(unix)` permission site gets a
-/// Windows counterpart *or* a justified no-op). Runs `f` directly.
-pub fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
-    f()
+/// Windows counterpart *or* a justified no-op). Calls `bind` with `endpoint`
+/// directly.
+pub fn bind_owner_only<T>(
+    endpoint: &std::path::Path,
+    bind: impl Fn(&std::path::Path) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    bind(endpoint)
 }
 
 /// Create `dir` (recursively) **and unconditionally re-apply** a protected

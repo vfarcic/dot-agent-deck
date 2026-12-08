@@ -944,10 +944,11 @@ pub(crate) fn test_control_dir(var: &str) -> Option<std::path::PathBuf> {
 fn control_dir_under(home: &std::path::Path, name: &std::path::Path) -> Option<std::path::PathBuf> {
     let root = home.join(name);
     std::fs::create_dir_all(&root).ok()?;
-    // The daemon's socket binding sets the process umask to `0o177` for a
-    // moment (`with_socket_umask`), so whichever thread created this
-    // directory may have left it at `0o600`, with no search bit. A mode set
-    // with chmod is not filtered by the umask, so restate it on every call.
+    // A daemon's socket binding can set the process umask to `0o177` for a
+    // moment (always before issue #2734, and in `bind_owner_only`'s fallback
+    // since), so whichever thread created this directory may have left it at
+    // `0o600`, with no search bit. A mode set with chmod is not filtered by
+    // the umask, so restate it on every call.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

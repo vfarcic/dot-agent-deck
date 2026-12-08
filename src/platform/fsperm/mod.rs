@@ -28,9 +28,9 @@ mod windows;
 // property on Windows.
 #[cfg(unix)]
 pub use unix::{
-    create_owner_only_dir, ensure_owner_only_dir, set_create_mode_owner_only,
+    bind_owner_only, create_owner_only_dir, ensure_owner_only_dir, set_create_mode_owner_only,
     set_create_mode_owner_only_readable, set_endpoint_mode_owner_only, set_file_owner_only,
-    verify_endpoint_trusted, with_socket_umask,
+    verify_endpoint_trusted,
 };
 // The Windows list carries extras with no Unix counterpart to export —
 // `pipe_security_descriptor` / `OwnedSecurityDescriptor` /
@@ -41,10 +41,10 @@ pub use unix::{
 // `metadata.uid()` comparison.
 #[cfg(windows)]
 pub use windows::{
-    OwnedSecurityDescriptor, create_owner_only_dir, ensure_owner_only_dir,
+    OwnedSecurityDescriptor, bind_owner_only, create_owner_only_dir, ensure_owner_only_dir,
     pipe_security_descriptor, set_create_mode_owner_only, set_create_mode_owner_only_readable,
     set_endpoint_mode_owner_only, set_file_owner_only, verify_endpoint_trusted,
-    verify_file_owner_is_current_user, verify_object_owner_is_current_user, with_socket_umask,
+    verify_file_owner_is_current_user, verify_object_owner_is_current_user,
 };
 // Windows-only, for the receipt spool's trusted traversal (PRD #1666): a
 // directory created with its owner-only DACL in the same call, the stored DACL
@@ -209,9 +209,10 @@ pub(crate) struct PermissionSite {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SITE_AUDIT: &[PermissionSite] = &[
     PermissionSite {
-        function: "with_socket_umask",
-        unix: "umask(0o177) around bind(2) so the socket inode is created at 0o600 with no \
-               world-readable window",
+        function: "bind_owner_only",
+        unix: "bind(2) inside a fresh 0o700 staging directory, chmod the socket 0o600, then \
+               link(2) it to the endpoint, so it is never reachable by another user at a wider \
+               mode and the process umask is never touched (issue #2734)",
         windows: WindowsCounterpart::JustifiedNoOp(
             "there is no window to close: the pipe's owner-only security descriptor is an \
              argument to CreateNamedPipeW, so the object never exists with any other DACL. \
@@ -324,7 +325,11 @@ mod tests {
         let _: fn(&std::fs::File) -> std::io::Result<()> = set_file_owner_only;
         let _: fn(&Path) -> std::io::Result<()> = set_endpoint_mode_owner_only;
         let _: fn(&Path) -> Result<(), String> = verify_endpoint_trusted;
-        assert_eq!(with_socket_umask(|| 7), 7);
+        let root = tempfile::tempdir().expect("tempdir");
+        let bound = bind_owner_only(&root.path().join("audit.sock"), |path| {
+            std::fs::write(path, b"").map(|()| 7)
+        });
+        assert_eq!(bound.expect("bind"), 7);
 
         assert_eq!(
             SITE_AUDIT.len(),

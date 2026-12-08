@@ -5,8 +5,8 @@
 //! Nothing here changes the wire framing, the connection lifecycle, or the
 //! stale-socket dance (that orchestration stays in `daemon.rs` /
 //! `daemon_attach.rs`). [`IpcListener::bind`] folds in the two socket-coupled
-//! permission steps M1 left at the call sites — the umask-before-bind dance
-//! ([`crate::platform::fsperm::with_socket_umask`]) and the defense-in-depth
+//! permission steps M1 left at the call sites — the owner-only bind
+//! ([`crate::platform::fsperm::bind_owner_only`]) and the defense-in-depth
 //! 0o600 restate ([`crate::platform::fsperm::set_endpoint_mode_owner_only`]) —
 //! so every bound endpoint ends up owner-only exactly as before.
 
@@ -277,11 +277,13 @@ impl IpcListener {
     /// Bind a listener at `endpoint`, creating the socket inode owner-only.
     ///
     /// Folds the two socket-coupled permission steps M1 left at the call sites:
-    /// the umask-before-`bind(2)` dance (creates the inode at 0o600 atomically,
-    /// closing the bind→chmod TOCTOU) and a defense-in-depth 0o600 restate.
+    /// the owner-only bind (the inode reaches `endpoint` already 0o600, closing
+    /// the bind→chmod TOCTOU without touching the process umask, issue #2734)
+    /// and a defense-in-depth 0o600 restate.
     /// The caller still owns the stale-socket probe/remove orchestration.
     pub fn bind(endpoint: &Path) -> io::Result<Self> {
-        let listener = crate::platform::fsperm::with_socket_umask(|| UnixListener::bind(endpoint))?;
+        let listener =
+            crate::platform::fsperm::bind_owner_only(endpoint, |path| UnixListener::bind(path))?;
         crate::platform::fsperm::set_endpoint_mode_owner_only(endpoint)?;
         Ok(Self(listener))
     }
@@ -296,11 +298,12 @@ impl IpcListener {
     /// Bind a listener at `endpoint`, owner-only, **without** touching the
     /// process umask — by making the socket's directory owner-only first.
     ///
-    /// [`bind`] gets its guarantee by flipping the **process** umask around
-    /// `bind(2)`, which every other thread in the process sees for that moment.
-    /// Under a plain `cargo test` that is every sibling test, and the desktop
-    /// crate's lib tests, which run the production attach server in-process,
-    /// raced on it (issue #1078). This gets the same guarantee from the
+    /// [`bind`] used to get its guarantee by flipping the **process** umask
+    /// around `bind(2)`, which every other thread in the process saw for that
+    /// moment. Under a plain `cargo test` that was every sibling test, and the
+    /// desktop crate's lib tests, which run the production attach server
+    /// in-process, raced on it (issue #1078); [`bind`] keeps that flip only as
+    /// a fallback now (issue #2734). This gets the same guarantee from the
     /// directory instead: [`ensure_owner_only_dir`] creates `endpoint`'s parent
     /// at `0o700`, or tightens an existing one to it, refusing a symlink or a
     /// directory another user owns. With the parent owner-only no other user
