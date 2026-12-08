@@ -251,6 +251,7 @@ mod tests {
 
     fn record(id: &str, pane: &str, live: Option<SessionSnapshot>) -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

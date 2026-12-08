@@ -545,6 +545,14 @@ export type VoiceActionContext = {
   nameNewAgent: (target: VoiceDispatchTarget) => string | undefined;
   setNewAgentCommand: (target: VoiceDispatchTarget) => string | undefined;
   /**
+   * PRD #2662 M2 — the New agent form's Run in row, by voice: choose
+   * Substrate or Local through the function the chip's click calls. Answers
+   * the dialog's sentence when the row is not shown (the deck offers no
+   * Substrate, or a Mode is chosen). Starts nothing.
+   */
+  runNewAgentInSubstrate: (target: VoiceDispatchTarget) => string | undefined;
+  runNewAgentLocally: (target: VoiceDispatchTarget) => string | undefined;
+  /**
    * Issue #1263 — the New agent dialog's deck field, by voice: choose the deck
    * a `deck_ref` resolved to (`target.preselectDeckId`) through the function a
    * click on its row calls. Answers `undefined` when it chose, or the dialog's
@@ -2627,6 +2635,28 @@ export const VOICE_ACTIONS = {
     },
   },
 
+  /* PRD #2662 M2 — the Run in row. It starts nothing, so it is outside PRD
+     #802 D5's set; the chips' click calls the same `setRunIn`. */
+  runNewAgentInSubstrate: {
+    label: "Run the new agent in Substrate",
+    voice: true,
+    needs: ["runNewAgentInSubstrate", "reportRefused"],
+    run: (context: Pick<VoiceActionContext, "runNewAgentInSubstrate" | "reportRefused">, target: VoiceDispatchTarget) => {
+      const refused = context.runNewAgentInSubstrate(target);
+      if (refused !== undefined) context.reportRefused(refused);
+    },
+  },
+
+  runNewAgentLocally: {
+    label: "Run the new agent locally",
+    voice: true,
+    needs: ["runNewAgentLocally", "reportRefused"],
+    run: (context: Pick<VoiceActionContext, "runNewAgentLocally" | "reportRefused">, target: VoiceDispatchTarget) => {
+      const refused = context.runNewAgentLocally(target);
+      if (refused !== undefined) context.reportRefused(refused);
+    },
+  },
+
   /* Issue #1263 — the deck field. It starts nothing, so it is outside PRD
      #802 D5's set; the manual path (a click, or Enter on a highlighted row)
      calls the same `chooseDeck`. */
@@ -3235,7 +3265,7 @@ export interface CardActionsWhich {
 export type CardActionsEditorMember = "openCardActionsEditor" | "closeCardActionsEditor" | "refreshCardActions" | "addCardAction" | "editCardAction" | "removeCardAction" | "confirmRemoveCardAction" | "hideCardAction" | "restoreCardAction" | "saveCardAction" | "cancelCardActionForm" | "chooseCardActionIcon" | "setCardActionFlag" | "setCardActionPlacement";
 
 /** The New agent form's members, served — like the browser's — from the dialog's slot. */
-type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "startNewAgent" | "discardNewAgent";
+type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "runNewAgentInSubstrate" | "runNewAgentLocally" | "startNewAgent" | "discardNewAgent";
 
 /**
  * What the New agent dialog publishes about its directory browser (PRD #1223),

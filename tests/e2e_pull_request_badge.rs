@@ -182,6 +182,7 @@ impl Fixture {
     fn start(&self, daemon: &DaemonProc) -> AgentRecord {
         let response = daemon
             .send_attach_request(&AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some("cat".into()),
                 cwd: Some(self.repo.to_string_lossy().into_owned()),
                 rows: 24,

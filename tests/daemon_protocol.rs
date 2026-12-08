@@ -179,6 +179,7 @@ async fn start_agent(server: &Server, command: &str) -> String {
     write_request(
         &mut s,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(command.into()),
             cwd: None,
             display_name: None,
@@ -215,6 +216,7 @@ async fn start_agent_for_pane_in(
     write_request(
         &mut s,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(command.into()),
             cwd: cwd.map(str::to_string),
             display_name: None,
@@ -379,6 +381,7 @@ async fn start_agent_with_membership(server: &Server, membership: TabMembership)
     write_request(
         &mut s,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 30'".into()),
             cwd: Some("/tmp".into()),
             display_name: Some("auditor".into()),
@@ -438,6 +441,7 @@ async fn start_agent_rejects_orchestration_cwd_with_control_byte() {
     write_request(
         &mut s,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 30'".into()),
             cwd: Some("/tmp".into()),
             display_name: Some("auditor".into()),
@@ -532,6 +536,7 @@ async fn start_agent_round_trips_explicit_rows_cols() {
     let server = start_server().await;
 
     let req = AttachRequest::StartAgent {
+        runs_in: None,
         command: Some("sh -c 'sleep 30'".into()),
         cwd: None,
         display_name: None,
@@ -651,6 +656,7 @@ fn start_agent_deserializes_old_client_shape_without_rows_cols() {
 #[test]
 fn start_agent_round_trips_explicit_agent_type() {
     let req = AttachRequest::StartAgent {
+        runs_in: None,
         command: Some("claude".into()),
         cwd: None,
         display_name: None,
@@ -684,6 +690,7 @@ fn start_agent_round_trips_explicit_agent_type() {
     // OpenCode round-trip too, so a regression that only added the
     // ClaudeCode variant to the serde mapping shows up.
     let req_oc = AttachRequest::StartAgent {
+        runs_in: None,
         command: Some("opencode".into()),
         cwd: None,
         display_name: None,
@@ -717,6 +724,7 @@ fn start_agent_round_trips_explicit_agent_type() {
 #[test]
 fn agent_record_round_trips_explicit_agent_type() {
     let rec = AgentRecord {
+        placement: None,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
@@ -749,6 +757,7 @@ fn agent_record_round_trips_explicit_agent_type() {
 #[test]
 fn agent_record_omits_agent_type_when_none() {
     let rec = AgentRecord {
+        placement: None,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
@@ -882,6 +891,7 @@ fn running_agents_summary_from_records_uses_display_name_then_id() {
     // print. Order follows the records as given.
     let records = vec![
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -904,6 +914,7 @@ fn running_agents_summary_from_records_uses_display_name_then_id() {
             inbox: None,
         },
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -1052,6 +1063,7 @@ async fn start_agent_with_invalid_membership_name_is_rejected() {
         write_request(
             &mut s,
             &AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some("sh -c 'sleep 30'".into()),
                 cwd: Some("/tmp".into()),
                 display_name: Some("auditor".into()),
@@ -2818,6 +2830,7 @@ async fn config_gen_002_records_report_exact_cwd_config_file() {
     )
     .unwrap();
     let mut request = serde_json::to_value(AttachRequest::StartAgent {
+        runs_in: None,
         command: Some("cat".into()),
         cwd: Some(project.to_str().unwrap().into()),
         display_name: None,
@@ -3450,6 +3463,7 @@ async fn start_agent_rejects_blank_command() {
     write_request(
         &mut s,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("   ".into()),
             cwd: None,
             display_name: None,
@@ -4152,6 +4166,7 @@ async fn start_agent_refuses_a_cwd_that_is_not_a_directory() {
     let missing = sandbox.path().join("missing");
 
     let start = |cwd: &Path| AttachRequest::StartAgent {
+        runs_in: None,
         command: Some("echo x > marker".into()),
         cwd: Some(cwd.to_string_lossy().into_owned()),
         display_name: None,

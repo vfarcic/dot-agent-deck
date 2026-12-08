@@ -313,6 +313,10 @@ pub struct AgentSpawnOptions<'a> {
     /// restore already brought the same agent back. `false` for every other
     /// start.
     pub from_snapshot: bool,
+    /// PRD #2662 M2: where a New agent form start runs. `Some(Substrate)` is
+    /// sent only to a daemon that advertises Substrate agents, and only with
+    /// `remember_command` (the form start it belongs to); `None` is local.
+    pub runs_in: Option<crate::daemon_protocol::RunsIn>,
 }
 
 impl Default for AgentSpawnOptions<'_> {
@@ -330,6 +334,7 @@ impl Default for AgentSpawnOptions<'_> {
             remember_command: false,
             authoring_kind: None,
             from_snapshot: false,
+            runs_in: None,
         }
     }
 }

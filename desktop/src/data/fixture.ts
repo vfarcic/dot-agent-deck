@@ -604,6 +604,20 @@ export const FIXTURE_DEFAULT_COMMANDS: Readonly<Record<string, string>> = {
  * deck's picker. Claude Code and Codex unless the URL's `installed` names
  * others (`installed=claude,codex,opencode`), or none (`installed=`).
  */
+/**
+ * PRD #2662 M2 — the preview's Substrate: `?substrate=1` makes every fixture
+ * deck offer "Run in: Substrate", and an agent started there wears the badge
+ * the crate sends (`Substrate`); `?substrate=reconnecting` (or `starting`)
+ * shows that link state instead, for the docs' screenshots. Absent, no deck
+ * offers it, as a deck with no Substrate settings does not.
+ */
+export function fixtureSubstrateBadge(): string | undefined {
+  const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
+  if (requested === null || requested.trim() === "" || requested === "0") return undefined;
+  const state = requested.trim().toLowerCase();
+  return state === "reconnecting" || state === "starting" ? `Substrate · ${state}` : "Substrate";
+}
+
 export function fixtureInstalledAgents(): string[] {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("installed");
   if (requested === null) return ["claude", "codex"];

@@ -213,6 +213,7 @@ fn launch_claude(name: &str, fullscreen: bool) -> (TuiDeck, String, tempfile::Te
     let response = common::attach_request_on(
         deck.attach_socket_path(),
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(command),
             cwd: Some(repo.to_string_lossy().into_owned()),
             rows: 36,

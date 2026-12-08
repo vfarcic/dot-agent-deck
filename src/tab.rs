@@ -752,6 +752,7 @@ impl TabManager {
                 continue;
             }
             let opts = AgentSpawnOptions {
+                runs_in: None,
                 display_name: Some(role.name.as_str()),
                 tab_membership: Some(TabMembership::Orchestration {
                     name: resolved_name.clone(),

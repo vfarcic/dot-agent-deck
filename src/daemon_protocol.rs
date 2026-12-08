@@ -1413,6 +1413,36 @@ pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 /// the three arms is `#[cfg]`-gated.
 pub const CAP_SUBSTRATE_SETTINGS: &str = "substrate-settings";
 
+/// Capability string for PRD #2662 M2's Substrate agents: the daemon accepts
+/// `StartAgent.runs_in` ([`RunsIn`]), answers
+/// [`crate::new_agent_options::NewAgentOptions::substrate`], and fills
+/// [`crate::agent_pty::AgentRecord::placement`]. A client sends `runs_in`
+/// only to a daemon that named this on the same connection's `Hello`, so an
+/// older daemon is never asked to start an agent in Substrate and silently
+/// starts it locally instead. Unix only: the remote backend is `cfg(unix)`.
+pub const CAP_SUBSTRATE_AGENTS: &str = "substrate-agents";
+
+/// PRD #2662 M2: where an agent runs, as `StartAgent.runs_in` names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunsIn {
+    /// On the daemon's machine, as every agent ran before.
+    #[default]
+    Local,
+    /// In an actor of the deck's Substrate cluster.
+    Substrate,
+}
+
+impl RunsIn {
+    /// The word both clients show for it.
+    pub fn label(self) -> &'static str {
+        match self {
+            RunsIn::Local => "Local",
+            RunsIn::Substrate => "Substrate",
+        }
+    }
+}
+
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
 /// set aside because their recipient was gone. Sent only by
@@ -1641,7 +1671,8 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated.
+/// arms is `#[cfg]`-gated. PRD #2662 M2's [`CAP_SUBSTRATE_AGENTS`] is on the
+/// Unix list only: the remote backend is `cfg(unix)`.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1694,6 +1725,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
     CAP_SUBSTRATE_SETTINGS,
+    CAP_SUBSTRATE_AGENTS,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -2747,6 +2779,23 @@ pub enum AttachRequest {
         /// field, omitted when `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_snapshot: bool,
+        /// PRD #2662 M2: where the agent runs. `None` and
+        /// [`RunsIn::Local`] are today's start, on the daemon's machine;
+        /// [`RunsIn::Substrate`] starts it in an actor of the deck's
+        /// Substrate cluster, reached over the agent link
+        /// (`docs/develop/agent-link.md`). Refused, with nothing started,
+        /// when the deck's Substrate settings are incomplete, on a platform
+        /// without the remote backend, or combined with `authoring_kind` or
+        /// an orchestration membership (both are later milestones).
+        ///
+        /// **Withheld unless the daemon advertises [`CAP_SUBSTRATE_AGENTS`]**,
+        /// by [`crate::daemon_client::DaemonClient::start_placed_form_agent`]:
+        /// an older daemon drops the unknown key, so it would start the agent
+        /// **locally and report success**. No `PROTOCOL_VERSION` bump: an
+        /// additive optional field, sent only to a daemon that named the
+        /// capability.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs_in: Option<RunsIn>,
     },
     StopAgent {
         id: String,
@@ -6708,6 +6757,43 @@ fn serves_tokenless_orchestration_for_test() -> bool {
             .is_some_and(|v| v == "1")
 }
 
+/// PRD #2662 M2: why the deck's Substrate settings cannot start an agent, or
+/// `None` when they can. The e2e direct provisioner needs no settings.
+async fn substrate_settings_refusal() -> Option<String> {
+    #[cfg(all(unix, feature = "e2e"))]
+    if crate::agent_link::direct::enabled() {
+        return None;
+    }
+    let path = crate::substrate::settings::settings_path();
+    match tokio::task::spawn_blocking(move || crate::substrate::settings::load_from(&path)).await {
+        Ok(Ok(settings)) => crate::substrate::placement::settings_refusal(&settings),
+        Ok(Err(reason)) => Some(format!(
+            "the Substrate settings could not be read: {reason}. Nothing was started."
+        )),
+        Err(_) => {
+            Some("reading the Substrate settings did not finish. Nothing was started.".into())
+        }
+    }
+}
+
+/// PRD #2662 M2: the placement of an agent started in Substrate. Under the
+/// e2e direct provisioner the agent's environment is tagged, and the spawn
+/// puts it on a direct host ([`crate::agent_link::direct::wants_direct`]).
+async fn substrate_placement(
+    env: &mut Vec<(String, String)>,
+) -> Result<crate::agent_pty::Placement, String> {
+    #[cfg(all(unix, feature = "e2e"))]
+    if crate::agent_link::direct::enabled() {
+        env.push((
+            crate::agent_link::direct::RUNS_IN_ENV.to_string(),
+            "substrate".to_string(),
+        ));
+        return Ok(crate::agent_pty::Placement::Local);
+    }
+    let _ = env;
+    Err("this build cannot create Substrate actors yet. Nothing was started.".into())
+}
+
 /// Issue #1445: [`AttachRequest::RecordOrchestratorContext`]'s handling — check
 /// the report and, if it holds, move the orchestration's recorded context file
 /// to the one the re-arm published.
@@ -7916,6 +8002,8 @@ async fn handle_connection(
                     // never records the deck's last command.
                     remember_command: false,
                     from_snapshot: false,
+                    // PRD #2662 M2: a role's placement is M6.
+                    runs_in: None,
                 },
                 Some(prep_token),
                 use_configured_command,
@@ -8194,6 +8282,7 @@ async fn handle_connection(
             client_seeded_kind,
             remember_command,
             from_snapshot,
+            runs_in,
         } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("start-agent");
@@ -8590,6 +8679,31 @@ async fn handle_connection(
                 .await?;
                 return Ok(());
             }
+            // PRD #2662 M2: a start in Substrate is checked before anything
+            // spawns, so a refusal starts nothing. M2 places a plain agent
+            // only: a mode, an orchestration role or a prepared start keeps
+            // what Substrate cannot give it yet (delegation, mail, per-role
+            // placement), so it is refused rather than started without them.
+            let in_substrate = runs_in == Some(RunsIn::Substrate);
+            if in_substrate {
+                let is_role = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
+                let refused = match crate::substrate::placement::refusal(
+                    authoring_kind.is_some() || client_seeded_kind.is_some(),
+                    is_role,
+                    prepared_token.is_some(),
+                ) {
+                    Some(why) => Some(why.to_string()),
+                    None => substrate_settings_refusal().await,
+                };
+                if let Some(why) = refused {
+                    write_resp(
+                        &mut stream,
+                        &AttachResponse::start_refused(format!("start-agent: {why}")),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
             // PRD #1223 M7: an authoring start's seed is composed — and its
             // preconditions checked — before anything spawns, so a refusal
             // starts nothing. See `AttachRequest::StartAgent::authoring_kind`.
@@ -8701,6 +8815,30 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            // PRD #2662 M2: where the agent runs. Decided after every
+            // refusal above, so a refused start provisions nothing.
+            let mut env = env;
+            let placement = if in_substrate {
+                match substrate_placement(&mut env).await {
+                    Ok(placement) => placement,
+                    Err(why) => {
+                        if let Some(identity) = title_claim.as_ref() {
+                            state
+                                .write()
+                                .await
+                                .release_orchestration_title_claim(identity);
+                        }
+                        write_resp(
+                            &mut stream,
+                            &AttachResponse::start_refused(format!("start-agent: {why}")),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
+            } else {
+                crate::agent_pty::Placement::Local
+            };
             let opts = SpawnOptions {
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
@@ -8717,7 +8855,7 @@ async fn handle_connection(
                 // pane work, minted by the spawn), or a role of its
                 // orchestration's work.
                 work_id: None,
-                placement: crate::agent_pty::Placement::Local,
+                placement,
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
@@ -15093,6 +15231,7 @@ mod tests {
     #[test]
     fn request_serde_round_trip() {
         let req = AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -15132,6 +15271,7 @@ mod tests {
         // that doesn't carry `display_name`, and the field must not be
         // present in JSON when it's None.
         let req = AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -15174,6 +15314,7 @@ mod tests {
         // PRD #76 M2.12: tab_membership round-trips through the wire format
         // and survives `serde_json::from_str` on a foreign client.
         let req = AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -15212,6 +15353,7 @@ mod tests {
     #[test]
     fn start_agent_with_orchestration_tab_membership_round_trip() {
         let req = AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -15267,6 +15409,7 @@ mod tests {
         // tab_membership so the TUI can rebuild tabs on reconnect. Older
         // clients ignore the unknown field; older daemons omit it (None).
         let rec = AgentRecord {
+            placement: None,
             id: "7".into(),
             pane_id_env: Some("pid-7".into()),
             display_name: Some("coder".into()),
@@ -15304,6 +15447,7 @@ mod tests {
     #[test]
     fn agent_record_omits_tab_membership_when_none() {
         let rec = AgentRecord {
+            placement: None,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -15482,6 +15626,7 @@ mod tests {
 
         // (b) An AgentRecord carrying a live snapshot round-trips with live == Some.
         let rec = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -15879,6 +16024,7 @@ mod tests {
     #[test]
     fn cli_name_is_additive_and_optional_in_both_directions() {
         let mut rec = AgentRecord {
+            placement: None,
             id: "3".into(),
             pane_id_env: Some("pane-3".into()),
             display_name: None,
@@ -17476,6 +17622,7 @@ mod tests {
         assert_eq!(CAP_AUTHORING_KIND, "authoring-kind");
 
         let start = |authoring_kind| AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("claude".into()),
             cwd: Some("/srv/repo".into()),
             rows: 24,

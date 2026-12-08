@@ -85,6 +85,9 @@ pub struct HydratedPane {
     /// PRD #1790 PR C: why this agent will not come back after a restart, as
     /// its record says ([`crate::agent_pty::AgentRecord::restore_warning`]).
     pub restore_warning: Option<String>,
+    /// PRD #2662 M2: where the agent runs when that is not the daemon's
+    /// machine ([`crate::agent_pty::AgentRecord::placement`]).
+    pub placement: Option<crate::agent_pty::PlacementView>,
 }
 
 /// Commands the per-pane I/O task drains from `input_rx`. `Input` carries
@@ -2180,6 +2183,8 @@ impl EmbeddedPaneController {
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
         // PRD #1790 review R7: a replay of the saved workspace.
         from_snapshot: bool,
+        // PRD #2662 M2: where a form start runs; `None` is local.
+        runs_in: Option<crate::daemon_protocol::RunsIn>,
     ) -> Result<String, PaneError> {
         // Tag the spawned process so daemon-spawned agents see
         // DOT_AGENT_DECK_PANE_ID and can emit hook events back to this
@@ -2251,7 +2256,23 @@ impl EmbeddedPaneController {
                 // start's bound.
                 let start = async {
                     let client_for_calls = client.bound_to_current().await?;
-                    let id = if remember_command {
+                    let id = if remember_command
+                        && runs_in == Some(crate::daemon_protocol::RunsIn::Substrate)
+                    {
+                        // PRD #2662 M2: a form start in Substrate, sent only
+                        // to a daemon that advertises it.
+                        match client_for_calls
+                            .start_placed_form_agent(opts, crate::daemon_protocol::RunsIn::Substrate)
+                            .await?
+                        {
+                            crate::daemon_client::GatedQuery::Answered(form) => form.agent_id,
+                            crate::daemon_client::GatedQuery::Unsupported => {
+                                return Err(ClientError::Server(
+                                    crate::substrate::placement::DAEMON_CANNOT.to_string(),
+                                ));
+                            }
+                        }
+                    } else if remember_command {
                         client_for_calls
                             .start_client_seeded_form_agent(opts, authoring_kind)
                             .await
@@ -2793,6 +2814,7 @@ impl EmbeddedPaneController {
                     .map(std::path::PathBuf::from),
                 incarnation: attached_on,
                 restore_warning: record.restore_warning.clone(),
+                placement: record.placement.clone(),
             });
         }
         Some(hydrated)
@@ -5629,6 +5651,7 @@ impl PaneController for EmbeddedPaneController {
             opts.remember_command,
             opts.authoring_kind,
             opts.from_snapshot,
+            opts.runs_in,
         );
         result.map(|id| (id, resolved))
     }

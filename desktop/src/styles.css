@@ -710,6 +710,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* PRD #1666: the inbox line beside the status, and the undelivered-message notice under it. */
 /* Issue #2075 — a question waiting, and for how long: the overview's ORCHESTRATOR
    chip's shape in the Needs Input colour, since this one is asking for a person. */
+/* PRD #2662 M2 — where an agent runs, when not on its deck's machine. */
+.placement-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--violet); background: var(--violet-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
 .question-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
 .agent-inbox-badge { color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); white-space: nowrap; flex-shrink: 0; }
 /* PRD #1666 §6.4: a long list of deliveries waiting on Retry or Cancel scrolls in

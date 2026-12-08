@@ -187,6 +187,11 @@ pub(crate) enum FetchReason {
     /// (`AgentRecord::restore_warning`), as the inbox counts do, so the next
     /// refresh re-reads it.
     RestoreWarning,
+    /// PRD #2662 M2: an agent's placement changed (a Substrate agent's link
+    /// connected, dropped or failed). The badge rides the record
+    /// (`AgentRecord::placement`), as the inbox counts do, so the next refresh
+    /// re-reads it.
+    Placement,
     /// The periodic reconciliation, which is the only thing that catches a
     /// silent removal.
     Reconcile,
@@ -424,6 +429,8 @@ impl AgentView {
             }
             // PRD #1790 PR C: see `FetchReason::RestoreWarning`.
             BroadcastMsg::RestoreWarning(_) => self.mark(FetchReason::RestoreWarning),
+            // PRD #2662 M2: see `FetchReason::Placement`.
+            BroadcastMsg::Placement(_) => self.mark(FetchReason::Placement),
             // PR #2660 fix24: sent only to a subscription that asked for
             // labels, which the desktop's does not (its `ListAgents` reconcile
             // reads names). Were one sent anyway, a name changed: the next
@@ -633,6 +640,7 @@ mod tests {
 
     fn record(id: &str, pane_id: &str) -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

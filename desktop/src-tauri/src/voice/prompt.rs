@@ -806,6 +806,8 @@ pub(crate) mod tests {
                 "choose_deck".to_string(),
                 "start_new_agent".to_string(),
                 "discard_new_agent".to_string(),
+                "run_new_agent_in_substrate".to_string(),
+                "run_new_agent_locally".to_string(),
                 "approve_project_commands".to_string(),
                 "show_approval_request".to_string(),
                 "star_repo".to_string(),

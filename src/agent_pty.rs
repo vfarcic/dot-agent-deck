@@ -2162,6 +2162,10 @@ fn linux_fd_cwd(
     }
 }
 
+/// PRD #2662 M2: why an agent in Substrate is not restarted in place.
+pub const REMOTE_RESPAWN_REFUSED: &str =
+    "an agent running in Substrate cannot be restarted in place yet; close it and start a new one";
+
 /// PRD #2662 M2: the agent host a spawn's [`Placement`] names, if any.
 #[cfg(unix)]
 fn remote_launch(
@@ -4913,6 +4917,9 @@ pub struct RunningAgent {
     /// ([`AgentPtyRegistry::start_composer_observer`]).
     #[cfg(target_os = "linux")]
     pub composer: Option<Arc<crate::composer_probe::observe::Observer>>,
+    /// PRD #2662 M2: the agent host this generation runs on, `None` for a
+    /// local agent. Read for the record's [`AgentRecord::placement`].
+    pub placement: Option<Arc<dyn PlacementSource>>,
 }
 
 /// Issue #714: the source of [`RunningAgent::quota_block`] epochs. Only
@@ -5091,6 +5098,94 @@ impl crate::hook_provenance::HookTokenDirectory for AgentPtyRegistry {
         // retiree still speaks for its pane, a replaced generation does not.
         // A registry that cannot answer is not evidence that it does.
         self.generation_ownership(Some(pane_id), Some(agent_id)) == crate::state::Ownership::Owned
+    }
+}
+
+/// PRD #2662 M2: where a remote agent runs and how its link stands, as both
+/// clients show it ([`AgentRecord::placement`], [`PlacementNotice`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlacementView {
+    pub runs_in: crate::daemon_protocol::RunsIn,
+    /// The atespace of the agent's actor; `None` off a cluster (the e2e
+    /// direct host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atespace: Option<String>,
+    /// The agent's actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    pub link: LinkView,
+}
+
+impl PlacementView {
+    /// A Substrate agent the deck has not reached yet — what a client shows
+    /// between its start and the daemon's first placement notice.
+    pub fn starting_in_substrate() -> Self {
+        Self {
+            runs_in: crate::daemon_protocol::RunsIn::Substrate,
+            atespace: None,
+            actor: None,
+            link: LinkView::Starting,
+        }
+    }
+
+    /// The badge both clients show: `Substrate`, `Substrate · starting`,
+    /// `Substrate · reconnecting` or `Substrate · link lost`.
+    pub fn badge(&self) -> String {
+        match self.link.word() {
+            Some(word) => format!("{} · {word}", self.runs_in.label()),
+            None => self.runs_in.label().to_string(),
+        }
+    }
+}
+
+/// PRD #2662 M2: the state of a remote agent's link, as the clients show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkView {
+    /// The deck has not reached the agent's host yet.
+    Starting,
+    Connected,
+    /// The link dropped; the deck is reaching the host again, and the agent
+    /// keeps running there.
+    Reconnecting,
+    /// The host refused the deck for good.
+    Failed,
+    /// A state a later daemon names that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl LinkView {
+    /// The word after the placement in the badge; `None` while connected.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            LinkView::Connected | LinkView::Unknown => None,
+            LinkView::Starting => Some("starting"),
+            LinkView::Reconnecting => Some("reconnecting"),
+            LinkView::Failed => Some("link lost"),
+        }
+    }
+}
+
+/// PRD #2662 M2: a remote agent's link changed state
+/// ([`crate::event::BroadcastMsg::Placement`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlacementNotice {
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    pub placement: PlacementView,
+}
+
+/// PRD #2662 M2: what a running agent's placement answers for its record.
+pub trait PlacementSource: Send + Sync {
+    fn view(&self) -> PlacementView;
+}
+
+#[cfg(unix)]
+impl PlacementSource for crate::agent_link::remote_pty::RemoteLaunch {
+    fn view(&self) -> PlacementView {
+        crate::agent_link::remote_pty::RemoteLaunch::view(self)
     }
 }
 
@@ -5368,6 +5463,13 @@ pub struct AgentRecord {
     /// bump: an older client ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_warning: Option<String>,
+    /// PRD #2662 M2: where the agent runs when it is not on the daemon's
+    /// machine, and how its link stands. `None` for a local agent, and from a
+    /// daemon predating the field. Additive and optional, so no
+    /// `PROTOCOL_VERSION` bump: an older client ignores it, and shows the
+    /// remote agent without its badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementView>,
 }
 
 impl AgentRecord {
@@ -17036,6 +17138,11 @@ impl AgentPtyRegistry {
                 let _ = release.recv();
             }
         }
+        // PRD #2662 M2: the record reads its placement from the launch.
+        #[cfg(unix)]
+        let placement_source = remote_launch(&opts.placement);
+        #[cfg(not(unix))]
+        let placement_source: Option<Arc<dyn PlacementSource>> = None;
         // PRD #1790 (round-4 re-audit A): the fork records the pane's
         // session itself ([`PaneForks`]), whatever happens after it.
         let guard = match remote_launch(&opts.placement) {
@@ -17337,6 +17444,8 @@ impl AgentPtyRegistry {
         // Issue #320: for `RegistryInner::pane_generations`, appended where
         // the agent is published below.
         let pane_for_history = pane_id_env.clone();
+        #[cfg(unix)]
+        let pane_id_for_watch = pane_id_env.clone();
         // Captured HERE, at spawn time, rather than inside
         // `pump_reader` itself — `Handle::try_current()` must run on a
         // thread that is currently inside a tokio runtime, and `spawn_agent`
@@ -17507,6 +17616,9 @@ impl AgentPtyRegistry {
             composer_install,
             #[cfg(target_os = "linux")]
             composer: None,
+            placement: placement_source
+                .clone()
+                .map(|launch| launch as Arc<dyn PlacementSource>),
         };
 
         // Use the id we pre-allocated above (before spawn) and injected
@@ -17571,8 +17683,23 @@ impl AgentPtyRegistry {
         // harmless — the monitor will re-check counters anyway.
         self.change_notify.notify_one();
         drop(inner);
+        // PRD #2662 M2: each change of a remote agent's link reaches the
+        // clients, starting with where it stands now (it may have connected
+        // before this).
+        #[cfg(unix)]
+        if let Some(launch) = &placement_source {
+            self.watch_placement(launch, &id, pane_id_for_watch.clone());
+        }
         // PRD #1790: how this attempt was launched, kept across a restart
-        // (file I/O, so after the registry lock is released).
+        // (file I/O, so after the registry lock is released). PRD #2662 M2:
+        // not for an agent in Substrate, which the deck does not bring back
+        // after a restart yet (its actor is deleted with the daemon).
+        #[cfg(unix)]
+        let launch_record = if placement_source.is_some() {
+            None
+        } else {
+            launch_record
+        };
         if let (
             Some(work),
             Some((
@@ -18462,6 +18589,16 @@ impl AgentPtyRegistry {
             if self.is_admission_frozen() {
                 return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
             }
+            // PRD #2662 M2: an agent in Substrate is not restarted in place
+            // (that is per-role placement, M6); refused before its record is
+            // touched, so the running agent stays.
+            if inner
+                .agents
+                .values()
+                .any(|a| a.pane_id_env.as_deref() == Some(pane_id_env) && a.placement.is_some())
+            {
+                return Err(AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()));
+            }
             let agent_id = inner
                 .agents
                 .iter()
@@ -18642,6 +18779,9 @@ impl AgentPtyRegistry {
             // PRD #1790 PR C: the replacement is a new launch, judged at its
             // own spawn.
             launch_check: _,
+            // PRD #2662 M2: checked before the teardown above; a respawn
+            // never reaches here for a remote agent.
+            placement: _,
             // Issue #454: the OLD record is being removed outright, so its
             // handover flag has nothing left to disown. The fresh generation
             // starts `false` and takes the pane over in `spawn_agent`.
@@ -20925,6 +21065,34 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// PRD #2662 M2: announce `agent_id`'s link state now and on each change
+    /// ([`crate::event::BroadcastMsg::Placement`]).
+    #[cfg(unix)]
+    fn watch_placement(
+        &self,
+        launch: &Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+        agent_id: &str,
+        pane_id: Option<String>,
+    ) {
+        let Some(tx) = self.ended_role_broadcast.lock().unwrap().clone() else {
+            return;
+        };
+        let base = launch.view();
+        let agent_id = agent_id.to_string();
+        let send = move |link: crate::agent_link::remote_pty::LinkState| {
+            let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
+                agent_id: agent_id.clone(),
+                pane_id: pane_id.clone(),
+                placement: PlacementView {
+                    link: link.view(),
+                    ..base.clone()
+                },
+            }));
+        };
+        send(launch.link_state());
+        launch.watch_link(Box::new(send));
+    }
+
     /// Issue #1965: where [`Self::announce_ended_role`] sends. Installed once
     /// by the daemon.
     pub fn set_ended_role_broadcast(
@@ -21061,6 +21229,7 @@ impl AgentPtyRegistry {
     /// caller already holds.
     fn cleanup_record(id: &str, agent: &RunningAgent) -> AgentRecord {
         AgentRecord {
+            placement: None,
             id: id.to_string(),
             pane_id_env: agent.pane_id_env.clone(),
             display_name: agent.display_name.clone(),
@@ -21476,6 +21645,7 @@ impl AgentPtyRegistry {
                 input_discarded: None,
                 project_config_exists: None,
                 restore_warning: agent.launch_check.warning().map(str::to_string),
+                placement: agent.placement.as_ref().map(|p| p.view()),
             })
             .collect();
         records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
@@ -22009,6 +22179,7 @@ impl AgentPtyRegistry {
                 composer_install: None,
                 #[cfg(target_os = "linux")]
                 composer: None,
+                placement: None,
             },
         );
         id
@@ -29958,6 +30129,7 @@ mod spawn_tests {
         live_type: Option<Option<AgentType>>,
     ) -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -30196,6 +30368,7 @@ mod spawn_tests {
     #[test]
     fn agent_record_round_trips_explicit_rows_cols() {
         let rec = AgentRecord {
+            placement: None,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -35577,6 +35750,7 @@ mod spawn_tests {
     #[test]
     fn agent_record_omits_rows_cols_when_zero_on_the_wire() {
         let rec = AgentRecord {
+            placement: None,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,

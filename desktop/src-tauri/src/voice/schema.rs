@@ -607,6 +607,8 @@ mod tests {
                 "choose_deck".to_string(),
                 "start_new_agent".to_string(),
                 "discard_new_agent".to_string(),
+                "run_new_agent_in_substrate".to_string(),
+                "run_new_agent_locally".to_string(),
                 "approve_project_commands".to_string(),
                 "show_approval_request".to_string(),
                 "star_repo".to_string(),
@@ -773,6 +775,8 @@ mod tests {
                 "choose_deck",
                 "start_new_agent",
                 "discard_new_agent",
+                "run_new_agent_in_substrate",
+                "run_new_agent_locally",
                 "approve_project_commands",
                 "show_approval_request",
                 "star_repo",
@@ -1056,6 +1060,8 @@ mod tests {
                 ("choose_deck".to_string(), false),
                 ("start_new_agent".to_string(), false),
                 ("discard_new_agent".to_string(), false),
+                ("run_new_agent_in_substrate".to_string(), false),
+                ("run_new_agent_locally".to_string(), false),
                 // PRD #1885: callable where its dialog opens; the app answers
                 // that nothing is waiting when no review is open.
                 ("approve_project_commands".to_string(), true),
@@ -1193,6 +1199,8 @@ mod tests {
                 ("choose_deck".to_string(), false),
                 ("start_new_agent".to_string(), false),
                 ("discard_new_agent".to_string(), false),
+                ("run_new_agent_in_substrate".to_string(), false),
+                ("run_new_agent_locally".to_string(), false),
                 ("approve_project_commands".to_string(), true),
                 // Issue #2511: the "approval waiting" marker's click; the app
                 // answers that none is waiting when none is.
@@ -1329,6 +1337,8 @@ mod tests {
                 ("choose_deck".to_string(), false),
                 ("start_new_agent".to_string(), false),
                 ("discard_new_agent".to_string(), false),
+                ("run_new_agent_in_substrate".to_string(), false),
+                ("run_new_agent_locally".to_string(), false),
                 // PRD #1885 / issue #2511: a review the deck asked for opens
                 // over the pane once the user asks for it from the marker.
                 ("approve_project_commands".to_string(), true),

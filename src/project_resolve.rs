@@ -2521,6 +2521,7 @@ command = "cat"
 
     fn agent_with(cwd: &str, spawned_at_ms: Option<i64>) -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

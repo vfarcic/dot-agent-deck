@@ -126,6 +126,7 @@ fn replacements() -> [(&'static str, AttachResponse, bool); 3] {
 
 fn listed(id: &str) -> AgentRecord {
     AgentRecord {
+        placement: None,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
@@ -767,6 +768,7 @@ async fn an_authoring_start_after_a_swap_sends_the_replacement_nothing() {
             &state,
             &wire,
             crate::StartAgentRequest {
+                runs_in: None,
                 command: Some("claude".into()),
                 cwd: Some("/project".into()),
                 display_name: Some("author".into()),

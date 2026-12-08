@@ -295,6 +295,7 @@ mod tests {
             authoring_kinds: vec!["add-deck".to_string()],
             last_command: None,
             installed_agents: installed.iter().map(|s| (*s).to_string()).collect(),
+            substrate: None,
         }
     }
 

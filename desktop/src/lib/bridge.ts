@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { fixtureSubstrateApi, tauriSubstrateApi, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -500,6 +500,14 @@ export interface DesktopAgentDto {
    * show by the desktop crate. Absent or null when the daemon did not say.
    */
   restoreWarning?: string | null;
+  /**
+   * PRD #2662 M2 — where the agent runs when it is not on its deck's machine,
+   * as the badge both clients show: `Substrate`, `Substrate · starting`,
+   * `Substrate · reconnecting` or `Substrate · link lost`
+   * (`PlacementView::badge`, worded by the deck's crate). Absent for a local
+   * agent and from a deck predating it.
+   */
+  placement?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2067,7 +2075,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; runsIn?: "substrate" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -3468,6 +3476,10 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.restoreWarning === "string" && agent.restoreWarning.trim() !== ""
       ? { restoreWarning: displayText(agent.restoreWarning, DISPLAY_LIMITS.prompt) }
       : {}),
+    // PRD #2662 M2 — the placement badge, in the crate's words.
+    ...(typeof agent.placement === "string" && agent.placement.trim() !== ""
+      ? { placement: displayText(agent.placement, DISPLAY_LIMITS.prompt) }
+      : {}),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -4324,6 +4336,10 @@ class FixtureDeckBridge implements DeckBridge {
         authoringKind: action.authoringKind,
       }),
     ];
+    // PRD #2662 M2: an agent started in Substrate wears the crate's badge.
+    const badge = action.runsIn === "substrate" ? fixtureSubstrateBadge() : undefined;
+    if (action.runsIn === "substrate" && badge === undefined) throw new Error("This deck's daemon cannot run agents in Substrate: restart it on this version (dot-agent-deck daemon restart), then start the agent again. Nothing was started.");
+    if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, placement: badge } : agent));
     // PRD #1223 M4: the live crate's rule — recorded once the deck accepted the
     // start, and a blank command (the default shell) never overwrites one. An
     // authoring start records its (resolved) command too.
@@ -5057,6 +5073,7 @@ class FixtureDeckBridge implements DeckBridge {
       agents: fixtureAgentRegistry(),
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
+      ...(fixtureSubstrateBadge() === undefined ? {} : { substrate: true }),
       ...remembered,
     };
   }

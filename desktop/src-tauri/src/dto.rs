@@ -972,6 +972,13 @@ pub struct DesktopAgent {
     /// predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_warning: Option<String>,
+    /// PRD #2662 M2: where the agent runs when that is not this machine, as
+    /// the badge reads (`Substrate`, `Substrate · starting`,
+    /// `Substrate · reconnecting`): the same words the TUI's card shows
+    /// ([`dot_agent_deck::agent_pty::PlacementView::badge`]). Absent for a
+    /// local agent, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -1497,6 +1504,11 @@ pub enum DesktopAction {
         /// exists to prevent, one hop earlier.
         #[serde(default)]
         authoring_kind: Option<AuthoringKind>,
+        /// PRD #2662 M2: where the agent runs. Absent is `local`, byte for
+        /// byte what this action sent before; `substrate` is sent to the deck
+        /// only when it advertises Substrate agents.
+        #[serde(default)]
+        runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,
     },
     /// Start one of a project's orchestrations on the deck `deck_id` names,
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the
@@ -2288,6 +2300,11 @@ pub enum DesktopNewAgentOptions {
         /// the Dashboard's **Add a deck** picks from. Empty from a deck that
         /// detected none or predates the field.
         installed_agents: Vec<String>,
+        /// PRD #2662 M2: the form offers "Run in: Substrate" — the deck
+        /// advertises Substrate agents and its settings can start one. The
+        /// TUI's form decides it with the same question
+        /// (`DaemonClient::offers_substrate`).
+        substrate: bool,
     },
     /// The deck does not advertise `new-agent-options` — a deck older than PRD
     /// #1223 — so nothing here comes from it.
@@ -2831,6 +2848,8 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             record.restore_warning.as_deref(),
         )
         .and_then(dot_agent_deck::launch_mark::display_reason),
+        // PRD #2662 M2: the badge words the TUI's card shows.
+        placement: record.placement.as_ref().map(|p| p.badge()),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -5470,6 +5489,7 @@ mod tests {
 
     fn fixture_record() -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

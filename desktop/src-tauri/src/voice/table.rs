@@ -1575,6 +1575,17 @@ mod tests {
                 ("start_new_agent", "startNewAgent", vec!["overview"]),
                 // The dialog's Discard (#1247): the one close that keeps no draft.
                 ("discard_new_agent", "discardNewAgent", vec!["overview"]),
+                // PRD #2662 M2: the Run in row, shown while Substrate is offered.
+                (
+                    "run_new_agent_in_substrate",
+                    "runNewAgentInSubstrate",
+                    vec!["overview"],
+                ),
+                (
+                    "run_new_agent_locally",
+                    "runNewAgentLocally",
+                    vec!["overview"]
+                ),
                 (
                     "approve_project_commands",
                     "approveProjectCommands",
@@ -3815,6 +3826,8 @@ mod tests {
                 "choose_agent_type",
                 "name_new_agent",
                 "set_new_agent_command",
+                "run_new_agent_in_substrate",
+                "run_new_agent_locally",
             ],
             "a new form row is a decision about the Command field too — see commands.toml"
         );

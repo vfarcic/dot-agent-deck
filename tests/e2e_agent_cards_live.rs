@@ -67,6 +67,7 @@ fn live_003_a_batch_action_makes_an_interactive_agent_write_its_sentinel() {
         let response = common::attach_request_on(
             deck.attach_socket_path(),
             &AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some(command.into()),
                 cwd: Some(repo.to_string_lossy().into_owned()),
                 rows: 36,
@@ -356,7 +357,7 @@ fn live_001_a_real_agent_publishes_its_card_and_acts_on_a_card_action() {
     let events = deck.subscribe_events();
     let response = common::attach_request_on(
         deck.attach_socket_path(),
-        &AttachRequest::StartAgent {
+        &AttachRequest::StartAgent { runs_in: None,
             command: Some(
                 "claude --ax-screen-reader --model claude-haiku-4-5-20251001 --allowedTools Bash Read Write"
                     .into(),
@@ -622,7 +623,7 @@ fn live_002_a_real_agents_reported_pull_request_is_checked_by_the_deck() {
     let events = deck.subscribe_events();
     let response = common::attach_request_on(
         deck.attach_socket_path(),
-        &AttachRequest::StartAgent {
+        &AttachRequest::StartAgent { runs_in: None,
             command: Some(
                 "claude --ax-screen-reader --model claude-haiku-4-5-20251001 --allowedTools Bash Read Write"
                     .into(),

@@ -79,6 +79,16 @@ pub enum LinkState {
 }
 
 impl LinkState {
+    /// What both clients are told ([`crate::agent_pty::LinkView`]).
+    pub fn view(self) -> crate::agent_pty::LinkView {
+        match self {
+            LinkState::Starting => crate::agent_pty::LinkView::Starting,
+            LinkState::Connected => crate::agent_pty::LinkView::Connected,
+            LinkState::Reconnecting => crate::agent_pty::LinkView::Reconnecting,
+            LinkState::Failed => crate::agent_pty::LinkView::Failed,
+        }
+    }
+
     fn from_u8(value: u8) -> Self {
         match value {
             1 => LinkState::Connected,
@@ -100,7 +110,18 @@ pub struct RemoteLaunch {
     hook_socket: Option<PathBuf>,
     /// Run when the session ends: stops the host (or deletes its actor).
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The actor this host runs in, `(atespace, actor)`; `None` for the
+    /// direct provisioner's host.
+    actor: Option<(String, String)>,
+    /// The session [`Self::start`] opened, for [`Self::view`].
+    session: Mutex<std::sync::Weak<LinkSession>>,
+    /// Told each change of the link's state, once the registry has
+    /// published the pane ([`Self::watch_link`]).
+    watcher: Arc<Mutex<Option<LinkWatcher>>>,
 }
+
+/// Told each change of a pane's link state.
+pub type LinkWatcher = Box<dyn Fn(LinkState) + Send + Sync>;
 
 impl std::fmt::Debug for RemoteLaunch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -140,6 +161,41 @@ impl RemoteLaunch {
             pass_cwd,
             hook_socket,
             cleanup: Mutex::new(Some(cleanup)),
+            actor: None,
+            session: Mutex::new(std::sync::Weak::new()),
+            watcher: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// This launch's host runs in `actor` of `atespace`.
+    pub fn in_actor(mut self, atespace: String, actor: String) -> Self {
+        self.actor = Some((atespace, actor));
+        self
+    }
+
+    /// Call `watcher` on each later change of the link's state.
+    pub fn watch_link(&self, watcher: LinkWatcher) {
+        *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
+    }
+
+    /// Where the link stands: [`LinkState::Starting`] before
+    /// [`Self::start`], and after the session ended.
+    pub fn link_state(&self) -> LinkState {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .map(|s| s.link_state())
+            .unwrap_or(LinkState::Starting)
+    }
+
+    /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
+    pub fn view(&self) -> crate::agent_pty::PlacementView {
+        crate::agent_pty::PlacementView {
+            runs_in: crate::daemon_protocol::RunsIn::Substrate,
+            atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
+            actor: self.actor.as_ref().map(|(_, n)| n.clone()),
+            link: self.link_state().view(),
         }
     }
 
@@ -163,8 +219,10 @@ impl RemoteLaunch {
             self.hook_socket.clone(),
             cleanup,
             (start.rows, start.cols),
+            Arc::clone(&self.watcher),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
         let generation = 1;
         let spec = StartSpec {
             generation,
@@ -235,6 +293,7 @@ struct Core {
     stopping: AtomicBool,
     stop: Notify,
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    watcher: Arc<Mutex<Option<LinkWatcher>>>,
 }
 
 #[derive(Default)]
@@ -249,6 +308,7 @@ impl LinkSession {
         hook_socket: Option<PathBuf>,
         cleanup: Box<dyn FnOnce() + Send>,
         size: (u16, u16),
+        watcher: Arc<Mutex<Option<LinkWatcher>>>,
     ) -> std::io::Result<Arc<Self>> {
         let core = Arc::new(Core {
             transport,
@@ -263,6 +323,7 @@ impl LinkSession {
             stopping: AtomicBool::new(false),
             stop: Notify::new(),
             cleanup: Mutex::new(Some(cleanup)),
+            watcher,
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -369,7 +430,16 @@ impl Core {
     }
 
     fn set_link(&self, state: LinkState) {
-        self.link.store(state as u8, Ordering::SeqCst);
+        let before = self.link.swap(state as u8, Ordering::SeqCst);
+        if before != state as u8
+            && let Some(watcher) = self
+                .watcher
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+        {
+            watcher(state);
+        }
     }
 
     fn lock_gens(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Gen>> {

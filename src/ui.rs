@@ -1126,6 +1126,9 @@ pub enum FormField {
     Mode,
     Name,
     Command,
+    /// PRD #2662 M2: where the agent runs — Local or Substrate. Shown only
+    /// while the deck offers Substrate ([`NewPaneFormState::run_in_visible`]).
+    RunIn,
 }
 
 /// PRD #170 (unify): why the directory picker is open — which form to build
@@ -1221,6 +1224,14 @@ struct NewPaneFormState {
     /// [`Self::name_touched`] is `false`, so it can never overwrite a human
     /// edit.
     name_prefill: String,
+    /// PRD #2662 M2: whether the deck offers "Run in: Substrate" — its daemon
+    /// advertises Substrate agents and its settings can start one. Set by the
+    /// check [`transition_after_dir_pick`] starts when the form opens, so the
+    /// row appears once the daemon has answered; `false` until then, and for a
+    /// deck that does not offer it.
+    run_in_offered: Arc<std::sync::atomic::AtomicBool>,
+    /// PRD #2662 M2: the "Run in" choice. Sent only while the row shows.
+    runs_in: crate::daemon_protocol::RunsIn,
 }
 
 impl NewPaneFormState {
@@ -1267,7 +1278,39 @@ impl NewPaneFormState {
             // pre-fill below is not one.
             name_touched: false,
             name_prefill,
+            run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            runs_in: crate::daemon_protocol::RunsIn::Local,
         }
+    }
+
+    /// PRD #2662 M2: whether the "Run in" row shows — the deck offers
+    /// Substrate, and the form starts a plain agent (No mode). A mode, an
+    /// orchestration and the schedule-locked form keep their agents local in
+    /// this release.
+    fn run_in_visible(&self) -> bool {
+        !self.schedule_locked
+            && self.selection_index == 0
+            && self
+                .run_in_offered
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// PRD #2662 M2: where the submitted agent runs — the choice while the
+    /// row shows, otherwise this machine.
+    fn effective_runs_in(&self) -> crate::daemon_protocol::RunsIn {
+        if self.run_in_visible() {
+            self.runs_in
+        } else {
+            crate::daemon_protocol::RunsIn::Local
+        }
+    }
+
+    /// PRD #2662 M2: flip the "Run in" choice (`◀`/`▶` on the row).
+    fn toggle_runs_in(&mut self) {
+        self.runs_in = match self.runs_in {
+            crate::daemon_protocol::RunsIn::Local => crate::daemon_protocol::RunsIn::Substrate,
+            crate::daemon_protocol::RunsIn::Substrate => crate::daemon_protocol::RunsIn::Local,
+        };
     }
 
     /// PRD #140 M4.0: attach the daemon's live-orchestration directories to the
@@ -1444,6 +1487,9 @@ impl NewPaneFormState {
             // No cycler and no orchestration on this form, so nothing ever
             // reverts to it.
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
+            // PRD #2662 M2: a schedule's agent runs here; no "Run in" row.
+            run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            runs_in: crate::daemon_protocol::RunsIn::Local,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -1582,7 +1628,8 @@ impl NewPaneFormState {
                     FormField::Name
                 }
             }
-            FormField::Command => {
+            FormField::Command if self.run_in_visible() => FormField::RunIn,
+            FormField::Command | FormField::RunIn => {
                 if self.has_mode_field {
                     FormField::Mode
                 } else {
@@ -1601,7 +1648,9 @@ impl NewPaneFormState {
         let cmd_visible = self.command_visible();
         match self.focused {
             FormField::Mode => {
-                if cmd_visible {
+                if self.run_in_visible() {
+                    FormField::RunIn
+                } else if cmd_visible {
                     FormField::Command
                 } else {
                     FormField::Name
@@ -1610,6 +1659,8 @@ impl NewPaneFormState {
             FormField::Name => {
                 if self.has_mode_field {
                     FormField::Mode
+                } else if self.run_in_visible() {
+                    FormField::RunIn
                 } else if cmd_visible {
                     FormField::Command
                 } else {
@@ -1617,6 +1668,7 @@ impl NewPaneFormState {
                 }
             }
             FormField::Command => FormField::Name,
+            FormField::RunIn => FormField::Command,
         }
     }
 }
@@ -4145,6 +4197,11 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.restore_warning.as_deref(),
         &h.incarnation,
     );
+    // PRD #2662 M2: a Substrate agent's badge, as the listing saw it; a later
+    // placement notice replaces it.
+    if let Some(placement) = h.placement.clone() {
+        st.set_pane_placement(&h.pane_id, &h.agent_id, placement);
+    }
 }
 
 /// Journal/restore/189: whether startup hydration's listing `h` comes from a
@@ -6585,6 +6642,9 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #2662 M2: where a plain card's agent runs, as the form's "Run in"
+    /// row chose. `None` (or `Local`) runs it on the daemon's machine.
+    runs_in: Option<crate::daemon_protocol::RunsIn>,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -11935,9 +11995,11 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             } else {
                 live_orchestration_cwds_and_titles()
             };
-            NewPaneFormState::new(dir, name, command, orchestrations)
+            let form = NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
-                .with_live_orchestration_names(live_orch_names)
+                .with_live_orchestration_names(live_orch_names);
+            ask_whether_substrate_is_offered(ui, &form);
+            form
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
@@ -11954,6 +12016,32 @@ fn transition_after_dir_pick(ui: &mut UiState) {
 
     ui.new_pane_form = Some(form);
     ui.mode = UiMode::NewPaneForm;
+}
+
+/// PRD #2662 M2: ask the attached daemon, off the TUI thread, whether the
+/// form may offer "Run in: Substrate" — the same question the desktop's form
+/// asks ([`crate::daemon_client::DaemonClient::offers_substrate`]). The row
+/// appears once the answer is yes; until then, and on any failure, the form is
+/// the one it always was.
+fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
+    let Some(link) = ui.substrate.link.as_ref() else {
+        return;
+    };
+    let offered = Arc::clone(&form.run_in_offered);
+    let client = link.client.clone();
+    link.runtime.spawn(async move {
+        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
+            match client.new_agent_options().await {
+                Ok(crate::daemon_client::GatedQuery::Answered(options)) => {
+                    client.offers_substrate(&options).await.unwrap_or(false)
+                }
+                _ => false,
+            }
+        })
+        .await
+        .unwrap_or(false);
+        offered.store(answer, std::sync::atomic::Ordering::Relaxed);
+    });
 }
 
 /// Issue #1540: the `Ctrl+n` form's Command pre-fill, read from the attached
@@ -12110,6 +12198,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
+            runs_in: None,
         };
     }
     NewPaneRequest {
@@ -12119,6 +12208,8 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
+        runs_in: Some(form.effective_runs_in())
+            .filter(|r| *r == crate::daemon_protocol::RunsIn::Substrate),
     }
 }
 
@@ -12202,6 +12293,12 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::Right | KeyCode::Char('l') if form.focused == FormField::Mode => {
             form.select_next_mode();
         }
+        // PRD #2662 M2: ◀/▶ flip "Run in" between Local and Substrate.
+        KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l')
+            if form.focused == FormField::RunIn =>
+        {
+            form.toggle_runs_in();
+        }
         KeyCode::Enter => match form.focused {
             FormField::Mode => {
                 form.focused = FormField::Name;
@@ -12212,7 +12309,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
             // PRD #106: when the Command field is hidden (orchestration
             // selected), pressing Enter on Name submits — there's no later
             // field to advance to.
-            FormField::Name | FormField::Command => {
+            FormField::Name | FormField::Command | FormField::RunIn => {
                 // A name a live orchestration already holds is REFUSED at
                 // submit — no SpawnPane, form stays open. Checked before
                 // building the request so a stale/resubmitted taken name
@@ -12247,7 +12344,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode => unreachable!(),
+                FormField::Mode | FormField::RunIn => unreachable!(),
             };
             field.pop();
         }
@@ -12259,7 +12356,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode => unreachable!(),
+                FormField::Mode | FormField::RunIn => unreachable!(),
             };
             field.push(c);
         }
@@ -14213,6 +14310,8 @@ fn dispatch_action(
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
                             from_snapshot: false,
+                            // PRD #2662 M2: the form's "Run in" choice.
+                            runs_in: req.runs_in,
                         },
                     ) {
                         Ok((new_id, resolved_name)) => {
@@ -14233,6 +14332,18 @@ fn dispatch_action(
                                 st.register_pane(new_id.clone());
                                 let learned_from =
                                     attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
+                                // PRD #2662 M2: the badge reads
+                                // `starting` until the daemon's first
+                                // placement notice says otherwise.
+                                let in_substrate =
+                                    req.runs_in == Some(crate::daemon_protocol::RunsIn::Substrate);
+                                if in_substrate && let Some(agent_id) = new_agent_id.as_deref() {
+                                    st.set_pane_placement(
+                                        &new_id,
+                                        agent_id,
+                                        crate::agent_pty::PlacementView::starting_in_substrate(),
+                                    );
+                                }
                                 st.insert_placeholder_session_learned(
                                     new_id.clone(),
                                     Some(dir_str.clone()),
@@ -14244,20 +14355,25 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            adopt_opened_plain_pane(
-                                ui,
-                                &new_id,
-                                config::SavedPane {
-                                    dir: dir_str.clone(),
-                                    name: req.name.clone(),
-                                    command: req.command,
-                                    mode: None,
-                                    // PRD #89 M2b.2: capture is a later step
-                                    // (M2b.3); the schema field exists now so
-                                    // older/newer snapshots round-trip.
-                                    orchestration: None,
-                                },
-                            );
+                            // PRD #2662 M2: a Substrate agent is not part of
+                            // the saved workspace, so a restart of this TUI
+                            // never starts it again on this machine.
+                            if req.runs_in != Some(crate::daemon_protocol::RunsIn::Substrate) {
+                                adopt_opened_plain_pane(
+                                    ui,
+                                    &new_id,
+                                    config::SavedPane {
+                                        dir: dir_str.clone(),
+                                        name: req.name.clone(),
+                                        command: req.command,
+                                        mode: None,
+                                        // PRD #89 M2b.2: capture is a later step
+                                        // (M2b.3); the schema field exists now so
+                                        // older/newer snapshots round-trip.
+                                        orchestration: None,
+                                    },
+                                );
+                            }
                             // PRD #196: this is a successful INTERACTIVE spawn
                             // (the orchestration path has its own branch above);
                             // the plain card was genuinely created, so commit the
@@ -15859,6 +15975,7 @@ fn relisted_running_panes(
                 orchestrator_context_path: None,
                 incarnation: incarnation.clone(),
                 restore_warning: record.restore_warning,
+                placement: record.placement,
             })
             .collect();
         if !superseded(&listing) {
@@ -17976,6 +18093,7 @@ mod saved_restore_tests {
 
     fn pane(name: &str, dir: &str, kind: Option<AgentType>) -> crate::embedded_pane::HydratedPane {
         crate::embedded_pane::HydratedPane {
+            placement: None,
             pane_id: name.into(),
             agent_id: name.into(),
             display_name: Some(name.into()),
@@ -20684,6 +20802,7 @@ pub fn run_tui(
                 cmd,
                 Some(&saved_pane.dir),
                 AgentSpawnOptions {
+                    runs_in: None,
                     display_name: saved_label.as_deref(),
                     tab_membership: None,
                     rows,
@@ -23510,6 +23629,8 @@ fn render_card_grid(
     // badge. The live deck passes `AppState::orchestrator_pane_ids`; the L1
     // seams pass `None`, so their snapshots do not move.
     orchestrator_panes: Option<&HashSet<String>>,
+    // PRD #2662 M2: the live deck's placement badges; `None` in the L1 seams.
+    placements: Option<&AppState>,
 ) -> Rect {
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
@@ -23683,6 +23804,11 @@ fn render_card_grid(
                 session.pane_id.as_deref().is_some_and(|pane_id| {
                     orchestrator_panes.is_some_and(|panes| panes.contains(pane_id))
                 }),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement_badge(pane_id)))
+                    .as_deref(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -23956,6 +24082,9 @@ fn render_frame(
     // Extracted into `build_pane_status` so the join can
     // be unit-tested without a live daemon.
     let pane_status: HashMap<&str, SessionStatus> = build_pane_status(state);
+    // PRD #2662 M2: a Substrate agent's pane carries its placement badge after
+    // its name on the top border, the words its card shows.
+    let pane_titles = pane_titles_with_placement(&ui.pane_display_names, state);
 
     // Destructure the content the layout pass resolved: dashboard and
     // orchestration tabs both render as the card grid.
@@ -24038,7 +24167,7 @@ fn render_frame(
                 embedded,
                 right,
                 pane_ids,
-                &ui.pane_display_names,
+                &pane_titles,
                 &pane_status,
                 &ui.selection,
                 copy_mode_shown(ui),
@@ -24109,7 +24238,7 @@ fn render_frame(
                 embedded,
                 right,
                 pane_ids,
-                &ui.pane_display_names,
+                &pane_titles,
                 &pane_status,
                 &ui.selection,
                 copy_mode_shown(ui),
@@ -24137,6 +24266,7 @@ fn render_frame(
             tick,
             wall_now,
             Some(&state.orchestrator_pane_ids),
+            Some(state),
         );
         render_stats_bar(frame, &state.aggregate_stats(), stats_area);
     }
@@ -24156,7 +24286,7 @@ fn render_frame(
             embedded,
             right,
             pane_ids,
-            &ui.pane_display_names,
+            &pane_titles,
             &pane_status,
             &ui.selection,
             copy_mode_shown(ui),
@@ -25121,6 +25251,24 @@ fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
     if ui.mode != UiMode::CopyMode {
         ui.copy_mode = None;
     }
+}
+
+/// PRD #2662 M2: `names` with each Substrate agent's placement badge after
+/// its pane's name (`name · Substrate · reconnecting`), so the pane's top
+/// border says where the agent runs and how its link is.
+fn pane_titles_with_placement(
+    names: &HashMap<String, String>,
+    state: &AppState,
+) -> HashMap<String, String> {
+    let mut titles = names.clone();
+    for (pane_id, badge) in state.placement_badges() {
+        let name = names
+            .get(pane_id)
+            .cloned()
+            .unwrap_or_else(|| format!("pane {pane_id}"));
+        titles.insert(pane_id.to_string(), format!("{name} · {badge}"));
+    }
+    titles
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -29440,6 +29588,10 @@ fn render_dir_picker(
 /// Only the `has_mode_field` arm consults it: a collision requires a selected
 /// orchestration, and the arms below are reachable only from the mode-locked
 /// schedule form, which offers none.
+/// PRD #2662 M2: the New agent form's footer while "Run in" is focused.
+const RUN_IN_FOOTER_HINT: &str =
+    "  Tab: switch  \u{25c0}\u{25b6}: run in  Enter: submit  Esc: cancel";
+
 fn new_pane_form_footer_hint(
     has_mode_field: bool,
     name_submits: bool,
@@ -29912,6 +30064,10 @@ fn render_new_pane_form(
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
     let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
+    // PRD #2662 M2: the "Run in" row and its spacing row, while the deck offers
+    // Substrate for a plain agent.
+    let run_in_visible = form.run_in_visible();
+    let run_in_rows: u16 = if run_in_visible { 2 } else { 0 };
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -29988,7 +30144,8 @@ fn render_new_pane_form(
     } else {
         mode_lines + 1
     };
-    let desired_h = 9 + name_rows + mode_extra + cmd_rows + schedule_rows + warning_rows;
+    let desired_h =
+        9 + name_rows + mode_extra + cmd_rows + run_in_rows + schedule_rows + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
 
     frame.render_widget(Clear, popup_area);
@@ -30100,6 +30257,37 @@ fn render_new_pane_form(
             ),
         ]));
     }
+    // PRD #2662 M2: "Run in: [Local] [Substrate]", the choice reversed like the
+    // selected Mode chip. ◀/▶ on the focused row flip it.
+    let mut run_in_line_idx: Option<usize> = None;
+    if run_in_visible {
+        lines.push(Line::from(""));
+        run_in_line_idx = Some(lines.len());
+        let label_style = if form.focused == FormField::RunIn {
+            focused_label
+        } else {
+            unfocused_label
+        };
+        let mut spans = vec![Span::styled("  Run in:  ", label_style)];
+        for (i, choice) in [
+            crate::daemon_protocol::RunsIn::Local,
+            crate::daemon_protocol::RunsIn::Substrate,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let style = if choice == form.runs_in {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                text_primary()
+            };
+            spans.push(Span::styled(format!("[{}]", choice.label()), style));
+        }
+        lines.push(Line::from(spans));
+    }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
     // informational: `[Submit]` below it is untouched, so the user may proceed
@@ -30130,12 +30318,18 @@ fn render_new_pane_form(
     // Issue #589: reuse the SAME `name_collision` that dropped `[Submit]` from
     // the action row above, so the footer and the button row can never disagree
     // about whether Enter is available.
-    let footer = new_pane_form_footer_hint(
-        show_mode,
-        name_submits,
-        name_collision,
-        form.schedule_locked,
-    );
+    let footer = if form.focused == FormField::RunIn && run_in_visible {
+        // PRD #2662 M2: on the "Run in" row ◀▶ choose where the agent runs and
+        // Enter submits (it is the last field).
+        RUN_IN_FOOTER_HINT
+    } else {
+        new_pane_form_footer_hint(
+            show_mode,
+            name_submits,
+            name_collision,
+            form.schedule_locked,
+        )
+    };
     lines.push(Line::styled(footer, text_primary()));
 
     // PRD #170: the locked schedule form retitles the modal by action; otherwise
@@ -30184,6 +30378,19 @@ fn render_new_pane_form(
             Rect {
                 x: row_x,
                 y: line_y(ni),
+                width: row_width,
+                height: 1,
+            },
+        ));
+    }
+    if let Some(ri) = run_in_line_idx
+        && line_y(ri) < inner_bottom
+    {
+        field_rects.push((
+            FormField::RunIn,
+            Rect {
+                x: row_x,
+                y: line_y(ri),
                 width: row_width,
                 height: 1,
             },
@@ -30713,6 +30920,10 @@ fn render_session_card(
     // agent `inbox send` messages — so its title carries an ORCHESTRATOR
     // badge, as the desktop's tile does. Only the live card grid sets it.
     is_orchestrator: bool,
+    // PRD #2662 M2: where this pane's agent runs when that is not here, as
+    // the badge reads (`Substrate`, `Substrate · starting`, …): the words
+    // the desktop's tile shows. Only the live card grid sets it.
+    placement: Option<&str>,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -30801,6 +31012,14 @@ fn render_session_card(
         ];
         if !is_live {
             segs.push((liveness_marker.to_string(), text_dim()));
+        }
+        if let Some(badge) = placement {
+            segs.push((
+                format!(" {badge} "),
+                Style::default()
+                    .fg(palette::PLACEMENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
         }
         if is_orphaned {
             segs.push((
@@ -32412,6 +32631,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 declared_agent_type,
                 now,
                 false,
+                None,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -32487,6 +32707,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    None,
                 );
             }
         })
@@ -32575,6 +32796,7 @@ pub fn render_card_grid_to_buffer(
                 sessions.len(),
                 0,
                 now,
+                None,
                 None,
             );
         })
@@ -37533,6 +37755,7 @@ mod tests {
             // PRD #1885: approved, so the tab opens without the trust prompt.
             crate::project_trust::approve_orchestration_for_test(tmp.path(), &cfg(name));
             let req = NewPaneRequest {
+                runs_in: None,
                 dir: tmp.path().to_path_buf(),
                 name: name.to_string(),
                 command: String::new(),
@@ -38781,6 +39004,7 @@ mod tests {
         membership: Option<TabMembership>,
     ) -> HydratedPane {
         HydratedPane {
+            placement: None,
             pane_id: pane_id.to_string(),
             agent_id: agent_id.to_string(),
             display_name: None,
@@ -44473,6 +44697,7 @@ mod tests {
                     0,
                     Utc::now(),
                     None,
+                    None,
                 );
             })
             .unwrap();
@@ -46060,6 +46285,7 @@ mod tests {
                         None,
                         Utc::now(),
                         is_orchestrator,
+                        None,
                     );
                 })
                 .unwrap();
@@ -46174,6 +46400,7 @@ mod tests {
                         None,
                         now,
                         false,
+                        None,
                     );
                 })
                 .unwrap();
@@ -46330,6 +46557,7 @@ mod tests {
                     None,
                     Utc::now(),
                     is_orchestrator,
+                    None,
                 );
             })
             .unwrap();
@@ -46731,6 +46959,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    None,
                 );
             })
             .unwrap();
@@ -49401,6 +49630,92 @@ mod tests {
         assert_eq!(f.focused, FormField::Command);
     }
 
+    /// PRD #2662 M2: while the deck offers Substrate, "Run in" is the last
+    /// field — Mode, Name, Command, Run in — and ◀/▶ on it flip the choice; a
+    /// mode hides it and sends the agent nowhere but here.
+    #[test]
+    fn run_in_row_follows_command_while_substrate_is_offered() {
+        let mut f = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        assert!(!f.run_in_visible(), "hidden until the daemon offers it");
+        f.focused = FormField::Command;
+        assert_eq!(f.next_field(), FormField::Mode);
+
+        f.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(f.run_in_visible());
+        assert_eq!(f.next_field(), FormField::RunIn);
+        f.focused = FormField::RunIn;
+        assert_eq!(f.next_field(), FormField::Mode);
+        assert_eq!(f.prev_field(), FormField::Command);
+        f.focused = FormField::Mode;
+        assert_eq!(f.prev_field(), FormField::RunIn);
+
+        assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
+        f.toggle_runs_in();
+        assert_eq!(
+            f.effective_runs_in(),
+            crate::daemon_protocol::RunsIn::Substrate
+        );
+        let req = build_new_pane_request(&f, "");
+        assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Substrate));
+
+        // A mode (here `schedule`) keeps the agent local and hides the row.
+        f.select_next_mode();
+        assert!(!f.run_in_visible());
+        assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
+        assert_eq!(build_new_pane_request(&f, "").runs_in, None);
+    }
+
+    /// PRD #2662 M2: the form draws "Run in: [Local] [Substrate]" under
+    /// Command only while the deck offers it, and the row is clickable.
+    #[test]
+    fn run_in_row_renders_only_when_offered() {
+        let form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        let render = |form: &NewPaneFormState| {
+            let mut targets = None;
+            let text = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+                let area = frame.area();
+                targets = Some(render_new_pane_form(frame, area, form));
+            }));
+            (text, targets.expect("rendered").0)
+        };
+        let (text, fields) = render(&form);
+        assert!(!text.contains("Run in:"), "got:\n{text}");
+        assert!(!fields.iter().any(|(f, _)| *f == FormField::RunIn));
+
+        form.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (text, fields) = render(&form);
+        let line = text
+            .lines()
+            .find(|l| l.contains("Run in:"))
+            .unwrap_or_else(|| panic!("no Run in row:\n{text}"));
+        assert!(line.contains("[Local] [Substrate]"), "got: {line}");
+        let command_y = fields
+            .iter()
+            .find(|(f, _)| *f == FormField::Command)
+            .unwrap()
+            .1
+            .y;
+        let run_in_y = fields
+            .iter()
+            .find(|(f, _)| *f == FormField::RunIn)
+            .unwrap()
+            .1
+            .y;
+        assert!(run_in_y > command_y, "Run in sits under Command");
+    }
+
     // --- PRD #220: dispatcher mode constants and builder ---
 
     #[test]
@@ -51273,6 +51588,7 @@ mod tests {
         // basename (transition_after_dir_pick), so req.name = FORM_TITLE while
         // orchestration_config still carries the canonical CONFIG_NAME.
         let req = NewPaneRequest {
+            runs_in: None,
             dir: cwd.clone(),
             name: FORM_TITLE.to_string(),
             command: String::new(),
@@ -52414,6 +52730,7 @@ mod tests {
 
     fn open_request(dir: &std::path::Path, config: &OrchestrationConfig) -> Action {
         Action::SpawnPane(Box::new(NewPaneRequest {
+            runs_in: None,
             dir: dir.to_path_buf(),
             name: config.name.clone(),
             command: String::new(),
@@ -54212,6 +54529,7 @@ mod tests {
     /// produces for the "regular dashboard pane" branch under test (PRD #154).
     fn plain_card_request(dir: &str) -> NewPaneRequest {
         NewPaneRequest {
+            runs_in: None,
             dir: std::path::PathBuf::from(dir),
             name: "card".to_string(),
             command: "echo hi".to_string(),
@@ -55275,6 +55593,7 @@ mod tests {
     ) {
         let (tx, mut rx) = tokio::sync::broadcast::channel(4);
         let record = crate::agent_pty::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

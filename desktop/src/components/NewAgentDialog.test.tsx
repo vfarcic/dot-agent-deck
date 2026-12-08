@@ -7,7 +7,7 @@ import { LaunchCleanupError } from "../lib/actionError";
 import { APPROVE_AND_START, approveShownReview, shownReviewToken, CHANGED_SINCE_APPROVAL, NO_REVIEW_OPEN, NOT_APPROVED_BEFORE, REVIEW_FIRST, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import { VOICE_ACTIONS, type NewAgentVoiceChannel } from "../lib/voiceActions";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
-import { NewAgentDialog, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
+import { NewAgentDialog, RUN_IN_NOT_OFFERED, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
 
 const LOCAL = "deck-000000000000aaaa";
 const REMOTE = "deck-000000000000bbbb";
@@ -2656,5 +2656,67 @@ describe("approve_project_commands — the voice row (PRD #1885)", () => {
     const reportRefused = vi.fn();
     VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: () => approveShownReview(shownReviewToken()), reportRefused });
     expect(reportRefused).toHaveBeenCalledWith(NO_REVIEW_OPEN);
+  });
+});
+
+describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
+  const substrate = () => vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), substrate: true }));
+
+  /** Scenario: a deck that offers no Substrate shows no Run in row, and the start carries no placement. */
+  it("shows no Run in row for a deck that does not offer Substrate", async () => {
+    const runtime = fakeRuntime();
+    renderDialog(runtime);
+    await reachForm();
+    await waitFor(() => expect(runtime.newAgentOptions).toHaveBeenCalled());
+    expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() }));
+  });
+
+  /** Scenario: on a deck that offers Substrate, the row reads Local then Substrate with Local chosen; choosing Substrate starts the agent there. */
+  it("starts the agent in Substrate when the row says so", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: substrate() });
+    renderDialog(runtime);
+    await reachForm();
+    const row = await screen.findByTestId("new-agent-run-in");
+    expect(within(row).getAllByRole("button").map((b) => b.textContent)).toEqual(["Local", "Substrate"]);
+    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByTestId("new-agent-run-in-substrate"));
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: LOCAL, runsIn: "substrate" }));
+  });
+
+  /** Scenario: "run in substrate" and "run locally" choose the chips by voice; with no Substrate offered, the voice command says so and changes nothing. */
+  it("chooses Run in by voice, and refuses when the row is not offered", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: substrate() });
+    const voice: NewAgentVoiceChannel = { current: undefined };
+    render(<NewAgentDialog runtime={runtime} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
+    await reachForm();
+    await screen.findByTestId("new-agent-run-in");
+    const target = { deckId: "", agentId: "", from: "overview" as const, declaredForm: { deckId: LOCAL, path: "/home/dev/beta/leaf" } };
+
+    act(() => { expect(voice.current?.runNewAgentInSubstrate(target)).toBeUndefined(); });
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    act(() => { expect(voice.current?.runNewAgentLocally(target)).toBeUndefined(); });
+    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
+
+    cleanup();
+    const plain = fakeRuntime();
+    render(<NewAgentDialog runtime={plain} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
+    await reachForm();
+    await waitFor(() => expect(plain.newAgentOptions).toHaveBeenCalled());
+    let answer: string | undefined;
+    act(() => { answer = voice.current?.runNewAgentInSubstrate(target); });
+    expect(answer).toBe(RUN_IN_NOT_OFFERED);
+  });
+
+  /** Scenario: the two voice actions are registry entries reachable by voice. */
+  it("registers both voice actions", () => {
+    expect(VOICE_ACTIONS.runNewAgentInSubstrate.voice).toBe(true);
+    expect(VOICE_ACTIONS.runNewAgentLocally.voice).toBe(true);
   });
 });

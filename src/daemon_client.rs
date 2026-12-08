@@ -1057,6 +1057,9 @@ struct StartKind {
     client_seeded_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// PRD #1790 review R7: the start replays a saved workspace.
     from_snapshot: bool,
+    /// PRD #2662 M2: where the agent runs; `Some` only after the daemon
+    /// advertised [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`].
+    runs_in: Option<crate::daemon_protocol::RunsIn>,
 }
 
 impl StartKind {
@@ -1065,6 +1068,7 @@ impl StartKind {
             authoring_kind: Some(kind),
             client_seeded_kind: None,
             from_snapshot: false,
+            runs_in: None,
         }
     }
 }
@@ -2315,6 +2319,7 @@ impl DaemonClient {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|id| AgentRecord {
+                    placement: None,
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,
@@ -2476,6 +2481,7 @@ impl DaemonClient {
                     authoring_kind: None,
                     client_seeded_kind: kind,
                     from_snapshot: false,
+                    runs_in: None,
                 },
                 keeper == LastCommandKeeper::Daemon,
             )
@@ -2485,6 +2491,65 @@ impl DaemonClient {
             last_command: keeper,
             incarnation,
         })
+    }
+
+    /// PRD #2662 M2 — [`Self::start_form_agent`] for a New agent form start
+    /// that names where the agent runs. [`RunsIn::Local`] is
+    /// [`Self::start_form_agent`] exactly, and sends no `runs_in`.
+    /// [`RunsIn::Substrate`] is sent only to a daemon whose `Hello`, on a
+    /// fresh handshake, advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`]; any other daemon is
+    /// sent nothing and this answers [`GatedQuery::Unsupported`], because an
+    /// older daemon drops the field and would start the agent **locally**.
+    ///
+    /// [`RunsIn::Local`]: crate::daemon_protocol::RunsIn::Local
+    /// [`RunsIn::Substrate`]: crate::daemon_protocol::RunsIn::Substrate
+    pub async fn start_placed_form_agent(
+        &self,
+        opts: StartAgentOptions,
+        runs_in: crate::daemon_protocol::RunsIn,
+    ) -> Result<GatedQuery<FormStart>, ClientError> {
+        if runs_in == crate::daemon_protocol::RunsIn::Local {
+            return self.start_form_agent(opts).await.map(GatedQuery::Answered);
+        }
+        let capabilities = self.fresh_capabilities().await?;
+        if !capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS) {
+            return Ok(GatedQuery::Unsupported);
+        }
+        let keeper = LastCommandKeeper::from_capabilities(&capabilities);
+        let (agent_id, incarnation) = self
+            .send_start_agent_learning(
+                opts,
+                StartKind {
+                    runs_in: Some(runs_in),
+                    ..StartKind::default()
+                },
+                keeper == LastCommandKeeper::Daemon,
+            )
+            .await?;
+        Ok(GatedQuery::Answered(FormStart {
+            agent_id,
+            last_command: keeper,
+            incarnation,
+        }))
+    }
+
+    /// PRD #2662 M2: whether a New agent form offers "Run in: Substrate" for
+    /// a deck whose options answer is `options` — the daemon advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] on a fresh handshake
+    /// and the answer carries an offer. Both clients ask this, so they show
+    /// the row for the same decks.
+    pub async fn offers_substrate(
+        &self,
+        options: &crate::new_agent_options::NewAgentOptions,
+    ) -> Result<bool, ClientError> {
+        if options.substrate.is_none() {
+            return Ok(false);
+        }
+        Ok(self
+            .fresh_capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS))
     }
 
     /// Issue #1540 — [`Self::start_authoring_agent`] for a New agent form
@@ -2856,6 +2921,7 @@ impl DaemonClient {
             authoring_kind,
             client_seeded_kind,
             from_snapshot,
+            runs_in,
         } = kind;
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
@@ -2872,6 +2938,7 @@ impl DaemonClient {
             client_seeded_kind,
             remember_command,
             from_snapshot,
+            runs_in,
         };
         if let Some(sent) = &self.start_sent {
             sent.store(true, Ordering::SeqCst);
@@ -10993,6 +11060,7 @@ start = true
             &mut rd,
             &mut wr,
             &AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some("cat".into()),
                 cwd: Some("/tmp".into()),
                 rows: 24,
@@ -12070,6 +12138,7 @@ start = true
         // prefers that map over the session's own name — and it was the one
         // string on this record with no scrub here at all.
         let mut rec = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -12139,6 +12208,7 @@ start = true
         // TUI's bucketing / tracing never sees control bytes — the
         // agent is still real and lands on the dashboard.
         let mut rec = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -12167,6 +12237,7 @@ start = true
 
         // And a valid record round-trips untouched.
         let mut ok = AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

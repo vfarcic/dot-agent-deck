@@ -38,6 +38,12 @@ pub const HOSTS_DIR: &str = "sd";
 /// How long the host has to start listening.
 const LISTEN_LIMIT: Duration = Duration::from_secs(15);
 
+/// Whether the daemon's environment turns the direct provisioner on at all,
+/// so the deck offers "Run in: Substrate" without a cluster.
+pub fn enabled() -> bool {
+    matches!(std::env::var(DIRECT_ENV).as_deref(), Ok("all") | Ok("1"))
+}
+
 /// Whether this spawn runs on a direct host.
 pub fn wants_direct(env: &[(String, String)]) -> bool {
     match std::env::var(DIRECT_ENV).as_deref() {

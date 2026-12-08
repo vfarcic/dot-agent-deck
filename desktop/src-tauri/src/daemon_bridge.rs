@@ -3874,6 +3874,7 @@ mod tests {
     #[cfg(unix)]
     fn listed_agent(id: &str, pane_id: &str) -> dot_agent_deck::daemon_client::AgentRecord {
         dot_agent_deck::daemon_client::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -6501,6 +6502,7 @@ mod tests {
     #[cfg(unix)]
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
+            runs_in: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: Some(name.into()),
@@ -7838,6 +7840,7 @@ mod tests {
                                         authoring_kinds: vec!["schedule".into()],
                                         last_command: None,
                                         installed_agents: Vec::new(),
+                                        substrate: None,
                                     });
                                     reply
                                 }

@@ -396,6 +396,8 @@ mod tests {
                 "choose_deck",
                 "start_new_agent",
                 "discard_new_agent",
+                "run_new_agent_in_substrate",
+                "run_new_agent_locally",
                 "approve_project_commands",
                 "show_approval_request",
                 "star_repo",

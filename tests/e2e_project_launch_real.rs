@@ -256,6 +256,7 @@ fn project_launch_003_a_real_coordinator_reads_the_daemon_published_context() {
     let resp = common::attach_request_on(
         &socket,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(COORDINATOR_COMMAND.into()),
             cwd: Some(resolved.path.clone()),
             rows: 30,

@@ -1876,6 +1876,7 @@ fn restore_023_legacy_mode_daemon_agent_becomes_dashboard_card() {
         .into_owned();
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sleep 600".into()),
             cwd: Some(cwd),
             rows: 24,
@@ -1942,6 +1943,7 @@ fn restore_023_legacy_mode_daemon_agent_becomes_dashboard_card() {
 /// with no per-tab `orchestration_id`.
 fn tokenless_orchestration_start(cwd: &str) -> AttachRequest {
     AttachRequest::StartAgent {
+        runs_in: None,
         command: Some("sleep 600".into()),
         cwd: Some(cwd.to_string()),
         rows: 24,

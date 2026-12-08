@@ -372,6 +372,7 @@ async fn sigterm_003_signal_shutdown_names_the_agents_and_roles_it_destroys() {
         &mut rd,
         &mut wr,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sleep 60".into()),
             cwd: Some(work.display().to_string()),
             display_name: Some(ROLE.into()),

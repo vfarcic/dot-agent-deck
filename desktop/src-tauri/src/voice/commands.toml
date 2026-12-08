@@ -2525,6 +2525,40 @@ asks_to     = "discard the New agent form"
 try_saying  = "discard"
 meaning     = "whole"
 
+# PRD #2662 M2 — the New agent form's Run in row, one row per chip: where the
+# new agent runs, on the deck's machine (Local) or in an actor of the deck's
+# Substrate cluster. The row is on the form only when the deck offers Substrate
+# and the Mode is No mode; the dialog refuses in its own words otherwise. The
+# chips' labels, "Local" and "Substrate", are in the descriptions (the label
+# rule). Neither starts anything: the start is `start_new_agent`.
+[[commands]]
+id          = "run_new_agent_in_substrate"
+description = """In the New agent form, choose Substrate in the Run in row, so the new agent runs in
+Substrate instead of on the deck's own machine. Use for run in substrate, run it in substrate, run
+it in the cluster, put it in substrate, Run in Substrate, choose Substrate. It only changes the Run
+in row and starts nothing: the agent starts when the user asks for that (`start_new_agent`)."""
+invoke      = "runNewAgentInSubstrate"
+screens     = ["overview"]
+requires    = ["new_agent_form"]
+unavailable_hint = "choosing where the new agent runs needs a daemon and a directory chosen in the New agent dialog; choose those first"
+report      = "Run in: Substrate."
+asks_to     = "run the new agent in Substrate"
+try_saying  = "run in substrate"
+
+[[commands]]
+id          = "run_new_agent_locally"
+description = """In the New agent form, choose Local in the Run in row, so the new agent runs on the
+deck's own machine rather than in Substrate. Use for run locally, run it locally, run it here, run
+it on this machine, Run in Local, choose Local. It only changes the Run in row and starts nothing:
+the agent starts when the user asks for that (`start_new_agent`)."""
+invoke      = "runNewAgentLocally"
+screens     = ["overview"]
+requires    = ["new_agent_form"]
+unavailable_hint = "choosing where the new agent runs needs a daemon and a directory chosen in the New agent dialog; choose those first"
+report      = "Run in: Local."
+asks_to     = "run the new agent locally"
+try_saying  = "run locally"
+
 # PRD #1885 — the `Review project commands` dialog's Approve and start. The
 # dialog opens when the user starts an orchestration whose project commands and
 # prompts were never approved, or changed since: over the New agent dialog on

@@ -1345,6 +1345,7 @@ fn orchestration_remit_011_a_tab_without_its_own_context_rearms_without_a_task_a
     {
         let response = daemon
             .send_attach_request(&AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some(command.into()),
                 cwd: Some(cwd_wire.clone()),
                 rows: 24,

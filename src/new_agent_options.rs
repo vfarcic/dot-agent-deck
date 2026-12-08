@@ -182,6 +182,17 @@ pub struct NewAgentOptions {
     /// command. No capability and no `PROTOCOL_VERSION` move.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub installed_agents: Vec<String>,
+    /// PRD #2662 M2: present when this deck can start an agent in Substrate
+    /// now — its settings name everything a start needs — with the image and
+    /// size the agent would get. A client offers "Run in" only when this is
+    /// present AND the daemon advertised
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`].
+    ///
+    /// **An additive optional field**: an older client ignores it, and a
+    /// daemon predating it omits it, which reads as "not offered". No
+    /// `PROTOCOL_VERSION` move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate: Option<crate::substrate::placement::SubstrateOffer>,
 }
 
 /// One agent in [`NewAgentOptions::agents`].
@@ -208,7 +219,9 @@ pub struct AgentOption {
 /// could go stale. Read with [`DashboardConfig::load_bounded`], so a FIFO or an
 /// oversized file at the config path cannot hold the thread or its memory.
 pub fn for_this_daemon() -> NewAgentOptions {
-    compose(&DashboardConfig::load_bounded())
+    let mut options = compose(&DashboardConfig::load_bounded());
+    options.substrate = crate::substrate::placement::offer();
+    options
 }
 
 /// [`for_this_daemon`]'s projection, with its input passed in so it is
@@ -225,6 +238,7 @@ pub fn compose(config: &DashboardConfig) -> NewAgentOptions {
             .collect(),
         last_command: None,
         installed_agents: installed_agents(),
+        substrate: None,
     }
 }
 

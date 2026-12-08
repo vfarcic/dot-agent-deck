@@ -92,6 +92,8 @@ export type OverviewAgent = Pick<
   | "savedTaskHeld"
   /* PRD #1790 PR C — the row says the agent will not come back after a restart. */
   | "restoreWarning"
+  /* PRD #2662 M2 — the row's Substrate badge. */
+  | "placement"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -148,6 +150,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(projectConfigExists !== undefined ? { projectConfigExists } : {}),
     ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
     ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
+    ...(agent.placement ? { placement: agent.placement } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -1811,6 +1814,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       chooseNewAgentType: (target: VoiceDispatchTarget) => fill((slot) => slot.chooseNewAgentType(target)),
       nameNewAgent: (target: VoiceDispatchTarget) => fill((slot) => slot.nameNewAgent(target)),
       setNewAgentCommand: (target: VoiceDispatchTarget) => fill((slot) => slot.setNewAgentCommand(target)),
+      runNewAgentInSubstrate: (target: VoiceDispatchTarget) => fill((slot) => slot.runNewAgentInSubstrate(target)),
+      runNewAgentLocally: (target: VoiceDispatchTarget) => fill((slot) => slot.runNewAgentLocally(target)),
       /* #1263 and #1247 — callable whenever the dialog is open, so a slot that
          has gone during the round trip means the dialog closed, not that the
          form has no deck. The slot is tested, not the call's answer: a
@@ -3922,6 +3927,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               rest of the row.
             */}
             {rowCard?.entry.needs_you && <span className="overview-needs-you" data-testid="overview-needs-you" title={needsYouSentence(rowCard.entry)}>Needs you</span>}
+            {/* PRD #2662 M2 — where the agent runs, in the TUI card's words. A label, so it opens the agent like the rest of the row. */}
+            {agent.placement && <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
             {/*
               PRD #1790 PR C — the TUI card's restore-warning row, in its words:
               the deck saw this agent start outside its launcher. Display only,

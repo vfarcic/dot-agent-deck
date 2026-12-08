@@ -2355,6 +2355,12 @@ pub struct AppState {
     pub pane_cwd_map: HashMap<String, String>,
     /// Pane IDs that are orchestrator (start=true) roles — only these can delegate.
     pub orchestrator_pane_ids: HashSet<String>,
+    /// PRD #2662 M2: pane id → where its agent runs, for a pane whose agent is
+    /// not on the daemon's machine, with the agent it was reported for. Set
+    /// by the New agent form's start, by hydration from the agent's record,
+    /// and by each [`crate::event::BroadcastMsg::Placement`]; the card and the
+    /// pane's top border show [`crate::agent_pty::PlacementView::badge`].
+    pub pane_placements: HashMap<String, (String, crate::agent_pty::PlacementView)>,
     /// Maps pane_id → [`OrchestrationIdentity`]. Lets the daemon's dispatch
     /// (`handle_delegate` / `handle_work_done`) scope target lookups to panes
     /// in the *same* orchestration tab when several tabs run in parallel
@@ -10404,6 +10410,48 @@ impl AppState {
     /// will come back after a restart. Applied to that agent's cards on its
     /// pane learned from the stream's own process, as a resync applies a
     /// record ([`Self::resync_after_event_gap`]).
+    /// PRD #2662 M2: record where `agent_id`'s pane runs and how its link
+    /// stands. A notice for an agent the pane no longer runs (a later agent
+    /// took the pane) is dropped, so a late notice cannot badge its
+    /// successor.
+    pub fn set_pane_placement(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        placement: crate::agent_pty::PlacementView,
+    ) {
+        if let Some((current, _)) = self.pane_placements.get(pane_id)
+            && current != agent_id
+            && current.parse::<u64>().unwrap_or(0) > agent_id.parse::<u64>().unwrap_or(0)
+        {
+            return;
+        }
+        self.pane_placements
+            .insert(pane_id.to_string(), (agent_id.to_string(), placement));
+    }
+
+    /// PRD #2662 M2: a [`crate::event::BroadcastMsg::Placement`] from the
+    /// daemon. A notice without a pane id names no card, and is dropped.
+    pub fn apply_placement(&mut self, notice: &crate::agent_pty::PlacementNotice) {
+        if let Some(pane_id) = notice.pane_id.as_deref() {
+            self.set_pane_placement(pane_id, &notice.agent_id, notice.placement.clone());
+        }
+    }
+
+    /// PRD #2662 M2: every pane whose agent runs in Substrate, with its
+    /// badge.
+    pub fn placement_badges(&self) -> impl Iterator<Item = (&str, String)> {
+        self.pane_placements
+            .iter()
+            .map(|(pane_id, (_, placement))| (pane_id.as_str(), placement.badge()))
+    }
+
+    /// PRD #2662 M2: the badge for `pane_id`'s agent, when it runs in
+    /// Substrate.
+    pub fn pane_placement_badge(&self, pane_id: &str) -> Option<String> {
+        self.pane_placements.get(pane_id).map(|(_, p)| p.badge())
+    }
+
     pub fn apply_restore_warning(&mut self, notice: &crate::launch_mark::RestoreWarningNotice) {
         self.note_restore_warning_decision(
             &notice.pane_id,

@@ -22,6 +22,7 @@ pub mod cli;
 pub mod cluster;
 pub mod control;
 pub mod kube;
+pub mod placement;
 pub mod router;
 pub mod settings;
 #[cfg(feature = "e2e")]

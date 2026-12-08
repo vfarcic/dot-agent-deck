@@ -1005,6 +1005,12 @@ reason = "New agent: picks the mode; voice picks it with `choose_mode`."
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
+handler = "onClick"
+code = "() => setRunIn(choice.id)"
+reason = "New agent: picks where the agent runs (PRD #2662); voice picks it with `run_new_agent_in_substrate` and `run_new_agent_locally`."
+
+[[site]]
+file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onChange"
 code = "(event) => { nameTouched.current = true; setName(event.target.value); }"
 reason = "New agent: typing the name; voice names the agent with `name_new_agent`."

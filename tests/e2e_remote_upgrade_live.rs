@@ -99,6 +99,7 @@ fn remote_upgrade_008_live_interactive_haiku_keeps_work_then_restarts() {
     let start = common::attach_request_on(
         &remote.attach,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(format!("/bin/sh {}", quoted(&launcher))),
             cwd: Some(cwd),
             rows: 36,

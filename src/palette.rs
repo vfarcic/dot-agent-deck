@@ -279,6 +279,12 @@ pub const HEALTH_CRITICAL: Color = STATUS_ERROR;
 /// meaning, so the colour never says it alone.
 pub const PR_ATTENTION: Color = Color::Yellow;
 
+/// PRD #2662 M2: the badge that says where an agent runs (`Substrate`,
+/// `Substrate · starting`, `Substrate · reconnecting`). Light magenta, apart
+/// from every status colour; its words carry the meaning, so the colour never
+/// says it alone.
+pub const PLACEMENT: Color = Color::LightMagenta;
+
 /// PRD #1258: the colour of a host reading at `level`. Named ANSI colours, so a
 /// terminal theme remaps them like every other status colour. Never the only
 /// signal: the overlay writes the level's word beside every non-ok value.

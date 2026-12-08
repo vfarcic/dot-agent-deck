@@ -686,6 +686,12 @@ export type NewAgentOptions =
      * deck detected none or predates the field.
      */
     installedAgents?: string[];
+    /**
+     * PRD #2662 M2: the deck can run a new agent in Substrate — its daemon
+     * advertises it and its Substrate settings are complete. The form shows
+     * its Run in row only then.
+     */
+    substrate?: boolean;
   }
   | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
 
@@ -1700,6 +1706,14 @@ export interface AgentSession {
    */
   restoreWarning?: string;
   /**
+   * HONEST. PRD #2662 M2 — where this agent runs when it is not on its deck's
+   * machine, as the badge the TUI shows on the card and the pane's top
+   * border: `Substrate`, `Substrate · starting`, `Substrate · reconnecting`
+   * or `Substrate · link lost`. Absent for a local agent. Never computed by
+   * this app.
+   */
+  placement?: string;
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as
@@ -2009,7 +2023,7 @@ export type DeckAction =
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; runsIn?: "substrate" }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)

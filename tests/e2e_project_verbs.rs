@@ -303,6 +303,7 @@ impl Drop for CwdGuard {
 fn start_seed_agent(daemon: &DaemonProc, label: &str, cwd: &Path) {
     let resp = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: Some(wire_path(cwd)),
             rows: 24,
