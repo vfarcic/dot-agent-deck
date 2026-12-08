@@ -407,6 +407,27 @@ pub fn identity_piece(issued_in: Duration, not_deleted: Option<&NotDeleted>) -> 
     }
 }
 
+/// The `router_identity` piece for `attempt`, and the identity when one was
+/// issued.
+pub(crate) fn identity_report(
+    attempt: cluster::IdentityAttempt,
+) -> (CheckPiece, Option<cluster::RouterIdentity>) {
+    match attempt.result {
+        Ok(id) => (
+            identity_piece(id.issued_in, attempt.not_deleted.as_ref()),
+            Some(id),
+        ),
+        Err(e) => {
+            let piece = identity_failure(&e);
+            let piece = match &attempt.not_deleted {
+                Some(left) => with_not_deleted(piece, left),
+                None => piece,
+            };
+            (piece, None)
+        }
+    }
+}
+
 fn not_deleted_remedy(name: &str) -> String {
     format!(
         "The kubeconfig's user needs to delete podcertificaterequests in the {ns} namespace; until then, delete {name} by hand (`kubectl -n {ns} delete podcertificaterequest {name}`).",
@@ -612,21 +633,9 @@ async fn run_connection(r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiec
     }
 
     // Router identity, then the router.
-    let attempt = cluster::request_router_identity(&kube, IDENTITY_TIMEOUT).await;
-    let identity = match attempt.result {
-        Ok(id) => {
-            pieces.push(identity_piece(id.issued_in, attempt.not_deleted.as_ref()));
-            Some(id)
-        }
-        Err(e) => {
-            let piece = identity_failure(&e);
-            pieces.push(match &attempt.not_deleted {
-                Some(left) => with_not_deleted(piece, left),
-                None => piece,
-            });
-            None
-        }
-    };
+    let (piece, identity) =
+        identity_report(cluster::request_router_identity(&kube, IDENTITY_TIMEOUT).await);
+    pieces.push(piece);
     match (identity, &ca, &r.router) {
         (_, _, None) => pieces.push(CheckPiece::skipped(
             Router,

@@ -186,21 +186,30 @@ pub struct NotDeleted {
     pub error: KubeError,
 }
 
-/// Deletes the request it names when dropped before [`Self::delete`] ran —
-/// the check was cancelled while it waited for the signer — on a task of its
-/// own, best effort: a runtime that is shutting down may not run it.
+/// Deletes the request it names when dropped before [`Self::delete`]
+/// finished — the check was cancelled while it waited for the signer, or
+/// while its own DELETE was still in flight — on a task of its own, best
+/// effort: a runtime that is shutting down may not run it.
 struct DeleteOnDrop {
     kube: Option<KubeClient>,
     item: String,
 }
 
 impl DeleteOnDrop {
-    /// Delete the request now, answering why it could not be.
+    /// Delete the request now, answering why it could not be. A request that
+    /// is already gone (404) counts as deleted. The guard stays armed until
+    /// the DELETE has answered, so a cancellation while it is in flight
+    /// still leaves the drop's cleanup to run.
     async fn delete(mut self) -> Result<(), KubeError> {
-        let kube = self.kube.take().expect("delete runs once");
-        kube.delete(&self.item, "deleting the PodCertificateRequest")
-            .await
-            .map(|_| ())
+        let kube = self.kube.clone().expect("delete runs once");
+        let answer = kube
+            .delete(&self.item, "deleting the PodCertificateRequest")
+            .await;
+        self.kube = None;
+        match answer {
+            Ok(_) | Err(KubeError::NotFound(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -364,5 +373,248 @@ async fn wait_issued(
             return Err(IdentityError::TimedOut(timeout));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::substrate::kube::{Credential, KubeconfigContext};
+
+    /// How the fake API server answers one request: `Some((status, body))`,
+    /// or `None` to hold the connection open without answering.
+    type Answer = Option<(u16, serde_json::Value)>;
+
+    /// A plain-HTTP stand-in for the Kubernetes API on a loopback port. It
+    /// records each request's method and path, and answers each with
+    /// `answer(method, path, nth)`, where `nth` counts earlier requests with
+    /// the same method and path.
+    struct FakeApi {
+        requests: Arc<Mutex<Vec<(String, String)>>>,
+        kube: KubeClient,
+    }
+
+    impl FakeApi {
+        async fn start(
+            answer: impl Fn(&str, &str, usize) -> Answer + Send + Sync + 'static,
+        ) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+            let answer = Arc::new(answer);
+            let seen = requests.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut conn, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let seen = seen.clone();
+                    let answer = answer.clone();
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let head_end = loop {
+                            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break i + 4;
+                            }
+                            match conn.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                        let mut words = head.split_whitespace();
+                        let method = words.next().unwrap_or("").to_string();
+                        let path = words.next().unwrap_or("").to_string();
+                        let length = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < head_end + length {
+                            match conn.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            }
+                        }
+                        let nth = {
+                            let mut seen = seen.lock().unwrap();
+                            let nth = seen
+                                .iter()
+                                .filter(|(m, p)| *m == method && *p == path)
+                                .count();
+                            seen.push((method.clone(), path.clone()));
+                            nth
+                        };
+                        let Some((status, body)) = answer(&method, &path, nth) else {
+                            std::future::pending::<()>().await;
+                            return;
+                        };
+                        let body = body.to_string();
+                        let reply = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(reply.as_bytes()).await;
+                        let _ = conn.shutdown().await;
+                    });
+                }
+            });
+            let kube = KubeClient::connect(&KubeconfigContext {
+                context: "fake".into(),
+                server: format!("http://{addr}"),
+                ca_pem: None,
+                credential: Credential::None,
+            })
+            .await
+            .unwrap();
+            Self { requests, kube }
+        }
+
+        fn count(&self, method: &str, path: &str) -> usize {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, p)| m == method && p == path)
+                .count()
+        }
+
+        /// Wait up to five seconds for `n` requests of `method` to `path`.
+        async fn wait_for(&self, method: &str, path: &str, n: usize) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if self.count(method, path) >= n {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            false
+        }
+    }
+
+    const ITEM: &str =
+        "/apis/certificates.k8s.io/v1/namespaces/ate-system/podcertificaterequests/r";
+
+    fn guard(kube: &KubeClient) -> DeleteOnDrop {
+        DeleteOnDrop {
+            kube: Some(kube.clone()),
+            item: ITEM.into(),
+        }
+    }
+
+    fn status(code: u16, message: &str) -> Answer {
+        Some((
+            code,
+            serde_json::json!({"kind": "Status", "message": message}),
+        ))
+    }
+
+    /// A request that is already gone when the check deletes it counts as
+    /// deleted, so the check does not ask the user to delete it by hand.
+    #[tokio::test]
+    async fn a_request_already_gone_counts_as_deleted() {
+        let api = FakeApi::start(|_, _, _| status(404, "not found")).await;
+        assert_eq!(guard(&api.kube).delete().await, Ok(()));
+        assert_eq!(api.count("DELETE", ITEM), 1);
+    }
+
+    /// A DELETE that the cluster refuses is reported, and the guard does not
+    /// try again behind the report's back.
+    #[tokio::test]
+    async fn a_refused_delete_is_reported() {
+        let api = FakeApi::start(|_, _, _| status(403, "forbidden")).await;
+        let answer = guard(&api.kube).delete().await;
+        assert!(matches!(answer, Err(KubeError::Forbidden(_))), "{answer:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(api.count("DELETE", ITEM), 1);
+    }
+
+    /// Cancelling the check while its own DELETE is in flight still deletes
+    /// the request: the guard stays armed until the DELETE answers, so its
+    /// drop sends another.
+    #[tokio::test]
+    async fn cancelling_during_the_delete_still_deletes_the_request() {
+        let api = FakeApi::start(|method, _, nth| match (method, nth) {
+            ("DELETE", 0) => None,
+            _ => status(200, "deleted"),
+        })
+        .await;
+        let pending = tokio::spawn(guard(&api.kube).delete());
+        assert!(
+            api.wait_for("DELETE", ITEM, 1).await,
+            "the first DELETE never arrived"
+        );
+        pending.abort();
+        let _ = pending.await;
+        assert!(
+            api.wait_for("DELETE", ITEM, 2).await,
+            "cancelling during the DELETE left the request behind"
+        );
+    }
+
+    /// Through the whole request path: the signer denies the request, the
+    /// cluster refuses to delete it, and the report names the request and
+    /// how to delete it by hand.
+    #[tokio::test]
+    async fn a_refused_delete_after_a_denial_reaches_the_report() {
+        let base = "/apis/certificates.k8s.io/v1/namespaces/ate-system/podcertificaterequests";
+        let item = format!("{base}/router-client-check-x");
+        let item_for_api = item.clone();
+        let api = FakeApi::start(move |method, path, _| match (method, path) {
+            ("GET", "/apis/certificates.k8s.io/v1") => Some((
+                200,
+                serde_json::json!({"resources": [{"name": "podcertificaterequests"}]}),
+            )),
+            ("POST", p) if p == base => Some((
+                201,
+                serde_json::json!({"metadata": {"name": "router-client-check-x"}}),
+            )),
+            ("GET", p) if p == item_for_api => Some((
+                200,
+                serde_json::json!({"status": {"conditions": [{
+                    "type": "Denied", "status": "True",
+                    "reason": "Policy", "message": "not allowed"
+                }]}}),
+            )),
+            ("DELETE", _) => status(403, "cannot delete"),
+            _ => status(404, "not found"),
+        })
+        .await;
+        let attempt = request_router_identity(&api.kube, Duration::from_secs(5)).await;
+        assert!(
+            matches!(attempt.result, Err(IdentityError::Refused(_))),
+            "{:?}",
+            attempt.result
+        );
+        let left = attempt
+            .not_deleted
+            .as_ref()
+            .expect("the delete was refused");
+        assert_eq!(left.name, "router-client-check-x");
+        assert!(matches!(left.error, KubeError::Forbidden(_)), "{left:?}");
+        assert_eq!(api.count("DELETE", &item), 1);
+
+        let (piece, identity) = crate::substrate::check::identity_report(attempt);
+        assert!(identity.is_none());
+        let remedy = piece.remedy.clone().unwrap_or_default();
+        assert!(
+            piece.message.contains("router-client-check-x")
+                && piece.message.contains("could not be deleted"),
+            "{piece:?}"
+        );
+        assert!(
+            remedy.contains(
+                "kubectl -n ate-system delete podcertificaterequest router-client-check-x"
+            ),
+            "{remedy}"
+        );
     }
 }

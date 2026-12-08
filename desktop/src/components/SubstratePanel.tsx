@@ -112,13 +112,14 @@ export function SubstratePanel(_props: SettingsPanelProps) {
 
   useEffect(() => {
     if (!testAsked) return;
-    // A deck that cannot be checked, or an edit in progress, drops the
-    // request rather than holding it for a later deck or the edit's end.
-    if (loaded.state === "unsupported" || loaded.state === "failed" || edit !== undefined) {
+    // A deck that cannot be checked, an edit in progress, or a check already
+    // running drops the request rather than holding it for a later deck, the
+    // edit's end or a second check once the running one answers.
+    if (loaded.state === "unsupported" || loaded.state === "failed" || edit !== undefined || check.state === "running") {
       setTestAsked(false);
       return;
     }
-    if (loaded.state === "ready" && check.state !== "running") {
+    if (loaded.state === "ready") {
       setTestAsked(false);
       runTest();
     }

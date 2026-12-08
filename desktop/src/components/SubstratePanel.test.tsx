@@ -146,6 +146,26 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(test).not.toHaveBeenCalled();
   });
 
+  /** Scenario: a check is asked for by voice while one is already running; only the running check happens, and no second one starts when it answers. */
+  it("drops a check asked for while one is running", async () => {
+    const api = fixtureSubstrateApi();
+    const real = api.test.bind(api);
+    let release: () => void = () => {};
+    const test = vi.spyOn(api, "test").mockImplementationOnce(
+      (deck) => new Promise((resolve) => { release = () => resolve(real(deck)); }),
+    );
+    await renderPanel(bridge(api));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
+    expect(test).toHaveBeenCalledTimes(1);
+
+    await act(async () => { requestSubstrateTest(); });
+    await act(async () => { release(); });
+    await act(async () => {});
+
+    expect(screen.getByTestId("substrate-report")).toBeVisible();
+    expect(test).toHaveBeenCalledTimes(1);
+  });
+
   /** Scenario: editing a setting shows its description under the field, as the TUI shows the selected setting's, without hovering. */
   it("shows the description of the setting being edited", async () => {
     await renderPanel(bridge(fixtureSubstrateApi()));

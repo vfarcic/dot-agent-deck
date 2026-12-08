@@ -20528,6 +20528,6 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/004 — An agent's pane cannot test or change the deck's Substrate connection.
 - **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` with the request-origin lookups replaced, no daemon process and no cluster.
 - **Agent:** none.
-- **Asserts:** a sender the daemon cannot place as a person has `test-substrate-connection` refused with `SUBSTRATE_TEST_AGENT_REFUSAL` and no report, and `set-substrate-setting` refused, before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece against an address nothing serves, and the plugin's marker appears.
+- **Asserts:** a sender the daemon cannot place as a person has `test-substrate-connection` refused with `SUBSTRATE_TEST_AGENT_REFUSAL` and no report, and `set-substrate-setting` refused, before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
 - **Platform coverage:** mac+linux.
