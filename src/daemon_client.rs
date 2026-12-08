@@ -9976,6 +9976,8 @@ mod tests {
     /// carrying the handshake then the start, with `runs_in: substrate`; a
     /// daemon that does not advertise it (an older one, which would start the
     /// agent locally) is sent no start, whatever an earlier handshake cached.
+    /// Both the ungated client and the protocol-gated one the TUI and the
+    /// desktop use are checked: they reach the start by different branches.
     #[cfg(unix)]
     #[test]
     fn a_substrate_start_rides_the_connection_that_advertised_it() {
@@ -10000,30 +10002,36 @@ mod tests {
                 .cloned()
                 .collect();
 
-            let conns = substrate_start_against(current).await;
-            let starts: Vec<&Vec<serde_json::Value>> = conns
-                .iter()
-                .filter(|ops| ops.iter().any(|r| r["op"] == "start-agent"))
-                .collect();
-            assert_eq!(starts.len(), 1, "one start: {conns:?}");
-            let ops = starts[0];
-            assert_eq!(ops.len(), 2, "{ops:?}");
-            assert_eq!(ops[0]["op"], "hello");
-            assert_eq!(ops[0]["follow_on"], true, "{ops:?}");
-            assert_eq!(ops[1]["runs_in"], "substrate", "{ops:?}");
+            for gated in [false, true] {
+                let conns = substrate_start_against(current.clone(), gated).await;
+                let starts: Vec<&Vec<serde_json::Value>> = conns
+                    .iter()
+                    .filter(|ops| ops.iter().any(|r| r["op"] == "start-agent"))
+                    .collect();
+                assert_eq!(starts.len(), 1, "gated {gated}: one start: {conns:?}");
+                let ops = starts[0];
+                assert_eq!(ops.len(), 2, "gated {gated}: {ops:?}");
+                assert_eq!(ops[0]["op"], "hello", "gated {gated}");
+                assert_eq!(ops[0]["follow_on"], true, "gated {gated}: {ops:?}");
+                assert_eq!(ops[1]["runs_in"], "substrate", "gated {gated}: {ops:?}");
 
-            let conns = substrate_start_against(older).await;
-            assert!(
-                !conns.iter().flatten().any(|r| r["op"] == "start-agent"),
-                "an older daemon is sent no start: {conns:?}"
-            );
+                let conns = substrate_start_against(older.clone(), gated).await;
+                assert!(
+                    !conns.iter().flatten().any(|r| r["op"] == "start-agent"),
+                    "gated {gated}: an older daemon is sent no start: {conns:?}"
+                );
+            }
         });
     }
 
-    /// Run one Substrate form start against a daemon advertising `caps`, and
-    /// return each connection's requests.
+    /// Run one Substrate form start against a daemon advertising `caps`, from
+    /// a protocol-gated client when `gated` (as the TUI and the desktop build
+    /// theirs), and return each connection's requests.
     #[cfg(unix)]
-    async fn substrate_start_against(caps: Vec<String>) -> Vec<Vec<serde_json::Value>> {
+    async fn substrate_start_against(
+        caps: Vec<String>,
+        gated: bool,
+    ) -> Vec<Vec<serde_json::Value>> {
         let (dir, path, listener) = {
             let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             let dir = tempfile::tempdir().unwrap();
@@ -10059,7 +10067,11 @@ mod tests {
                 server_seen.lock().unwrap().push(ops);
             }
         });
-        let client = DaemonClient::new(path);
+        let client = if gated {
+            DaemonClient::new(path).with_protocol_gate()
+        } else {
+            DaemonClient::new(path)
+        };
         // Cached from a daemon at this build, as if since replaced.
         client.store_capabilities_from_hello(
             &AttachResponse::hello(PROTOCOL_VERSION).with_capabilities(),

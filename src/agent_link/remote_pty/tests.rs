@@ -295,6 +295,87 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
     drop((child, reader));
 }
 
+/// A hook with nothing to relay takes no relay slot: while every one of the
+/// pane's slots is held by a status hook the daemon's socket has not
+/// answered, a refused dispatch is still closed at once rather than waiting
+/// for a slot to come free.
+#[test]
+fn a_refused_hook_takes_no_relay_slot() {
+    let served = serve_host();
+    let daemon_hooks = served.dir.path().join("daemon-hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
+    // Accepts and never answers, so each relayed status hook holds its slot
+    // until the relay's deadline.
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hold = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            hold.lock().unwrap().push(stream);
+        }
+    });
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        Some(daemon_hooks),
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("echo ready; exec cat".into()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-3".into())],
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+
+    let host_hook = served.dir.path().join("run").join("h.sock");
+    let send = move |line: String| {
+        let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+        hook.write_all(line.as_bytes()).unwrap();
+        hook.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        let _ = hook.read_to_string(&mut answer);
+        answer
+    };
+    for _ in 0..super::RELAYS_PER_PANE {
+        let send = send.clone();
+        std::thread::spawn(move || send(format!("{}\n", status_line("remote-3"))));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while held.lock().unwrap().len() < super::RELAYS_PER_PANE {
+        assert!(
+            Instant::now() < deadline,
+            "the status hooks never reached the daemon's socket"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let started = Instant::now();
+    let answer = send("{\"message_type\":\"dispatch\",\"pane_id\":\"remote-3\"}\n".into());
+    let took = started.elapsed();
+    assert_eq!(answer, "", "closed with no answer");
+    assert!(
+        took < crate::hook::SIGNAL_ACK_TIMEOUT / 2,
+        "the refused hook waited {took:?} for a relay slot"
+    );
+    assert_eq!(
+        held.lock().unwrap().len(),
+        super::RELAYS_PER_PANE,
+        "the refused hook never reached the daemon's socket"
+    );
+    drop((child, reader));
+}
+
 /// What the relay lets through, line by line: bare status events (written
 /// again from their parsed form), the status a `question` carries without
 /// its question, and nothing else.

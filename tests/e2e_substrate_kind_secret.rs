@@ -24,8 +24,9 @@ const OWNER: &str = "dot-agent-deck-substrate-kind";
 
 /// `kubectl` with the cluster kept under `$FAKE_STATE`: `ns/<name>` holds a
 /// namespace's `created-by` label, `secret/<ns>/<name>` a Secret's label, uid
-/// and data, `others/<ns>` other objects' names, `policy` the credential
-/// provider's policy. `$FAKE_FAIL` names a step that fails. Every call is
+/// and data, `others/<ns>/<kind>` the names of other objects of a kind its
+/// discovery (`api-resources`) lists, `policy` the credential provider's
+/// policy. A listing answers only for the kinds it was asked for. `$FAKE_FAIL` names a step that fails. Every call is
 /// logged (its arguments only) to `calls.log`.
 const FAKE_KUBECTL: &str = r#"#!/usr/bin/env bash
 set -u
@@ -60,12 +61,17 @@ case "$1" in
         [[ -f "${f}" ]] || { echo "NotFound" >&2; exit 1; }
         sed -n 2p "${f}" | tr -d '\n'
         ;;
-      secrets,*)
+      *,*)
         fail list
-        for f in "${S}/secret/${ns}"/*; do [[ -f "${f}" ]] && echo "secret/$(basename "${f}")"; done
-        if [[ -f "${S}/others/${ns}" ]]; then cat "${S}/others/${ns}"; fi
-        echo configmap/kube-root-ca.crt
-        echo serviceaccount/default
+        IFS=, read -r -a kinds <<<"$2"
+        for k in "${kinds[@]}"; do
+          case "${k}" in
+            secrets) for f in "${S}/secret/${ns}"/*; do [[ -f "${f}" ]] && echo "secret/$(basename "${f}")"; done ;;
+            configmaps) echo configmap/kube-root-ca.crt ;;
+            serviceaccounts) echo serviceaccount/default ;;
+            *) if [[ -f "${S}/others/${ns}/${k}" ]]; then cat "${S}/others/${ns}/${k}"; fi ;;
+          esac
+        done
         ;;
       *) echo "fake kubectl: unexpected get $*" >&2; exit 1 ;;
     esac
@@ -138,6 +144,11 @@ case "$1" in
       restart) echo restart >>"${S}/restarts" ;;
       status) fail rollout-status ;;
     esac
+    ;;
+  api-resources)
+    fail discovery
+    printf '%s\n' configmaps pods secrets serviceaccounts \
+      networkpolicies.networking.k8s.io widgets.example.com
     ;;
   *) echo "fake kubectl: unexpected $*" >&2; exit 1 ;;
 esac
@@ -402,4 +413,118 @@ fn secret_004_refuses_and_keeps_a_namespace_it_did_not_create() {
         Some(""),
         "not its namespace"
     );
+}
+
+/// Scenario: after `secret`, someone replaces the script's Secret with their own Secret of the same name, without the script's label. `secret-delete` leaves that Secret alone and keeps the namespace the script created, because deleting the namespace would delete the Secret with it.
+#[spec("substrate/secret/005")]
+#[test]
+fn secret_005_cleanup_keeps_the_namespace_for_a_replaced_secret() {
+    let cluster = Cluster::new();
+    let out = cluster.run("secret", None);
+    assert!(out.status.success(), "secret: {}", text(&out));
+    cluster.put_secret("dad-secrets", "anthropic", "");
+    let replaced = cluster.secret("dad-secrets", "anthropic");
+
+    let out = cluster.run("secret-delete", None);
+    assert!(out.status.success(), "secret-delete: {}", text(&out));
+    assert_eq!(
+        cluster.secret("dad-secrets", "anthropic"),
+        replaced,
+        "the replacement Secret stays"
+    );
+    assert_eq!(
+        cluster.namespace("dad-secrets").as_deref(),
+        Some(OWNER),
+        "the namespace holding it stays"
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("left Secret dad-secrets/anthropic alone"),
+        "{said}"
+    );
+    assert!(
+        said.contains("kept namespace dad-secrets") && said.contains("secret/anthropic"),
+        "{said}"
+    );
+}
+
+/// Scenario: after `secret`, the namespace gains a NetworkPolicy, and in another run a custom resource, neither of which a fixed list of kinds would name; in a third run the cluster's discovery fails. Each `secret-delete` deletes the script's own Secret and keeps the namespace and whatever is in it.
+#[spec("substrate/secret/006")]
+#[test]
+fn secret_006_cleanup_keeps_the_namespace_for_any_kind_and_on_failed_discovery() {
+    /// One run: an object of a discovered kind put in the namespace
+    /// (`(kind, name)`), or the step the fake cluster fails.
+    struct Case {
+        name: &'static str,
+        object: Option<(&'static str, &'static str)>,
+        fail: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "networkpolicy",
+            object: Some((
+                "networkpolicies.networking.k8s.io",
+                "networkpolicy.networking.k8s.io/deny-all",
+            )),
+            fail: None,
+        },
+        Case {
+            name: "custom resource",
+            object: Some(("widgets.example.com", "widget.example.com/w1")),
+            fail: None,
+        },
+        Case {
+            name: "failed discovery",
+            object: None,
+            fail: Some("discovery"),
+        },
+    ];
+    for Case {
+        name: case,
+        object,
+        fail,
+    } in cases
+    {
+        let cluster = Cluster::new();
+        let out = cluster.run("secret", None);
+        assert!(out.status.success(), "{case}: secret: {}", text(&out));
+        let others = cluster.state.join("others").join("dad-secrets");
+        if let Some((kind, name)) = object {
+            std::fs::create_dir_all(&others).unwrap();
+            std::fs::write(others.join(kind), format!("{name}\n")).unwrap();
+        }
+
+        let out = cluster.run("secret-delete", fail);
+        assert!(
+            out.status.success(),
+            "{case}: secret-delete: {}",
+            text(&out)
+        );
+        assert_eq!(
+            cluster.secret("dad-secrets", "anthropic"),
+            None,
+            "{case}: its own Secret goes"
+        );
+        assert_eq!(
+            cluster.namespace("dad-secrets").as_deref(),
+            Some(OWNER),
+            "{case}: the namespace stays"
+        );
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("kept namespace dad-secrets"),
+            "{case}: {said}"
+        );
+        match object {
+            Some((kind, name)) => {
+                assert_eq!(
+                    std::fs::read_to_string(others.join(kind)).ok().as_deref(),
+                    Some(format!("{name}\n").as_str()),
+                    "{case}: the object stays"
+                );
+                assert!(said.contains(name), "{case}: {said}");
+            }
+            None => assert!(said.contains("could not be discovered"), "{case}: {said}"),
+        }
+    }
 }

@@ -830,6 +830,21 @@ impl Core {
                         self.end.control(hook_end(conn));
                         continue;
                     };
+                    // Checked before taking a slot: a hook with nothing to
+                    // relay never reaches the daemon's socket, so it holds
+                    // no relay slot either.
+                    let Relayable { lines, refused } = relayable(&bytes);
+                    for why in &refused {
+                        tracing::warn!(
+                            conn,
+                            refused = %why,
+                            "agent link: refused a hook message from an agent in Substrate; only status events are relayed"
+                        );
+                    }
+                    if lines.is_empty() {
+                        self.end.control(hook_end(conn));
+                        continue;
+                    }
                     // This pane's turn first, in order; then a daemon-wide
                     // slot, refused when there is none.
                     let Ok(own) = Arc::clone(&self.relays).acquire_owned().await else {
@@ -847,7 +862,7 @@ impl Core {
                         Arc::clone(&self.end),
                         socket,
                         conn,
-                        bytes,
+                        lines,
                         (own, shared),
                     ));
                 }
@@ -1009,30 +1024,23 @@ fn short_name(kind: &str) -> String {
     }
 }
 
-/// Hand the status events of one relayed hook connection to this daemon's
-/// own hook socket ([`relayable`]), and the socket's answer back to the
-/// host. `_permits` are the relay's slots, given back when it ends.
+/// Hand the status events of one relayed hook connection ([`relayable`]'s
+/// `lines`) to this daemon's own hook socket, and the socket's answer back
+/// to the host. `permits` are the relay's slots: this pane's, held until the
+/// relay ends so the pane's hooks keep their order, and the daemon-wide one,
+/// given back as soon as the daemon's socket is done with. Every wait is
+/// bounded by the host's own [`crate::hook::SIGNAL_ACK_TIMEOUT`], past which
+/// the host has stopped waiting for this answer anyway.
 async fn relay_hook(
     end: Arc<LinkEnd>,
     socket: PathBuf,
     conn: u32,
-    bytes: Vec<u8>,
-    _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+    lines: Vec<u8>,
+    permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
 ) {
-    let Relayable { lines, refused } = relayable(&bytes);
-    for why in &refused {
-        tracing::warn!(
-            conn,
-            refused = %why,
-            "agent link: refused a hook message from an agent in Substrate; only status events are relayed"
-        );
-    }
-    if lines.is_empty() {
-        end.control_wait(hook_end(conn)).await;
-        return;
-    }
-    let limit = crate::hook::SIGNAL_ACK_TIMEOUT;
-    let relayed = tokio::time::timeout(limit, async {
+    let (_own, shared) = permits;
+    let deadline = tokio::time::Instant::now() + crate::hook::SIGNAL_ACK_TIMEOUT;
+    let relayed = tokio::time::timeout_at(deadline, async {
         let mut stream = tokio::net::UnixStream::connect(&socket).await?;
         stream.write_all(&lines).await?;
         stream.shutdown().await?;
@@ -1051,6 +1059,7 @@ async fn relay_hook(
         }
     })
     .await;
+    drop(shared);
     match relayed {
         Ok(Ok(())) => tracing::debug!(conn, "agent link: relayed a status hook"),
         Ok(Err(e)) => {
@@ -1061,7 +1070,15 @@ async fn relay_hook(
             "agent link: relaying a hook into the daemon timed out"
         ),
     }
-    end.control_wait(hook_end(conn)).await;
+    if tokio::time::timeout_at(deadline, end.control_wait(hook_end(conn)))
+        .await
+        .is_err()
+    {
+        tracing::debug!(
+            conn,
+            "agent link: no room to end a relayed hook before the host stopped waiting for it"
+        );
+    }
 }
 
 /// A generation's output, as the daemon's `pump_reader` reads it.

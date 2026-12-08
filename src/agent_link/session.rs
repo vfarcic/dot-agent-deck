@@ -231,6 +231,10 @@ where
     let mut control = end.control_rx.lock().await;
     let (mut sink, mut stream) = ws.split();
     let missed_pongs = std::sync::atomic::AtomicU32::new(0);
+    // Set while the reader waits for room in `deliver`: it reads nothing
+    // then, pongs included, so the pings it does not read the answers to
+    // are not counted against the peer.
+    let parked = std::sync::atomic::AtomicBool::new(false);
     let ack_now = Notify::new();
 
     let reader = async {
@@ -262,7 +266,7 @@ where
                     // Room for the frame first, waiting while the consumer
                     // is behind; then no `.await` between the check, the
                     // hand-over and the record: see the module docs.
-                    let Ok(room) = deliver.reserve().await else {
+                    let Ok(room) = parked_while(&parked, deliver.reserve()).await else {
                         return PumpEnd::ConsumerGone;
                     };
                     let mut applied = Applied(end.applied());
@@ -279,14 +283,19 @@ where
                 Frame::Ack(seq) => end.lock_out().ack(seq),
                 Frame::Error(error) => {
                     let why = format!("{}: {}", error.code, error.message);
-                    let _ = deliver.send(Inbound::Control(Frame::Error(error))).await;
+                    let _ =
+                        parked_while(&parked, deliver.send(Inbound::Control(Frame::Error(error))))
+                            .await;
                     return PumpEnd::Protocol(why);
                 }
                 Frame::Hello(_) | Frame::Attach(_) => {
                     return PumpEnd::Protocol("a second greeting on one connection".into());
                 }
                 other => {
-                    if deliver.send(Inbound::Control(other)).await.is_err() {
+                    if parked_while(&parked, deliver.send(Inbound::Control(other)))
+                        .await
+                        .is_err()
+                    {
                         return PumpEnd::ConsumerGone;
                     }
                 }
@@ -330,10 +339,15 @@ where
                 () = ack_now.notified() => ack = true,
                 _ = ack_tick.tick() => ack = true,
                 _ = ping_tick.tick(), if options.ping_every.is_some() => {
-                    if missed_pongs.load(Ordering::SeqCst) >= MISSED_PONGS {
+                    if parked.load(Ordering::SeqCst) {
+                        // The reader is held back by this end's consumer,
+                        // not by the peer: a pong may be waiting unread.
+                        missed_pongs.store(0, Ordering::SeqCst);
+                    } else if missed_pongs.load(Ordering::SeqCst) >= MISSED_PONGS {
                         return PumpEnd::Unresponsive;
+                    } else {
+                        missed_pongs.fetch_add(1, Ordering::SeqCst);
                     }
-                    missed_pongs.fetch_add(1, Ordering::SeqCst);
                     if let Err(e) = sink.send(Message::Ping(Vec::new().into())).await {
                         return PumpEnd::Io(e.to_string());
                     }
@@ -353,6 +367,17 @@ where
         ended = reader => ended,
         ended = writer => ended,
     }
+}
+
+/// Await `wait` with `parked` set, for the reader's waits on its consumer.
+async fn parked_while<F: std::future::Future>(
+    parked: &std::sync::atomic::AtomicBool,
+    wait: F,
+) -> F::Output {
+    parked.store(true, Ordering::SeqCst);
+    let out = wait.await;
+    parked.store(false, Ordering::SeqCst);
+    out
 }
 
 async fn send_on<K>(sink: &mut K, frame: &Frame) -> Result<(), PumpEnd>
@@ -630,6 +655,73 @@ mod tests {
         }
         let want: String = (0..N).map(|i| format!("o{i};")).collect();
         assert_eq!(got, want);
+        d_task.abort();
+        h_task.abort();
+    }
+
+    /// A consumer that holds the pump back for many ping intervals does not
+    /// make the pinging end give up on a live peer: while the reader waits
+    /// for its consumer it reads no pong, and those pings are not counted.
+    /// Every frame still arrives once the consumer reads again.
+    #[tokio::test]
+    async fn a_held_back_pump_does_not_give_up_on_a_live_peer() {
+        const N: usize = 200;
+        let daemon = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let host = Arc::new(LinkEnd::new(Bound::HOST));
+        for i in 0..N {
+            host.push(Sequenced::Out {
+                generation: 1,
+                bytes: format!("o{i};").into_bytes(),
+            })
+            .unwrap();
+        }
+        let (mut d_ws, mut h_ws) = ws_pair().await;
+        let (host_peer_applied, daemon_peer_applied) =
+            greet(&mut d_ws, &mut h_ws, &daemon, &host).await;
+        let (to_daemon, mut daemon_rx) = deliver_queue();
+        let (to_host, _host_rx) = deliver_queue();
+        let (d_end, h_end) = (Arc::clone(&daemon), Arc::clone(&host));
+        let ping = Duration::from_millis(20);
+        let d_task = tokio::spawn(async move {
+            pump(
+                d_ws,
+                &d_end,
+                daemon_peer_applied,
+                &to_daemon,
+                PumpOptions {
+                    ping_every: Some(ping),
+                },
+            )
+            .await
+        });
+        let h_task = tokio::spawn(async move {
+            pump(
+                h_ws,
+                &h_end,
+                host_peer_applied,
+                &to_host,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        // Far longer than `MISSED_PONGS` ping intervals.
+        tokio::time::sleep(ping * (MISSED_PONGS + 1) * 10).await;
+        assert!(
+            !d_task.is_finished(),
+            "the pump gave up while its consumer held it back: {:?}",
+            d_task.await
+        );
+        let mut got = String::new();
+        for _ in 0..N {
+            let next = tokio::time::timeout(Duration::from_secs(10), daemon_rx.recv())
+                .await
+                .expect("frames keep arriving")
+                .expect("pump alive");
+            got.push_str(&String::from_utf8(out_bytes(next)).unwrap());
+        }
+        let want: String = (0..N).map(|i| format!("o{i};")).collect();
+        assert_eq!(got, want);
+        assert!(!d_task.is_finished(), "the link stays up once drained");
         d_task.abort();
         h_task.abort();
     }

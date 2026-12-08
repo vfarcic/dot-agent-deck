@@ -35,8 +35,9 @@ use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
 /// The form's widest.
 const POPUP_MAX_WIDTH: u16 = 112;
-/// The setting column's width: the longest key, `control_api` and
-/// `token_file` and `size.memory`, fits.
+/// The setting column's narrowest: `control_api`, `token_file` and
+/// `size.memory` fit. A longer key the daemon lists (`anthropic_key_secret`)
+/// widens the column for every row, so the columns stay aligned.
 const KEY_WIDTH: usize = 12;
 /// The source column's width: `unset, required`.
 const SOURCE_WIDTH: usize = 16;
@@ -675,7 +676,14 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     // As wide as the longest value (or the edit in progress), up to what the
     // form has room for; a longer value is cut with an ellipsis, and editing
     // it shows it whole.
-    let room = width.saturating_sub(3 + KEY_WIDTH + 2 + 2 + SOURCE_WIDTH);
+    let key_width = view
+        .entries
+        .iter()
+        .map(|entry| entry.key.chars().count())
+        .chain([KEY_WIDTH])
+        .max()
+        .unwrap_or(KEY_WIDTH);
+    let room = width.saturating_sub(3 + key_width + 2 + 2 + SOURCE_WIDTH);
     let widest = view
         .entries
         .iter()
@@ -690,7 +698,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     let value_width = widest.min(room);
     lines.push(Line::styled(
         format!(
-            "   {:KEY_WIDTH$}  {:value_width$}  {}",
+            "   {:key_width$}  {:value_width$}  {}",
             "Setting", "Value", "Source"
         ),
         text_dim().add_modifier(Modifier::BOLD),
@@ -700,7 +708,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         let selected = i == form.selected;
         let editing = selected.then_some(form.editing.as_ref()).flatten();
         let marker = if selected { " › " } else { "   " };
-        let key = format!("{marker}{:KEY_WIDTH$}  ", entry.key);
+        let key = format!("{marker}{:key_width$}  ", entry.key);
         let source = source_words(entry.source, entry.required);
         let mut spans = vec![Span::styled(
             key,

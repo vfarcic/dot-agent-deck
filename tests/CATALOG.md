@@ -20619,6 +20619,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real cluster.
 - **Platform coverage:** linux.
 
+##### substrate/secret/005 — `secret-delete` keeps its labelled namespace when someone else's Secret has taken its Secret's name.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** after `secret`, a Secret without the script's label replaces the script's Secret under the same name; `secret-delete` leaves that Secret alone and keeps the namespace the script created, rather than deleting the namespace and the Secret with it.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/006 — `secret-delete` keeps its labelled namespace while it holds an object of any kind the cluster lists, or when the kinds cannot be discovered.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** a NetworkPolicy and a custom resource in the namespace, found through the cluster's discovery rather than a fixed list of kinds, each keep the namespace and survive `secret-delete`; when discovery fails, the namespace is kept and the script says it could not check; the script's own Secret is deleted in each case.
+- **Does not assert:** a real cluster's discovery (`substrate/live/001` deletes the namespace on a real KinD cluster).
+- **Platform coverage:** linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

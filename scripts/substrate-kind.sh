@@ -721,15 +721,29 @@ write_policy() {
     kc apply -f - >/dev/null
 }
 
-# What the secret namespace holds besides this script's Secret and what
-# Kubernetes puts in every namespace; empty when nothing else is there.
-# A listing that fails answers "unknown", so the namespace is kept.
+# What the secret namespace holds besides what Kubernetes puts in every
+# namespace; empty when nothing else is there. Called after this script's
+# own Secret is deleted, so a Secret still under its name (one someone put in
+# its place) keeps the namespace like anything else would. The kinds come
+# from the cluster's discovery, not a list written here, so a NetworkPolicy
+# or a custom resource counts too; a discovery or listing that fails answers
+# "unknown", so the namespace is kept.
 secret_namespace_others() {
-  local listed
-  listed="$(kc -n "${SECRET_NAMESPACE}" get \
-    secrets,configmaps,serviceaccounts,pods,services,deployments,statefulsets,daemonsets,jobs,cronjobs,roles,rolebindings,persistentvolumeclaims \
-    -o name)" || { echo "unknown (the namespace could not be listed)"; return 0; }
-  grep -v -x -e "secret/${SECRET_NAME}" -e 'configmap/kube-root-ca.crt' -e 'serviceaccount/default' <<<"${listed}" || true
+  local kinds listed
+  kinds="$(kc api-resources --verbs=list --namespaced -o name)" ||
+    { echo "unknown (the cluster's resource kinds could not be discovered)"; return 0; }
+  [[ -n "${kinds}" ]] || { echo "unknown (discovery returned no resource kinds)"; return 0; }
+  # Its stderr (deprecation warnings for some kinds) is shown only when the
+  # listing fails.
+  local err="${DIR}/namespace-list-$$.err"
+  if ! listed="$(kc -n "${SECRET_NAMESPACE}" get "$(paste -sd, - <<<"${kinds}")" -o name 2>"${err}")"; then
+    cat "${err}" >&2
+    rm -f "${err}"
+    echo "unknown (the namespace could not be listed)"
+    return 0
+  fi
+  rm -f "${err}"
+  grep -v -x -e '' -e 'configmap/kube-root-ca.crt' -e 'serviceaccount/default' <<<"${listed}" || true
 }
 
 # Delete this script's Secret, pinned to the UID read with its label, so a
@@ -752,7 +766,7 @@ delete_owned_namespace() {
   [[ "$(ownership "namespace/${SECRET_NAMESPACE}" "")" == ours ]] || return 0
   others="$(secret_namespace_others)"
   if [[ -n "${others}" ]]; then
-    log "kept namespace ${SECRET_NAMESPACE}: it holds what this script did not put there ($(tr '\n' ' ' <<<"${others}"))"
+    log "kept namespace ${SECRET_NAMESPACE}: it holds, or may hold, what this script did not put there ($(tr '\n' ' ' <<<"${others}"))"
     return 0
   fi
   kc delete namespace "${SECRET_NAMESPACE}" --ignore-not-found --wait=true >/dev/null
