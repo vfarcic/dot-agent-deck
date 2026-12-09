@@ -16,6 +16,8 @@
 //!   attach socket beside it.
 //! - [`conns`]: the agent's connections to the deck, carried over the link
 //!   (M3).
+//! - [`mail`]: the agent's receipt spool, and what the host tells the daemon
+//!   about the agent's mail (M3).
 //! - [`procs`]: the process list `PROCS` answers with.
 //!
 //! Unix only: the agent's process group is signalled with `killpg`, and the
@@ -27,6 +29,7 @@ pub mod home;
 pub mod hooks;
 #[cfg(test)]
 mod link_tests;
+pub mod mail;
 pub mod procs;
 pub mod server;
 
@@ -40,7 +43,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::agent_link::frame::{
     Attach, COMMANDS_LINK_VERSION, Frame, Hello, HostState, LINK_VERSION, LinkError,
-    MIN_LINK_VERSION, Sequenced, negotiate,
+    MAIL_LINK_VERSION, MIN_LINK_VERSION, Sequenced, negotiate,
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
@@ -168,6 +171,8 @@ pub struct Host {
     next_conn: AtomicU32,
     /// The connections not yet past their `ATTACH` ([`server::Admission`]).
     pub(crate) admission: Arc<server::Admission>,
+    /// The agent's receipt spool ([`mail`]).
+    pub(crate) mail: mail::Mailroom,
 }
 
 impl Host {
@@ -175,9 +180,21 @@ impl Host {
     /// links deliver, which [`Host::run_inbound`] consumes.
     pub fn new(options: HostOptions) -> (Arc<Self>, mpsc::Receiver<Inbound>) {
         let (inbound, inbound_rx) = session::deliver_queue();
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        // The spool goes beside the hook socket, in the directory that is
+        // the agent's alone ([`hooks::bind`]).
+        let mail = mail::Mailroom::start(
+            Arc::clone(&link),
+            options
+                .hook_socket
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| options.state.clone()),
+            options.agent_uid,
+        );
         let host = Arc::new(Self {
             options,
-            link: Arc::new(LinkEnd::new(Bound::HOST)),
+            link,
             inbound,
             session_key: Mutex::new(None),
             boot_id: Mutex::new(None),
@@ -190,6 +207,7 @@ impl Host {
             link_version: AtomicU32::new(0),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
+            mail,
         });
         (host, inbound_rx)
     }
@@ -204,6 +222,12 @@ impl Host {
     /// [`COMMANDS_LINK_VERSION`] or later.
     pub fn carries_conns(&self) -> bool {
         self.attached() && self.link_version.load(Ordering::SeqCst) >= COMMANDS_LINK_VERSION
+    }
+
+    /// Whether the daemon last attached takes the deck's mail from here
+    /// ([`mail`]): link version [`MAIL_LINK_VERSION`] or later.
+    pub fn carries_mail(&self) -> bool {
+        self.link_version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION
     }
 
     /// Append to the outbound log.
@@ -447,7 +471,22 @@ impl Host {
                         tracing::debug!("agent host: keystrokes for a generation that ended");
                     }
                 }
-                Inbound::Seq(Sequenced::Start(spec)) => {
+                Inbound::Seq(Sequenced::Start(mut spec)) => {
+                    // A spool for the generation's receivers, when the daemon
+                    // takes their receipts from here.
+                    if self.carries_mail() {
+                        let owner = crate::agent_link::remote_pty_owner(&spec.env);
+                        if let (Some(pane), Some(agent)) = owner
+                            && let Some(path) = self.mail.open(spec.generation, pane, agent).await
+                        {
+                            spec.env
+                                .retain(|(k, _)| k != crate::inbox_receipt::ENV_INBOX_SPOOL);
+                            spec.env.push((
+                                crate::inbox_receipt::ENV_INBOX_SPOOL.to_string(),
+                                path.to_string_lossy().into_owned(),
+                            ));
+                        }
+                    }
                     let host = Arc::clone(&self);
                     // Spawning forks and may block: off the executor.
                     let _ =
@@ -465,6 +504,9 @@ impl Host {
                         self.push(Sequenced::ConnClose { conn });
                     }
                 }
+                // In order: whatever the daemon sent after this mail reaches
+                // the agent only once it is applied.
+                Inbound::Seq(Sequenced::Mail(mail)) => self.mail.apply(mail).await,
                 Inbound::Seq(other) => {
                     tracing::warn!(
                         ?other,
@@ -617,10 +659,23 @@ pub async fn serve_bound(options: HostOptions, listeners: Listeners) -> std::io:
     hooks::listen(&host, listeners.hook)?;
     conns::listen_attach(&host, listeners.attach)?;
     tokio::spawn(Arc::clone(&host).run_inbound(inbound));
+    tokio::spawn(flush_mail(Arc::clone(&host)));
     tokio::spawn(exit_on_terminate(Arc::clone(&host), exit_with_parent));
     #[cfg(feature = "e2e")]
     tokio::spawn(watch_drop_link(Arc::clone(&host)));
     server::serve_http(host).await
+}
+
+/// Send the daemon the agent's receipt records every
+/// [`mail::FLUSH_EVERY`], for the ones no connection carried ahead of its
+/// bytes (a receiver whose connection was lost after it published).
+async fn flush_mail(host: Arc<Host>) {
+    loop {
+        tokio::time::sleep(mail::FLUSH_EVERY).await;
+        if host.carries_mail() {
+            host.mail.flush().await;
+        }
+    }
 }
 
 /// End the agent's process group and exit on `SIGTERM`, `SIGINT`, or — with

@@ -244,6 +244,10 @@ pub struct RemoteStart {
     pub rows: u16,
     pub cols: u16,
     pub role: Option<serde_json::Value>,
+    /// PRD #2662 M3: the daemon's receipt spool instance
+    /// ([`crate::inbox_receipt::ENV_INBOX_SPOOL`]'s value), where the records
+    /// the agent publishes on its host are kept. Never sent to the host.
+    pub receipt_spool: Option<PathBuf>,
 }
 
 impl RemoteLaunch {
@@ -398,7 +402,7 @@ impl RemoteLaunch {
             cols: start.cols,
             role: start.role,
         };
-        let reader = session.start_generation(spec)?;
+        let reader = session.start_generation(spec, start.receipt_spool)?;
         let argv = start
             .command
             .map(|c| vec![std::ffi::OsString::from(c)])
@@ -517,6 +521,12 @@ struct Core {
     /// deck still holds ([`RemoteChild`]) and each restart's
     /// [`SessionHold`]. The last to let go ends the session.
     keepers: Mutex<u32>,
+    /// The link version agreed with the host at the latest attach; `0`
+    /// before the first.
+    link_version: Arc<std::sync::atomic::AtomicU32>,
+    /// PRD #2662 M3: each running generation's receipts
+    /// ([`super::mail::MailLink`]), by generation.
+    mails: Mutex<HashMap<u32, Arc<super::mail::MailLink>>>,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -591,6 +601,8 @@ impl LinkSession {
             conns: Mutex::new(HashMap::new()),
             needs_commands: AtomicBool::new(false),
             keepers: Mutex::new(0),
+            link_version: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            mails: Mutex::new(HashMap::new()),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -659,8 +671,28 @@ impl LinkSession {
         self.core.link_state()
     }
 
-    fn start_generation(&self, spec: StartSpec) -> Result<RemoteReader, AgentPtyError> {
-        *self.core.owner.lock().unwrap_or_else(|e| e.into_inner()) = StatusOwner::of(&spec.env);
+    fn start_generation(
+        &self,
+        spec: StartSpec,
+        receipt_spool: Option<PathBuf>,
+    ) -> Result<RemoteReader, AgentPtyError> {
+        let owner = StatusOwner::of(&spec.env);
+        if let (Some(pane_id), Some(agent_id)) = (owner.pane_id.clone(), owner.agent_id.clone()) {
+            let mail = super::mail::MailLink::new(
+                Arc::clone(&self.core.end),
+                Arc::clone(&self.core.link_version),
+                spec.generation,
+                pane_id,
+                agent_id,
+                receipt_spool,
+            );
+            self.core
+                .mails
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(spec.generation, mail);
+        }
+        *self.core.owner.lock().unwrap_or_else(|e| e.into_inner()) = owner;
         *self
             .core
             .agent_type
@@ -865,6 +897,10 @@ impl Core {
         generation.out = None;
         generation.exit = Some(status);
         drop(gens);
+        self.mails
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&number);
         self.close_conns_of(number);
         self.exited.notify_all();
         self.end.wake_input_waiters();
@@ -1102,6 +1138,7 @@ impl Core {
                 }
                 self.input_window
                     .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
+                self.link_version.store(link, Ordering::SeqCst);
                 self.end.wake_input_waiters();
                 let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
                 match boot.as_deref() {
@@ -1256,6 +1293,7 @@ impl Core {
                     self.to_conn(conn, conns::FromHost::Eof)
                 }
                 Inbound::Seq(Sequenced::ConnClose { conn }) => self.closed_by_host(conn),
+                Inbound::Seq(Sequenced::Mail(mail)) => self.mail_from_host(mail),
                 Inbound::Seq(Sequenced::Event(Event::Gap { lost_from, lost_to })) => {
                     tracing::warn!(lost_from, lost_to, "agent link: the host's log overflowed");
                     let open: Vec<mpsc::Sender<Vec<u8>>> = self

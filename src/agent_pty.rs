@@ -2265,6 +2265,8 @@ fn remote_start(
         rows: opts.rows,
         cols: opts.cols,
         role: membership.and_then(|m| serde_json::to_value(m).ok()),
+        receipt_spool: overlay_value(&opts.env, crate::inbox_receipt::ENV_INBOX_SPOOL)
+            .map(std::path::PathBuf::from),
     }
 }
 

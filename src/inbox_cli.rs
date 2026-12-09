@@ -354,12 +354,13 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
                     crate::inbox_oneshot::report_foreign_socket();
                     return ExitCode::FAILURE;
                 }
-                Opened::Refused(_) | Opened::Unreachable => return ExitCode::SUCCESS,
+                Opened::Refused(reply) => return quiet_or_refused(Some(&reply)),
+                Opened::Unreachable => return quiet_or_refused(None),
             }
         }
         None => match Connection::open(&path, json) {
             Ok(connection) => connection,
-            Err(_) => return ExitCode::SUCCESS,
+            Err(_) => return quiet_or_refused(None),
         },
     };
     let mut grant_ttl = crate::inbox::DEFAULT_ACK_WAIT;
@@ -383,6 +384,10 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
             continue;
         }
         // A refusal, a supersession, an empty batch: nothing to wake for.
+        // Inside an agent host a refusal is said, and fails (below).
+        if reply.refused.is_some() && !reply.superseded {
+            return quiet_or_refused(Some(&reply));
+        }
         match reply.messages {
             Some(messages) if !messages.is_empty() => break messages,
             _ => return ExitCode::SUCCESS,
@@ -423,6 +428,34 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
         // Nothing reached Claude, and the deck was told so.
         ExitCode::FAILURE
     }
+}
+
+/// PRD #2662 M3: how a once-waiter ends when the deck refused it (`reply`)
+/// or could not be reached (`None`). On the daemon's machine it exits 0 with
+/// no output, so a global hook never disturbs a session the deck does not
+/// manage. Beside an agent on an agent host the deck runs the session, and a
+/// waiter that cannot arm leaves its mail to the deck's doorbell: it says
+/// why on stderr and exits 1, so the refusal is seen rather than read as
+/// "no mail".
+#[cfg(unix)]
+fn quiet_or_refused(reply: Option<&InboxWaitReply>) -> ExitCode {
+    if !crate::agent_link::in_agent_host() {
+        return ExitCode::SUCCESS;
+    }
+    let why = match reply {
+        Some(reply) => match (&reply.error, &reply.refused) {
+            (Some(error), Some(code)) => format!("{error} ({code})"),
+            (Some(error), None) => error.clone(),
+            (None, Some(code)) => code.clone(),
+            (None, None) => "no reason given".to_string(),
+        },
+        None => "the deck could not be reached".to_string(),
+    };
+    eprintln!(
+        "dot-agent-deck inbox wait: the deck did not arm this waiter, so its messages wait for `dot-agent-deck inbox fetch`: {}",
+        crate::untrusted_text::display_line(&why, 400)
+    );
+    ExitCode::FAILURE
 }
 
 /// This process's stderr as the descriptor itself, with no buffer between a

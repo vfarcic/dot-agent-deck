@@ -13,6 +13,7 @@
 //! - [`log`]: the sequenced log and its bounds.
 //! - [`session`]: replay and pump over one connection, shared by both ends.
 //! - [`transport`]: the stream under the WebSocket.
+//! - [`mail`]: the deck's mail receipts for an agent on an agent host (M3).
 //! - `remote_pty`: the daemon's side, a PTY whose far end is the link.
 //! - `direct` (`e2e` builds): the direct provisioner, a real agent host on
 //!   the test machine instead of an actor.
@@ -29,6 +30,23 @@
 /// request it is sent; this only lets the command say why at once.
 pub const IN_AGENT_HOST_ENV: &str = "DOT_AGENT_DECK_IN_AGENT_HOST";
 
+/// The pane and agent a generation's start environment names
+/// (`DOT_AGENT_DECK_PANE_ID`, `DOT_AGENT_DECK_AGENT_ID`), each when set and
+/// not empty.
+pub fn remote_pty_owner(env: &[(String, String)]) -> (Option<String>, Option<String>) {
+    let get = |name: &str| {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    (
+        get(crate::agent_pty::DOT_AGENT_DECK_PANE_ID),
+        get(crate::agent_pty::DOT_AGENT_DECK_AGENT_ID),
+    )
+}
+
 /// Whether this process runs beside an agent an agent host started
 /// ([`IN_AGENT_HOST_ENV`]).
 pub fn in_agent_host() -> bool {
@@ -39,6 +57,7 @@ pub fn in_agent_host() -> bool {
 pub mod direct;
 pub mod frame;
 pub mod log;
+pub mod mail;
 #[cfg(unix)]
 pub mod remote_pty;
 pub mod session;

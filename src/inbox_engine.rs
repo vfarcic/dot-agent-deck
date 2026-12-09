@@ -926,10 +926,17 @@ fn issue_to(
         .get(key)
         .and_then(|generation| generation.links.get(&rx))
         .is_some_and(|link| link.verbatim && link.kind == LinkKind::Stream);
+    let remote = crate::agent_link::mail::on_agent_host(&key.0, &key.1);
     for id in ids.iter().take(crate::inbox_prompt::MAX_IDS) {
-        let Some(message) = st.inbox.get(id, &key.0).cloned() else {
+        let Some(mut message) = st.inbox.get(id, &key.0).cloned() else {
             continue;
         };
+        // PRD #2662 M3: the file a long body was saved to is on this machine,
+        // which an agent on an agent host cannot read; a hand-over too long
+        // for its receiver says how much did not fit instead of naming it.
+        if remote {
+            message.spill_path = None;
+        }
         let offer = matches!(message.kind, crate::inbox::MessageKind::Offer { .. });
         let Some(generation) = st.receipts.gens.get_mut(key) else {
             return out;
@@ -1829,6 +1836,9 @@ pub(super) fn note_turn(st: &mut HubState, key: &AgentKey, seen: TurnSeen, now: 
 pub(super) struct Check {
     pub(super) key: AgentKey,
     pub(super) evidence: Arc<Evidence>,
+    /// PRD #2662 M3: the host's copy of the spool, when the generation runs
+    /// on an agent host ([`crate::inbox_receipt::SpoolMirror::covers`]).
+    pub(super) mirror: Option<Arc<dyn crate::inbox_receipt::SpoolMirror>>,
     /// The lapse candidates the spool lookup must clear.
     pub(super) candidates: Vec<LapseCheck>,
     /// The ended messages' fenced attempts the lookup must verify.
@@ -1849,6 +1859,10 @@ pub(super) fn lapse_checks(st: &HubState, now: Instant) -> Vec<Check> {
                 .then(|| Check {
                     key: key.clone(),
                     evidence: Arc::clone(&generation.evidence),
+                    mirror: generation
+                        .spool
+                        .as_ref()
+                        .and_then(|spool| spool.mirror().cloned()),
                     candidates,
                     verify,
                 })

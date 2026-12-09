@@ -26,7 +26,13 @@ use serde::{Deserialize, Serialize};
 ///   ([`Sequenced::ConnOpen`] and the frames after it), full duplex, so the
 ///   deck's commands work from inside the host. A version-2 peer's hooks
 ///   still travel as [`Event::Hook`], status only.
-pub const LINK_VERSION: u32 = 3;
+/// - 4: the deck's mail reaches an agent in the host with its receipts
+///   ([`Sequenced::Mail`]): the daemon mirrors an attempt's caps, revokes and
+///   removals into a receipt spool the host keeps beside the agent, the host
+///   carries back each receipt record the agent publishes there and who
+///   opened each hook connection. A version-3 peer is sent none of it, and
+///   its agent's mail verbs stay refused.
+pub const LINK_VERSION: u32 = 4;
 
 /// The first link version whose host sends [`Frame::InputDone`].
 pub const INPUT_DONE_LINK_VERSION: u32 = 2;
@@ -34,6 +40,10 @@ pub const INPUT_DONE_LINK_VERSION: u32 = 2;
 /// The first link version that carries logical connections
 /// ([`Sequenced::ConnOpen`]): the deck's commands from inside the host.
 pub const COMMANDS_LINK_VERSION: u32 = 3;
+
+/// The first link version that carries the deck's mail with its receipts
+/// ([`Sequenced::Mail`]).
+pub const MAIL_LINK_VERSION: u32 = 4;
 
 /// The oldest link version this build still speaks.
 pub const MIN_LINK_VERSION: u32 = 1;
@@ -70,6 +80,7 @@ const T_CONN_OPEN: u8 = 15;
 const T_CONN_DATA: u8 = 16;
 const T_CONN_EOF: u8 = 17;
 const T_CONN_CLOSE: u8 = 18;
+const T_MAIL: u8 = 19;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -161,6 +172,80 @@ pub enum Sequenced {
     /// Either way: `conn` is over, whatever was in flight (a cancel, a
     /// refusal, a connection that ended without its half-closes).
     ConnClose { conn: u32 },
+    /// Link version 4 and up: the deck's mail receipts ([`Mail`]).
+    Mail(Mail),
+}
+
+/// PRD #2662 M3: what the two ends tell each other about the deck's mail to
+/// an agent in the host. The receipt records themselves are the agent's,
+/// written to the host's spool by the deck's own one-shot receivers; the
+/// daemon checks every one it is carried against the caps it issued.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Mail {
+    /// Daemon→host: attempt `(msg, a, e)` of generation `generation` was
+    /// issued these caps (hex), for the agent's one-shot receiver to read.
+    Caps {
+        generation: u32,
+        msg: String,
+        a: u32,
+        e: u32,
+        handed: String,
+        commit: String,
+    },
+    /// Daemon→host: the attempt is revoked; its receiver must not hand it
+    /// over.
+    Revoke {
+        generation: u32,
+        msg: String,
+        a: u32,
+        e: u32,
+    },
+    /// Daemon→host: the attempt's evidence was reclaimed; its spool files
+    /// go.
+    Remove {
+        generation: u32,
+        msg: String,
+        a: u32,
+        e: u32,
+    },
+    /// Host→daemon: a receipt record the agent published in generation
+    /// `generation`'s spool.
+    Record {
+        generation: u32,
+        msg: String,
+        a: u32,
+        e: u32,
+        stage: crate::inbox_receipt::RecordStage,
+        cap: String,
+    },
+    /// Host→daemon, right after a hook connection's
+    /// [`Sequenced::ConnOpen`]: the process that opened it and its
+    /// ancestry as the host read it at the accept, nearest first, and the
+    /// running agent's own process.
+    Peer {
+        conn: u32,
+        #[serde(default)]
+        root: Option<u32>,
+        #[serde(default)]
+        chain: Vec<PeerProc>,
+    },
+    /// Daemon→host: send every receipt record the agent published so far
+    /// in `generation`'s spool, then [`Mail::Synced`] with the same `n`.
+    Sync { generation: u32, n: u32 },
+    /// Host→daemon: every record published in `generation`'s spool before
+    /// [`Mail::Sync`] `n` reached the host was sent ahead of this.
+    Synced { generation: u32, n: u32 },
+}
+
+/// One process of a hook connection's ancestry ([`Mail::Peer`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerProc {
+    pub pid: u32,
+    pub ppid: u32,
+    /// Its executable, when it could be read.
+    #[serde(default)]
+    pub exe: Option<String>,
 }
 
 impl Sequenced {
@@ -170,6 +255,8 @@ impl Sequenced {
             Sequenced::In(bytes) | Sequenced::Out { bytes, .. } => bytes.len() + 16,
             Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
             Sequenced::ConnData { bytes, .. } => bytes.len() + 16,
+            Sequenced::Mail(Mail::Peer { chain, .. }) => 64 + chain.len() * 96,
+            Sequenced::Mail(_) => 192,
             _ => 64,
         }
     }
@@ -397,6 +484,7 @@ impl Frame {
                     Sequenced::ConnData { .. } => T_CONN_DATA,
                     Sequenced::ConnEof { .. } => T_CONN_EOF,
                     Sequenced::ConnClose { .. } => T_CONN_CLOSE,
+                    Sequenced::Mail(_) => T_MAIL,
                 };
                 out.extend_from_slice(&[ty, 0]);
                 out.extend_from_slice(&seq.to_be_bytes());
@@ -431,6 +519,9 @@ impl Frame {
                     }
                     Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn } => {
                         out.extend_from_slice(&conn.to_be_bytes());
+                    }
+                    Sequenced::Mail(mail) => {
+                        out.extend_from_slice(&serde_json::to_vec(mail).expect("mail serializes"))
                     }
                 }
             }
@@ -482,7 +573,7 @@ impl Frame {
             T_HELLO => Frame::Hello(json_body(ty, body)?),
             T_ATTACH => Frame::Attach(json_body(ty, body)?),
             T_START | T_IN | T_SIGNAL | T_OUT | T_EVENT | T_CONN_OPEN | T_CONN_DATA
-            | T_CONN_EOF | T_CONN_CLOSE => {
+            | T_CONN_EOF | T_CONN_CLOSE | T_MAIL => {
                 let (seq, rest) = split_u64(ty, body)?;
                 let seq_body = match ty {
                     T_START => Sequenced::Start(json_body(ty, rest)?),
@@ -537,6 +628,7 @@ impl Frame {
                             Sequenced::ConnClose { conn }
                         }
                     }
+                    T_MAIL => Sequenced::Mail(json_body(ty, rest)?),
                     _ => Sequenced::Event(json_body(ty, rest)?),
                 };
                 Frame::Seq(seq, seq_body)
@@ -738,6 +830,54 @@ mod tests {
             ),
             Frame::Seq(9, Sequenced::ConnEof { conn: 3 }),
             Frame::Seq(10, Sequenced::ConnClose { conn: u32::MAX }),
+            Frame::Seq(
+                11,
+                Sequenced::Mail(Mail::Caps {
+                    generation: 2,
+                    msg: "m-abcdefgh-0123456789abcdef".into(),
+                    a: 1,
+                    e: 1,
+                    handed: "aa".repeat(16),
+                    commit: "bb".repeat(16),
+                }),
+            ),
+            Frame::Seq(
+                12,
+                Sequenced::Mail(Mail::Record {
+                    generation: 2,
+                    msg: "m".into(),
+                    a: 1,
+                    e: 2,
+                    stage: crate::inbox_receipt::RecordStage::Committed,
+                    cap: "cc".repeat(16),
+                }),
+            ),
+            Frame::Seq(
+                13,
+                Sequenced::Mail(Mail::Peer {
+                    conn: 4,
+                    root: Some(10),
+                    chain: vec![PeerProc {
+                        pid: 12,
+                        ppid: 10,
+                        exe: Some("/bin/sh".into()),
+                    }],
+                }),
+            ),
+            Frame::Seq(
+                14,
+                Sequenced::Mail(Mail::Sync {
+                    generation: 2,
+                    n: 7,
+                }),
+            ),
+            Frame::Seq(
+                15,
+                Sequenced::Mail(Mail::Synced {
+                    generation: 2,
+                    n: 7,
+                }),
+            ),
         ]
     }
 

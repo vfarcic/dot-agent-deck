@@ -94,6 +94,7 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .expect("starts");
     let crate::agent_pty::AgentPty {
@@ -189,6 +190,7 @@ fn a_kill_while_the_link_is_down_ends_the_generation_at_once() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .unwrap();
     assert!(pty.child.try_wait().unwrap().is_none());
@@ -247,6 +249,7 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .expect("starts");
     let crate::agent_pty::AgentPty {
@@ -340,6 +343,7 @@ fn a_refused_hook_takes_no_relay_slot() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .expect("starts");
     let crate::agent_pty::AgentPty {
@@ -485,6 +489,7 @@ fn reconnecting_backs_off_between_dials() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .unwrap();
     std::thread::sleep(Duration::from_secs(2));
@@ -520,6 +525,7 @@ fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .expect("starts");
     let crate::agent_pty::AgentPty {
@@ -736,6 +742,7 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .expect("starts");
     let crate::agent_pty::AgentPty {
@@ -830,6 +837,7 @@ fn a_host_never_reached_ends_the_session_after_the_first_attach_limit() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .unwrap();
     let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(10);
@@ -905,6 +913,7 @@ fn a_slow_identity_is_not_cut_short_by_the_dial_limit() {
             rows: 24,
             cols: 80,
             role: None,
+            receipt_spool: None,
         })
         .expect("starts");
     let crate::agent_pty::AgentPty {
@@ -926,6 +935,7 @@ fn start_command(command: &str) -> RemoteStart {
         rows: 24,
         cols: 80,
         role: None,
+        receipt_spool: None,
     }
 }
 
@@ -1538,6 +1548,7 @@ fn an_old_host_refuses_a_command_capable_role_before_starting_it() {
             serde_json::json!({"kind":"orchestration", "name":"old-team",
             "role_name":"orchestrator", "role_index":0, "is_start_role":true}),
         ),
+        receipt_spool: None,
     });
     let explanation = match result {
         Err(error) => error.to_string(),

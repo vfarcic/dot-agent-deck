@@ -6626,6 +6626,50 @@ enum Evidence {
 /// [`Evidence::Required`] falls back to [`Evidence::BestEffort`] on a
 /// platform without [`crate::platform::proc::ANCESTRY_LOOKUP`], where no
 /// caller could prove anything.
+/// PRD #2662 M3 (decision 6): [`admit_inbox_component`] for a connection
+/// relayed from an agent host, which said who opened it (`remote`): the
+/// host's reading of that process and its ancestry stands in for this
+/// machine's process table, whose pids mean nothing for it, and the agent's
+/// own process is the one the host runs. The host admits only the agent's
+/// uid on its socket, so the peer runs as the agent's user. The rules are
+/// [`admit_component`]'s, unchanged. Without `remote`, the local admission.
+fn admit_inbox_component_from(
+    peer: Option<AcceptedPeer>,
+    remote: Option<&crate::agent_link::mail::RemotePeer>,
+    claimed: Option<u32>,
+    root: Option<u32>,
+    used_as: ComponentUse,
+    evidence: Evidence,
+) -> Result<Option<u32>, ComponentRefusal> {
+    let Some(remote) = remote else {
+        return admit_inbox_component(peer, claimed, root, used_as, evidence);
+    };
+    #[cfg(feature = "e2e")]
+    if std::env::var(ENV_TEST_UNBOUND_COMPONENTS)
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+    {
+        return Ok(claimed);
+    }
+    let Some(pid) = remote.pid() else {
+        return Err(ComponentRefusal::Unidentified);
+    };
+    let parent_of = |p: u32| remote.parent_of(p);
+    admit_component(
+        Some(AcceptedPeer {
+            pid,
+            started: None,
+            same_user: Some(true),
+        }),
+        claimed,
+        remote.root,
+        used_as,
+        evidence,
+        |a, b| crate::platform::proc::descends_from_with(a, b, parent_of),
+        parent_of,
+        |p: u32| remote.executable_of(p),
+    )
+}
+
 fn admit_inbox_component(
     peer: Option<AcceptedPeer>,
     claimed: Option<u32>,
@@ -6851,12 +6895,14 @@ fn still_the_accepted_peer(
 fn mail_taker_admitted(
     registry: &AgentPtyRegistry,
     peer: Option<AcceptedPeer>,
+    remote: Option<&crate::agent_link::mail::RemotePeer>,
     agent_id: &str,
     verb: &str,
     pane_id: &str,
 ) -> Result<(), ComponentRefusal> {
-    let admitted = admit_inbox_component(
+    let admitted = admit_inbox_component_from(
         peer,
+        remote,
         None,
         registry.child_pid(agent_id),
         ComponentUse::Cli,
@@ -7688,6 +7734,15 @@ async fn run_hook_loop_with_limits(
                         crate::platform::peercred::peer_pid(&stream).ok(),
                         crate::platform::peercred::peer_is_same_user(&stream),
                     );
+                    // PRD #2662 M3: a connection this daemon's own process
+                    // made is one relayed from an agent host
+                    // (`agent_link::remote_pty::conns`), whose first line may
+                    // say who opened it there. Taken from no other peer and
+                    // on no other line: an agent's own lines reach this
+                    // socket only after it, through the relay's filter.
+                    let relayed = peer_pid.is_some_and(|peer| peer.pid == std::process::id());
+                    let mut remote_peer: Option<crate::agent_link::mail::RemotePeer> = None;
+                    let mut first_line = true;
                     // PRD #1666 part 3 (Q35-14b): the connection's descriptor,
                     // for an editor helper's `SO_PEERPIDFD` and for what is
                     // pending on it at its read deadline. Used only by
@@ -7831,6 +7886,14 @@ async fn run_hook_loop_with_limits(
                         // writes its line after it sent the newer report, and
                         // an accept-time witness would let that signal be
                         // applied over it.
+                        if std::mem::take(&mut first_line)
+                            && relayed
+                            && let Some(remote) =
+                                crate::agent_link::mail::RemotePeer::from_line(&line)
+                        {
+                            remote_peer = Some(remote);
+                            continue;
+                        }
                         let line_read_at = std::time::Instant::now();
                         // Issue #1664: a raw event waits for the events of its
                         // session or pane accepted ahead of it, and holds its
@@ -8212,8 +8275,9 @@ async fn run_hook_loop_with_limits(
                                         }
                                         continue;
                                     }
-                                    let admitted = admit_inbox_component(
+                                    let admitted = admit_inbox_component_from(
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         req.pid,
                                         pty_registry.child_pid(&agent_id),
                                         ComponentUse::Receiver,
@@ -8268,8 +8332,13 @@ async fn run_hook_loop_with_limits(
                                     // idle timeout: a waiter is idle by design, and
                                     // the waiter pool bounds it instead.
                                     drop(permit.take());
-                                    let background_origin =
-                                        waiter_background_origin(&req, instance, &PLATFORM_LOOKUPS);
+                                    // A remote receiver's pids are its host's:
+                                    // this machine's table says nothing of them.
+                                    let background_origin = if remote_peer.is_some() {
+                                        None
+                                    } else {
+                                        waiter_background_origin(&req, instance, &PLATFORM_LOOKUPS)
+                                    };
                                     if let Some(origin) = background_origin {
                                         info!(
                                             pane_id = %escape_id_for_log(&req.pane_id),
@@ -8320,8 +8389,9 @@ async fn run_hook_loop_with_limits(
                                     // positive evidence as arming a waiter: an
                                     // unproven one could pin a dead process and
                                     // lock the real integration out.
-                                    let admitted = admit_inbox_component(
+                                    let admitted = admit_inbox_component_from(
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         req.pid,
                                         pty_registry.child_pid(&agent_id),
                                         ComponentUse::Receiver,
@@ -8476,6 +8546,7 @@ async fn run_hook_loop_with_limits(
                                         if let Err(refusal) = mail_taker_admitted(
                                             &pty_registry,
                                             peer_pid,
+                                            remote_peer.as_ref(),
                                             &agent_id,
                                             "inbox_fetch",
                                             &req.pane_id,
@@ -8529,6 +8600,7 @@ async fn run_hook_loop_with_limits(
                                     let reply = match mail_taker_admitted(
                                         &pty_registry,
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         &agent_id,
                                         "inbox_fetch",
                                         &req.pane_id,
@@ -8570,6 +8642,7 @@ async fn run_hook_loop_with_limits(
                                     let admitted = mail_taker_admitted(
                                         &pty_registry,
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         &agent_id,
                                         "inbox_committed",
                                         &req.pane_id,
@@ -8641,8 +8714,9 @@ async fn run_hook_loop_with_limits(
                                     // other agents or move a job between them,
                                     // as part 3 (R-1) widened it: only a member
                                     // of the pane may use its token.
-                                    if let Err(refusal) = admit_inbox_component(
+                                    if let Err(refusal) = admit_inbox_component_from(
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         None,
                                         pty_registry.child_pid(&agent_id),
                                         ComponentUse::Cli,
@@ -9518,6 +9592,7 @@ async fn run_hook_loop_with_limits(
                                         Some(agent_id) => match mail_taker_admitted(
                                             &pty_registry,
                                             peer_pid,
+                                            remote_peer.as_ref(),
                                             agent_id,
                                             "ack",
                                             &signal.pane_id,
@@ -9556,6 +9631,7 @@ async fn run_hook_loop_with_limits(
                                         mail_taker_admitted(
                                             &pty_registry,
                                             peer_pid,
+                                            remote_peer.as_ref(),
                                             agent,
                                             "get_seed",
                                             &req.pane_id,

@@ -30,7 +30,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 
 use super::{Core, RELAYS, StatusOwner};
-use crate::agent_link::frame::{CONN_CHUNK, ConnKind, MAX_HOOK_BYTES, Sequenced};
+use crate::agent_link::frame::{
+    CONN_CHUNK, ConnKind, MAIL_LINK_VERSION, MAX_HOOK_BYTES, Mail, Sequenced,
+};
+use crate::agent_link::mail::RemotePeer;
 use crate::control_plane::BoundCaller;
 
 /// The daemon's AGENT attach endpoint as a service: serve the attach
@@ -52,9 +55,10 @@ pub const CONN_LIFETIME: Duration = crate::agent_host::conns::CONN_LIFETIME;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The hook messages an agent on an agent host may send the deck: the
-/// orchestration commands, its report and its card. The rest — the inbox's
-/// receiver verbs, acknowledgements, the input mode, the composer, the seed,
-/// the fleet view — are refused for now.
+/// orchestration commands, its report and its card, and (on link version
+/// [`MAIL_LINK_VERSION`] and later) [`MAIL_COMMANDS`]. The rest —
+/// acknowledgements, the stream waiters, the input mode, the composer, the
+/// seed, the fleet view — are refused for now.
 pub const COMMANDS: &[&str] = &[
     "delegate",
     "work_done",
@@ -65,6 +69,22 @@ pub const COMMANDS: &[&str] = &[
     "restart_role",
     "spawn_role",
     "card_publish",
+];
+
+/// What a refusal of a request naming a folder says.
+/// PRD #2662 M3: the inbox's one-shot receiver verbs, which an agent on an
+/// agent host sends once its host keeps a receipt spool beside it (link
+/// version [`MAIL_LINK_VERSION`] and later): whether the deck serves
+/// receipts, Claude's once-waiter, a fetch, a prompt's commits, and the
+/// agent's own list. After a waiter's or a fetch's line, the connection
+/// carries that receiver's controls ([`crate::event::InboxStreamControl`]),
+/// and only those.
+pub const MAIL_COMMANDS: &[&str] = &[
+    "inbox_receipts",
+    "inbox_receipt_wait",
+    "inbox_receipt_fetch",
+    "inbox_committed",
+    "inbox_list",
 ];
 
 /// What a refusal of a request naming a folder says.
@@ -79,6 +99,8 @@ pub const NOT_FROM_ACTOR: &str =
 pub(super) enum FromHost {
     Data(Vec<u8>),
     Eof,
+    /// Who opened it, as the host read it ([`Mail::Peer`]).
+    Peer(RemotePeer),
 }
 
 /// One open connection, as the session's table keeps it.
@@ -169,7 +191,9 @@ impl Core {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let filter = (kind == ConnKind::Hook).then(|| LineFilter::new(owner, agent_type));
+        let mail = self.link_version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION;
+        let filter =
+            (kind == ConnKind::Hook).then(|| LineFilter::new(owner, agent_type).mail(mail));
         tokio::spawn(relay(
             Arc::clone(self),
             conn,
@@ -179,6 +203,44 @@ impl Core {
             handle,
             permit,
         ));
+    }
+
+    /// PRD #2662 M3: what the host tells the daemon about its agent's mail.
+    pub(super) fn mail_from_host(&self, mail: Mail) {
+        let link = |generation: u32| {
+            self.mails
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&generation)
+                .cloned()
+        };
+        match mail {
+            Mail::Record {
+                generation,
+                msg,
+                a,
+                e,
+                stage,
+                cap,
+            } => match link(generation) {
+                Some(link) => link.record(generation, &msg, a, e, stage, &cap),
+                None => tracing::debug!(
+                    generation,
+                    "agent link: dropped a receipt record of a generation that is not running"
+                ),
+            },
+            Mail::Synced { generation, n } => {
+                if let Some(link) = link(generation) {
+                    link.synced(n);
+                }
+            }
+            Mail::Peer { conn, root, chain } => {
+                self.to_conn(conn, FromHost::Peer(RemotePeer { root, chain }))
+            }
+            Mail::Caps { .. } | Mail::Revoke { .. } | Mail::Remove { .. } | Mail::Sync { .. } => {
+                tracing::warn!("agent link: the host sent mail only the daemon sends");
+            }
+        }
     }
 
     /// The host's bytes or half-close for `conn`. Never waits: a relay too
@@ -281,6 +343,9 @@ async fn relay(
         // and dropped, and this is delivered after the daemon's answers.
         let mut refusal: Option<Vec<u8>> = None;
         let mut refused = false;
+        // Who opened the connection, when the host said: the first line the
+        // daemon's hook socket reads.
+        let mut peer: Option<Vec<u8>> = None;
         let mut buf = vec![0u8; CONN_CHUNK];
         while !(host_done && local_done) {
             let reading = async {
@@ -294,6 +359,14 @@ async fn relay(
                     let (bytes, last) = match item {
                         Some(FromHost::Data(bytes)) => (bytes, false),
                         Some(FromHost::Eof) => (Vec::new(), true),
+                        Some(FromHost::Peer(remote)) => {
+                            // Only before anything went to the daemon, and
+                            // only on a hook connection.
+                            if halves.is_none() && filter.is_some() {
+                                peer = remote.line();
+                            }
+                            continue;
+                        }
                         None => return Err("the connection was closed".to_string()),
                     };
                     if !refused {
@@ -305,7 +378,16 @@ async fn relay(
                             if halves.is_none() {
                                 let local = local.take().expect("connected once");
                                 let stream = local.connect().await.map_err(|e| e.to_string())?;
-                                halves = Some(stream.into_split());
+                                let mut split = stream.into_split();
+                                // Only for a connection that opens with a
+                                // mail verb, the one use the daemon has for
+                                // it: a status connection goes as before.
+                                if let Some(line) = peer.take()
+                                    && opens_with_mail(&out.forward)
+                                {
+                                    split.1.write_all(&line).await.map_err(|e| e.to_string())?;
+                                }
+                                halves = Some(split);
                             }
                             let (_, write) = halves.as_mut().expect("connected");
                             write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
@@ -367,6 +449,20 @@ async fn relay(
     }
 }
 
+/// Whether the first line of `forward` is one of [`MAIL_COMMANDS`].
+fn opens_with_mail(forward: &[u8]) -> bool {
+    let first = forward.split(|b| *b == b'\n').next().unwrap_or_default();
+    serde_json::from_slice::<serde_json::Value>(first)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message_type")
+                .and_then(|t| t.as_str())
+                .map(|t| MAIL_COMMANDS.contains(&t))
+        })
+        .unwrap_or(false)
+}
+
 /// The daemon's side is done: the refusal's answer, if any, then the
 /// half-close.
 async fn finish(
@@ -404,6 +500,11 @@ pub(crate) struct LineFilter {
     owner: StatusOwner,
     agent_type: Option<String>,
     partial: Vec<u8>,
+    /// Whether [`MAIL_COMMANDS`] go too (link version
+    /// [`MAIL_LINK_VERSION`] and later).
+    mail: bool,
+    /// A receiver's request went: every later line is one of its controls.
+    controls: bool,
 }
 
 impl LineFilter {
@@ -412,7 +513,15 @@ impl LineFilter {
             owner,
             agent_type,
             partial: Vec::new(),
+            mail: false,
+            controls: false,
         }
+    }
+
+    /// Let [`MAIL_COMMANDS`] through too.
+    pub(crate) fn mail(mut self, mail: bool) -> Self {
+        self.mail = mail;
+        self
     }
 
     /// Take `bytes`; `last` when the host half-closed, so an unterminated
@@ -438,9 +547,19 @@ impl LineFilter {
                     return out;
                 }
             };
-            match classify_line(&line, &self.owner, self.agent_type.as_deref()) {
+            let sorted = if self.controls {
+                control_line(&line)
+            } else {
+                classify_with(&line, &self.owner, self.agent_type.as_deref(), self.mail)
+            };
+            match sorted {
                 Line::Skip => {}
-                Line::Forward(bytes) => out.forward.extend_from_slice(&bytes),
+                Line::Forward(bytes) => {
+                    if !self.controls && opens_receiver(&bytes) {
+                        self.controls = true;
+                    }
+                    out.forward.extend_from_slice(&bytes)
+                }
                 Line::Drop(why) => tracing::warn!(
                     refused = %why,
                     "agent link: dropped a status event from an agent in Substrate"
@@ -472,8 +591,52 @@ pub(crate) enum Line {
     Refuse { reply: Option<Vec<u8>>, why: String },
 }
 
+/// Whether the forwarded line `bytes` is a receiver's request, after which
+/// its connection carries that receiver's controls.
+fn opens_receiver(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|value| {
+        matches!(
+            value.get("message_type").and_then(|t| t.as_str()),
+            Some("inbox_receipt_wait" | "inbox_receipt_fetch")
+        )
+    })
+}
+
+/// One line of a receiver's controls: forwarded as the control it parses
+/// as, and nothing else.
+fn control_line(line: &[u8]) -> Line {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Line::Skip;
+    }
+    let parsed = serde_json::from_slice::<serde_json::Value>(line)
+        .ok()
+        .filter(|value| value.is_object() && value.get("message_type").is_none())
+        .and_then(|value| serde_json::from_value::<crate::event::InboxStreamControl>(value).ok());
+    match parsed.and_then(|control| serde_json::to_vec(&control).ok()) {
+        Some(mut bytes) => {
+            bytes.push(b'\n');
+            Line::Forward(bytes)
+        }
+        None => Line::Refuse {
+            reply: None,
+            why: "a receiver's connection carrying something other than its controls".into(),
+        },
+    }
+}
+
 /// Sort one line of a hook connection from an agent on an agent host.
+#[cfg(test)]
 pub(crate) fn classify_line(line: &[u8], owner: &StatusOwner, agent_type: Option<&str>) -> Line {
+    classify_with(line, owner, agent_type, false)
+}
+
+/// [`classify_line`], letting [`MAIL_COMMANDS`] through when `mail`.
+pub(crate) fn classify_with(
+    line: &[u8],
+    owner: &StatusOwner,
+    agent_type: Option<&str>,
+    mail: bool,
+) -> Line {
     if line.iter().all(u8::is_ascii_whitespace) {
         return Line::Skip;
     }
@@ -517,7 +680,7 @@ pub(crate) fn classify_line(line: &[u8], owner: &StatusOwner, agent_type: Option
         });
         Line::Refuse { reply, why }
     };
-    if !COMMANDS.contains(&kind.as_str()) {
+    if !COMMANDS.contains(&kind.as_str()) && !(mail && MAIL_COMMANDS.contains(&kind.as_str())) {
         return refuse(
             &value,
             format!("message_type {}", super::short_name(&kind)),

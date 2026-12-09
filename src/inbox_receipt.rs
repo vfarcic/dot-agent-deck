@@ -528,6 +528,37 @@ pub struct GenerationSpool {
     rec: fsdir::TrustedDir,
     caps: fsdir::TrustedDir,
     revoked: fsdir::TrustedDir,
+    /// PRD #2662 M3: where an agent in an agent host reads its receipts
+    /// from. The daemon keeps its own spool for such an agent as for a local
+    /// one; what it writes for the agent to read (caps, revoke markers, and
+    /// their removal) is also carried to the host's spool, which the agent's
+    /// own receivers use. `None` for a local agent and on a component's side.
+    mirror: Option<std::sync::Arc<dyn SpoolMirror>>,
+}
+
+impl std::fmt::Debug for dyn SpoolMirror {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpoolMirror(..)")
+    }
+}
+
+/// PRD #2662 M3: the far copy of a generation's spool, on the agent host the
+/// agent runs on ([`GenerationSpool::with_mirror`]). Each write is queued in
+/// order with what the daemon sends the agent next, so the caps of a batch
+/// reach the host's spool before the batch reaches the agent.
+pub trait SpoolMirror: Send + Sync {
+    /// An attempt's caps, for the agent's receiver to read.
+    fn caps(&self, msg: &str, a: u32, e: u32, caps: &AttemptCaps) -> io::Result<()>;
+    /// An attempt's revoke marker.
+    fn revoke(&self, msg: &str, a: u32, e: u32) -> io::Result<()>;
+    /// An attempt's files go.
+    fn remove(&self, msg: &str, a: u32, e: u32) -> io::Result<()>;
+    /// Whether every record the agent published before attempt `(msg, a,
+    /// e)` lapsed has reached this daemon, so a missing one is absent rather
+    /// than still on its way. Asked at `now`, every time a lapse check of the
+    /// attempt finds no record; answers no and asks the host until a sync
+    /// the daemon sent no earlier than the first such ask has come back.
+    fn covers(&self, msg: &str, a: u32, e: u32, now: std::time::Instant) -> bool;
 }
 
 impl GenerationSpool {
@@ -573,7 +604,19 @@ impl GenerationSpool {
             rec: generation.child("rec", create)?,
             caps: generation.child("caps", create)?,
             revoked: generation.child("revoked", create)?,
+            mirror: None,
         })
+    }
+
+    /// PRD #2662 M3: this spool, with its writes for the agent carried to an
+    /// agent host's copy too.
+    pub fn with_mirror(self, mirror: Option<std::sync::Arc<dyn SpoolMirror>>) -> Self {
+        Self { mirror, ..self }
+    }
+
+    /// The far copy, when the agent runs on an agent host.
+    pub fn mirror(&self) -> Option<&std::sync::Arc<dyn SpoolMirror>> {
+        self.mirror.as_ref()
     }
 
     /// A record temp, owner-only before any byte is written to it (on
@@ -605,7 +648,11 @@ impl GenerationSpool {
     /// exact `(msg, A, e)`.
     pub fn write_caps(&self, msg: &str, a: u32, e: u32, caps: &AttemptCaps) -> io::Result<()> {
         let text = format!("{}\n{}\n", caps.handed.hex(), caps.commit.hex());
-        write_linked(&self.caps, &attempt_name(msg, a, e)?, text.as_bytes())
+        write_linked(&self.caps, &attempt_name(msg, a, e)?, text.as_bytes())?;
+        match &self.mirror {
+            Some(mirror) => mirror.caps(msg, a, e, caps),
+            None => Ok(()),
+        }
     }
 
     /// Read an attempt's caps, found by its exact `(msg, A, e)` and never by
@@ -626,14 +673,21 @@ impl GenerationSpool {
 
     /// Mark an attempt revoked (§3). Marking it twice is not an error.
     pub fn write_revoke(&self, msg: &str, a: u32, e: u32) -> io::Result<()> {
-        match self
+        let local = match self
             .revoked
             .create_new_owner_only(&attempt_name(msg, a, e)?)
         {
             Ok(_) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error),
-        }
+        };
+        // The far marker goes whatever became of the near one: it is the one
+        // the agent's receiver reads.
+        let far = match &self.mirror {
+            Some(mirror) => mirror.revoke(msg, a, e),
+            None => Ok(()),
+        };
+        local.and(far)
     }
 
     /// Remove every spool file of one attempt — its two records, its caps
@@ -658,6 +712,9 @@ impl GenerationSpool {
         }
         gone(self.caps.remove_file(&attempt));
         gone(self.revoked.remove_file(&attempt));
+        if let Some(mirror) = &self.mirror {
+            gone(mirror.remove(msg, a, e));
+        }
         first.map_or(Ok(()), Err)
     }
 

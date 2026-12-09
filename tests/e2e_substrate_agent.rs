@@ -114,6 +114,7 @@ fn host_001_first_attach_starts_and_reconnect_resumes_the_same_process() {
             rows: 24,
             cols: 100,
             role: None,
+            receipt_spool: None,
         })
         .unwrap();
     let initial = wait_status(&host.dir, "the first attach starts generation one", |s| {

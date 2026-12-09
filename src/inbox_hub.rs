@@ -635,6 +635,11 @@ struct HubState {
     exited_ledgers: Vec<DelegateLedger>,
     /// Ids minted for a delegated task that is not yet posted, nor abandoned.
     pending_posts: HashSet<String>,
+    /// PRD #2662 M3: why a pending post was given up, when its dispatch said
+    /// ([`InboxHub::abandon_post_because`]), until the `delegate` waiting on
+    /// it takes the reason ([`InboxHub::take_abandon_reasons`]). Bounded to
+    /// [`MAX_ABANDON_REASONS`], oldest first out.
+    abandon_reasons: std::collections::VecDeque<(String, String)>,
     /// PRD #1666 §2.8: where a recipient's card is told a message could not
     /// reach it — the daemon's delivery-notice channel, installed by
     /// [`InboxHub::set_card_notice_sink`]. Nothing is owed while it is unset.
@@ -1020,6 +1025,7 @@ impl InboxHub {
                 rings: HashMap::new(),
                 exited_ledgers: Vec::new(),
                 pending_posts: std::collections::HashSet::new(),
+                abandon_reasons: std::collections::VecDeque::new(),
                 card_notice_sink: None,
                 owed_card_notices: Vec::new(),
                 late_acks: HashMap::new(),
@@ -1647,6 +1653,37 @@ impl InboxHub {
         if removed {
             self.changed.notify_waiters();
         }
+    }
+
+    /// PRD #2662 M3: [`Self::abandon_post`], saying why the task under `id`
+    /// will not be posted, for the `delegate` reply that names it.
+    pub fn abandon_post_because(&self, id: &str, reason: &str) {
+        if let Some(mut st) = self.lock_in_drop(crate::lock_rank::OnPoison::Recover)
+            && st.pending_posts.contains(id)
+        {
+            if st.abandon_reasons.len() >= MAX_ABANDON_REASONS {
+                st.abandon_reasons.pop_front();
+            }
+            st.abandon_reasons
+                .push_back((id.to_string(), reason.to_string()));
+        }
+        self.abandon_post(id);
+    }
+
+    /// PRD #2662 M3: the reasons given for those of `ids` whose posts were
+    /// given up ([`Self::abandon_post_because`]), each taken once.
+    pub fn take_abandon_reasons(&self, ids: &[String]) -> Vec<(String, String)> {
+        let mut st = self.lock();
+        let mut taken = Vec::new();
+        st.abandon_reasons.retain(|(id, reason)| {
+            if ids.contains(id) {
+                taken.push((id.clone(), reason.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        taken
     }
 
     /// PRD #1666 S5: wait, at most `bound`, until none of `ids` is still a
@@ -3449,9 +3486,12 @@ impl InboxHub {
     ) -> Option<Result<Arc<crate::inbox_receipt::GenerationSpool>, String>> {
         let spool = self.lock().spool.clone()?;
         let (pane, agent) = spool_names(pane_id, agent_id);
+        // PRD #2662 M3: an agent on an agent host reads its receipts from a
+        // spool beside it, which this one's writes for it are carried to.
+        let mirror = crate::agent_link::mail::mirror_for(pane_id, agent_id);
         Some(
             off_the_executor(|| spool.generation(&pane, &agent))
-                .map(Arc::new)
+                .map(|generation| Arc::new(generation.with_mirror(mirror)))
                 .map_err(|error| error.to_string()),
         )
     }
@@ -3870,12 +3910,23 @@ impl InboxHub {
                             break;
                         }
                     }
+                    // PRD #2662 M3: an agent on an agent host publishes its
+                    // records there, so a missing one is absent only once
+                    // the host has sent every record it held when asked
+                    // after this check first wondered. Asked before the
+                    // lookup, so whatever that answer covers is already in
+                    // this spool when the lookup runs.
+                    let mirror = check.mirror.clone();
+                    let asked_at = clock();
                     for (candidate, verify) in check
                         .candidates
                         .into_iter()
                         .map(|c| (c, false))
                         .chain(check.verify.into_iter().map(|c| (c, true)))
                     {
+                        let covered = mirror.as_ref().is_none_or(|mirror| {
+                            mirror.covers(&candidate.id, candidate.a, candidate.e, asked_at)
+                        });
                         match scanner.commit_presence(
                             store,
                             &candidate.id,
@@ -3887,6 +3938,7 @@ impl InboxHub {
                                 candidate.a,
                                 candidate.e,
                             )),
+                            Presence::Absent if !covered => {}
                             Presence::Absent if verify => found.verified.push(candidate),
                             Presence::Absent => found.cleared.push(candidate),
                             Presence::Unknown => {}
@@ -6299,6 +6351,10 @@ pub fn compose_late_ack_notice(message_id: &str, role: &str, report: LateAckRepo
 /// of its two envelopes leaves around [`AGENT_FRAMING`]
 /// ([`crate::inbox_prompt::json_room`]), as each hook asks the deck for it. A
 /// message that renders within it reaches every agent whole.
+/// PRD #2662 M3: the most reasons for given-up posts kept for `delegate`
+/// replies not yet sent ([`InboxHub::abandon_post_because`]).
+const MAX_ABANDON_REASONS: usize = 256;
+
 pub fn tightest_hand_over() -> InboxBudget {
     let limit = InboxComponent::CodexHooks.inline_budget().limit();
     let room = crate::inbox_prompt::codex_envelopes()

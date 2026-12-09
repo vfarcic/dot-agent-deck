@@ -1,0 +1,464 @@
+//! PRD #2662 M3 (decision 6): the daemon's side of the deck's mail to an
+//! agent on an agent host — its receipts.
+//!
+//! A local agent's receivers (Claude's waiter, its prompt hook, `inbox
+//! fetch`) read each attempt's caps and revoke marker from the generation's
+//! receipt spool and publish their cap-bound `handed`/`committed` records
+//! into it, where the daemon reads them back. An agent on an agent host has
+//! a spool of its own beside it, which the host keeps
+//! ([`crate::agent_host::mail`]); nothing names a path on the daemon's
+//! machine to it. This module joins the two:
+//!
+//! - the daemon still keeps its own spool for the generation, and every
+//!   write it makes there for the agent to read — an attempt's caps, a revoke
+//!   marker, an attempt's removal — is also queued on the link
+//!   ([`MailLink`], the generation spool's [`SpoolMirror`]), in order with
+//!   whatever the daemon sends the agent next, so the caps of a batch reach
+//!   the host's spool before the batch reaches the agent;
+//! - each record the agent publishes on the host comes back
+//!   ([`Mail::Record`]) and is written into the daemon's spool of the
+//!   generation the link started ([`MailLink::record`]), where the receipt
+//!   engine admits it only on the cap it issued for that exact attempt, as
+//!   it admits a local agent's;
+//! - before the engine takes a missing record as absence, it asks the host
+//!   for everything published so far ([`Mail::Sync`]) and waits for its
+//!   answer ([`Mail::Synced`]): a record still on its way is never read as a
+//!   delivery that did not happen. While the link is cut no answer comes,
+//!   and the attempt stays uncertain.
+//!
+//! A revoke the daemon issued stays issued: a record that arrives after it
+//! goes into the spool as a late record does locally, under the same
+//! correction rules, and no record removes a revoke marker. A stage claim on
+//! a connection is never a record: only a record on the attempt's own cap is.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use super::frame::{MAIL_LINK_VERSION, Mail, PeerProc, Sequenced};
+use super::session::LinkEnd;
+use crate::inbox_receipt::{AttemptCaps, Cap, GenerationSpool, RecordKey, SpoolMirror};
+
+/// The far copy of one generation's spool, on the host its agent runs on.
+pub struct MailLink {
+    end: Arc<LinkEnd>,
+    /// The link version agreed with the host, `0` before the first attach.
+    version: Arc<AtomicU32>,
+    generation: u32,
+    pane_id: String,
+    agent_id: String,
+    /// The daemon's spool instance (`ENV_INBOX_SPOOL`'s value), where the
+    /// host's records are written; `None` when the daemon runs without one.
+    instance: Option<PathBuf>,
+    sync: Mutex<SyncState>,
+}
+
+#[derive(Default)]
+struct SyncState {
+    /// The last [`Mail::Sync`] number sent.
+    next: u32,
+    /// Each sync sent and not answered yet, by number, with when it went.
+    sent: HashMap<u32, Instant>,
+    /// When the newest sync that was answered went.
+    answered: Option<Instant>,
+    /// When a lapse check first asked about each attempt.
+    asked: HashMap<(String, u32, u32), Instant>,
+}
+
+/// How many attempts' first asks one generation remembers; past it the
+/// oldest are forgotten, which only makes their next ask wait for a newer
+/// sync.
+const MAX_ASKED: usize = 4096;
+
+impl std::fmt::Debug for MailLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailLink")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MailLink {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        end: Arc<LinkEnd>,
+        version: Arc<AtomicU32>,
+        generation: u32,
+        pane_id: String,
+        agent_id: String,
+        instance: Option<PathBuf>,
+    ) -> Arc<Self> {
+        let link = Arc::new(Self {
+            end,
+            version,
+            generation,
+            pane_id,
+            agent_id,
+            instance,
+            sync: Mutex::new(SyncState::default()),
+        });
+        registry().insert(
+            (link.pane_id.clone(), link.agent_id.clone()),
+            Arc::downgrade(&link),
+        );
+        link
+    }
+
+    /// Whether the host takes the deck's mail: link version
+    /// [`MAIL_LINK_VERSION`] or later.
+    pub fn carried(&self) -> bool {
+        self.version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION
+    }
+
+    fn push(&self, mail: Mail) -> io::Result<()> {
+        if !self.carried() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the agent host does not take the deck's mail",
+            ));
+        }
+        self.end
+            .push(Sequenced::Mail(mail))
+            .map(|_| ())
+            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e.to_string()))
+    }
+
+    /// This generation's number on its link.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// The host sent a record the agent published in `generation`'s spool:
+    /// write it into the daemon's spool of this generation, where the
+    /// receipt engine admits it only on the cap it issued. A record for
+    /// another generation, or one that is not a record, is dropped.
+    pub fn record(
+        &self,
+        generation: u32,
+        msg: &str,
+        a: u32,
+        e: u32,
+        stage: crate::inbox_receipt::RecordStage,
+        cap: &str,
+    ) {
+        if generation != self.generation {
+            tracing::warn!(
+                generation,
+                ours = self.generation,
+                "agent link: dropped a receipt record for another generation"
+            );
+            return;
+        }
+        let Some(instance) = self.instance.as_deref() else {
+            return;
+        };
+        let Some(cap) = Cap::from_hex(cap) else {
+            tracing::warn!("agent link: dropped a receipt record with a malformed cap");
+            return;
+        };
+        let key = RecordKey {
+            msg: msg.to_string(),
+            a,
+            e,
+            stage,
+        };
+        let written = GenerationSpool::open(
+            instance,
+            &crate::inbox::encode_token(&self.pane_id),
+            &crate::inbox::encode_token(&self.agent_id),
+        )
+        .and_then(|spool| spool.publish(&key, &cap));
+        match written {
+            Ok(()) => {}
+            // Sent again (a sync after the record already came): the first
+            // one stands, as a record never changes.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => tracing::warn!(
+                %error,
+                "agent link: could not keep a receipt record from an agent in Substrate"
+            ),
+        }
+    }
+
+    /// The host answered sync `n`: every record published before it went
+    /// is in the daemon's spool now.
+    pub fn synced(&self, n: u32) {
+        let mut sync = self.lock_sync();
+        if let Some(sent) = sync.sent.remove(&n) {
+            // Syncs are answered in order; any older one still waiting was
+            // overtaken by this answer.
+            sync.sent.retain(|_, at| *at > sent);
+            if sync.answered.is_none_or(|answered| answered < sent) {
+                sync.answered = Some(sent);
+            }
+        }
+    }
+
+    fn lock_sync(&self) -> std::sync::MutexGuard<'_, SyncState> {
+        self.sync.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl SpoolMirror for MailLink {
+    fn caps(&self, msg: &str, a: u32, e: u32, caps: &AttemptCaps) -> io::Result<()> {
+        self.push(Mail::Caps {
+            generation: self.generation,
+            msg: msg.to_string(),
+            a,
+            e,
+            handed: caps.handed.hex(),
+            commit: caps.commit.hex(),
+        })
+    }
+
+    fn revoke(&self, msg: &str, a: u32, e: u32) -> io::Result<()> {
+        self.push(Mail::Revoke {
+            generation: self.generation,
+            msg: msg.to_string(),
+            a,
+            e,
+        })
+    }
+
+    fn remove(&self, msg: &str, a: u32, e: u32) -> io::Result<()> {
+        self.lock_sync().asked.remove(&(msg.to_string(), a, e));
+        if !self.carried() {
+            return Ok(());
+        }
+        self.push(Mail::Remove {
+            generation: self.generation,
+            msg: msg.to_string(),
+            a,
+            e,
+        })
+    }
+
+    fn covers(&self, msg: &str, a: u32, e: u32, now: Instant) -> bool {
+        let mut sync = self.lock_sync();
+        let key = (msg.to_string(), a, e);
+        if !sync.asked.contains_key(&key) && sync.asked.len() >= MAX_ASKED {
+            let oldest = sync
+                .asked
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                sync.asked.remove(&oldest);
+            }
+        }
+        let first = *sync.asked.entry(key.clone()).or_insert(now);
+        if sync.answered.is_some_and(|answered| answered >= first) {
+            sync.asked.remove(&key);
+            return true;
+        }
+        // One sync in flight that went after the first ask is enough.
+        if sync.sent.values().any(|at| *at >= first) {
+            return false;
+        }
+        sync.next = sync.next.wrapping_add(1);
+        let n = sync.next;
+        drop(sync);
+        let pushed = self.push(Mail::Sync {
+            generation: self.generation,
+            n,
+        });
+        if pushed.is_ok() {
+            self.lock_sync().sent.insert(n, now);
+        }
+        false
+    }
+}
+
+impl Drop for MailLink {
+    fn drop(&mut self) {
+        let mut registry = registry();
+        let key = (self.pane_id.clone(), self.agent_id.clone());
+        if registry.get(&key).is_some_and(|w| w.strong_count() == 0) {
+            registry.remove(&key);
+        }
+    }
+}
+
+/// PRD #2662 M3: the process that opened a hook connection on an agent
+/// host, as the host read it at the accept: its pid there, the agent's own
+/// process, and the ancestry between, nearest first. The daemon's hook
+/// socket is told it on the connection's first line ([`PEER_LINE_TYPE`]),
+/// and decides with it whom it admits as the agent's receiver, as it decides
+/// with its own process table for a local agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RemotePeer {
+    pub root: Option<u32>,
+    pub chain: Vec<PeerProc>,
+}
+
+/// The `message_type` of the line a relay writes first on a hook
+/// connection whose host said who opened it. The daemon's hook socket takes
+/// it only as the first line of a connection its own process made.
+pub const PEER_LINE_TYPE: &str = "agent_link_peer";
+
+impl RemotePeer {
+    /// The line that tells the daemon's hook socket.
+    pub fn line(&self) -> Option<Vec<u8>> {
+        let mut value = serde_json::to_value(self).ok()?;
+        value.as_object_mut()?.insert(
+            "message_type".into(),
+            serde_json::Value::String(PEER_LINE_TYPE.into()),
+        );
+        let mut bytes = serde_json::to_vec(&value).ok()?;
+        bytes.push(b'\n');
+        Some(bytes)
+    }
+
+    /// The peer [`Self::line`] names, when `line` is one.
+    pub fn from_line(line: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        if value.get("message_type").and_then(|t| t.as_str()) != Some(PEER_LINE_TYPE) {
+            return None;
+        }
+        serde_json::from_value(value).ok()
+    }
+
+    /// The process that opened the connection.
+    pub fn pid(&self) -> Option<u32> {
+        self.chain.first().map(|p| p.pid)
+    }
+
+    /// `pid`'s parent, as the host read it.
+    pub fn parent_of(&self, pid: u32) -> Option<u32> {
+        self.chain.iter().find(|p| p.pid == pid).map(|p| p.ppid)
+    }
+
+    /// `pid`'s executable, as the host read it.
+    pub fn executable_of(&self, pid: u32) -> Option<PathBuf> {
+        self.chain
+            .iter()
+            .find(|p| p.pid == pid)
+            .and_then(|p| p.exe.as_deref())
+            .map(PathBuf::from)
+    }
+}
+
+type Registry = HashMap<(String, String), Weak<MailLink>>;
+
+static REGISTRY: std::sync::LazyLock<Mutex<Registry>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn registry() -> std::sync::MutexGuard<'static, Registry> {
+    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The far copy of `agent_id`'s spool in `pane_id`, when that generation
+/// runs on an agent host: what the inbox attaches to the generation's spool
+/// ([`GenerationSpool::with_mirror`]).
+pub fn mirror_for(pane_id: &str, agent_id: &str) -> Option<Arc<dyn SpoolMirror>> {
+    let link = registry()
+        .get(&(pane_id.to_string(), agent_id.to_string()))?
+        .upgrade()?;
+    Some(link as Arc<dyn SpoolMirror>)
+}
+
+/// Whether `agent_id` in `pane_id` runs on an agent host, whatever its link
+/// version: a path on this machine names nothing it can read.
+pub fn on_agent_host(pane_id: &str, agent_id: &str) -> bool {
+    registry()
+        .get(&(pane_id.to_string(), agent_id.to_string()))
+        .and_then(Weak::upgrade)
+        .is_some()
+}
+
+/// Whether `agent_id` in `pane_id` runs on an agent host whose link takes
+/// the deck's mail.
+pub fn carried_for(pane_id: &str, agent_id: &str) -> bool {
+    registry()
+        .get(&(pane_id.to_string(), agent_id.to_string()))
+        .and_then(Weak::upgrade)
+        .is_some_and(|link| link.carried())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_link::log::Bound;
+
+    fn link(version: u32) -> (Arc<MailLink>, Arc<LinkEnd>) {
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let link = MailLink::new(
+            Arc::clone(&end),
+            Arc::new(AtomicU32::new(version)),
+            2,
+            format!(
+                "pane-{version}-{}",
+                crate::agent_link::random_hex(4).unwrap()
+            ),
+            "agent".into(),
+            None,
+        );
+        (link, end)
+    }
+
+    fn sent(end: &LinkEnd) -> Vec<Mail> {
+        end.with_out(|out| {
+            out.after(0)
+                .filter_map(|(_, body)| match body {
+                    Sequenced::Mail(mail) => Some(mail.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// An absent record is absence only once a sync sent after the first
+    /// ask has been answered; until then one sync is in flight, not one per
+    /// ask.
+    #[test]
+    fn absence_waits_for_a_sync_sent_after_the_first_ask() {
+        let (link, end) = link(MAIL_LINK_VERSION);
+        let t0 = Instant::now();
+        assert!(!link.covers("m-1", 1, 1, t0));
+        assert!(!link.covers("m-1", 1, 1, t0 + std::time::Duration::from_millis(5)));
+        let syncs: Vec<u32> = sent(&end)
+            .into_iter()
+            .filter_map(|m| match m {
+                Mail::Sync { n, .. } => Some(n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(syncs, vec![1], "one sync in flight");
+        link.synced(1);
+        assert!(link.covers("m-1", 1, 1, t0 + std::time::Duration::from_millis(9)));
+        // A later ask about another attempt needs a newer sync.
+        let later = t0 + std::time::Duration::from_secs(1);
+        assert!(!link.covers("m-2", 1, 1, later));
+    }
+
+    /// A host on an older link version is sent no mail, and a write for the
+    /// agent fails rather than claiming to have reached it.
+    #[test]
+    fn an_older_host_is_sent_no_mail() {
+        let (link, end) = link(3);
+        let caps = AttemptCaps {
+            handed: Cap([1; 16]),
+            commit: Cap([2; 16]),
+        };
+        assert!(link.caps("m-1", 1, 1, &caps).is_err());
+        assert!(link.revoke("m-1", 1, 1).is_err());
+        assert!(!link.covers("m-1", 1, 1, Instant::now()));
+        assert!(sent(&end).is_empty());
+        assert!(!carried_for(&link.pane_id, "agent"));
+    }
+
+    /// The registry hands the inbox the generation's mirror while its link
+    /// lives, and forgets it after.
+    #[test]
+    fn the_mirror_is_found_while_the_link_lives() {
+        let (link, _end) = link(MAIL_LINK_VERSION);
+        let pane = link.pane_id.clone();
+        assert!(mirror_for(&pane, "agent").is_some());
+        assert!(carried_for(&pane, "agent"));
+        drop(link);
+        assert!(mirror_for(&pane, "agent").is_none());
+    }
+}

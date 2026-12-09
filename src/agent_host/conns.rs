@@ -145,12 +145,29 @@ pub(crate) async fn serve(
     }
     let conn = host.next_conn();
     let to_agent = host.conns.open(conn);
+    // PRD #2662 M3: who opened a hook connection, read now, for the daemon
+    // to admit the agent's receivers with.
+    let peer = (kind == ConnKind::Hook && host.carries_mail())
+        .then(|| {
+            let root = host.agent.pgid().and_then(|pgid| u32::try_from(pgid).ok());
+            super::mail::peer_evidence(std::os::fd::AsRawFd::as_raw_fd(&stream), root)
+        })
+        .flatten();
     host.push(Sequenced::ConnOpen {
         conn,
         kind,
         generation,
     });
-    let ended = tokio::time::timeout(CONN_LIFETIME, pump(host, conn, stream, to_agent)).await;
+    if let Some(crate::agent_link::frame::Mail::Peer { root, chain, .. }) = peer {
+        host.push(Sequenced::Mail(crate::agent_link::frame::Mail::Peer {
+            conn,
+            root,
+            chain,
+        }));
+    }
+    let flush = kind == ConnKind::Hook;
+    let ended =
+        tokio::time::timeout(CONN_LIFETIME, pump(host, conn, stream, to_agent, flush)).await;
     host.conns.forget(conn);
     match ended {
         // The daemon ended it: nothing more to tell it.
@@ -169,11 +186,16 @@ enum Ended {
 
 /// Move `conn`'s bytes both ways until both sides have half-closed, or
 /// either ends it.
+/// With `flush` (a hook connection), the agent's receipt records go to the
+/// daemon ahead of each of the connection's bytes: a receiver publishes its
+/// record before it reports on its connection, and the daemon reads that
+/// report against its spool.
 async fn pump(
     host: &Arc<Host>,
     conn: u32,
     stream: tokio::net::UnixStream,
     mut to_agent: mpsc::Receiver<ToAgent>,
+    flush: bool,
 ) -> Ended {
     let (mut read, mut write) = stream.into_split();
     let mut agent_done = false;
@@ -196,10 +218,15 @@ async fn pump(
                     agent_done = true;
                     host.push(Sequenced::ConnEof { conn });
                 }
-                Ok(n) => host.push(Sequenced::ConnData {
-                    conn,
-                    bytes: buf[..n].to_vec(),
-                }),
+                Ok(n) => {
+                    if flush && host.carries_mail() {
+                        host.mail.flush().await;
+                    }
+                    host.push(Sequenced::ConnData {
+                        conn,
+                        bytes: buf[..n].to_vec(),
+                    })
+                }
                 Err(_) => return Ended::Here,
             },
             item = to_agent.recv(), if !daemon_done => match item {
