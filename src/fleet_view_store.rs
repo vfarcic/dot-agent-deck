@@ -2823,7 +2823,7 @@ mod tests {
             let list = compute(&registry, &deck, inner, states);
             list.dispatchers[0].deliveries[0].clone()
         };
-        assert!(typed.claim_inbox_post(&d.id, overdue).is_some());
+        let _claim = typed.claim_inbox_post(&d.id, overdue).expect("due");
         let claimed = listed(&mut inner, &HashMap::new());
         assert_eq!(claimed.state, "queued", "claimed, not delivered");
         // The typed store ends the press before the record moved.

@@ -806,6 +806,93 @@ pub struct InboxPost {
     pub body: String,
 }
 
+/// Issue #2736 (third review, auditor B1, reviewer S3): how far an
+/// [`InboxClaim`] got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClaimPhase {
+    /// Claimed; the inbox has not been asked to take the post.
+    Claimed,
+    /// The inbox is being asked to take the post, with no answer yet.
+    Posting,
+    /// The inbox took the post as this message.
+    Posted(String),
+    /// Ended by its holder ([`InboxClaim::refused`]).
+    Settled,
+}
+
+/// Issue #2736 (third review, auditor B1, reviewer S3): typed press `id`,
+/// claimed to be posted to its agent's inbox
+/// ([`TypedDeliveryStore::claim_inbox_post`]). The claim is owned: however
+/// its holder ends, it settles the press by how far the post got, so no
+/// claimed press is left typing with nothing to finish it.
+///
+/// - Ended before the inbox was asked ([`Self::posting`] not called): the
+///   press waits again, due at once, and nothing was posted.
+/// - Ended while the inbox was being asked, with no answer: the post may
+///   have gone in, so the press ends unconfirmed
+///   ([`TypedDeliveryStore::inbox_claim_uncertain`]): never posted again on
+///   its own, never read as unsent.
+/// - Ended once the inbox took it ([`Self::accepted`]): the press ends on
+///   the inbox route with that message's id
+///   ([`TypedDeliveryStore::sent_to_inbox`]).
+///
+/// Each step is a no-op once the press is no longer claimed, so a claim
+/// settled by other means is left as it is.
+#[must_use = "a claim dropped before its post returns the press to waiting"]
+#[derive(Debug)]
+pub struct InboxClaim<'a> {
+    store: &'a TypedDeliveryStore,
+    id: String,
+    /// The can't-check clock the press had when it was claimed.
+    since: Option<std::time::Instant>,
+    post: InboxPost,
+    phase: ClaimPhase,
+}
+
+impl InboxClaim<'_> {
+    /// What the press is posted as.
+    pub fn post(&self) -> &InboxPost {
+        &self.post
+    }
+
+    /// The inbox is about to be asked to take the post: from now until
+    /// [`Self::accepted`] or [`Self::refused`], an end cannot tell whether it
+    /// went in.
+    pub fn posting(&mut self) {
+        self.phase = ClaimPhase::Posting;
+    }
+
+    /// The inbox took the post as `inbox_id`. Recorded before anything else
+    /// is done, so the press ends on the inbox route with this id however
+    /// the claim ends from now on.
+    pub fn accepted(&mut self, inbox_id: String) {
+        self.phase = ClaimPhase::Posted(inbox_id);
+    }
+
+    /// The inbox refused the post: the press ends failed with `reason`.
+    pub fn refused(mut self, reason: FailReason) -> bool {
+        self.phase = ClaimPhase::Settled;
+        self.store.fail_inbox_claim(&self.id, reason)
+    }
+}
+
+impl Drop for InboxClaim<'_> {
+    fn drop(&mut self) {
+        match std::mem::replace(&mut self.phase, ClaimPhase::Settled) {
+            ClaimPhase::Claimed => {
+                self.store.release_inbox_claim(&self.id, self.since);
+            }
+            ClaimPhase::Posting => {
+                self.store.inbox_claim_uncertain(&self.id);
+            }
+            ClaimPhase::Posted(inbox_id) => {
+                self.store.sent_to_inbox(&self.id, inbox_id);
+            }
+            ClaimPhase::Settled => {}
+        }
+    }
+}
+
 /// One press on the typed or the native route, from its queueing to its end.
 ///
 /// On the native route [`TypedState::Typing`] means handed over: posted to
@@ -854,7 +941,11 @@ pub struct Delivery {
     /// Issue #2736 (second review, auditor B1): the deck claimed this press
     /// to post it to the agent's inbox ([`TypedDeliveryStore::claim_inbox_post`]):
     /// it reads [`TypedState::Typing`] until the post ends it either way, so
-    /// a cancel and every waiting-only change refuse it meanwhile.
+    /// a cancel and every waiting-only change refuse it meanwhile. Third
+    /// review (auditor S2): its ledger names the inbox handoff
+    /// ([`InboxReason::CannotCheckInput`] beside the typing state) rather
+    /// than reading as typed into the box, and so does a press whose post
+    /// ended uncertain ([`TypedDeliveryStore::inbox_claim_uncertain`]).
     pub inbox_claimed: bool,
 }
 
@@ -868,7 +959,10 @@ impl Delivery {
         }
         TypedLedger {
             route: Some(self.route),
-            inbox_reason: None,
+            // Issue #2736 (third review, auditor S2): claimed to be posted
+            // to the inbox, so not being typed into the box. Additive: a
+            // client that does not read it shows the typing state's words.
+            inbox_reason: self.inbox_claimed.then_some(InboxReason::CannotCheckInput),
             typed_state: Some(self.state),
             wait_reason: (self.state == TypedState::Waiting)
                 .then_some(self.wait_reason)
@@ -886,7 +980,7 @@ impl Delivery {
 
     /// Issue #2736: claimed to be posted to the inbox and not yet ended
     /// ([`TypedDeliveryStore::claim_inbox_post`]).
-    fn claimed_for_inbox(&self) -> bool {
+    pub fn claimed_for_inbox(&self) -> bool {
         self.inbox_claimed && self.route == Route::Typed && self.state == TypedState::Typing
     }
 
@@ -1188,6 +1282,9 @@ impl TypedDeliveryStore {
             }
             Some(delivery) => {
                 let ledger = delivery.ledger();
+                // Issue #2736 (third review, auditor S2): a press claimed for
+                // the inbox says so.
+                result.inbox_reason = ledger.inbox_reason;
                 result.state = ledger.typed_state;
                 result.wait_reason = ledger.wait_reason;
                 result.fail_reason = ledger.fail_reason;
@@ -1673,17 +1770,71 @@ impl TypedDeliveryStore {
     /// moves to [`TypedState::Typing`], so a cancel from now on is refused
     /// with [`CODE_NOT_WAITING`] and no waiting-only change touches it, and
     /// a cancel that came first makes this return `None`, so nothing is
-    /// posted. The claimed press ends with [`Self::sent_to_inbox`] or
-    /// [`Self::fail_inbox_claim`].
-    pub fn claim_inbox_post(&self, id: &str, now: std::time::Instant) -> Option<InboxPost> {
+    /// posted.
+    ///
+    /// Third review (auditor B1, reviewer S3): the claim is an owned
+    /// [`InboxClaim`], which settles the press however its holder ends, a
+    /// panic or a dropped task included: see [`InboxClaim`].
+    pub fn claim_inbox_post(&self, id: &str, now: std::time::Instant) -> Option<InboxClaim<'_>> {
         let mut inner = self.lock();
         let d = inner.deliveries.get_mut(id)?;
         let post = Self::due(d, now)?;
+        let since = d.cannot_check_since;
         d.state = TypedState::Typing;
         d.wait_reason = None;
         d.cannot_check_since = None;
         d.inbox_claimed = true;
-        Some(post)
+        Some(InboxClaim {
+            store: self,
+            id: id.to_string(),
+            since,
+            post,
+            phase: ClaimPhase::Claimed,
+        })
+    }
+
+    /// Issue #2736 (third review, auditor B1): a claim on press `id` ended
+    /// before the inbox was asked to take it: the press waits again as it
+    /// did, with the can't-check clock it had (`since`), so it is due again
+    /// at once and the driver's next turn tries again. Nothing was posted.
+    fn release_inbox_claim(&self, id: &str, since: Option<std::time::Instant>) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.claimed_for_inbox())
+        else {
+            return false;
+        };
+        d.state = TypedState::Waiting;
+        d.wait_reason = Some(WaitReason::CannotCheckInput);
+        d.cannot_check_since = since;
+        d.inbox_claimed = false;
+        drop(inner);
+        self.wake.notify_one();
+        true
+    }
+
+    /// Issue #2736 (third review, auditor B1): a claim on press `id` ended
+    /// while the inbox was being asked to take it, without an answer: the
+    /// post may have gone in. The press ends [`TypedState::Unconfirmed`],
+    /// still marked as the inbox handoff ([`Delivery::inbox_claimed`]), so it
+    /// is never posted again on its own and never reads as unsent: the user
+    /// checks the agent's inbox before sending it again.
+    pub fn inbox_claim_uncertain(&self, id: &str) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.claimed_for_inbox())
+        else {
+            return false;
+        };
+        d.state = TypedState::Unconfirmed;
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        true
     }
 
     /// Issue #2736: move press `id`'s can't-check clock `by` into the past,
@@ -1705,9 +1856,12 @@ impl TypedDeliveryStore {
     /// Issue #2736: typed press `id`, claimed by [`Self::claim_inbox_post`],
     /// was posted to its agent's inbox as `inbox_id`: it ends, and its ledger
     /// shows the inbox route from now on ([`Delivery::ledger`]). Whether it
-    /// was so claimed. The caller moves the ledgers' records of it onto the
-    /// inbox message first, so no reader sees it ended while a record still
-    /// names the typed press.
+    /// was so claimed. Third review (auditor B1): this is the authoritative
+    /// end, recorded as soon as the inbox took the post; the Fleet and card
+    /// records of the press follow it onto the inbox message afterwards, and
+    /// a reader that meets the press ended while a record still names it
+    /// moves that record itself (`follow_to_inbox` in the Fleet store, the
+    /// card store's commit), so it never reads as delivered.
     pub fn sent_to_inbox(&self, id: &str, inbox_id: String) -> bool {
         let mut inner = self.lock();
         let Some(d) = inner
@@ -2568,11 +2722,12 @@ mod tests {
             "only a claimed press ends on the inbox"
         );
         let since = store.get(&d.id).unwrap().cannot_check_since.unwrap();
-        assert_eq!(
-            store.claim_inbox_post(&d.id, since + CANNOT_CHECK_INBOX_AFTER),
-            Some(fleet_inbox_post())
-        );
+        let claim = store
+            .claim_inbox_post(&d.id, since + CANNOT_CHECK_INBOX_AFTER)
+            .expect("due");
+        assert_eq!(claim.post(), &fleet_inbox_post());
         assert!(store.sent_to_inbox(&d.id, "m-inbox".into()));
+        drop(claim);
         assert!(!store.sent_to_inbox(&d.id, "m-again".into()), "once");
         assert!(!store.has_open("p", "1"));
         assert_eq!(
@@ -2611,9 +2766,8 @@ mod tests {
             Some(fleet_inbox_post())
         );
         assert!(store.cancel(&d.id).is_ok(), "the cancel wins");
-        assert_eq!(
-            store.claim_inbox_post(&d.id, overdue),
-            None,
+        assert!(
+            store.claim_inbox_post(&d.id, overdue).is_none(),
             "nothing to post"
         );
         assert!(!store.sent_to_inbox(&d.id, "m-inbox".into()));
@@ -2626,8 +2780,11 @@ mod tests {
     fn typed_delivery_a_claimed_inbox_handoff_refuses_a_cancel() {
         let store = TypedDeliveryStore::default();
         let (d, overdue) = overdue_press(&store);
-        assert!(store.claim_inbox_post(&d.id, overdue).is_some());
-        assert_eq!(store.claim_inbox_post(&d.id, overdue), None, "claimed once");
+        let _claim = store.claim_inbox_post(&d.id, overdue).expect("due");
+        assert!(
+            store.claim_inbox_post(&d.id, overdue).is_none(),
+            "claimed once"
+        );
         let (code, current) = store.cancel(&d.id).unwrap_err();
         assert_eq!(code, CODE_NOT_WAITING);
         assert_eq!(current, Some((TypedState::Typing, None)));
@@ -2663,7 +2820,7 @@ mod tests {
             "a waiting press is not the claim's"
         );
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Waiting);
-        assert!(store.claim_inbox_post(&d.id, overdue).is_some());
+        let _claim = store.claim_inbox_post(&d.id, overdue).expect("due");
         assert!(store.fail_inbox_claim(&d.id, FailReason::AgentGone));
         let failed = store.get(&d.id).unwrap();
         assert_eq!(

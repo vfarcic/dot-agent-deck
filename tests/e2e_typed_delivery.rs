@@ -443,12 +443,27 @@ fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
         record["state"], "delivered",
         "queued in the inbox: {record}"
     );
-    let status = inbox::attach(
-        &f.daemon,
-        json!({"op":"typed-press-status","request_id":"typed-cannot-check-inbox"}),
+    // Third review (auditor S3, reviewer S1): the status is polled too, until
+    // it agrees with the captured record, so no read races the handoff.
+    let status = || {
+        let status = inbox::attach(
+            &f.daemon,
+            json!({"op":"typed-press-status","request_id":"typed-cannot-check-inbox"}),
+        );
+        assert_eq!(status["ok"], true, "typed-press-status: {status}");
+        status["typed_press"].clone()
+    };
+    let agrees = |status: &Value| {
+        status["route"] == "inbox"
+            && status["inbox_reason"] == "cannot_check_input"
+            && status["delivery_id"] == record["message_id"]
+    };
+    assert!(
+        common::wait_until(WAIT, || agrees(&status())),
+        "typed-press-status settles on the Fleet record's inbox message: {}; record {record}",
+        status()
     );
-    assert_eq!(status["ok"], true, "typed-press-status: {status}");
-    let status = &status["typed_press"];
+    let status = &status();
     assert_eq!(
         (
             &status["outcome"],

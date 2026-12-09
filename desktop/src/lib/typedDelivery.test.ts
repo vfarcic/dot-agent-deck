@@ -53,6 +53,18 @@ describe("typed delivery words (issue #2620)", () => {
     }
   });
 
+  /// Scenario: the deck claims a typed press to post it to the agent's inbox because it couldn't check the box, and later that post ends without an answer; the press reads as being sent to the inbox, never as typed into the box, can't be cancelled, and an uncertain end tells the user to check the inbox rather than calling it unsent (issue #2736, third review: auditor S2).
+  it("says a press handed to the inbox is being sent there, not typed", () => {
+    const handing = { route: "typed", typedState: "typing", inboxReason: "cannot_check_input" };
+    expect(typedStatus(handing, "the dispatcher")).toEqual({ text: "Sending to the dispatcher's inbox…", cancellable: false });
+    expect(typedRouteWords("typed", "cannot_check_input")).toMatch(/^going to its inbox: the deck couldn't check/);
+    const uncertain = typedStatus({ ...handing, typedState: "unconfirmed" }, "the dispatcher");
+    expect(uncertain?.text).toBe("Not confirmed: it may have reached the dispatcher's inbox. Check its inbox before you send it again.");
+    expect(uncertain?.text).not.toMatch(/Not sent|Typed/);
+    expect(deliverySentence({ state: "queued", detail: null, route: "typed", typed_state: "typing", inbox_reason: "cannot_check_input" }, "Ada")).toBe("Sending to Ada's inbox… (going to its inbox: the deck couldn't check that this agent's input box was empty for two minutes)");
+    expect(cardPressCancellable({ route: "typed", typed_state: "typing", inbox_reason: "cannot_check_input" })).toBe(false);
+  });
+
   /// Scenario: a press made with an inbox verb carries no typed state, so it keeps the inbox's words; each route reads as how the press reached its agent, the inbox route with why.
   it("names the route a press took, and leaves an inbox verb's press to the inbox words", () => {
     expect(typedStatus({}, "the dispatcher")).toBeUndefined();
