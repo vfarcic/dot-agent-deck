@@ -129,13 +129,22 @@ pub const CHANGE_STATE: &str = "state";
 /// 2026-11-28). The catalog command names the version (issue #2616), and the
 /// one added sentence says why it must be that one; the repository's own
 /// guidance is printed by that command, never carried here.
+///
+/// PRD #2737: from catalog version 3 on, one more sentence makes a page the
+/// dispatcher designs in HTML the default, so it does not fall back to a
+/// table of components.
 pub fn request_text(version: u32) -> String {
     let bin = crate::platform::paths::binary_name();
     let catalog = crate::fleet_view::catalog_command(version);
+    let page = if version >= crate::fleet_view::CATALOG_VERSION_HTML {
+        " Design the page freely in HTML by default."
+    } else {
+        ""
+    };
     format!(
         "The user opened the fleet view. Compose your fleet view of the work you are running \
          and what needs the user: run \"{catalog}\" for the components if you do not \
-         have that version, then send it with \"{bin} fleet send --file <path>\". The deck \
+         have that version, then send it with \"{bin} fleet send --file <path>\".{page} The deck \
          refuses a component that catalog version does not list. Act on nothing while \
          composing."
     )
@@ -1900,7 +1909,7 @@ mod tests {
 
     #[test]
     fn the_request_is_short_and_names_both_commands() {
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             let text = request_text(version);
             assert!(text.len() < 1024, "{text}");
             let bin = crate::platform::paths::binary_name();
@@ -1919,6 +1928,10 @@ mod tests {
         // Issue #2616: at most one sentence more than before versions.
         let sentences = |t: &str| t.matches(". ").count();
         assert_eq!(sentences(&request_text(2)), 3, "{}", request_text(2));
+        // PRD #2737: version 3 adds the one sentence making a page the default.
+        assert_eq!(sentences(&request_text(3)), 4, "{}", request_text(3));
+        assert!(request_text(3).contains("Design the page freely in HTML by default."));
+        assert!(!request_text(2).contains("HTML"));
     }
 
     /// Issue #2616: while a request is pending, a request naming a lower

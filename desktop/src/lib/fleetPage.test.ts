@@ -1,0 +1,69 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+
+const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
+
+describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
+  /// Scenario: build the document a page's frame shows from a dispatcher's HTML. The page's own CSS and markup stay, the deck adds its theme class and variables, each button's exact text becomes its hover title, and the bridge script is added once.
+  it("desktop/fleet-view/039: the srcdoc keeps the page and adds theme, hover text and bridge", () => {
+    const html = `<!doctype html><html class="mine"><head><style>h1 { color: rebeccapurple; }</style></head><body><h1>Train</h1><button id="go" data-fleet-prompt="Merge #41&#10;then watch CI">Go</button><a id="pr" href="https://example.com/pr" data-fleet-open="https://example.com/pr">PR</a></body></html>`;
+    const doc = new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
+    expect(doc.documentElement.classList.contains("mine")).toBe(true);
+    expect(doc.documentElement.classList.contains("deck-dark")).toBe(true);
+    expect(doc.documentElement.getAttribute("data-fleet-component")).toBe("page");
+    expect(doc.querySelector("style[data-deck=theme]")!.textContent).toContain("--deck-text: var(--x);");
+    expect(doc.head.textContent).toContain("rebeccapurple");
+    expect(doc.querySelector("#go")!.getAttribute("title")).toBe("Merge #41\nthen watch CI");
+    expect(doc.querySelector("#pr")!.getAttribute("title")).toContain("https://example.com/pr");
+    const scripts = doc.querySelectorAll("script[data-deck=bridge]");
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0].textContent).toBe(FLEET_PAGE_BRIDGE);
+    // A fragment with no html, head or body still gets all three.
+    const bare = new DOMParser().parseFromString(fleetPageSrcdoc("<p>Hello</p>", "p", { dark: false, vars: [] }), "text/html");
+    expect(bare.documentElement.classList.contains("deck-light")).toBe(true);
+    expect(bare.body.textContent).toContain("Hello");
+    expect(bare.querySelector("script[data-deck=bridge]")).not.toBeNull();
+  });
+
+  /// Scenario: read the app's content security policies, which a srcdoc frame inherits. Both name the SHA-256 of the bridge script, so the bridge runs and no other inline script does.
+  it("desktop/fleet-view/039: the app's content security policy names the bridge's hash", () => {
+    const hash = `'sha256-${createHash("sha256").update(FLEET_PAGE_BRIDGE, "utf8").digest("base64")}'`;
+    const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.conf.json"), "utf8")) as { app: { security: { csp: string; devCsp: string } } };
+    for (const policy of [config.app.security.csp, config.app.security.devCsp]) {
+      const scriptSrc = policy.split(";").map((part) => part.trim()).find((part) => part.startsWith("script-src"));
+      expect(scriptSrc, `FLEET_PAGE_BRIDGE changed: put ${hash} in tauri.conf.json's script-src (csp and devCsp)`).toContain(hash);
+      expect(scriptSrc).not.toContain("'unsafe-inline'");
+    }
+  });
+
+  /// Scenario: feed the frame's message handler what a page might post. Only a declared prompt with text, an open with an address, a finite height, or the button now hovered is acted on.
+  it("desktop/fleet-view/039: only well-formed page messages are acted on", () => {
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", actionId: "go", text: "Merge" })).toEqual({ kind: "prompt", actionId: "go", text: "Merge" });
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", text: "   " })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "open", url: "https://example.com" })).toEqual({ kind: "open", actionId: "", url: "https://example.com" });
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "run", text: "rm" })).toBeUndefined();
+    expect(fleetPageMessage({ type: "other", kind: "prompt", text: "x" })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_HEIGHT, height: 640 })).toEqual({ kind: "height", height: 640 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HEIGHT, height: Number.NaN })).toBeUndefined();
+    expect(fleetPageMessage("text")).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge" })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge" } });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "open", url: "https://example.com" })).toEqual({ kind: "hover", hovered: { kind: "open", url: "https://example.com" } });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "none" })).toEqual({ kind: "hover", hovered: undefined });
+    expect(fleetPageHeight(10)).toBe(FLEET_PAGE_MIN_HEIGHT);
+    expect(fleetPageHeight(1e9)).toBe(FLEET_PAGE_MAX_HEIGHT);
+    expect(fleetPageHeight(640.2)).toBe(641);
+  });
+
+  /// Scenario: check what a page's link button may open. Only an absolute http or https address with a host and no credentials passes.
+  it("desktop/fleet-view/039: a link opens only a web address", () => {
+    expect(fleetWebAddress("https://example.com/notes")).toBe("https://example.com/notes");
+    expect(fleetWebAddress(" http://example.com ")).toBe("http://example.com/");
+    for (const refused of ["javascript:alert(1)", "file:///etc/passwd", "/relative", "https://u:p@example.com", "data:text/html,x", ""]) {
+      expect(fleetWebAddress(refused), refused).toBeUndefined();
+    }
+  });
+});

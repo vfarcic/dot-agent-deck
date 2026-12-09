@@ -17,7 +17,8 @@
 //!    `voice/table.rs` for the same reason;
 //! 4. every `VOICE_ACTIONS` entry is **classified** — `voice: true` when a row
 //!    invokes it, a non-empty `no_voice` reason when none does, never both and
-//!    never neither;
+//!    never neither (an explicit `voice: false` reads as no `voice`, so it
+//!    still needs the reason);
 //! 5. the registry literal is **statically readable** — no computed key and no
 //!    spread among its entries, the refusal
 //!    [`crate::desktop_settings_secrets`] already applies to a spread in
@@ -637,6 +638,10 @@ fn registry_entries(source: &str, findings: &mut Vec<String>) -> BTreeMap<String
                     let literal: String = text[field.value.clone()].iter().collect();
                     if literal.trim() == "true" {
                         entry.voice = true;
+                    } else if literal.trim() == "false" {
+                        // PRD #2737: an explicit `voice: false` says the same
+                        // as no `voice` at all; the entry still needs its
+                        // `no_voice` reason to be classified.
                     } else {
                         findings.push(format!(
                             "{REGISTRY_TS}:{}: `{}`'s `voice` is {:?}; the only classification this rule reads is the \
@@ -1431,6 +1436,25 @@ mod tests {
             );
         });
         assert_reports(&both, "carries both");
+
+        // PRD #2737: an explicit `voice: false` beside a reason is classified;
+        // on its own it is not.
+        let explicit = planted(|sources| {
+            sources.registry_ts = replace_first_line(
+                &sources.registry_ts,
+                "no_voice:",
+                "    voice: false,\n    no_voice: \"still excluded\",",
+            );
+        });
+        assert!(
+            !explicit.iter().any(|f| f.contains("`voice` is")),
+            "{explicit:?}"
+        );
+        let false_alone = planted(|sources| {
+            sources.registry_ts =
+                replace_first_line(&sources.registry_ts, "no_voice:", "    voice: false,");
+        });
+        assert_reports(&false_alone, "`closeAgentView` is unclassified");
 
         let unbacked = planted(|sources| {
             sources.commands_toml = sources

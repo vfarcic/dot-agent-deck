@@ -20775,6 +20775,13 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** a real browser executing the injected click listener, real delivery, open-URL actions or the later milestone that correlates an answering page update with a press.
 - **Platform coverage:** browser-independent React behavior.
 
+##### desktop/fleet-view/039 — The page frame's document carries the page, the theme, exact hover text and the CSP-hashed bridge.
+- **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`).
+- **Agent:** none; HTML fixtures.
+- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; only well-formed prompt, open and height messages are acted on; a link opens only an absolute http(s) address with no credentials.
+- **Does not assert:** a real webview enforcing the policy or running the bridge.
+- **Platform coverage:** browser-independent.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.

@@ -480,6 +480,8 @@ export function useDeckRuntime(): DeckRuntimeState {
   // doubles) leaves both absent, and the app never shows the reminder.
   const starPromptLaunch = useMemo(() => (typeof bridge.starPromptLaunch === "function" ? () => bridge.starPromptLaunch!() : undefined), [bridge]);
   const openInstallDocs = useMemo(() => (typeof bridge.openInstallDocs === "function" ? () => bridge.openInstallDocs!() : undefined), [bridge]);
+  // PRD #2737: a Fleet page's link button. A bridge without it opens nothing.
+  const openWebPage = useMemo(() => (typeof bridge.openWebPage === "function" ? (url: string) => bridge.openWebPage!(url) : undefined), [bridge]);
   // Issue #2663: a bridge without the deck-list event leaves it absent, and the
   // settings show the deck list they loaded and saved.
   const subscribeDeckList = useMemo(() => (typeof bridge.subscribeDeckList === "function" ? (listener: (settings: DesktopSettingsDto) => void) => bridge.subscribeDeckList!(listener) : undefined), [bridge]);
@@ -918,6 +920,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(starPromptLaunch ? { starPromptLaunch } : {}),
     ...(starPromptChoose ? { starPromptChoose } : {}),
     ...(openInstallDocs ? { openInstallDocs } : {}),
+    ...(openWebPage ? { openWebPage } : {}),
     ...(antigravityNoticeStart ? { antigravityNoticeStart } : {}),
     ...(antigravityNoticeChoose ? { antigravityNoticeChoose } : {}),
     getSettings,

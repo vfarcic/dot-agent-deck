@@ -2583,6 +2583,12 @@ export interface DeckRuntimeState {
    * the webview.
    */
   openInstallDocs?: () => Promise<string | undefined>;
+  /**
+   * PRD #2737 — open an `http` or `https` address in the user's browser, for a
+   * button of a dispatcher's Fleet page. Resolves the sentence to show when
+   * the browser did not open. Optional: a runtime without it opens nothing.
+   */
+  openWebPage?: (url: string) => Promise<string | undefined>;
   /** The desktop app's own settings, and where they live (PRD #803). */
   getSettings: () => Promise<import("./lib/bridge").DesktopSettingsSnapshotDto>;
   /**

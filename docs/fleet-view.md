@@ -2,7 +2,7 @@
 
 Fleet is a view of the Dashboard in the desktop app of DOT Deck (`dot-agent-deck`) in which your [dispatcher](dispatcher-mode.md) shows its picture of the work it runs and of what needs you, and you act on it in place: press its buttons, pick its choices, or send it a message. Start the app with `DOT_AGENT_DECK_EXPERIMENTAL=1`, then choose **Fleet** in the Dashboard's **Table | Cards | Fleet** switch.
 
-Instead of opening each agent to read what it did or answer its question, you get one page with pictures where they help (a board, a chart, chips, progress, a timeline) and a control wherever something waits on you. Fleet is in the desktop app only and is **experimental**; see [In the TUI](#in-the-tui) for the TUI.
+Instead of opening each agent to read what it did or answer its question, you get one page the dispatcher designs for what is happening now (a release train, bugs in flight, a long plan), with a button wherever something waits on you and a box to talk to it. Fleet is in the desktop app only and is **experimental**; see [In the TUI](#in-the-tui) for the TUI.
 
 ## Turn it on
 
@@ -25,7 +25,20 @@ For each dispatcher on the daemon you see its view, one below the other. Above e
 - **Not answering**, in amber, when the dispatcher has not sent a view within 5 minutes of being asked.
 - **Refresh**, which asks the dispatcher for a fresh view now.
 
-Everything inside the view is the dispatcher's choice: what it shows, how it groups it, and which controls it offers. Below the views, the deck lists the agents that belong to no dispatcher, as in the Table view. A daemon with no dispatcher shows only that list; [start a dispatcher pane](dispatcher-mode.md#start-a-dispatcher-pane) to get a view.
+Everything inside the view is the dispatcher's choice: what it shows, how it lays it out, and which buttons it offers. Below each view the deck keeps the [Message the dispatcher](#message-the-dispatcher) box. Under a [page](#a-page-designed-for-the-situation), the progress of your press sits with it, and both stay at the bottom of the window while the page scrolls. Below the views, the deck lists the agents that belong to no dispatcher, as in the Table view. A daemon with no dispatcher shows only that list; [start a dispatcher pane](dispatcher-mode.md#start-a-dispatcher-pane) to get a view.
+
+## A page designed for the situation
+
+A dispatcher usually sends a **page** it designed for what is going on, laid out its own way: a headline, the decisions that wait on you set apart, a queue of pull requests with what to read, a timeline. The deck gives the page the app's colours, so a page that uses them follows the app's light or dark theme. A newer page from the dispatcher replaces the one on screen, and what you typed in the message box stays.
+
+The page acts only through its buttons:
+
+- **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** line under the page. Pressing it sends that text to the dispatcher, the way any [press](#act-on-it) goes.
+- **A link** opens its web page in your browser. Only `http` and `https` addresses open; if one does not, the page says why under it.
+
+Under the page, the deck shows how your press is doing, with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing. The dispatcher answers a press by sending an updated page, which shows what it did. Once the deck has taken a press, the page's other buttons still work: unlike an item's buttons, they are not one decision.
+
+A dispatcher can also build its view from the deck's own parts instead (items, cards, choices, charts), described in the sections below.
 
 ## What the deck checks itself
 
@@ -92,7 +105,7 @@ Under each view, the deck draws a **Message the dispatcher** box and **Send**, t
 - **An instruction**, such as "start the next issue" or "close 2523, it is a duplicate".
 - **What the view should show**, such as "put each pull request on its own" or "leave out Renovate's issues". The dispatcher sends a new view; if only the app can do it, the dispatcher says so and offers to file an issue.
 
-**Send** sends exactly what you typed (at most 4000 characters) as your own message, the way a press goes, plus the line asking for an updated view. The box clears, and a line under it says when it was sent and how it went, such as **Sent 14:05 · typed into its input box · Delivered: Start the next issue**, or **Waiting** with **Cancel**. When a message does not get through:
+**Enter** sends, as **Send** does; **Shift+Enter** adds a line (the box says so under it). **Send** sends exactly what you typed (at most 4000 characters) as your own message, the way a press goes, plus the line asking for an updated view. The box clears, and a line under it says when it was sent and how it went, such as **Sent 14:05 · typed into its input box · Delivered: Start the next issue**, or **Waiting** with **Cancel**. When a message does not get through:
 
 - **Not sent** and why: the box keeps your text (or offers **Restore message** if you typed something new). Nothing is sent to a dispatcher restarted since its view was drawn.
 - **Not confirmed**: **Check again** asks the deck and sends nothing; **Send again** sends a new message the dispatcher may get twice; **I checked, clear this** clears the warning.
@@ -108,11 +121,11 @@ When you open Fleet, the last view shows at once. The deck asks for a fresh one 
 You do not have to tell it how: each request the deck sends names the two commands it runs in its own pane:
 
 ```bash
-dot-agent-deck fleet catalog --catalog-version 2
+dot-agent-deck fleet catalog --catalog-version 3
 dot-agent-deck fleet send --file view.json
 ```
 
-`fleet catalog` prints the components a view can use, for the catalog version your app draws (without `--catalog-version`, version 1). `dot-agent-deck fleet send` sends the view, from a file or from standard input with `--file -`, and refuses one that uses anything outside the catalog, with the reasons. If a view keeps failing for nesting too deeply, ask the dispatcher for a flatter one.
+`fleet catalog` prints the components a view can use, for the catalog version your app draws (without `--catalog-version`, version 1). Version 3 adds the page a dispatcher designs in HTML, and the request asks for a page by default; an older app asks for version 2 and gets a view built from the deck's parts. `dot-agent-deck fleet send` sends the view, from a file or from standard input with `--file -`, and refuses one that uses anything outside the catalog, with the reasons. If a view keeps failing for nesting too deeply, ask the dispatcher for a flatter one.
 
 | `fleet send` exits with | Meaning |
 | --- | --- |
@@ -163,6 +176,8 @@ With [voice control](desktop/voice.md) on, on the Dashboard, say a button's, opt
 | "restore my message", "check my message again", "send my message again", "I checked, clear the message warning" | As the box's **Restore message**, **Check again**, **Send again** and **I checked, clear this**. |
 | "open" and a reference, such as "open issue 2616", "open pull request 2523", "open main CI", or an agent's name | Opens it as a click does. |
 | "details for" and an item, such as "details for issue 2616" | Shows or hides its details. |
+
+The buttons and links of a page the dispatcher designed are not reached by voice: they change with every page, so there is nothing fixed to say. Press them with the mouse or keyboard; the message box and **Refresh** work by voice as above.
 
 Voice does not press or pick text holding a symbol that changes its meaning: a math or comparison sign, a minus next to a number, `%`, a currency sign or an emoji. "set retries 1" never sends "Set retries −1"; use the mouse or keyboard. Ordinary punctuation does not matter: "press hold 2523" sends `Hold #2523`. Text boxes are typed with the keyboard, and a held button is not pressed by voice either.
 
