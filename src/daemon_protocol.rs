@@ -19478,10 +19478,9 @@ mod tests {
             })
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            // The probe connection is itself counted; wait for it to drain.
-            if tokio::net::UnixStream::connect(&sock).await.is_ok() {
-                break;
+        let probe = loop {
+            if let Ok(probe) = tokio::net::UnixStream::connect(&sock).await {
+                break probe;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -19489,7 +19488,15 @@ mod tests {
                 sock.display()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        };
+        // The probe connection is itself counted, by its connection's task,
+        // which a loaded runner can start late. Waiting for a count of zero
+        // straight away could pass before it is counted at all, and its slot
+        // would then land on the test's own connection (seen on a macOS
+        // runner: "the stalled peer holds a slot", 2 for 1). So hold it open
+        // until it is counted, then close it and wait for it to drain.
+        wait_for_client_count(&counter, 1, Duration::from_secs(5)).await;
+        drop(probe);
         wait_for_client_count(&counter, 0, Duration::from_secs(5)).await;
         (dir, sock, counter, server)
     }
