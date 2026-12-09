@@ -107,7 +107,28 @@ impl Sandbox {
         fs::write(root.join("fixtures/merged.tsv"), "").unwrap();
         fs::write(root.join("fixtures/open.txt"), "").unwrap();
         fs::write(root.join("fixtures/roles.json"), "[]\n").unwrap();
-        Sandbox { _dir: dir, root }
+        let sb = Sandbox { _dir: dir, root };
+        // The script reads `~/Downloads` everywhere but on macOS, so every run
+        // reports one platform whatever host runs the tests: Linux, unless a
+        // test asks for another.
+        sb.set_os("Linux");
+        sb
+    }
+
+    /// Makes `uname -s` answer `os` for the script; any other `uname` call
+    /// goes to the real one.
+    fn set_os(&self, os: &str) {
+        let stub = self.at("bin/uname");
+        fs::write(
+            &stub,
+            format!(
+                "#!/usr/bin/env bash\n\
+                 [ \"$1\" = -s ] && [ $# -eq 1 ] && {{ echo {os}; exit 0; }}\n\
+                 PATH=\"${{PATH#*:}}\" exec uname \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn at(&self, rel: &str) -> PathBuf {
@@ -1473,15 +1494,20 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
     }
 }
 
-/// A tool on the sandbox's `PATH` that stalls on one argument and otherwise
-/// runs the real tool, found by dropping the sandbox's `bin` from `PATH`.
+/// A tool on the sandbox's `PATH` that stalls on one argument, ignoring the
+/// TERM a bound sends it, as a walk blocked in the kernel would, and otherwise
+/// runs the real tool, found by dropping the sandbox's `bin` from `PATH`. The
+/// stall ends on its own after 30 seconds, so a bound that waits for it makes
+/// the test fail on its timing check rather than hang.
 fn stall_on(sb: &Sandbox, tool: &str, arg: &Path) {
     let stub = sb.at("bin").join(tool);
     fs::write(
         &stub,
         format!(
             "#!/usr/bin/env bash\n\
-             for a in \"$@\"; do [ \"$a\" = '{arg}' ] && exec sleep 600; done\n\
+             for a in \"$@\"; do\n\
+               if [ \"$a\" = '{arg}' ]; then trap '' TERM; exec sleep 30; fi\n\
+             done\n\
              PATH=\"${{PATH#*:}}\" exec {tool} \"$@\"\n",
             arg = arg.display()
         ),
@@ -1492,11 +1518,12 @@ fn stall_on(sb: &Sandbox, tool: &str, arg: &Path) {
 
 /// Scenario: give the sandbox a macOS-shaped `$HOME` (`Library`, `Movies`,
 /// `Applications`, a file in `Downloads`, and an unknown `dev` folder), run
-/// `cleanup.sh` once as it runs on Linux and once with `uname -s` answering
-/// Darwin, then once more with `du` and `find` stalling on one folder and a
-/// one-second bound; macOS's standard folders are never listed, on Darwin
-/// `~/Downloads` is reported as not checked instead of read, and the stalled
-/// folder is listed as not measured instead of holding the scan up (#2754).
+/// `cleanup.sh` once as on Linux and once with `uname -s` answering Darwin,
+/// again on Darwin with `$HOME` being the folder the checkout sits in, then
+/// with `du` and `find` stalling on one folder under a one-second bound; the
+/// standard folders are never listed, on Darwin no `Downloads` is read and the
+/// report says it was not checked, and the stalled folder is listed as not
+/// measured instead of holding the scan up (#2754).
 #[test]
 fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entry_stalls_it() {
     if !tool_present("bash") || !tool_present("git") {
@@ -1518,18 +1545,16 @@ fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entr
     fs::write(home.join("Library/Caches/big"), "x").unwrap();
     fs::write(home.join("Downloads/ci.log"), "log").unwrap();
 
-    let macos_standard = ["Library", "Movies", "Applications"].map(|d| home.join(d));
-    let check = |r: &Report| {
+    let check = |r: &Report, home: &Path| {
         assert!(
             r.entry("UNRECOGNISED", &home.join("dev")).is_some(),
             "the control entry is missing:\n{}",
             r.stdout
         );
-        for p in &macos_standard {
+        for d in ["Library", "Movies", "Applications", "Downloads"] {
             assert!(
-                r.entry("UNRECOGNISED", p).is_none(),
-                "{} listed:\n{}",
-                p.display(),
+                r.entry("UNRECOGNISED", &home.join(d)).is_none(),
+                "{d} listed:\n{}",
                 r.stdout
             );
         }
@@ -1537,7 +1562,7 @@ fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entr
 
     // As on Linux: `~/Downloads` is read.
     let r = sb.run(&repo, None);
-    check(&r);
+    check(&r, &home);
     assert_eq!(r.key("DOWNLOADS_CHECK"), "ok", "{}", r.stdout);
     assert!(
         r.entry("UNRECOGNISED", &home.join("Downloads/ci.log"))
@@ -1548,21 +1573,34 @@ fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entr
 
     // As on macOS: reading `~/Downloads` can wait forever on a privacy
     // prompt, so it is not read, and the report says it was not checked.
-    let uname = sb.at("bin/uname");
-    fs::write(
-        &uname,
-        "#!/usr/bin/env bash\n[ \"$1\" = -s ] && { echo Darwin; exit 0; }\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&uname, fs::Permissions::from_mode(0o755)).unwrap();
+    sb.set_os("Darwin");
     let r = sb.run(&repo, None);
-    check(&r);
+    check(&r, &home);
     assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
-    assert!(!r.mentions("Downloads/ci.log"), "{}", r.stdout);
-    fs::remove_file(&uname).unwrap();
+    assert!(!r.mentions("ci.log"), "{}", r.stdout);
 
-    // One huge folder cannot hold the scan up: `du` and `find` stall on it,
-    // the bound stops each, and the entry says it was not measured.
+    // A checkout directly under `$HOME` makes `$HOME` the sibling root: the
+    // sibling scan then skips what the `$HOME` scan skips.
+    let work = sb.at("work");
+    for d in ["Library", "Movies", "Applications", "Downloads", "dev"] {
+        fs::create_dir_all(work.join(d)).unwrap();
+    }
+    fs::write(work.join("Downloads/ci.log"), "log").unwrap();
+    let work_home = work.to_str().unwrap();
+    let r = sb.run_env(&repo, None, &[("HOME", work_home)]);
+    check(&r, &work);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
+    assert!(!r.mentions("ci.log"), "{}", r.stdout);
+    assert!(
+        r.entry("UNRECOGNISED", &work.join("repo")).is_none(),
+        "{}",
+        r.stdout
+    );
+    sb.set_os("Linux");
+
+    // One huge folder cannot hold the scan up: `du` and `find` stall on it
+    // and ignore TERM, the bound abandons each, and the entry says it was
+    // not measured.
     let slow = home.join("dev");
     stall_on(&sb, "du", &slow);
     stall_on(&sb, "find", &slow);
@@ -1570,7 +1608,7 @@ fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entr
     let r = sb.run_env(&repo, None, &[("CLEANUP_DIR_TIMEOUT", "1")]);
     let took = started.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(60),
+        took < std::time::Duration::from_secs(25),
         "the scan waited on the stalled folder for {took:?}"
     );
     let e = r
