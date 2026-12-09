@@ -130,7 +130,7 @@ runs_in = "substrate"
 
 The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. Its card carries the same badges as any agent in Substrate. When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there.
 
-If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it never starts on the deck's machine instead. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
+If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it never starts on the deck's machine instead. This also covers a `clear = true` role restarted by `delegate`: if Substrate cannot start it, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
 
 The agent's card and its pane's border carry a badge that says where it runs:
 
@@ -143,6 +143,8 @@ The agent's card and its pane's border carry a badge that says where it runs:
 
 **Claude Code needs the Anthropic key in the cluster, not on the deck.** Put the key in a Kubernetes Secret, allow Substrate's credential provider to read it for the deck's atespace (its `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, described in Substrate's docs), and run `dot-agent-deck substrate set anthropic_key_secret <namespace>/<secret>/<key>`. The deck gives the sandbox only a placeholder, and Substrate's gateway puts the real key on the agent's requests to `api.anthropic.com` on their way out of the sandbox, so the agent never holds it. Claude Code is the only agent the deck sets up for Substrate in this release, and its card shows its status as a local agent's does.
 
+**Mail reaches an agent in Substrate as it reaches a local one.** Claude Code's waiter wakes the agent when mail arrives, `dot-agent-deck inbox fetch` returns it, and the deck records whether each message reached the agent. A message the agent received is not delivered again after the connection to the sandbox drops and comes back. If the deck cannot set up the waiter, `dot-agent-deck inbox wait` fails with an error that says why, and the mail waits for `dot-agent-deck inbox fetch`. A long message fetched with `dot-agent-deck inbox fetch` arrives whole. One too big for the waiter arrives shortened, with a line saying how much was left out, and never names a path on the deck's machine.
+
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
@@ -153,7 +155,7 @@ The agent's card and its pane's border carry a badge that says where it runs:
 
 - Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
 - `dispatch --dir`, `dispatch --list-targets --dir` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
-- The doorbell that tells an agent in Substrate that mail has arrived, and confirming that mail reached it, are not finished in this release.
+- The doorbell, the short notice the deck types into an idle agent that has no waiter running, is not finished for agents in Substrate. Such an agent's mail stays queued until it runs `dot-agent-deck inbox fetch`.
 - Suspending an idle agent to free the cluster.
 - Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.
 

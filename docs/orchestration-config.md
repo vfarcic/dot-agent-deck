@@ -64,7 +64,7 @@ runs_in = "substrate"
 
 - Leaving `runs_in` out, or writing `runs_in = "local"`, runs the role on the deck's machine, as before. Any other value stops the file from loading, with an error that names the role and the two accepted values.
 - The role runs in Substrate however it starts: when you open the orchestration, when it is dispatched, and with `pane spawn` and `pane restart`. A `clear = true` worker's fresh agent for each task, and `pane restart`, start the new agent in the same Substrate sandbox, so the files it keeps there stay.
-- If the deck's Substrate settings are not complete, the role does not start, and you see why (for example `the role runs in Substrate (runs_in = "substrate"), but Substrate is not set up on this deck: set … in the Substrate settings`). It never starts on the deck's machine instead. Set up Substrate as [Run Agents in Agent Substrate](substrate.md) describes.
+- If the deck's Substrate settings are not complete, the role does not start, and you see why (for example `the role runs in Substrate (runs_in = "substrate"), but Substrate is not set up on this deck: set … in the Substrate settings`). It never starts on the deck's machine instead. When that happens while `delegate` restarts a `clear = true` role, `delegate` fails with the same reason and the task is not delivered. Set up Substrate as [Run Agents in Agent Substrate](substrate.md) describes.
 - Changing a role's `runs_in` to `"substrate"` means the orchestration must be [approved](project-trust.md) again before it starts.
 - A role in Substrate has no copy of your project's files yet: its agent starts in an empty folder in its sandbox. [What does not work in Substrate yet](substrate.md#run-an-agent-in-substrate) lists the rest.
 
