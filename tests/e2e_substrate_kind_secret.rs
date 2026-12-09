@@ -306,7 +306,7 @@ fn granted() -> String {
     format!("policies:\n- atespace: {ATESPACE}\n  allowedNamespaces:\n  - dad-secrets")
 }
 
-/// Scenario: on a stand-in cluster with nothing in it, run `scripts/substrate-kind.sh secret` with a dummy key, then `secret-delete`. The first creates the labelled namespace and Secret, grants the atespace and records the Secret's name; the second removes all three, and the key never appears on a command line.
+/// Scenario: on a stand-in cluster with nothing in it, create and delete the labelled Secret and grant with a dummy key. The live-test fixture removes its credentials on both normal exit and panic, and the key never appears on a command line.
 #[spec("substrate/secret/001")]
 #[test]
 fn secret_001_setup_and_cleanup_round_trip() {
@@ -331,6 +331,22 @@ fn secret_001_setup_and_cleanup_round_trip() {
     assert_eq!(cluster.namespace("dad-secrets"), None);
     assert_eq!(cluster.policy(), "policies: []");
     assert!(!cluster.env_file().contains("ANTHROPIC_SECRET"));
+    for unwind in [false, true] {
+        let temporary = Cluster::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = SecretGuard::create(|program| temporary.command(program))
+                .expect("temporary live-test credentials");
+            assert!(temporary.secret("dad-secrets", "anthropic").is_some());
+            assert_eq!(temporary.policy(), granted());
+            assert!(!unwind, "simulate a failed live test");
+        }));
+        assert_eq!(result.is_err(), unwind);
+        assert_eq!(temporary.secret("dad-secrets", "anthropic"), None);
+        assert_eq!(temporary.namespace("dad-secrets"), None);
+        assert_eq!(temporary.policy(), "policies: []");
+        assert!(!temporary.env_file().contains("ANTHROPIC_SECRET"));
+        assert!(!temporary.calls().contains(DUMMY_KEY));
+    }
     assert!(
         !cluster.calls().contains(DUMMY_KEY),
         "the key went through a command line: {}",
@@ -338,7 +354,7 @@ fn secret_001_setup_and_cleanup_round_trip() {
     );
 }
 
-/// Scenario: after `secret`, someone adds an unrelated Secret and widens the credential policy; `secret-delete` leaves those changes alone. The live-test fixture also refuses pre-existing labelled credentials or grants, preserving their bytes when setup succeeds or would fail.
+/// Scenario: after `secret`, someone adds an unrelated Secret and widens the credential policy; `secret-delete` leaves those changes alone. The live-test fixture also refuses pre-existing labelled credentials or grants, preserving their bytes whether script setup would succeed or fail.
 #[spec("substrate/secret/002")]
 #[test]
 fn secret_002_cleanup_keeps_what_the_script_did_not_create() {
@@ -372,22 +388,54 @@ fn secret_002_cleanup_keeps_what_the_script_did_not_create() {
 
     // A prior successful script invocation belongs to the developer, even
     // when it carries the same labels the live test would use.
+    for failure in [None, Some("secret-apply"), Some("rollout-status")] {
+        let existing = Cluster::new();
+        assert!(existing.run("secret", None).status.success());
+        let before = existing.secret("dad-secrets", "anthropic");
+        let policy = existing.policy();
+        let env = existing.env_file();
+        let setup = SecretGuard::create(|program| {
+            let mut command = existing.command(program);
+            command.env("FAKE_FAIL", failure.unwrap_or(""));
+            command
+        });
+        let refused = setup.is_err();
+        drop(setup);
+        assert_eq!(
+            existing.secret("dad-secrets", "anthropic"),
+            before,
+            "live-test cleanup must preserve the developer's existing Secret"
+        );
+        assert_eq!(existing.policy(), policy, "the developer's grant stays");
+        assert_eq!(existing.env_file(), env, "the developer's env file stays");
+        assert!(refused, "live-test setup must refuse existing credentials");
+    }
+    // A namespace and Secret also belong to the developer when no grant
+    // is currently installed (for example during manual setup).
     let existing = Cluster::new();
-    assert!(existing.run("secret", None).status.success());
+    std::fs::write(existing.state.join("ns/dad-secrets"), OWNER).unwrap();
+    existing.put_secret("dad-secrets", "anthropic", OWNER);
     let before = existing.secret("dad-secrets", "anthropic");
-    let policy = existing.policy();
-    let env = existing.env_file();
     let setup = SecretGuard::create(|program| existing.command(program));
     let refused = setup.is_err();
     drop(setup);
-    assert_eq!(
-        existing.secret("dad-secrets", "anthropic"),
-        before,
-        "live-test cleanup must preserve the developer's existing Secret"
+    assert_eq!(existing.secret("dad-secrets", "anthropic"), before);
+    assert_eq!(existing.policy(), "policies: []");
+    assert!(refused, "live-test setup must refuse an existing namespace");
+
+    // An existing grant belongs to the developer even without a namespace.
+    let existing = Cluster::new();
+    std::fs::write(existing.state.join("policy"), granted()).unwrap();
+    let env = existing.env_file();
+    let setup = SecretGuard::create(|program| existing.command(program));
+    assert!(
+        setup.is_err(),
+        "live-test setup must refuse an existing grant"
     );
-    assert_eq!(existing.policy(), policy, "the developer's grant stays");
-    assert_eq!(existing.env_file(), env, "the developer's env file stays");
-    assert!(refused, "live-test setup must refuse existing credentials");
+    drop(setup);
+    assert_eq!(existing.policy(), granted());
+    assert_eq!(existing.env_file(), env);
+    assert_eq!(existing.namespace("dad-secrets"), None);
 
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("kept namespace dad-secrets"), "{said}");
@@ -397,7 +445,7 @@ fn secret_002_cleanup_keeps_what_the_script_did_not_create() {
     );
 }
 
-/// Scenario: `secret` fails part way — once while applying the Secret, once while the credential provider restarts with the new grant. Each failed run exits non-zero and leaves no Secret, no namespace and the policy it found, and records nothing in the env file.
+/// Scenario: `secret` fails part way — once while applying the Secret, once while the credential provider restarts with the new grant. Both a direct script invocation and the live-test fixture leave no Secret, no namespace and the policy they found, and record nothing in the env file.
 #[spec("substrate/secret/003")]
 #[test]
 fn secret_003_a_failed_setup_undoes_what_it_changed() {
@@ -418,6 +466,18 @@ fn secret_003_a_failed_setup_undoes_what_it_changed() {
             "{step}: {}",
             text(&out)
         );
+        let temporary = Cluster::new();
+        let setup = SecretGuard::create(|program| {
+            let mut command = temporary.command(program);
+            command.env("FAKE_FAIL", step);
+            command
+        });
+        assert!(setup.is_err(), "{step}: live setup must fail");
+        drop(setup);
+        assert_eq!(temporary.secret("dad-secrets", "anthropic"), None, "{step}");
+        assert_eq!(temporary.namespace("dad-secrets"), None, "{step}");
+        assert_eq!(temporary.policy(), "policies: []", "{step}");
+        assert!(!temporary.env_file().contains("ANTHROPIC_SECRET"), "{step}");
     }
 }
 

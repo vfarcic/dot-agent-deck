@@ -47,6 +47,11 @@ fn text(out: &std::process::Output) -> String {
 #[spec("substrate/kind/001")]
 #[test]
 fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
+    // One 420-second budget across the waits, inside nextest's 480 seconds.
+    // The fixture daemon lives 540 seconds, within the reaper's 900-second
+    // ceiling and beyond nextest's termination window.
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
     let Some(cluster) = kind_cluster() else {
         eprintln!(
             "SKIP: [e2e] no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)"
@@ -61,7 +66,8 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     };
     let log = DaemonLog::new("kind-001");
     let log_env = log.env();
-    let env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"));
     let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
     let cwd = daemon.home.clone();
     for (key, value) in settings(&cluster, &image) {
@@ -107,10 +113,10 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
 
     let mut attached = rt.block_on(client.attach(&id)).expect("attach");
     let mut seen = String::new();
-    let deadline = Instant::now() + FIRST_START;
+    let start_deadline = Instant::now() + remaining(FIRST_START);
     rt.block_on(async {
         while !seen.contains("kind-ready-42") {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = start_deadline.saturating_duration_since(Instant::now());
             match tokio::time::timeout(left, attached.next_output()).await {
                 Ok(Ok(Some(bytes))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
                 Ok(Ok(None)) => panic!("the pane ended before its first line: {seen:?}"),
@@ -131,7 +137,7 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
         "the hook client refused the host's socket: {seen:?}"
     );
     assert!(
-        common::wait_until(Duration::from_secs(30), || {
+        common::wait_until(remaining(Duration::from_secs(30)), || {
             std::fs::read_to_string(&log.0).is_ok_and(|text| text.contains("relayed a status hook"))
         }),
         "no relayed status hook in the daemon's log"
@@ -172,7 +178,7 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     rt.block_on(attached.write_input(b"through-the-router\n"))
         .expect("type");
     rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(remaining(Duration::from_secs(30)), async {
             // `cat` echoes the line back; the PTY echoes it too.
             while seen.matches("through-the-router").count() < 2 {
                 let bytes = attached
@@ -188,5 +194,5 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     });
 
     rt.block_on(client.stop_agent(&id)).expect("stop");
-    wait_deleted(&cluster, &actor, DELETED);
+    wait_deleted(&cluster, &actor, remaining(DELETED));
 }

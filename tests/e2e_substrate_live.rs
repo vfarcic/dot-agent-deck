@@ -17,7 +17,7 @@ mod substrate_kind;
 #[path = "support/substrate_secret.rs"]
 mod substrate_secret;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use substrate_secret::SecretGuard;
 
 use spec::spec;
@@ -56,6 +56,11 @@ fn preflight() -> Result<(KindCluster, String), String> {
 #[spec("substrate/live/001")]
 #[test]
 fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
+    // Leave 120 seconds below nextest's 900-second limit for the harness's
+    // own boot, prompt submission and teardown bounds. Cluster setup also
+    // consumes this shared budget; the daemon's explicit cap is 900 seconds.
+    let deadline = Instant::now() + Duration::from_secs(780);
+    let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
     let mut cluster_image = None;
     skip_unless!(preflight().map(|found| {
         cluster_image = Some(found);
@@ -73,7 +78,12 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh"),
             )
         } else {
-            let mut command = Command::new(program);
+            let kubectl = cluster.env_file.parent().unwrap().join("bin").join(program);
+            let mut command = Command::new(if kubectl.is_file() {
+                kubectl.into_os_string()
+            } else {
+                program.into()
+            });
             command.args(["--context", &cluster.context]);
             command
         };
@@ -92,7 +102,9 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
         .expect("the script records the Secret's name");
 
     let log = DaemonLog::new("live-001");
-    let mut builder = common::TuiDeck::builder().with_pty_size(180, 50);
+    let mut builder = common::TuiDeck::builder()
+        .with_pty_size(180, 50)
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900");
     for (key, value) in log.env() {
         builder = builder.with_env(key, value);
     }
@@ -116,7 +128,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     deck.send_keys(b" ");
     deck.wait_for_string("Tab: switch");
     assert!(
-        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| {
+        deck.wait_for_grid_predicate_within(remaining(Duration::from_secs(20)), |grid| {
             grid.lines().any(|line| {
                 line.contains("Run in:") && line.contains("Local") && line.contains("Substrate")
             })
@@ -134,7 +146,9 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
 
     // Claude Code's own interface, painted from inside the actor.
     assert!(
-        common::wait_until(FIRST_START, || deck.stream_text().contains("Claude Code")),
+        common::wait_until(remaining(FIRST_START), || deck
+            .stream_text()
+            .contains("Claude Code")),
         "Claude Code did not start in the actor within {}s:\n{}",
         FIRST_START.as_secs(),
         deck.snapshot_grid()
@@ -151,7 +165,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
             std::slice::from_ref(&agent),
             Duration::from_millis(1500),
             Duration::from_secs(8),
-            SETTLE,
+            remaining(SETTLE),
         ),
         "Claude Code did not settle at its prompt:\n{}",
         deck.snapshot_grid()
@@ -191,7 +205,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     deck.send_keys(b"\x04");
     wait_mode(&deck, " COMMAND ");
     assert!(
-        common::wait_until(TURN, || {
+        common::wait_until(remaining(TURN), || {
             let stream = deck.stream_text();
             let turn = stream.get(start..).unwrap_or_default();
             common::match_needles_in_order(turn.as_bytes(), &["Thinking", "Idle"]) == 2
@@ -217,7 +231,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     deck.send_keys(b"\r");
     let upper = nonce.to_ascii_uppercase();
     assert!(
-        common::wait_until(Duration::from_secs(60), || {
+        common::wait_until(remaining(Duration::from_secs(60)), || {
             deck.stream_text()
                 .get(check..)
                 .is_some_and(|s| s.contains(&upper))
@@ -233,7 +247,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     deck.wait_for_string("Close selected agent?");
     deck.send_keys(b"\x1b[B\r");
     deck.wait_for_string("No active agents");
-    wait_deleted(&cluster, &actor, DELETED);
+    wait_deleted(&cluster, &actor, remaining(DELETED));
 }
 
 /// Wait for the deck's mode line to read `mode` (` TYPING ` or ` COMMAND `).

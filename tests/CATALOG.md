@@ -20650,21 +20650,21 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
 - **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`): `scripts/substrate-kind.sh` against fake `docker`, `kind` and `kubectl` that keep the cluster's state in files; no cluster, no key.
 - **Agent:** none.
-- **Asserts:** `secret` with a dummy key creates the namespace and Secret labelled `created-by=dot-agent-deck-substrate-kind`, grants the atespace in the credential provider's policy and records the Secret in the env file; `secret-delete` removes all three; the key never appears on a command line.
+- **Asserts:** `secret` with a dummy key creates the namespace and Secret labelled `created-by=dot-agent-deck-substrate-kind`, grants the atespace in the credential provider's policy and records the Secret in the env file; `secret-delete` removes all three; the key never appears on a command line; the live-test fixture cleans up after normal exit and panic.
 - **Does not assert:** a real cluster or credential provider (`substrate/live/001`).
 - **Platform coverage:** linux.
 
 ##### substrate/secret/002 — `secret-delete` keeps an unrelated Secret, the namespace holding it, and a policy someone else changed.
 - **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
 - **Agent:** none.
-- **Asserts:** after `secret`, an unrelated Secret in the namespace and another atespace's grant in the policy survive `secret-delete`, which deletes only its own Secret (by UID) and says what it kept.
+- **Asserts:** after `secret`, an unrelated Secret in the namespace and another atespace's grant in the policy survive `secret-delete`, which deletes only its own Secret (by UID) and says what it kept; the live-test fixture refuses pre-existing namespaces, Secrets and grants without changing them, including when script setup would fail.
 - **Does not assert:** a real cluster.
 - **Platform coverage:** linux.
 
 ##### substrate/secret/003 — A `secret` that fails part way undoes what it changed.
 - **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
 - **Agent:** none.
-- **Asserts:** a failure applying the Secret, and one while the credential provider restarts, each exit non-zero and leave no Secret, no namespace, the policy as found and no env line.
+- **Asserts:** a failure applying the Secret, and one while the credential provider restarts, each exit non-zero and leave no Secret, no namespace, the policy as found and no env line; the same failures through the live-test fixture preserve those outcomes.
 - **Does not assert:** a real cluster.
 - **Platform coverage:** linux.
 
