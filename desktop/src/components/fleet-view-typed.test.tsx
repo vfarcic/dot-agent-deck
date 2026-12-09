@@ -53,6 +53,47 @@ function twoButtonPage(a: string, b: string) {
 }
 
 describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
+  /// Scenario: accept page press A, then report that it failed, was not confirmed, or lost its view while B is sending or a newer page arrives. The dock keeps A's own text and outcome beside B's progress, including when both buttons send identical text.
+  it.each([
+    ["failed", "B pending"], ["unconfirmed", "B pending"], ["view_replaced", "B pending"],
+    ["failed", "new revision"], ["unconfirmed", "new revision"], ["view_replaced", "new revision"],
+  ] as const)("desktop/fleet-view/041: A's %s receipt survives %s", async (outcome, change) => {
+    const text = "The same instruction from either button";
+    const views = twoButtonPage(text, text);
+    const { runtime, update } = draw(views);
+    const press = async (actionId: string) => {
+      const iframe = dispatcher().querySelector("iframe")!;
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId, text } })); });
+    };
+    await press("a");
+    const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
+    const waiting = structuredClone(views);
+    const delivery: Delivery = { requestId, sourceComponentId: "page", text, sentAt: SENT_AT, state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", messageId: "t-page-a", revision: 7 };
+    waiting.dispatchers[0].deliveries = [delivery];
+    update(waiting);
+    expect(dispatcher()).toHaveTextContent(/Waiting: the dispatcher is busy/);
+    let finish: ((value: { messageId: string }) => void) | undefined;
+    if (change === "B pending") {
+      runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      await press("b");
+      expect(runtime.sendFleetControl.mock.calls[1][0].requestId).not.toBe(requestId);
+    }
+    const next = structuredClone(waiting);
+    next.dispatchers[0].deliveries = [{ ...delivery, state: outcome === "unconfirmed" ? "uncertain" : "not_delivered", typedState: outcome === "unconfirmed" ? "unconfirmed" : "failed", failReason: outcome === "view_replaced" ? "view_replaced" : "left_in_input" } as Delivery];
+    if (change === "new revision") next.dispatchers[0].view!.revision++;
+    update(next);
+    const dock = dispatcher().querySelector(".fleet-dock")! as HTMLElement;
+    try {
+      if (change === "B pending") expect(dock).toHaveTextContent(/Sending to/);
+      const receipt = within(dock).queryAllByRole("status").find((entry) => (outcome === "unconfirmed" ? /not confirmed/i : /Not sent/i).test(entry.textContent ?? ""));
+      expect(receipt, `A's ${outcome} outcome must remain visible after ${change}, matched by requestId`).toBeDefined();
+      expect(receipt!).toHaveTextContent(text);
+      expect(receipt!).toHaveTextContent(outcome === "view_replaced" ? /newer view first/ : outcome === "unconfirmed" ? /not confirmed/i : /text was left in its input box/);
+    } finally {
+      if (finish) await act(async () => { finish!({ messageId: "t-page-b" }); });
+    }
+  });
+
   /// Scenario: press page button A while the dispatcher is busy, then button B. A's waiting text and its own working Cancel stay beside B's sending or delivered progress in the frame's dock.
   it.each(["sending", "delivered"] as const)("desktop/fleet-view/041: an earlier page press keeps its waiting receipt and Cancel while B is %s", async (stage) => {
     const views = twoButtonPage("Button A waits for the dispatcher", "Button B has separate progress");
@@ -481,16 +522,23 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
   });
 
   /// Scenario: after the restart, the press's warning offers Press again, which presses the button of the view now shown that has exactly its text, as a new press with a new request id; the message's offers Send again, which sends its text as a new message with a new request id. Each warning goes once its send leaves; nothing is sent before the user presses either.
-  it("Press again and Send again resend a press or message last seen waiting, as new ones", async () => {
-    const { runtime, update } = draw(waitingBefore());
-    update(restarted());
+  it.each(["structured", "HTML page"])("desktop/fleet-view/045: Press again and Send again resend after restart (%s)", async (kind) => {
+    const before = waitingBefore();
+    const after = restarted();
+    if (kind === "HTML page") {
+      before.dispatchers[0].view = twoButtonPage(CONTROL_TEXT, "Another instruction").dispatchers[0].view;
+      after.dispatchers[0].view = twoButtonPage(CONTROL_TEXT, "Another instruction").dispatchers[0].view;
+      before.dispatchers[0].deliveries[0].sourceComponentId = "page";
+    }
+    const { runtime, update } = draw(before);
+    update(after);
     const [press] = await entries();
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(within(press).getByRole("button", { name: `Press again: ${CONTROL_TEXT}` })); });
     await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1));
     const [[sent]] = runtime.sendFleetControl.mock.calls;
     expect(sent.text).toBe(CONTROL_TEXT);
-    expect(sent.sourceComponentId).toBe("send-control");
+    expect(sent.sourceComponentId).toBe(kind === "HTML page" ? "page" : "send-control");
     expect(sent.requestId, "Press again is a new press").not.toBe("fleet-1");
     await waitFor(() => expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(1));
     const [message] = await entries();

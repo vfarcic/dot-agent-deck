@@ -5,6 +5,7 @@ import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, normalizeFleetViews }
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { FLEET_PAGE_BRIDGE } from "../lib/fleetPage";
 import { COMPOSED_AT, DECK, HTML_PAGE, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
 vi.mock("./TerminalViewport", () => ({
@@ -79,6 +80,40 @@ function itemViews() {
 }
 
 describe("desktop/fleet-view — checked references, Items and message (issue #2616)", () => {
+  /// Scenario: click an ordinary page link with an unsupported scheme, a relative address or javascript. The real bridge prevents navigation and the deck visibly explains why nothing opened, while the message field remains usable.
+  it.each(["mailto:person@example.com", "/relative", "javascript:alert(1)"])("desktop/fleet-view/039: a refused page link explains why (%s)", async (url) => {
+    const views = htmlPageViews();
+    const openWebPage = vi.fn(async (_url: string) => undefined);
+    render(<AgentOverview runtime={{ ...fleetRuntime(views), openWebPage }} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const frame = article.querySelector("iframe")!;
+    // jsdom does not execute srcdoc: evaluate the exported bridge unchanged
+    // in a separate page DOM and deliver its actual messages as this frame.
+    const bridgeFrame = document.createElement("iframe");
+    document.body.appendChild(bridgeFrame);
+    const doc = bridgeFrame.contentDocument!;
+    const win = bridgeFrame.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<a id="refused">Open this address</a>';
+    const link = doc.querySelector("a")!;
+    link.setAttribute("href", url);
+    const parent = { postMessage: (data: unknown) => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: "null", data })) };
+    try {
+      new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, parent, win.Element, win.getComputedStyle.bind(win), undefined);
+      const click = new win.MouseEvent("click", { bubbles: true, cancelable: true });
+      await act(async () => { link.dispatchEvent(click); });
+      expect(click.defaultPrevented).toBe(true);
+      expect(openWebPage).not.toHaveBeenCalled();
+      const refusal = within(article).queryByRole("alert");
+      expect(refusal, "the frame must explain a refused ordinary link rather than silently swallow it").not.toBeNull();
+      expect(refusal!).toBeVisible();
+      expect(refusal!).toHaveTextContent(/Nothing was opened|Not opened/i);
+      expect(refusal!).toHaveTextContent(/http|https|scheme|relative|address/i);
+      expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toBeEnabled();
+    } finally { bridgeFrame.remove(); }
+  });
+
   /// Scenario: reopen Fleet with a stored version-three agent-designed page, or before its first page arrives. Publishing a new view id replaces the page while preserving the message field's DOM node, focus, selection and half-written draft.
   it.each(["revision", "first page"])("desktop/fleet-view/036: the agent page is sandboxed inside the deck's frame (%s)", (kind) => {
     const views = htmlPageViews();
@@ -177,8 +212,8 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     }
   });
 
-  /// Scenario: type a Fleet message and press Enter, Shift+Enter, Enter during IME composition, or Enter with a blank draft. Plain Enter sends once through the shared voice action; Shift+Enter leaves the browser's newline behavior intact, and composition or blank input sends nothing.
-  it.each(["send", "newline", "composing", "blank"] as const)("desktop/fleet-view/037: message keyboard case %s", async (kind) => {
+  /// Scenario: type a Fleet message and press Enter, Shift+Enter, an IME confirmation Enter (including WebKit's keyCode 229 and compositionend-before-keydown order), or Enter with a blank draft. IME confirmations preserve the draft; a subsequent ordinary Enter sends once, and Shift+Enter allows a newline.
+  it.each(["send", "newline", "composing", "keyCode 229", "compositionend", "blank"] as const)("desktop/fleet-view/037: message keyboard case %s", async (kind) => {
     const views = htmlPageViews();
     const runtime = Object.assign(fleetRuntime(views), {
       sendFleetViewMessage: vi.fn(async (_request: { text: string }) => ({ messageId: "t-keyboard" })),
@@ -190,7 +225,11 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     const field = within(article).getByRole("textbox", { name: MESSAGE_LABEL });
     const text = kind === "blank" ? " \n\t " : "Tell the dispatcher exactly this — café";
     fireEvent.change(field, { target: { value: text } });
-    const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, shiftKey: kind === "newline", isComposing: kind === "composing" });
+    if (kind === "compositionend") {
+      fireEvent.compositionStart(field);
+      fireEvent.compositionEnd(field, { data: "café" });
+    }
+    const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, shiftKey: kind === "newline", isComposing: kind === "composing", keyCode: kind === "keyCode 229" ? 229 : 13 });
     await act(async () => { field.dispatchEvent(key); });
     if (kind === "send") {
       expect(key.defaultPrevented, "Enter must suppress the textarea's default newline").toBe(true);
@@ -207,6 +246,13 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
         fireEvent.change(field, { target: { value: `${text}\n` } });
         expect(field).toHaveValue(`${text}\n`);
       } else expect(field).toHaveValue(text);
+      if (kind === "keyCode 229" || kind === "compositionend") {
+        // A later physical Enter must remain available after IME confirmation.
+        fireEvent.keyUp(field, { key: "Enter", code: "Enter", keyCode: 13 });
+        await act(async () => { fireEvent.keyDown(field, { key: "Enter", code: "Enter", keyCode: 13, isComposing: false }); });
+        expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
+        expect(field).toHaveValue("");
+      }
     }
     const hint = `${field.getAttribute("placeholder") ?? ""} ${article.textContent}`;
     expect(hint).toMatch(/Enter[^.]*send/i);

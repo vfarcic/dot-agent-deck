@@ -20785,7 +20785,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/037 — Enter sends a Fleet message and Shift+Enter inserts a line.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
 - **Agent:** none.
-- **Asserts:** plain Enter prevents the textarea newline and sends the exact draft once through VOICE_ACTIONS.messageFleetDispatcher; Shift+Enter permits native newline behavior without sending; IME composition and whitespace-only drafts send nothing; a placeholder or hint explains both shortcuts.
+- **Asserts:** plain Enter prevents the textarea newline and sends the exact draft once through VOICE_ACTIONS.messageFleetDispatcher; Shift+Enter permits native newline behavior without sending; IME composition, keyCode 229, Enter immediately after compositionend and whitespace-only drafts send nothing; a subsequent physical Enter still sends the preserved IME draft; a placeholder or hint explains both shortcuts.
 - **Does not assert:** an operating system's IME implementation; jsdom does not insert native textarea text, so the Shift+Enter case models the permitted browser insertion with a change event.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -20797,9 +20797,9 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/039 — The page frame's document carries the page, the theme, exact hover text and the CSP-hashed bridge.
-- **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`).
+- **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`) and jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
 - **Agent:** none; HTML fixtures.
-- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; the page's own policy is the first element of its head, names `FLEET_PAGE_BRIDGE_HASH` (which must equal the bridge's SHA-256) as its only script source and denies `connect-src`, `frame-src`, `child-src`, `object-src`, `base-uri` and `form-action`; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials.
+- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; the page's own policy is the first element of its head, names `FLEET_PAGE_BRIDGE_HASH` (which must equal the bridge's SHA-256) as its only script source and denies `connect-src`, `frame-src`, `child-src`, `object-src`, `base-uri` and `form-action`; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials; HTML anchors, image-map areas and SVG href/xlink:href links prevent navigation and post string URLs for opening and hover; mailto, relative and javascript links reach the frame's refusal handler, visibly explain why nothing opened and leave messaging usable.
 - **Does not assert:** a real webview enforcing the policy or running the bridge (desktop/fleet-view/042 runs both engines).
 - **Platform coverage:** browser-independent.
 
@@ -20810,10 +20810,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** operating-system focus transitions or browser CSP enforcement.
 - **Platform coverage:** browser-independent bridge event behavior.
 
-##### desktop/fleet-view/041 — Every waiting page action keeps its cancellation and early refusals are visible.
+##### desktop/fleet-view/041 — Page actions keep waiting and unresolved receipts, and early refusals are visible.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
 - **Agent:** none; iframe bridge messages, pending send and typed-delivery listings.
-- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; a still-sending or uncertain early refusal sends nothing further and appears in the dock, and leaves the dock once the earlier press's send answers or its unconfirmed press is cleared.
+- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; a still-sending or uncertain early refusal sends nothing further and appears in the dock, and leaves the dock once the earlier press's send answers or its unconfirmed press is cleared.
 - **Does not assert:** real dispatcher typing or browser script execution.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -20829,6 +20829,20 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Agent:** none; multibyte HTML peer payload and DOMParser spy.
 - **Asserts:** HTML over 131072 UTF-8 bytes never reaches DOMParser, displays a frame-owned size explanation and keeps the message field usable; HTML exactly at the byte cap still parses and renders as an iframe.
 - **Does not assert:** daemon-side validation or browser allocation budgets.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/044 — Section links scroll inside the existing page.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`) and bridge jsdom (`desktop/src/lib/fleetPage.test.ts`).
+- **Agent:** none; catalog-three HTML fixture and the real exported bridge.
+- **Asserts:** a percent-encoded fragment prevents default inherited-base navigation and scrolls the matching in-page element; in real browsers, a section beyond the iframe height cap scrolls into the frame viewport, the srcdoc document stays loaded and a button still reaches the dispatcher afterwards.
+- **Does not assert:** native Tauri navigation or every malformed fragment spelling.
+- **Platform coverage:** Chromium and WebKit; browser-independent bridge event behavior.
+
+##### desktop/fleet-view/045 — Restart warnings retry structured and HTML page presses explicitly.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Agent:** none; two daemon incarnations and stored waiting press/message listings.
+- **Asserts:** an unconfirmed press last seen waiting before a restart offers Press again when the republished structured or HTML page has a button with its exact text; retry uses the current source component and a fresh request ID; Send again retries the message separately; each warning clears after its explicit retry and nothing sends automatically.
+- **Does not assert:** a real daemon restart, browser script execution or real-agent delivery.
 - **Platform coverage:** browser-independent React behavior.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)

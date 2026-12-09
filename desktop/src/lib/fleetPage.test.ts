@@ -7,7 +7,66 @@ import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAG
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
+function bridgePage(html: string) {
+  const iframe = document.createElement("iframe");
+  document.body.appendChild(iframe);
+  const doc = iframe.contentDocument!;
+  const win = iframe.contentWindow! as Window & typeof globalThis;
+  doc.documentElement.setAttribute("data-fleet-component", "page");
+  doc.body.innerHTML = html;
+  const postMessage = vi.fn();
+  new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, { postMessage }, win.Element, win.getComputedStyle.bind(win), undefined);
+  return { doc, win, postMessage, remove: () => iframe.remove() };
+}
+
 describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
+  /// Scenario: activate an ordinary HTML anchor, an image-map area, or an SVG link using href or legacy xlink:href. The bridge prevents frame navigation and sends the web address as a string to the frame's opener, including its hover preview.
+  it.each([
+    ["HTML anchor", '<a id="link" href="https://example.com/notes">Notes</a>'],
+    ["image-map area", '<map name="notes"><area id="link" href="https://example.com/notes" alt="Notes" shape="rect" coords="0,0,10,10"></map>'],
+    ["SVG href", '<svg xmlns="http://www.w3.org/2000/svg"><a id="link" href="https://example.com/notes"><text>Notes</text></a></svg>'],
+    ["SVG xlink:href", '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a id="link" xlink:href="https://example.com/notes"><text>Notes</text></a></svg>'],
+  ])("desktop/fleet-view/039: the bridge opens %s through the frame", (_kind, html) => {
+    const page = bridgePage(html);
+    try {
+      const link = page.doc.querySelector("#link")!;
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented, "a web link must never navigate the page frame").toBe(true);
+      expect(page.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: FLEET_PAGE_ACTION, kind: "open", url: "https://example.com/notes" }), "*");
+      link.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      expect(page.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "open", url: "https://example.com/notes" }), "*");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: click a page link naming a mail address, a relative URL or javascript. Navigation is prevented and the rejected address reaches the frame so it can visibly explain the refusal instead of silently ignoring the click.
+  it.each(["mailto:person@example.com", "/relative", "javascript:alert(1)"])("desktop/fleet-view/039: the bridge reports a refused link to the frame (%s)", (url) => {
+    const page = bridgePage('<a id="link">Open</a>');
+    try {
+      const link = page.doc.querySelector("a")!;
+      link.setAttribute("href", url);
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(page.postMessage, "a rejected link must reach the frame's refusal handler").toHaveBeenCalledWith(expect.objectContaining({ type: FLEET_PAGE_ACTION, kind: "open", url }), "*");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: follow a link to a section in the page. The bridge prevents srcdoc's inherited-base navigation and scrolls the matching element inside the current page without opening a browser URL.
+  it("desktop/fleet-view/044: a fragment scrolls inside the page without default navigation", () => {
+    const page = bridgePage('<a href="#release%20notes">Notes</a><h2 id="release notes">Release notes</h2>');
+    try {
+      const target = page.doc.getElementById("release notes")!;
+      const scroll = vi.fn();
+      Object.defineProperty(target, "scrollIntoView", { value: scroll });
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      page.doc.querySelector("a")!.dispatchEvent(click);
+      expect(click.defaultPrevented, "fragment navigation must not resolve against the app's URL").toBe(true);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(page.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_ACTION)).toEqual([]);
+    } finally { page.remove(); }
+  });
+
   /// Scenario: hover or focus a page button, then leave the document, tab outside it, or move focus to another window. The actual bridge posts kind none, and a clicked but unfocused iframe cannot revive an old preview on mouse leave.
   it.each(["mouseleave", "focusout", "blur", "clicked then exit"])("desktop/fleet-view/040: the bridge clears hover when leaving the page (%s)", (kind) => {
     const iframe = document.createElement("iframe");

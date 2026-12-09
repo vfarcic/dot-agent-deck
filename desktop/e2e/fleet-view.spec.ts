@@ -30,6 +30,41 @@ async function calls(page: Page) {
   return page.evaluate(() => (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.calls());
 }
 
+/// Scenario: open a dispatcher page with a section beyond the iframe's maximum height and click its fragment link. Chromium and WebKit keep that same srcdoc document, scroll the section into the iframe's viewport, and still deliver its button through the bridge afterwards.
+test("desktop/fleet-view/044 — section links scroll inside the page without navigating to the app", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: '<h1>Section navigation page</h1><a href="#release%20notes">Jump to release notes</a><button data-fleet-prompt="Before scrolling">Before scrolling</button><div style="height:22000px">A long page</div><h2 id="release notes">Release notes target</h2><button data-fleet-prompt="After scrolling">After scrolling</button>' },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Section navigation page" })).toBeVisible();
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBe(20000);
+  await frame.getByRole("button", { name: "Before scrolling", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling"]);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await frame.getByRole("link", { name: "Jump to release notes" }).click();
+  await expect.poll(async () => child!.evaluate(() => {
+    const target = document.getElementById("release notes");
+    const rect = target?.getBoundingClientRect();
+    return { sameDocument: location.href.startsWith("about:srcdoc"), scrolled: scrollY > 0, targetInsideFrame: rect !== undefined && rect.top >= 0 && rect.bottom <= innerHeight };
+  }), { message: "the fragment must scroll the existing srcdoc, not load the app URL inside it" }).toEqual({ sameDocument: true, scrolled: true, targetInsideFrame: true });
+  await frame.getByRole("button", { name: "After scrolling", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling", "After scrolling"]);
+});
+
 /// Scenario: publish an HTML page containing benign script markers and requests to fixture app-origin resources, under a fixture server with no app CSP. In Chromium and WebKit the page's own policy blocks those scripts and resource loads while the deck's real bridge still sizes the iframe and delivers a button press.
 test("desktop/fleet-view/042 — the page policy allows the bridge and blocks agent scripts and app resources", async ({ page }) => {
   const app = await dashboard(page, true);
