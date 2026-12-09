@@ -13829,15 +13829,17 @@ The receipt spool (`src/inbox_receipt.rs`, PRD #1666 design v3.2 §3, §5): the 
 #### Agent CLI
 
 ##### inbox/cli/001 — In-pane fetch frames the task, acknowledges it and updates list.
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`), real CLI launched inside a daemon-owned scripted pane.
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`, `tests/e2e_control_plane.rs`), real CLI launched inside a daemon-owned scripted pane, including a runs_in-placed direct-host worker.
 - **Agent:** none (shell stand-in that waits for a fixture sentinel before fetching).
 - **Asserts:** list shows Queued before fetch; fetch prints the session framing and complete message block, its opener naming the attempt it was handed (`delivery 1.1`, PRD #1666 part 3, H4); wire list and CLI list show Acknowledged afterward.
+- **Substrate variant:** printing the complete block settles with host-attested receipt evidence, without a degraded spool warning; one delivery only. The direct host shares this machine, so it does not prove cluster filesystem isolation.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/cli/002 — Claude Once waiter wakes with exit two and stderr.
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`), real wait CLI, hook JSON stdin and a real daemon.
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`, `tests/e2e_control_plane.rs`), real wait CLI, hook JSON stdin and a real daemon, including a runs_in-placed direct-host worker.
 - **Agent:** none (`cat` stand-in; no Claude executable or credential).
 - **Asserts:** waiter arms, receives a rendered task whose opener names `delivery 1.1`, exits two with the block on stderr and empty stdout, and leaves the message Fetched pending a commit.
+- **Substrate variant:** a local orchestrator delegates to an already armed actor waiter without terminal typing; a submitted whole notification commits that delivery once.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/cli/003 — Waiter outside a deck or without a daemon is quiet.
@@ -13884,9 +13886,10 @@ The receipt spool (`src/inbox_receipt.rs`, PRD #1666 design v3.2 §3, §5): the 
 The typed-delivery entries `orchestration/delegate/040–041` and `orchestration/work-done/010` are retired; their attached draft and arrival-order outcomes now live in `inbox/doorbell/009–012`. `scheduler/dispatch/023` is rewritten in the binary harness. Terminal-report filtering is retained as a control there.
 
 ##### inbox/doorbell/001 — Only an Idle, unarmed pane with Queued work gets the token-led submitted line.
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay.
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`, `tests/e2e_control_plane.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay, including a runs_in-placed direct-host worker.
 - **Agent:** none (the e2e stand-in profile's Python editor (selected by `DOT_AGENT_DECK_TEST_COMPOSER_PROFILE=standin` with `DOT_AGENT_DECK_TEST_COMPOSER_BINARY` naming the executable the pane runs); no agent executable or credential).
 - **Asserts:** An empty inbox receives nothing; one queued task receives exactly one token-led line (`(xxxxxx) dot-agent-deck: message <id> waiting, run: <deck> inbox fetch`, six lowercase letters in the token) plus one CR, with no body, paste markers, LF or extra submits, and stays Queued. The line's command word, run by `/bin/sh` with a stand-in `dot-agent-deck` first on `PATH`, runs the deck the daemon runs and never the stand-in (issue #1730).
+- **Substrate variant:** unknown status suppresses typing and preserves queued mail; fresh host evidence of a clean raw prompt releases one fixed doorbell without the task body, with the established local editor as a control. Draft protection is extended under `inbox/doorbell/010`. Does not exercise cooked mode, independent host/daemon monotonic clock offsets or a stalled evidence reporter.
 - **Does not assert:** a real agent editor or real-model response; native agent adapters and producer migration have separate coverage.
 - **Platform coverage:** mac+linux.
 
@@ -13948,6 +13951,8 @@ The typed-delivery entries `orchestration/delegate/040–041` and `orchestration
 - **Platform coverage:** Linux.
 
 ##### inbox/doorbell/010 — A genuine draft stays protected; an empty editor releases the doorbell.
+
+- **Substrate draft variant:** `tests/e2e_control_plane.rs` places the established synthetic editor with runs_in, types through a real attach connection, and verifies that queued mail adds no bytes to the draft, with the local editor as a control. The Substrate positive doorbell outcome is covered separately by `inbox/doorbell/001`.
 
 Every lane-2 case but the overview one (spaces-only, moved-back, blank-Enter, reviewer-sequence, kept-draft, history-Enter, and the Right and Backspace empty-box cases) runs since Q35-28's activation gates (PRD #1666 part 3) in a pane the deck installs its editor helper into: plain `claude …` (the `Direct(Claude)` class), its hook capability read from that process's environment, the person's ledger the daemon's own `STREAM_IN` trace and the deck's writes its `composer_probe` op lines. They hold because a check read the box non-empty, and are folded into `inbox/probe/042` with their ids kept. The ledger is now the daemon's own trace of what reached the pane's writer, not an independent witness: the util-linux `script` ledger the cases used before needs a shell-wrapped pane, which is never installed. Each installed pane's start also asserts that the deck latched the installed release (the `pane release … release=<release>` line) from that pane's own header. They run only where the build installs `Direct(Claude)` and the installed release's editor probe is verified (`support/claude_installed.rs`'s `checkable`), and report `SKIP:` otherwise.
 
@@ -20930,6 +20935,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python orchestrator in a direct host and local worker; no real agent or cluster.
 - **Asserts:** with the host's link cut and held down, delegate exits nonzero within 30 seconds, makes no delivery claim and leaves no task in the worker's inbox at that point; work-done for a real task, inbox send and card publish also finish nonzero without successful delivery claims when the link is cut or the isolated daemon is paused.
+- **Happy-path control:** a standalone direct-host actor's real inbox send still reaches a local orchestrator while the daemon answers.
 - **Does not assert:** the final fate of a request after the link returns, or lost-reply deduplication.
 - **Platform coverage:** mac+linux.
 
@@ -20953,6 +20959,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python local orchestrator and direct-host worker; no model, credential or cluster.
 - **Asserts:** runs_in in the project config selects the worker's Substrate placement without E2E_RUNS_IN; two delegates to a clear=true worker each start a new generation, deliver one correlated work-done report, and preserve the host identity and a durable-volume sentinel.
+- **Placement-change variant:** a clear restart reads the edited role placement in both directions; a local-to-Substrate placement refusal leaves the predecessor alive and able to answer roles.
 - **Does not assert:** real Substrate routing, interactive agent work, remote mail attestation or either client's placement UI.
 - **Platform coverage:** mac+linux.
 
@@ -20961,6 +20968,22 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** synthetic Python roles, on a direct host or refused; no model, credential or cluster.
 - **Asserts:** a client's start-agent of a role whose project config says runs_in = "substrate" places it in an actor with no test placement switch, while a role without runs_in stays local; on a deck with no Substrate settings, pane spawn and a client start of that role both fail naming runs_in, and no worker pane starts on the deck's machine.
 - **Does not assert:** real Substrate routing, the desktop's prepared start, or either client's rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
+#### substrate/mail
+
+##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python worker placed by runs_in on a direct agent host; real inbox wait/fetch children, with a fixture proxy pausing actual receipt traffic.
+- **Asserts:** losing a grant before it reaches the waiter prints no task and never commits it; after reconnect a fresh waiter gets one complete copy. Losing the socket control after fetch output still permits recovery of the host's durable commit without a second delivery.
+- **Does not assert:** real Substrate routing, KinD filesystem isolation, a cut in the middle of a terminal write, or the timed delivery-uncertain card transition.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/002 — Long tasks and actor task-file reports arrive as readable content.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python local orchestrator and runs_in-placed direct-host worker; no credentials or cluster.
+- **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose complete content is readable by the local orchestrator.
+- **Does not assert:** a real remote filesystem namespace, checkout transfer, or a real model reading the content.
 - **Platform coverage:** mac+linux.
 
 #### substrate/pane
