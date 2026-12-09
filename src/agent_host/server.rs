@@ -2,9 +2,20 @@
 //! soon as the host listens (it boots empty, so it is ready at once: the
 //! actor template's wakeup probe). `GET /v1/link` upgrades to the link's
 //! WebSocket and hands it to [`Host::serve_link`].
+//!
+//! Every connection holds a pre-attach slot ([`Admission`]) until its
+//! `ATTACH` is admitted or it ends, and at most [`PRE_AUTH_CONNECTIONS`] are
+//! held at once: a new connection past that evicts the oldest still
+//! unattached one. So connections that never authenticate cannot pile up in
+//! the actor, a new one (a readiness probe, the daemon reconnecting) is
+//! always given a slot, and the attached link, which holds none, is not
+//! evicted.
+//! Request headers must arrive within [`HEADER_WAIT`].
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -18,6 +29,82 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::{Host, LISTEN_ADDR_FILE, Listen};
 use crate::agent_link::transport::{LINK_PATH, READY_PATH, ws_config};
+
+/// How many connections may be held before their `ATTACH` at once.
+pub const PRE_AUTH_CONNECTIONS: usize = 32;
+
+/// How long a connection has to send its request headers.
+pub const HEADER_WAIT: Duration = Duration::from_secs(10);
+
+/// The connections not yet past their `ATTACH`, oldest first.
+pub struct Admission {
+    cap: usize,
+    inner: Mutex<AdmissionInner>,
+}
+
+#[derive(Default)]
+struct AdmissionInner {
+    next: u64,
+    held: VecDeque<(u64, Arc<tokio::sync::Notify>)>,
+}
+
+/// One connection's pre-attach slot; dropped, it is given back.
+pub struct PreAuth {
+    admission: Arc<Admission>,
+    id: u64,
+    evicted: Arc<tokio::sync::Notify>,
+}
+
+impl Admission {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            inner: Mutex::new(AdmissionInner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, AdmissionInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A slot for a new connection, evicting the oldest held one when every
+    /// slot is taken.
+    pub fn admit(self: &Arc<Self>) -> PreAuth {
+        let evicted = Arc::new(tokio::sync::Notify::new());
+        let mut inner = self.lock();
+        while inner.held.len() >= self.cap {
+            if let Some((_, oldest)) = inner.held.pop_front() {
+                oldest.notify_one();
+            }
+        }
+        let id = inner.next;
+        inner.next += 1;
+        inner.held.push_back((id, Arc::clone(&evicted)));
+        PreAuth {
+            admission: Arc::clone(self),
+            id,
+            evicted,
+        }
+    }
+
+    /// How many slots are held.
+    pub fn held(&self) -> usize {
+        self.lock().held.len()
+    }
+}
+
+impl PreAuth {
+    /// Resolves once a newer connection evicted this one.
+    pub async fn evicted(&self) {
+        self.evicted.notified().await;
+    }
+}
+
+impl Drop for PreAuth {
+    fn drop(&mut self) {
+        self.admission.lock().held.retain(|(id, _)| *id != self.id);
+    }
+}
 
 /// Listen, record where, and serve every connection.
 pub async fn serve_http(host: Arc<Host>) -> std::io::Result<()> {
@@ -66,13 +153,26 @@ async fn serve_conn<S>(host: Arc<Host>, stream: S)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let service = hyper::service::service_fn(move |req| route(Arc::clone(&host), req));
-    if let Err(e) = hyper::server::conn::http1::Builder::new()
+    let slot = host.admission.admit();
+    let evicted = Arc::clone(&slot.evicted);
+    // The slot moves to the link when the connection upgrades.
+    let slot = Arc::new(Mutex::new(Some(slot)));
+    let service =
+        hyper::service::service_fn(move |req| route(Arc::clone(&host), Arc::clone(&slot), req));
+    let conn = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEADER_WAIT)
         .serve_connection(TokioIo::new(stream), service)
-        .with_upgrades()
-        .await
-    {
-        tracing::debug!(error = %e, "agent host: an HTTP connection ended");
+        .with_upgrades();
+    tokio::select! {
+        served = conn => {
+            if let Err(e) = served {
+                tracing::debug!(error = %e, "agent host: an HTTP connection ended");
+            }
+        }
+        () = evicted.notified() => {
+            tracing::debug!("agent host: evicted an HTTP connection that never attached");
+        }
     }
 }
 
@@ -82,8 +182,11 @@ fn plain(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     response
 }
 
+type Slot = Arc<Mutex<Option<PreAuth>>>;
+
 async fn route(
     host: Arc<Host>,
+    slot: Slot,
     req: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     if req.method() != Method::GET {
@@ -91,12 +194,12 @@ async fn route(
     }
     match req.uri().path() {
         READY_PATH => Ok(plain(StatusCode::OK, "ok")),
-        LINK_PATH => Ok(upgrade(host, req)),
+        LINK_PATH => Ok(upgrade(host, slot, req)),
         _ => Ok(plain(StatusCode::NOT_FOUND, "not found\n")),
     }
 }
 
-fn upgrade(host: Arc<Host>, mut req: Request<Incoming>) -> Response<Full<Bytes>> {
+fn upgrade(host: Arc<Host>, slot: Slot, mut req: Request<Incoming>) -> Response<Full<Bytes>> {
     let wants_websocket = req
         .headers()
         .get(UPGRADE)
@@ -113,6 +216,7 @@ fn upgrade(host: Arc<Host>, mut req: Request<Incoming>) -> Response<Full<Bytes>>
     }
     let accept = derive_accept_key(key.as_bytes());
     let on_upgrade = hyper::upgrade::on(&mut req);
+    let pre_auth = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
     tokio::spawn(async move {
         match on_upgrade.await {
             Ok(upgraded) => {
@@ -122,7 +226,7 @@ fn upgrade(host: Arc<Host>, mut req: Request<Incoming>) -> Response<Full<Bytes>>
                     Some(ws_config()),
                 )
                 .await;
-                host.serve_link(ws).await;
+                host.serve_admitted_link(ws, pre_auth).await;
             }
             Err(e) => tracing::debug!(error = %e, "agent host: the upgrade failed"),
         }

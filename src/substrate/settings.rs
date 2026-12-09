@@ -91,7 +91,9 @@ pub fn describe(key: &str) -> &'static str {
         }
         "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
         "size.memory" => "The memory of each agent by default (4Gi).",
-        "size.disk" => "The disk of each agent by default (20Gi).",
+        "size.disk" => {
+            "The disk of each agent by default (20Gi). Not applied yet: Substrate cannot size an agent's disk, so each agent gets the cluster's default."
+        }
         _ => "",
     }
 }

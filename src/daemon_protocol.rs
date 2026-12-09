@@ -6822,7 +6822,10 @@ async fn substrate_placement(
             pane,
             anthropic_key,
         };
-        let transport = Arc::new(actors::SubstrateTransport::new(plan));
+        let transport = Arc::new(
+            actors::SubstrateTransport::new(plan)
+                .map_err(|e| format!("cannot make a session key for the agent: {e}"))?,
+        );
         // The agent's TLS clients trust the gateway through the bundle the
         // actor mounts; the host hands the agent START's environment only.
         for name in actors::TRUST_ENV {
@@ -6836,12 +6839,14 @@ async fn substrate_placement(
             transport.actor().to_string(),
         );
         let cleanup = transport.cleanup();
+        let session_key = transport.session_key().to_string();
         let launch = crate::agent_link::remote_pty::RemoteLaunch::new(
             transport,
             false,
             registry.hook_socket(),
             cleanup,
         )
+        .with_session_key(session_key)
         .in_actor(atespace, actor);
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }

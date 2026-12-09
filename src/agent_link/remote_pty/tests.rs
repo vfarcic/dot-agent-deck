@@ -28,6 +28,7 @@ fn serve_host() -> Served {
         agent_uid: None,
         exe: std::env::current_exe().unwrap(),
         exit_with_parent: false,
+        claim_file: None,
     };
     let state = options.state.clone();
     std::thread::spawn(move || {
@@ -376,6 +377,14 @@ fn a_refused_hook_takes_no_relay_slot() {
     drop((child, reader));
 }
 
+fn owner(pane: &str, token: Option<&str>) -> super::StatusOwner {
+    super::StatusOwner {
+        pane_id: Some(pane.into()),
+        agent_id: None,
+        token: token.map(str::to_string),
+    }
+}
+
 /// What the relay lets through, line by line: bare status events (written
 /// again from their parsed form), the status a `question` carries without
 /// its question, and nothing else.
@@ -393,7 +402,7 @@ fn relayable_keeps_only_status_events() {
         "{status}\n{{\"message_type\":\"dispatch\",\"pane_id\":\"p\"}}\n{question}\n\n{{\"message_type\":\"inbox_announce\"}}\n{{\"x\":1}}\n[1]\n{{\"message_type\":\"{}\"}}\n",
         "a".repeat(80)
     );
-    let out = super::relayable(input.as_bytes());
+    let out = super::relayable(input.as_bytes(), &owner("p", Some("t")));
     let lines: Vec<serde_json::Value> = out
         .lines
         .split(|b| *b == b'\n')
@@ -529,4 +538,246 @@ fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
         "the cleanup ran while the writer was still held"
     );
     drop(held_writer);
+}
+
+/// The relay binds each status event to the pane, agent and capability the
+/// link was started for: an event naming another pane, agent or capability
+/// is refused, one naming none of them is given the link's, and a link that
+/// knows no pane relays nothing, so an agent in a sandbox can never make the
+/// daemon show a card for a pane that is not its own.
+#[test]
+fn relayed_status_is_bound_to_the_links_own_pane() {
+    let owner = super::StatusOwner {
+        pane_id: Some("p1".into()),
+        agent_id: Some("a1".into()),
+        token: Some("t1".into()),
+    };
+    let event = |extra: serde_json::Value| {
+        let mut line = serde_json::json!({
+            "session_id": "s",
+            "agent_type": "claude_code",
+            "event_type": "session_start",
+            "timestamp": "2026-12-08T00:00:00Z",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        format!("{line}\n")
+    };
+    let input = [
+        event(serde_json::json!({})),
+        event(serde_json::json!({"pane_id": "p1", "token": "t1", "agent_id": "a1"})),
+        event(serde_json::json!({"pane_id": "other"})),
+        event(serde_json::json!({"token": "t-other"})),
+        event(serde_json::json!({"agent_id": "a-other"})),
+        event(serde_json::json!({"pane_id": 7})),
+    ]
+    .concat();
+    let out = super::relayable(input.as_bytes(), &owner);
+    let lines: Vec<serde_json::Value> = out
+        .lines
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert_eq!(line["pane_id"], "p1");
+        assert_eq!(line["token"], "t1");
+        assert_eq!(line["agent_id"], "a1");
+    }
+    assert_eq!(
+        out.refused,
+        vec![
+            "a status event for another pane".to_string(),
+            "a status event with another capability".to_string(),
+            "a status event for another agent".to_string(),
+            "a status event for another pane".to_string(),
+        ]
+    );
+    let paneless = super::relayable(input.as_bytes(), &super::StatusOwner::default());
+    assert!(paneless.lines.is_empty());
+    assert_eq!(paneless.refused.len(), 6);
+    assert_eq!(
+        super::StatusOwner::of(&[
+            ("DOT_AGENT_DECK_PANE_ID".into(), "p1".into()),
+            ("DOT_AGENT_DECK_AGENT_ID".into(), "a1".into()),
+            ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t1".into()),
+        ]),
+        owner
+    );
+}
+
+/// Once the link's generation has exited, a late hook from its host is
+/// dropped rather than relayed: a retired agent reports nothing more.
+#[test]
+fn a_hook_after_the_generation_exited_is_not_relayed() {
+    let served = serve_host();
+    let daemon_hooks = served.dir.path().join("daemon-hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
+    let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&received);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut got = String::new();
+            let _ = stream.read_to_string(&mut got);
+            sink.lock().unwrap().push(got);
+        }
+    });
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        Some(daemon_hooks),
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("echo ready; exec cat".into()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-4".into())],
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        process_group,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    assert!(child.try_wait().unwrap().is_some(), "exited");
+
+    let host_hook = served.dir.path().join("run").join("h.sock");
+    let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+    hook.write_all(format!("{}\n", status_line("remote-4")).as_bytes())
+        .unwrap();
+    hook.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    hook.read_to_string(&mut answer).unwrap();
+    assert_eq!(answer, "", "closed with no answer");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing reached the daemon"
+    );
+    drop((child, reader));
+}
+
+/// A host that is never reached before the first attach does not keep the
+/// pane reconnecting for good: after [`super::FIRST_ATTACH_LIMIT`] the
+/// session ends with the last reason it could not connect, the generation
+/// ends with that line, and the launch's cleanup (for Substrate, deleting
+/// the actor) runs.
+#[test]
+fn a_host_never_reached_ends_the_session_after_the_first_attach_limit() {
+    let transport = Arc::new(Unreachable::default());
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let cleaned_flag = Arc::clone(&cleaned);
+    let launch = RemoteLaunch::new(
+        Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::LinkTransport>,
+        false,
+        None,
+        Box::new(move || cleaned_flag.store(true, Ordering::SeqCst)),
+    );
+    let mut pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("true".into()),
+            shell: None,
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .unwrap();
+    let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(10);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the session never gave up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(launch.link_state(), super::LinkState::Failed);
+    let mut rest = Vec::new();
+    pty.reader.read_to_end(&mut rest).unwrap();
+    let rest = String::from_utf8_lossy(&rest);
+    assert!(rest.contains("could not be reached"), "{rest}");
+    assert!(rest.contains("nobody"), "the last reason: {rest}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cleaned.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the cleanup never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A transport whose `before_dial` (a router identity's issuance) takes
+/// longer than the dial's own limit, then dials a real host.
+#[derive(Debug)]
+struct SlowIdentity {
+    inner: DirectTransport,
+    delay: Duration,
+}
+
+impl crate::agent_link::transport::LinkTransport for SlowIdentity {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            Ok(())
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "slow identity".into()
+    }
+}
+
+/// Getting the identity a dial needs is not cut short by the dial's own,
+/// shorter limit: a transport whose `before_dial` takes twice that limit
+/// still attaches, and its agent runs.
+#[test]
+fn a_slow_identity_is_not_cut_short_by_the_dial_limit() {
+    let served = serve_host();
+    let launch = RemoteLaunch::new(
+        Arc::new(SlowIdentity {
+            inner: DirectTransport::Unix(served.socket.clone()),
+            delay: super::CONNECT_LIMIT * 2,
+        }),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("echo ready; exec cat".into()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    assert_eq!(launch.link_state(), super::LinkState::Connected);
+    drop((child, reader));
 }

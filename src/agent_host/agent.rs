@@ -26,6 +26,21 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 /// small.
 const READ_CHUNK: usize = 32 << 10;
 
+/// How many bytes of keystrokes wait for the agent's PTY at most. Past it
+/// the host's inbound consumer waits for room, which stops the link's pump
+/// reading and so holds the daemon back.
+pub const INPUT_BYTES: usize = 1 << 20;
+
+/// How long the inbound consumer waits for room for keystrokes. An agent
+/// that has not read its terminal for that long has its further keystrokes
+/// dropped, with a warning, until it reads again: a signal or a resize
+/// queued behind them is not held up by an agent that never reads.
+#[cfg(not(test))]
+pub const INPUT_STALL: Duration = Duration::from_secs(5);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const INPUT_STALL: Duration = Duration::from_millis(500);
+
 /// The running generation, if any.
 #[derive(Default)]
 pub struct AgentSlot {
@@ -43,8 +58,65 @@ struct Running {
     generation: u32,
     pgid: Option<i32>,
     master: Box<dyn portable_pty::MasterPty + Send>,
-    input: std_mpsc::Sender<Vec<u8>>,
+    input: Input,
     done: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The running generation's keystroke queue, bounded to [`INPUT_BYTES`]:
+/// each chunk holds permits for its bytes until the PTY writer wrote it.
+#[derive(Clone)]
+pub struct Input {
+    tx: std_mpsc::Sender<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)>,
+    room: Arc<tokio::sync::Semaphore>,
+}
+
+/// What became of one chunk of keystrokes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    /// Queued for the PTY.
+    Queued,
+    /// Dropped: the agent did not read its input for [`INPUT_STALL`].
+    Dropped,
+    /// The generation is gone.
+    Gone,
+}
+
+impl Input {
+    /// Queue `bytes`, waiting up to [`INPUT_STALL`] for room — not at all
+    /// when `stalled` (the agent already failed to make room once and has
+    /// not since). Never holds the slot's lock.
+    pub async fn send(&self, bytes: Vec<u8>, stalled: bool) -> Queued {
+        if bytes.is_empty() {
+            return Queued::Queued;
+        }
+        let need = u32::try_from(bytes.len().min(INPUT_BYTES)).unwrap_or(u32::MAX);
+        let permit = match Arc::clone(&self.room).try_acquire_many_owned(need) {
+            Ok(permit) => permit,
+            Err(tokio::sync::TryAcquireError::Closed) => return Queued::Gone,
+            Err(tokio::sync::TryAcquireError::NoPermits) if stalled => return Queued::Dropped,
+            Err(tokio::sync::TryAcquireError::NoPermits) => {
+                match tokio::time::timeout(
+                    INPUT_STALL,
+                    Arc::clone(&self.room).acquire_many_owned(need),
+                )
+                .await
+                {
+                    Ok(Ok(permit)) => permit,
+                    Ok(Err(_)) => return Queued::Gone,
+                    Err(_) => return Queued::Dropped,
+                }
+            }
+        };
+        match self.tx.send((bytes, permit)) {
+            Ok(()) => Queued::Queued,
+            Err(_) => Queued::Gone,
+        }
+    }
+
+    /// How many bytes wait for the PTY.
+    pub fn queued_bytes(&self) -> usize {
+        INPUT_BYTES.saturating_sub(self.room.available_permits())
+    }
 }
 
 impl AgentSlot {
@@ -117,11 +189,9 @@ impl AgentSlot {
         }
     }
 
-    /// Keystrokes for the running generation; dropped when none runs.
-    pub fn write(&self, bytes: Vec<u8>) {
-        if let Some(running) = self.lock().running.as_ref() {
-            let _ = running.input.send(bytes);
-        }
+    /// The running generation's keystroke queue, if one runs.
+    pub fn input(&self) -> Option<Input> {
+        self.lock().running.as_ref().map(|r| r.input.clone())
     }
 
     /// Send `signo` to generation `generation`'s process group, if it is
@@ -266,6 +336,13 @@ pub(crate) fn agent_env(
 
 fn prepare_dirs(host: &Host) -> Result<(), String> {
     for dir in [&host.options.home, &host.options.work] {
+        // The host chowns these as root: never through a link.
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "{} is a symlink; the agent host does not follow it",
+                dir.display()
+            ));
+        }
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if let Some(uid) = host.options.agent_uid {
             chown(dir, uid)?;
@@ -341,9 +418,15 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     let generation = spec.generation;
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    let (input, input_rx) = std_mpsc::channel::<Vec<u8>>();
+    let (input_tx, input_rx) = std_mpsc::channel::<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)>();
+    let room = Arc::new(tokio::sync::Semaphore::new(INPUT_BYTES));
+    let input = Input {
+        tx: input_tx,
+        room: Arc::clone(&room),
+    };
     std::thread::spawn(move || {
-        while let Ok(bytes) = input_rx.recv() {
+        // Each chunk's permits go back once it is written.
+        while let Ok((bytes, _permit)) = input_rx.recv() {
             if writer
                 .write_all(&bytes)
                 .and_then(|()| writer.flush())
@@ -352,6 +435,8 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
                 break;
             }
         }
+        // The PTY is gone: a sender waiting for room is told so.
+        room.close();
     });
 
     let (drained_tx, drained_rx) = std_mpsc::channel::<()>();
@@ -491,6 +576,7 @@ mod tests {
             agent_uid: None,
             exe: std::env::current_exe().unwrap(),
             exit_with_parent: false,
+            claim_file: None,
         });
         for generation in 1..=10u32 {
             let mut start = spec(Some("printf burst; exit 3"));

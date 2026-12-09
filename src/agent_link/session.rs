@@ -15,7 +15,11 @@
 //!   control queue the end keeps across connections, and come in to the
 //!   consumer as they are;
 //! - the end that pings ([`PumpOptions::ping_every`]) gives up on a peer
-//!   that misses [`MISSED_PONGS`] pongs in a row.
+//!   that misses [`MISSED_PONGS`] pongs in a row;
+//! - every write — a frame, an ack, a ping, a greeting — must finish within
+//!   [`WRITE_LIMIT`], so a peer that keeps the connection open but stops
+//!   draining it ends the connection (and the next one replays) instead of
+//!   holding the writer, and the heartbeat with it, forever.
 //!
 //! A connection ending loses nothing: the next one replays. Applying an
 //! inbound frame and recording it as applied happen with no `.await`
@@ -46,6 +50,10 @@ pub const MISSED_PONGS: u32 = 3;
 
 /// What the daemon pings the host at.
 pub const PING_EVERY: Duration = Duration::from_secs(10);
+
+/// How long one write may take before the connection is given up: as long
+/// as the pinging end waits for its missed pongs.
+pub const WRITE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How many applied frames wait for an end's consumer at most. Past it the
 /// pump stops reading the connection until the consumer catches up, so a
@@ -173,6 +181,8 @@ pub enum PumpEnd {
     Io(String),
     /// The peer stopped answering pings.
     Unresponsive,
+    /// A write made no progress within [`WRITE_LIMIT`].
+    Stalled,
     /// The peer broke the protocol, or sent an error.
     Protocol(String),
     /// The consumer went away: the end is shutting down.
@@ -184,9 +194,18 @@ pub async fn send<S>(ws: &mut WebSocketStream<S>, frame: &Frame) -> Result<(), P
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    ws.send(Message::Binary(frame.encode().into()))
-        .await
-        .map_err(|e| PumpEnd::Io(e.to_string()))
+    bounded_send(ws, Message::Binary(frame.encode().into())).await
+}
+
+/// Send `message` on `sink`, within [`WRITE_LIMIT`].
+async fn bounded_send<K>(sink: &mut K, message: Message) -> Result<(), PumpEnd>
+where
+    K: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    match tokio::time::timeout(WRITE_LIMIT, sink.send(message)).await {
+        Ok(sent) => sent.map_err(|e| PumpEnd::Io(e.to_string())),
+        Err(_) => Err(PumpEnd::Stalled),
+    }
 }
 
 /// Read the next frame, skipping pings, pongs and dropped optional frames.
@@ -348,8 +367,8 @@ where
                     } else {
                         missed_pongs.fetch_add(1, Ordering::SeqCst);
                     }
-                    if let Err(e) = sink.send(Message::Ping(Vec::new().into())).await {
-                        return PumpEnd::Io(e.to_string());
+                    if let Err(end) = bounded_send(&mut sink, Message::Ping(Vec::new().into())).await {
+                        return end;
                     }
                 }
             }
@@ -384,9 +403,7 @@ async fn send_on<K>(sink: &mut K, frame: &Frame) -> Result<(), PumpEnd>
 where
     K: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    sink.send(Message::Binary(frame.encode().into()))
-        .await
-        .map_err(|e| PumpEnd::Io(e.to_string()))
+    bounded_send(sink, Message::Binary(frame.encode().into())).await
 }
 
 #[cfg(test)]
@@ -800,5 +817,38 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(outcome, PumpEnd::Protocol(_)), "{outcome:?}");
+    }
+
+    /// A peer that keeps the connection open but stops draining it ends the
+    /// connection once a write has made no progress for [`WRITE_LIMIT`],
+    /// whichever end pumps: the writer, and the heartbeat it carries, are
+    /// never held for good, so the normal reconnect replays what was not
+    /// acknowledged.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stops_draining_ends_the_connection() {
+        for ping_every in [Some(PING_EVERY), None] {
+            let (a, b) = tokio::io::duplex(4096);
+            let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+            // The peer: open, never read.
+            let _peer = b;
+            let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+            for _ in 0..16 {
+                end.push(Sequenced::In(vec![b'x'; 8 << 10])).unwrap();
+            }
+            let (tx, _rx) = deliver_queue();
+            let started = tokio::time::Instant::now();
+            let ended = tokio::time::timeout(
+                WRITE_LIMIT * 4,
+                pump(ws, &end, 0, &tx, PumpOptions { ping_every }),
+            )
+            .await
+            .expect("the pump gave up on the stalled peer");
+            assert!(matches!(ended, PumpEnd::Stalled), "{ended:?}");
+            assert!(started.elapsed() >= WRITE_LIMIT, "{:?}", started.elapsed());
+            assert!(
+                end.out_range().1 == 16,
+                "the frames stay in the log for the next connection to replay"
+            );
+        }
     }
 }

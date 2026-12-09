@@ -31,6 +31,14 @@ pub trait LinkTransport: Send + Sync + std::fmt::Debug {
     fn prepare(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
+    /// Get what the next dial needs that may take longer than the dial's own
+    /// short limit — for an agent in Substrate, a router identity from the
+    /// cluster's signer. Runs before every dial, outside the dial's limit,
+    /// and bounds itself; an error is retried like a failed dial. By default
+    /// there is nothing to get.
+    fn before_dial(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Open a stream to the host's HTTP port.
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>>;
     /// Where it leads, for logs and messages.

@@ -112,8 +112,16 @@ pub fn provision(
         .filter(|c| Path::new(c).is_dir())
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("work"));
+    // The host admits only this session's first attach: its claim file
+    // holds the commitment to the key the session attaches with.
+    let session_key = super::random_hex(32).map_err(|e| fail("no session key", &e))?;
+    let claim_file = dir.join("claim");
+    std::fs::write(&claim_file, super::claim_commitment(&session_key))
+        .map_err(|e| fail("no claim file", &e))?;
     let mut child = std::process::Command::new(&exe)
         .arg("agent-host")
+        .arg("--claim-file")
+        .arg(&claim_file)
         .arg("--listen")
         .arg("tcp:127.0.0.1:0")
         .arg("--state")
@@ -162,7 +170,8 @@ pub fn provision(
         true,
         hook_socket,
         cleanup,
-    ))
+    )
+    .with_session_key(session_key))
 }
 
 /// `SIGTERM` the host (which ends its agent's group), then `SIGKILL` it

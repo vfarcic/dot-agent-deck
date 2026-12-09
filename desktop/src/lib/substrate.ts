@@ -191,7 +191,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["anthropic_key_secret", false, undefined, "The Kubernetes Secret holding the Anthropic API key for Claude Code agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
   ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
-  ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi)."],
+  ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi). Not applied yet: Substrate cannot size an agent's disk, so each agent gets the cluster's default."],
 ];
 
 const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk"]);

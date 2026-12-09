@@ -611,7 +611,16 @@ enum Commands {
         /// gone.
         #[arg(long)]
         exit_with_parent: bool,
+        /// A file holding the actor's name, whose last `-` part commits to
+        /// the session key the provisioning daemon attaches with.
+        #[arg(long)]
+        claim_file: Option<std::path::PathBuf>,
     },
+    /// PRD #2662 M2: seed an agent's home as the user running it — the
+    /// agent's, dropped to by the agent host through `setpriv`. Reads its
+    /// request as JSON on stdin. Not run by hand.
+    #[command(hide = true)]
+    AgentHostSeed,
 }
 
 #[derive(Subcommand)]
@@ -3288,6 +3297,7 @@ fn main() -> ExitCode {
             agent_uid,
             exe,
             exit_with_parent,
+            claim_file,
         }) => run_agent_host(
             listen,
             state,
@@ -3297,7 +3307,9 @@ fn main() -> ExitCode {
             agent_uid,
             exe,
             exit_with_parent,
+            claim_file,
         ),
+        Some(Commands::AgentHostSeed) => run_agent_host_seed(),
         Some(Commands::Wrap { agent, command }) => {
             // Issue #243: the wrapper LOGS. Until this call it did not — the
             // subcommand went straight into `run_wrap`, so the two `tracing`
@@ -5018,6 +5030,7 @@ fn run_agent_host(
     agent_uid: Option<u32>,
     exe: Option<std::path::PathBuf>,
     exit_with_parent: bool,
+    claim_file: Option<std::path::PathBuf>,
 ) -> ExitCode {
     use dot_agent_deck::agent_host;
     let _ = tracing_subscriber::fmt()
@@ -5047,7 +5060,27 @@ fn run_agent_host(
         agent_uid,
         exe,
         exit_with_parent,
+        claim_file,
     })
+}
+
+/// `dot-agent-deck agent-host-seed` — PRD #2662 M2.
+#[cfg(unix)]
+fn run_agent_host_seed() -> ExitCode {
+    match dot_agent_deck::agent_host::home::seed_from_stdin() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `dot-agent-deck agent-host-seed` — PRD #2662 M2: Unix only.
+#[cfg(not(unix))]
+fn run_agent_host_seed() -> ExitCode {
+    eprintln!("dot-agent-deck agent-host-seed: not supported on Windows");
+    ExitCode::from(2)
 }
 
 /// `dot-agent-deck agent-host` — PRD #2662 M2: the agent host runs in a
@@ -5063,6 +5096,7 @@ fn run_agent_host(
     _agent_uid: Option<u32>,
     _exe: Option<std::path::PathBuf>,
     _exit_with_parent: bool,
+    _claim_file: Option<std::path::PathBuf>,
 ) -> ExitCode {
     eprintln!("dot-agent-deck agent-host: not supported on Windows; it runs in a Linux container");
     ExitCode::from(2)

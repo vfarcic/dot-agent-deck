@@ -218,11 +218,19 @@ impl SubstrateTestReport {
 
 const SET: &str = "dot-agent-deck substrate set";
 
+/// The `settings` piece's line when `size.disk` is set: Substrate v1.0.1
+/// has no way to size an actor's durable volume, so the value does nothing
+/// yet, and the check says so rather than let it read as applied.
+pub const DISK_NOT_APPLIED: &str = "Every required setting is set. size.disk is not applied yet: Substrate cannot size an agent's disk, so each agent gets the cluster's default.";
+
 /// The `settings` piece.
 pub fn settings_piece(settings: &SubstrateSettings) -> CheckPiece {
     let missing = settings.missing_required();
     let problems = settings.problems();
     if missing.is_empty() && problems.is_empty() {
+        if settings.size.disk.is_some() {
+            return CheckPiece::pass(PieceId::Settings, DISK_NOT_APPLIED);
+        }
         return CheckPiece::pass(PieceId::Settings, "Every required setting is set.");
     }
     let mut parts = Vec::new();
@@ -998,6 +1006,34 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `size.disk` the user set passes the settings piece, which says the
+    /// value is not applied yet; without one the line is the plain pass.
+    #[test]
+    fn a_set_disk_size_is_reported_as_not_applied() {
+        let mut settings = SubstrateSettings::default();
+        for (k, v) in [
+            ("control_api", "a:1"),
+            ("router", "b:2"),
+            (
+                "image",
+                "r/i@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+        ] {
+            settings.apply(k, v).unwrap();
+        }
+        let plain = settings_piece(&settings);
+        assert_eq!(plain.state, PieceState::Pass);
+        assert!(!plain.message.contains("size.disk"), "{}", plain.message);
+        settings.apply("size.disk", "50Gi").unwrap();
+        let noted = settings_piece(&settings);
+        assert_eq!(noted.state, PieceState::Pass);
+        assert!(
+            noted.message.contains("size.disk is not applied yet"),
+            "{}",
+            noted.message
+        );
+    }
 
     fn env_with(kubeconfig_env: Option<String>) -> CheckEnv {
         CheckEnv {

@@ -8,8 +8,16 @@
 //!   version, say) gets a template of its own. Its golden snapshot is built
 //!   on that first use.
 //! - **One actor per pane start**, named [`actor_name`]
-//!   (`p<pane>-<8 hex>`), created from the template, resumed, and deleted
-//!   when the pane's session ends ([`SubstrateTransport::cleanup`]).
+//!   (`d<deck id>-p<pane>-<32 hex>`), created from the template, resumed,
+//!   and deleted when the pane's session ends
+//!   ([`SubstrateTransport::cleanup`]). Substrate v1.0.1's resources carry
+//!   no labels, so the name is the actor's ownership label: its
+//!   `d<deck id>-` prefix ([`owner_prefix`]) says which deck created it. Its
+//!   last part is the [`crate::agent_link::claim_commitment`] of the session
+//!   key the daemon attaches with, which the host reads from the name
+//!   Substrate projects into the actor ([`ACTOR_NAME_FILE`]) and checks the
+//!   first attach against, so only the daemon that created the actor can
+//!   claim it.
 //! - **Egress**: when the settings name a Secret for the Anthropic key and
 //!   the agent is Claude Code, the actor gets an egress policy whose one rule
 //!   lets the gateway replace the `x-api-key` header on requests to
@@ -48,6 +56,13 @@ pub const TRUST_BUNDLE_DIR: &str = "/run/ate/egress-trust-bundle";
 
 /// The projected bundle: the egress gateway's CA and the system roots.
 pub const TRUST_BUNDLE_FILE: &str = "/run/ate/egress-trust-bundle/trust-bundle.pem";
+
+/// The directory the actor's own identity is projected into.
+pub const ACTOR_INFO_DIR: &str = "/run/ate/actor";
+
+/// The projected file holding the actor's name, which the host reads its
+/// claim from (`agent-host --claim-file`).
+pub const ACTOR_NAME_FILE: &str = "/run/ate/actor/name";
 
 /// The trust bundles the actor trusts for outbound TLS through the gateway.
 pub const TRUST_BUNDLES: &[&str] = &["egress-mitm.ate.dev", "system-roots.ate.dev"];
@@ -113,17 +128,38 @@ pub fn template_name(image: &str, cpu_millicores: i64, memory_bytes: i64) -> Str
     )
 }
 
-/// A fresh actor name for the pane `pane`: `p<pane>-<8 hex>`, a lowercase
-/// DNS label of at most 63 characters.
-pub fn actor_name(pane: &str) -> String {
+/// The prefix of every actor the deck `deck_id` creates: `d<deck id>-`. It
+/// is how a deck tells its own actors from another's in a shared atespace.
+pub fn owner_prefix(deck_id: &str) -> String {
+    let deck: String = deck_id
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .filter(char::is_ascii_alphanumeric)
+        .take(12)
+        .collect();
+    format!("d{deck}-")
+}
+
+/// Whether the deck `deck_id` created the actor `name`.
+pub fn owned_by(name: &str, deck_id: &str) -> bool {
+    name.starts_with(&owner_prefix(deck_id)) && crate::agent_link::claim_in(name).is_some()
+}
+
+/// The actor name for the pane `pane` of the deck `deck_id`, whose host
+/// admits the session key `claim` commits to:
+/// `d<deck id>-p<pane>-<claim>`, a lowercase DNS label of at most 63
+/// characters (the pane part is cut to fit).
+pub fn actor_name(deck_id: &str, pane: &str, claim: &str) -> String {
+    let prefix = owner_prefix(deck_id);
+    let room = 63usize.saturating_sub(prefix.len() + 2 + claim.len());
     let mut key: String = pane
         .chars()
         .map(|c| c.to_ascii_lowercase())
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
-    key.truncate(50);
+    key.truncate(room);
     let key = key.trim_matches('-');
-    format!("p{key}-{}", random_suffix(4))
+    format!("{prefix}p{key}-{claim}")
 }
 
 /// A placeholder Anthropic key: what the agent holds and sends, which the
@@ -180,6 +216,8 @@ pub fn template(
                 "/deck/.host",
                 "--agent-uid",
                 "1000",
+                "--claim-file",
+                ACTOR_NAME_FILE,
             ]
             .map(str::to_string)
             .to_vec(),
@@ -206,6 +244,10 @@ pub fn template(
                 api::VolumeMount {
                     name: "egress-trust".to_string(),
                     mount_path: TRUST_BUNDLE_DIR.to_string(),
+                },
+                api::VolumeMount {
+                    name: "actor-info".to_string(),
+                    mount_path: ACTOR_INFO_DIR.to_string(),
                 },
             ],
             // Substrate v1.0.1 gives an actor's root only AUDIT_WRITE, KILL
@@ -239,6 +281,23 @@ pub fn template(
                             names: TRUST_BUNDLES.iter().map(|n| n.to_string()).collect(),
                             path: "trust-bundle.pem".to_string(),
                         }),
+                    }],
+                }),
+                ..Default::default()
+            },
+            // The actor's own name, regenerated on every run and restore, so
+            // an actor resumed from the template's snapshot reads its own.
+            api::Volume {
+                name: "actor-info".to_string(),
+                system_info: Some(api::SystemInfoVolumeSource {
+                    data_sources: vec![api::SystemInfoDataSource {
+                        actor_metadata: Some(api::ActorMetadataDataSource {
+                            items: vec![api::ActorMetadataItem {
+                                field: api::ActorMetadataField::Name as i32,
+                                path: "name".to_string(),
+                            }],
+                        }),
+                        trust_bundle: None,
                     }],
                 }),
                 ..Default::default()
@@ -485,6 +544,11 @@ pub struct SubstrateTransport {
     /// Whether the actor was asked for: until then there is nothing to
     /// delete, and the cleanup does not reach the cluster.
     attempted: Arc<AtomicBool>,
+    /// The key the daemon attaches with; the actor's name commits to it.
+    session_key: String,
+    /// Set when the router refused the identity a dial used: the next
+    /// [`LinkTransport::before_dial`] gets a fresh one.
+    fresh_identity: AtomicBool,
 }
 
 struct Ready {
@@ -501,19 +565,32 @@ impl std::fmt::Debug for SubstrateTransport {
 }
 
 impl SubstrateTransport {
-    pub fn new(plan: Plan) -> Self {
-        let actor = actor_name(&plan.pane);
+    pub fn new(plan: Plan) -> io::Result<Self> {
+        let session_key = crate::agent_link::random_hex(32)?;
+        let actor = actor_name(
+            &plan.deck_id,
+            &plan.pane,
+            &crate::agent_link::claim_commitment(&session_key),
+        );
         let atespace =
             super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref())
                 .atespace;
-        Self {
+        Ok(Self {
             plan,
             atespace,
             actor,
             ready: tokio::sync::OnceCell::new(),
             conn: Arc::new(Mutex::new(None)),
             attempted: Arc::new(AtomicBool::new(false)),
-        }
+            session_key,
+            fresh_identity: AtomicBool::new(false),
+        })
+    }
+
+    /// The session key the actor's host admits: the daemon's session
+    /// attaches with it ([`crate::agent_link::remote_pty::RemoteLaunch::with_session_key`]).
+    pub fn session_key(&self) -> &str {
+        &self.session_key
     }
 
     /// The actor's name.
@@ -617,6 +694,23 @@ impl LinkTransport for SubstrateTransport {
         Box::pin(async move { self.ready().await.map(|_| ()) })
     }
 
+    /// A router identity that is not about to expire — a fresh one after the
+    /// router refused the last — requested within [`IDENTITY_TIMEOUT`] (and
+    /// its request deleted), outside the dial's own limit.
+    fn before_dial(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let ready = self.ready().await?;
+            let fresh = self.fresh_identity.swap(false, Ordering::SeqCst);
+            match self.tls(&ready, fresh).await {
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    self.fresh_identity.store(fresh, Ordering::SeqCst);
+                    Err(e)
+                }
+            }
+        })
+    }
+
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>> {
         Box::pin(async move {
             let ready = self.ready().await.map_err(io::Error::other)?;
@@ -627,24 +721,32 @@ impl LinkTransport for SubstrateTransport {
                 .clone()
                 .ok_or_else(|| io::Error::other("router is not set"))?;
             let atespace = ready.conn.resolved.atespace.clone();
-            let mut fresh = false;
-            loop {
-                let config = self.tls(&ready, fresh).await.map_err(io::Error::other)?;
-                match super::router::connect_actor(
-                    &router,
-                    &cluster::router_server_name(),
-                    config,
-                    &atespace,
-                    &self.actor,
-                    HOST_PORT,
-                )
+            // The identity `before_dial` got; never requested here, inside the
+            // dial's short limit.
+            let config = ready
+                .identity
+                .lock()
                 .await
-                {
-                    Ok(stream) => return Ok(Box::new(stream) as Box<dyn LinkIo>),
-                    // One fresh identity on a TLS refusal, then give the
-                    // session's backoff the error.
-                    Err(e) if !fresh && super::router::refused_identity(&e) => fresh = true,
-                    Err(e) => return Err(e),
+                .as_ref()
+                .map(|(config, _)| Arc::clone(config))
+                .ok_or_else(|| io::Error::other("no router identity yet"))?;
+            match super::router::connect_actor(
+                &router,
+                &cluster::router_server_name(),
+                config,
+                &atespace,
+                &self.actor,
+                HOST_PORT,
+            )
+            .await
+            {
+                Ok(stream) => Ok(Box::new(stream) as Box<dyn LinkIo>),
+                Err(e) => {
+                    // The next attempt's `before_dial` asks for a fresh one.
+                    if super::router::refused_identity(&e) {
+                        self.fresh_identity.store(true, Ordering::SeqCst);
+                    }
+                    Err(e)
                 }
             }
         })
@@ -691,7 +793,8 @@ mod tests {
             },
             pane: "1".into(),
             anthropic_key: false,
-        });
+        })
+        .unwrap();
         let started = Instant::now();
         (transport.cleanup())();
         assert!(
@@ -713,17 +816,47 @@ mod tests {
         assert_eq!(image_digest("busybox:latest"), None);
     }
 
+    /// An actor's name is a DNS label that starts with its deck's ownership
+    /// prefix and ends in the claim its host checks the first attach
+    /// against; each start gets its own.
     #[test]
-    fn an_actor_name_is_a_short_dns_label() {
-        let name = actor_name("Pane_12/x");
-        assert!(name.starts_with("ppane12x-"), "{name}");
+    fn an_actor_name_carries_its_deck_and_its_claim() {
+        let key = crate::agent_link::random_hex(32).unwrap();
+        let claim = crate::agent_link::claim_commitment(&key);
+        let name = actor_name("abcd2345", "Pane_12/x", &claim);
+        assert_eq!(name, format!("dabcd2345-ppane12x-{claim}"));
         assert!(name.len() <= 63);
         assert!(
             name.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         );
-        assert_ne!(actor_name("1"), actor_name("1"), "each start gets its own");
-        assert!(actor_name(&"x".repeat(200)).len() <= 63);
+        assert_eq!(crate::agent_link::claim_in(&name), Some(claim.as_str()));
+        assert!(owned_by(&name, "abcd2345"));
+        assert!(!owned_by(&name, "zzzz2345"));
+        assert!(!owned_by("dabcd2345-p1-0123", "abcd2345"));
+        let long = actor_name("abcd2345", &"x".repeat(200), &claim);
+        assert!(long.len() <= 63, "{long}");
+        assert_eq!(crate::agent_link::claim_in(&long), Some(claim.as_str()));
+        let transport = |pane: &str| {
+            SubstrateTransport::new(Plan {
+                settings: SubstrateSettings::default(),
+                deck_id: "abcd2345".into(),
+                env: CheckEnv {
+                    home: None,
+                    kubeconfig_env: None,
+                },
+                pane: pane.into(),
+                anthropic_key: false,
+            })
+            .unwrap()
+        };
+        let (a, b) = (transport("1"), transport("1"));
+        assert_ne!(a.actor(), b.actor(), "each start gets its own");
+        assert!(crate::agent_link::claim_matches(
+            crate::agent_link::claim_in(a.actor()).unwrap(),
+            a.session_key()
+        ));
+        assert!(!format!("{a:?}").contains(a.session_key()), "never printed");
     }
 
     #[test]
@@ -735,6 +868,29 @@ mod tests {
             ["/usr/local/bin/dot-agent-deck", "agent-host"]
         );
         assert!(c.command.windows(2).any(|w| w == ["--agent-uid", "1000"]));
+        assert!(
+            c.command
+                .windows(2)
+                .any(|w| w == ["--claim-file", ACTOR_NAME_FILE])
+        );
+        // The name the claim file holds is projected into the actor.
+        let info = t
+            .volumes
+            .iter()
+            .find(|v| v.name == "actor-info")
+            .and_then(|v| v.system_info.as_ref())
+            .expect("the actor-info volume");
+        let items = &info.data_sources[0].actor_metadata.as_ref().unwrap().items;
+        assert_eq!(items[0].field, api::ActorMetadataField::Name as i32);
+        assert_eq!(
+            format!("{ACTOR_INFO_DIR}/{}", items[0].path),
+            ACTOR_NAME_FILE
+        );
+        assert!(
+            c.volume_mounts
+                .iter()
+                .any(|m| m.name == "actor-info" && m.mount_path == ACTOR_INFO_DIR)
+        );
         let caps = c
             .security_context
             .as_ref()

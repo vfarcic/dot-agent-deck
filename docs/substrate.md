@@ -69,7 +69,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `anthropic_key_secret` | no | — | The Kubernetes Secret holding the Anthropic API key for Claude Code agents in Substrate, as `namespace/secret/key`. It names the Secret; the key itself is never in the settings (see [Run an agent in Substrate](#run-an-agent-in-substrate)). |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
-| `size.disk` | no | `20Gi` | Each agent's disk by default. |
+| `size.disk` | no | `20Gi` | Not applied yet: Substrate cannot size an agent's disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
 
 `kubeconfig`, `context` and `token_file` show "decided when connecting" when unset, because the deck works them out when it connects.
 
@@ -122,7 +122,7 @@ The agent's card and its pane's border carry a badge that says where it runs:
 | `Substrate · starting` | The deck is creating the agent's sandbox and waiting for it to come up. The first agent from a new image or size takes longest, up to a few minutes; later ones start faster. |
 | `Substrate` | The agent is running in Substrate and the deck is connected to it. |
 | `Substrate · reconnecting` | The deck lost its connection to the sandbox and is reconnecting. The agent keeps working; what you type waits and is delivered once, and its output arrives when the connection is back. If the deck was away long enough for the agent to write a lot, the pane says that part of the output was cut. |
-| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted. Stop the agent and start a new one. |
+| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted, or because the sandbox never answered in the two minutes after it was created; the pane's last line says why, and the deck deletes the sandbox. Stop the agent and start a new one. |
 
 **Claude Code needs the Anthropic key in the cluster, not on the deck.** Put the key in a Kubernetes Secret, allow Substrate's credential provider to read it for the deck's atespace (its `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, described in Substrate's docs), and run `dot-agent-deck substrate set anthropic_key_secret <namespace>/<secret>/<key>`. The deck gives the sandbox only a placeholder, and Substrate's gateway puts the real key on the agent's requests to `api.anthropic.com` on their way out of the sandbox, so the agent never holds it. Claude Code is the only agent the deck sets up for Substrate in this release, and its card shows its status as a local agent's does.
 

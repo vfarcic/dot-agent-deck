@@ -72,7 +72,24 @@ const BACKOFF_FIRST: Duration = Duration::from_millis(100);
 /// The longest a reconnect waits.
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// How long a dial, the upgrade and the greeting may take together.
+#[cfg(not(test))]
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// Shortened for the unit tests, which outlast it.
+#[cfg(test)]
+const CONNECT_LIMIT: Duration = Duration::from_secs(1);
+/// How long a transport's [`LinkTransport::before_dial`] may take: room for
+/// a router identity's issuance (30 s) and its request's delete (10 s).
+const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a session keeps trying to reach its host before the first
+/// attach. A host never reached ends the session, with the last reason it
+/// was not, so its actor is deleted; once attached, a session reconnects
+/// for as long as it lives.
+#[cfg(not(test))]
+pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(120);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(4);
 
 /// How many output chunks wait for the pane's reader at most. One chunk is
 /// one `OUT` frame, at most the host's 32 KiB read.
@@ -148,6 +165,9 @@ pub struct RemoteLaunch {
     /// Told each change of the link's state, once the registry has
     /// published the pane ([`Self::watch_link`]).
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
+    /// The session key the host was told to expect ([`Self::with_session_key`]);
+    /// a fresh one otherwise.
+    session_key: Option<String>,
 }
 
 /// Told each change of a pane's link state.
@@ -194,7 +214,16 @@ impl RemoteLaunch {
             actor: None,
             session: Mutex::new(std::sync::Weak::new()),
             watcher: Arc::new(Mutex::new(None)),
+            session_key: None,
         }
+    }
+
+    /// Attach with `key`: the key whose [`super::claim_commitment`] the host
+    /// was created with, so the host admits this session's first attach and
+    /// nobody else's.
+    pub fn with_session_key(mut self, key: String) -> Self {
+        self.session_key = Some(key);
+        self
     }
 
     /// This launch's host runs in `actor` of `atespace`.
@@ -250,6 +279,7 @@ impl RemoteLaunch {
             cleanup,
             (start.rows, start.cols),
             Arc::clone(&self.watcher),
+            self.session_key.clone(),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -361,6 +391,36 @@ struct Core {
     failed: Mutex<Option<String>>,
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
+    /// Whom the relayed status events are from: the pane, the agent and the
+    /// hook capability the daemon started the generation with.
+    owner: Mutex<StatusOwner>,
+}
+
+/// The pane and spawn a link's relayed status events are bound to, read
+/// from the generation's start ([`StatusOwner::of`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StatusOwner {
+    pub pane_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub token: Option<String>,
+}
+
+impl StatusOwner {
+    /// The owner `env` (a generation's start environment) names.
+    pub(crate) fn of(env: &[(String, String)]) -> Self {
+        let get = |name: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            pane_id: get(crate::agent_pty::DOT_AGENT_DECK_PANE_ID),
+            agent_id: get(crate::agent_pty::DOT_AGENT_DECK_AGENT_ID),
+            token: get(crate::hook_provenance::DOT_AGENT_DECK_PANE_CAPABILITY),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -376,12 +436,17 @@ impl LinkSession {
         cleanup: Box<dyn FnOnce() + Send>,
         size: (u16, u16),
         watcher: Arc<Mutex<Option<LinkWatcher>>>,
+        session_key: Option<String>,
     ) -> std::io::Result<Arc<Self>> {
+        let session_key = match session_key {
+            Some(key) => key,
+            None => super::random_hex(32)?,
+        };
         let core = Arc::new(Core {
             transport,
             hook_socket,
             relays: Arc::new(Semaphore::new(RELAYS_PER_PANE)),
-            session_key: super::random_hex(32)?,
+            session_key,
             boot_id: Mutex::new(None),
             end: Arc::new(LinkEnd::new(Bound::DAEMON)),
             gens: Mutex::new(HashMap::new()),
@@ -393,6 +458,7 @@ impl LinkSession {
             failed: Mutex::new(None),
             cleanup: Mutex::new(Some(cleanup)),
             watcher,
+            owner: Mutex::new(StatusOwner::default()),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -428,6 +494,7 @@ impl LinkSession {
     }
 
     fn start_generation(&self, spec: StartSpec) -> Result<RemoteReader, AgentPtyError> {
+        *self.core.owner.lock().unwrap_or_else(|e| e.into_inner()) = StatusOwner::of(&spec.env);
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
         self.core.lock_gens().insert(
             spec.generation,
@@ -656,16 +723,20 @@ impl Core {
             return;
         }
         let mut backoff = BACKOFF_FIRST;
+        let first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
+        let mut attached_once = false;
+        let mut last_error = String::new();
         loop {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
             let connected = tokio::select! {
-                connected = tokio::time::timeout(CONNECT_LIMIT, self.connect()) => connected,
+                connected = self.attempt() => connected,
                 () = self.stop.notified() => break,
             };
             match connected {
-                Ok(Ok((ws, in_applied))) => {
+                Ok((ws, in_applied)) => {
+                    attached_once = true;
                     self.set_link(LinkState::Connected);
                     backoff = BACKOFF_FIRST;
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -678,17 +749,25 @@ impl Core {
                     let Some(ended) = ended else { break };
                     tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
                 }
-                Ok(Err(ConnectError::Fatal(why))) => {
+                Err(ConnectError::Fatal(why)) => {
                     tracing::warn!(why, host = %self.transport.describe(), "agent link: refused for good");
                     self.fail_for_good(&why);
                     break;
                 }
-                Ok(Err(ConnectError::Retry(why))) => {
-                    tracing::debug!(why, host = %self.transport.describe(), "agent link: cannot connect")
+                Err(ConnectError::Retry(why)) => {
+                    tracing::debug!(why, host = %self.transport.describe(), "agent link: cannot connect");
+                    last_error = why;
                 }
-                Err(_) => {
-                    tracing::debug!(host = %self.transport.describe(), "agent link: connecting timed out")
-                }
+            }
+            if !attached_once && tokio::time::Instant::now() >= first_attach_by {
+                let why = format!(
+                    "the agent host could not be reached within {}s: {}",
+                    FIRST_ATTACH_LIMIT.as_secs(),
+                    safe_reason(&last_error)
+                );
+                tracing::warn!(why, host = %self.transport.describe(), "agent link: giving up on the first attach");
+                self.fail_for_good(&why);
+                break;
             }
             self.set_link(LinkState::Reconnecting);
             let jitter = Duration::from_millis(
@@ -699,6 +778,38 @@ impl Core {
                 () = self.stop.notified() => break,
             }
             backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+
+    /// One attempt: what the transport needs before its dial, within
+    /// [`BEFORE_DIAL_LIMIT`], then the dial, the upgrade and the greeting,
+    /// within [`CONNECT_LIMIT`]. A slow identity issuance is not cut short by
+    /// the dial's shorter limit.
+    async fn attempt(
+        &self,
+    ) -> Result<
+        (
+            tokio_tungstenite::WebSocketStream<Box<dyn super::transport::LinkIo>>,
+            u64,
+        ),
+        ConnectError,
+    > {
+        match tokio::time::timeout(BEFORE_DIAL_LIMIT, self.transport.before_dial()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => return Err(ConnectError::Retry(why)),
+            Err(_) => {
+                return Err(ConnectError::Retry(format!(
+                    "getting ready to connect took over {}s",
+                    BEFORE_DIAL_LIMIT.as_secs()
+                )));
+            }
+        }
+        match tokio::time::timeout(CONNECT_LIMIT, self.connect()).await {
+            Ok(connected) => connected,
+            Err(_) => Err(ConnectError::Retry(format!(
+                "connecting took over {}s",
+                CONNECT_LIMIT.as_secs()
+            ))),
         }
     }
 
@@ -830,10 +941,22 @@ impl Core {
                         self.end.control(hook_end(conn));
                         continue;
                     };
+                    // A generation that has exited reports nothing more:
+                    // its late hooks are dropped.
+                    let live = self.lock_gens().values().any(|g| g.exit.is_none());
+                    if !live {
+                        tracing::warn!(
+                            conn,
+                            "agent link: dropped a hook from an agent in Substrate that has already exited"
+                        );
+                        self.end.control(hook_end(conn));
+                        continue;
+                    }
                     // Checked before taking a slot: a hook with nothing to
                     // relay never reaches the daemon's socket, so it holds
                     // no relay slot either.
-                    let Relayable { lines, refused } = relayable(&bytes);
+                    let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let Relayable { lines, refused } = relayable(&bytes, &owner);
                     for why in &refused {
                         tracing::warn!(
                             conn,
@@ -948,7 +1071,13 @@ pub(crate) struct Relayable {
 /// anything else a `message_type` names — is refused. Each line that goes is
 /// written again from its parsed form, so what the daemon reads is exactly
 /// what was checked.
-pub(crate) fn relayable(bytes: &[u8]) -> Relayable {
+///
+/// Every event that goes is bound to `owner`, the pane and spawn the link
+/// was started for: one naming another pane, another agent or another
+/// capability is refused, and one that names none of them is given the
+/// link's. So an agent in a sandbox reports only its own card's status, and
+/// cannot make the daemon show a card for a pane that is not its own.
+pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
     let mut out = Relayable::default();
     for raw in bytes.split(|b| *b == b'\n') {
         if raw.iter().all(u8::is_ascii_whitespace) {
@@ -982,6 +1111,11 @@ pub(crate) fn relayable(bytes: &[u8]) -> Relayable {
                 continue;
             }
         };
+        let mut event = event;
+        if let Err(why) = bind_to_owner(&mut event, owner) {
+            out.refused.push(why.to_string());
+            continue;
+        }
         let event = serde_json::Value::Object(event);
         if serde_json::from_value::<crate::event::AgentEvent>(event.clone()).is_err() {
             out.refused.push("not a status event".into());
@@ -996,6 +1130,51 @@ pub(crate) fn relayable(bytes: &[u8]) -> Relayable {
         }
     }
     out
+}
+
+/// Bind `event` to `owner`: each of its pane, agent and capability must be
+/// the owner's or absent, and an absent one becomes the owner's. A link
+/// that knows no pane binds nothing to one, so it relays nothing.
+fn bind_to_owner(
+    event: &mut serde_json::Map<String, serde_json::Value>,
+    owner: &StatusOwner,
+) -> Result<(), &'static str> {
+    if owner.pane_id.is_none() {
+        return Err("no pane to bind it to");
+    }
+    for (field, want, refusal) in [
+        ("pane_id", &owner.pane_id, "a status event for another pane"),
+        (
+            "agent_id",
+            &owner.agent_id,
+            "a status event for another agent",
+        ),
+        (
+            "token",
+            &owner.token,
+            "a status event with another capability",
+        ),
+    ] {
+        let Some(want) = want else { continue };
+        match event.get(field) {
+            None | Some(serde_json::Value::Null) => {
+                event.insert(field.to_string(), serde_json::Value::String(want.clone()));
+            }
+            Some(serde_json::Value::String(have)) if have == want => {}
+            Some(_) => return Err(refusal),
+        }
+    }
+    Ok(())
+}
+
+/// A reason for the pane's last line: printable, and short.
+fn safe_reason(why: &str) -> String {
+    let text: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
+    if text.is_empty() {
+        "no reason was given".to_string()
+    } else {
+        text
+    }
 }
 
 /// The bare status event a `question` message carries, with the message's

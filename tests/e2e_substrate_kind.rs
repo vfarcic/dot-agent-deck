@@ -153,7 +153,16 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
         Some(cluster.atespace.as_str())
     );
     let actor = placement.actor.clone().expect("the record names the actor");
-    assert!(actor.starts_with("pkind-001-"), "{actor}");
+    // `d<deck id>-p<pane>-<claim>`: the deck's ownership prefix, the pane,
+    // and the commitment the host checks the daemon's first attach against.
+    assert!(
+        actor.starts_with('d') && actor.contains("-pkind-001-"),
+        "{actor}"
+    );
+    assert!(
+        dot_agent_deck::agent_link::claim_in(&actor).is_some(),
+        "{actor}"
+    );
     assert_eq!(
         rt.block_on(actor_state(&cluster, &actor)),
         Some(dot_agent_deck::substrate::ateapi_v1::ActorState::Running as i32),

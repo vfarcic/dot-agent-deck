@@ -46,8 +46,61 @@ pub fn keys_match(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// How many hex characters of a [`claim_commitment`] an actor's name
+/// carries: 128 bits.
+pub const CLAIM_HEX: usize = 32;
+
+/// What the provisioning daemon puts in a host's creation spec (for an
+/// actor, the last part of its name) so the host admits only that daemon's
+/// first attach: the first 128 bits of SHA-256 of the session key's text,
+/// in hex. Not a secret: it lets a host check a key, and nobody recover one.
+pub fn claim_commitment(session_key: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(format!("dot-agent-deck claim\0{session_key}").as_bytes());
+    digest[..CLAIM_HEX / 2]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The commitment `text` carries: its last `-`-separated part, when that is
+/// [`CLAIM_HEX`] lowercase hex characters.
+pub fn claim_in(text: &str) -> Option<&str> {
+    let last = text.trim().rsplit('-').next()?;
+    (last.len() == CLAIM_HEX
+        && last
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then_some(last)
+}
+
+/// Whether `session_key` is the key `commitment` commits to.
+pub fn claim_matches(commitment: &str, session_key: &str) -> bool {
+    keys_match(commitment, &claim_commitment(session_key))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_claim_admits_only_its_own_key() {
+        let key = super::random_hex(32).unwrap();
+        let commitment = super::claim_commitment(&key);
+        assert_eq!(commitment.len(), super::CLAIM_HEX);
+        assert!(super::claim_matches(&commitment, &key));
+        assert!(!super::claim_matches(
+            &commitment,
+            &super::random_hex(32).unwrap()
+        ));
+        let name = format!("dabcdefgh-p1-{commitment}");
+        assert_eq!(super::claim_in(&name), Some(commitment.as_str()));
+        assert_eq!(
+            super::claim_in(&format!("{name}\n")),
+            Some(commitment.as_str())
+        );
+        assert_eq!(super::claim_in("p1-0123abcd"), None);
+        assert_eq!(super::claim_in(&"A".repeat(32)), None);
+    }
+
     #[test]
     fn keys_match_only_when_equal() {
         assert!(super::keys_match("abcd", "abcd"));

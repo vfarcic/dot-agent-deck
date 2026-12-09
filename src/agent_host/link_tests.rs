@@ -24,7 +24,15 @@ struct Served {
 }
 
 async fn serve_host() -> Served {
+    serve_host_with(|_| None).await
+}
+
+/// A host whose claim file `claim` writes into its scratch dir, if any.
+async fn serve_host_with(
+    claim: impl FnOnce(&std::path::Path) -> Option<std::path::PathBuf>,
+) -> Served {
     let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let claim_file = claim(dir.path());
     let socket = dir.path().join("l.sock");
     let hook_socket = dir.path().join("run").join("h.sock");
     let options = HostOptions {
@@ -36,6 +44,7 @@ async fn serve_host() -> Served {
         agent_uid: None,
         exe: std::env::current_exe().unwrap(),
         exit_with_parent: false,
+        claim_file,
     };
     let state = options.state.clone();
     tokio::spawn(super::serve(options));
@@ -333,4 +342,193 @@ async fn an_oversized_hook_is_refused_and_the_next_one_arrives() {
     });
     small.await.unwrap();
     pump.abort();
+}
+
+fn refused_as_unauthorized(reply: &Frame) -> bool {
+    matches!(reply, Frame::Error(LinkError { code, .. }) if code == LinkError::UNAUTHORIZED)
+}
+
+/// A host created with a claim (an actor's name, ending in the commitment to
+/// the provisioning daemon's session key) admits only that key's first
+/// attach: another client that reaches it first is refused and claims
+/// nothing, the daemon's attach then claims it, and a host whose claim
+/// cannot be read admits nobody.
+#[tokio::test]
+async fn only_the_claimed_key_can_claim_a_fresh_host() {
+    let key = crate::agent_link::random_hex(32).unwrap();
+    let name = format!("dabcd2345-p1-{}", crate::agent_link::claim_commitment(&key));
+    let served = serve_host_with(|dir| {
+        let file = dir.join("name");
+        std::fs::write(&file, &name).unwrap();
+        Some(file)
+    })
+    .await;
+    let stranger = "f".repeat(64);
+    let (_ws, refused) = attach(&served.socket, &stranger, 0).await;
+    assert!(refused_as_unauthorized(&refused), "{refused:?}");
+    let (_daemon, hello) = attach(&served.socket, &key, 0).await;
+    assert!(matches!(hello, Frame::Hello(_)), "{hello:?}");
+    let (_ws, refused) = attach(&served.socket, &stranger, 0).await;
+    assert!(refused_as_unauthorized(&refused), "{refused:?}");
+
+    let unreadable = serve_host_with(|dir| Some(dir.join("missing"))).await;
+    let (_ws, refused) = attach(&unreadable.socket, &key, 0).await;
+    assert!(refused_as_unauthorized(&refused), "{refused:?}");
+}
+
+/// Connections that never send their `ATTACH` cannot pile up: past
+/// [`super::server::PRE_AUTH_CONNECTIONS`] the oldest are closed, a
+/// readiness probe still gets its answer, and the attached link, which holds
+/// no pre-attach slot, keeps working.
+#[tokio::test]
+async fn idle_connections_are_bounded_and_the_attached_link_survives_them() {
+    let served = serve_host().await;
+    let (ws, hello) = attach(&served.socket, &"a".repeat(64), 0).await;
+    let Frame::Hello(hello) = hello else {
+        panic!("hello: {hello:?}")
+    };
+    let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+    let (tx, mut rx) = session::deliver_queue();
+    let pump_end = Arc::clone(&end);
+    let pump = tokio::spawn(async move {
+        session::pump(
+            ws,
+            &pump_end,
+            hello.in_applied,
+            &tx,
+            PumpOptions { ping_every: None },
+        )
+        .await
+    });
+
+    let extra = 8;
+    let mut idle = Vec::new();
+    for _ in 0..super::server::PRE_AUTH_CONNECTIONS + extra {
+        idle.push(
+            tokio::net::UnixStream::connect(&served.socket)
+                .await
+                .unwrap(),
+        );
+        // In order, so the oldest are the ones evicted.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // The oldest were closed.
+    for stream in idle.iter_mut().take(extra) {
+        let mut buf = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+            .await
+            .expect("an evicted connection is closed");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    }
+    let mut probe = tokio::net::UnixStream::connect(&served.socket)
+        .await
+        .unwrap();
+    probe
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(5), probe.read_to_string(&mut reply))
+        .await
+        .expect("the probe is answered")
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+
+    end.push(start(1, "echo still-attached")).unwrap();
+    let (mut seen, mut events) = (String::new(), Vec::new());
+    output_until(&mut rx, &mut seen, &mut events, |s, _| {
+        s.contains("still-attached")
+    })
+    .await;
+    pump.abort();
+}
+
+/// The admission bound itself: past its cap a new slot evicts the oldest
+/// held one, and a slot given back frees its place.
+#[tokio::test]
+async fn the_admission_bound_evicts_the_oldest() {
+    let admission = Arc::new(super::server::Admission::new(2));
+    let first = admission.admit();
+    let second = admission.admit();
+    assert_eq!(admission.held(), 2);
+    let third = admission.admit();
+    assert_eq!(admission.held(), 2);
+    tokio::time::timeout(Duration::from_secs(1), first.evicted())
+        .await
+        .expect("the oldest was evicted");
+    drop(second);
+    assert_eq!(admission.held(), 1);
+    let _fourth = admission.admit();
+    assert_eq!(admission.held(), 2);
+    drop(first);
+    assert_eq!(admission.held(), 2, "an evicted slot is no longer counted");
+    drop(third);
+    assert_eq!(admission.held(), 1);
+}
+
+/// An agent that never reads its terminal holds at most
+/// [`super::agent::INPUT_BYTES`] of keystrokes in the host, and a signal
+/// queued behind megabytes of them still reaches it within a few
+/// [`super::agent::INPUT_STALL`]s: the keystrokes past the bound are
+/// dropped, not kept, once it has not read for that long.
+#[tokio::test]
+async fn unread_keystrokes_are_bounded_and_a_signal_still_gets_through() {
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let (host, _rx) = super::Host::new(HostOptions {
+        listen: Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+        state: dir.path().join("state"),
+        hook_socket: dir.path().join("run").join("h.sock"),
+        home: dir.path().join("home"),
+        work: dir.path().join("work"),
+        agent_uid: None,
+        exe: std::env::current_exe().unwrap(),
+        exit_with_parent: false,
+        claim_file: None,
+    });
+    let Sequenced::Start(spec) = start(1, "stty raw -echo; exec sleep 600") else {
+        unreachable!()
+    };
+    let starting = Arc::clone(&host);
+    tokio::task::spawn_blocking(move || starting.agent.start(&starting, spec))
+        .await
+        .unwrap();
+    let input = host.agent.input().expect("a running generation");
+    let (inbound_tx, inbound_rx) = mpsc::channel(4);
+    let consumer = tokio::spawn(Arc::clone(&host).run_inbound(inbound_rx));
+    let feeder = tokio::spawn(async move {
+        for _ in 0..64 {
+            inbound_tx
+                .send(Inbound::Seq(Sequenced::In(vec![b'x'; 64 << 10])))
+                .await
+                .unwrap();
+        }
+        inbound_tx
+            .send(Inbound::Seq(Sequenced::Signal {
+                generation: 1,
+                signo: libc::SIGKILL,
+            }))
+            .await
+            .unwrap();
+        inbound_tx
+    });
+    let deadline =
+        tokio::time::Instant::now() + super::agent::INPUT_STALL * 4 + Duration::from_secs(10);
+    let mut most = 0;
+    loop {
+        most = most.max(input.queued_bytes());
+        if host.agent.state().0 == HostState::Exited {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the agent was not killed past its unread input"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        most <= super::agent::INPUT_BYTES,
+        "{most} bytes queued for the agent"
+    );
+    let _keep = feeder.await.unwrap();
+    consumer.abort();
 }

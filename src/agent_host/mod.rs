@@ -120,6 +120,12 @@ pub struct HostOptions {
     /// started the host is gone: the e2e direct provisioner's host, a child
     /// of the daemon, never outlives it.
     pub exit_with_parent: bool,
+    /// A file whose text ends in the [`crate::agent_link::claim_commitment`]
+    /// of the session key the provisioning daemon attaches with: for an
+    /// actor, its name, projected by Substrate. With one, the first attach
+    /// claims the host only when its key matches, so nobody else who reaches
+    /// the host first can take it; without one, the first attach claims it.
+    pub claim_file: Option<PathBuf>,
 }
 
 /// The host's state, shared by the server, the hook socket and the agent.
@@ -141,6 +147,8 @@ pub struct Host {
     agent: agent::AgentSlot,
     hooks: hooks::Pending,
     next_conn: AtomicU32,
+    /// The connections not yet past their `ATTACH` ([`server::Admission`]).
+    pub(crate) admission: Arc<server::Admission>,
 }
 
 impl Host {
@@ -160,6 +168,7 @@ impl Host {
             agent: agent::AgentSlot::default(),
             hooks: hooks::Pending::default(),
             next_conn: AtomicU32::new(1),
+            admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
         });
         (host, inbound_rx)
     }
@@ -181,11 +190,37 @@ impl Host {
 
     /// Serve one upgraded link connection until it ends or a newer one
     /// replaces it.
-    pub async fn serve_link<S>(self: &Arc<Self>, mut ws: WebSocketStream<S>)
+    pub async fn serve_link<S>(self: &Arc<Self>, ws: WebSocketStream<S>)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     {
-        let attach = match tokio::time::timeout(ATTACH_WAIT, session::recv(&mut ws)).await {
+        self.serve_admitted_link(ws, None).await;
+    }
+
+    /// [`Self::serve_link`] for a connection holding a pre-attach slot
+    /// ([`server::Admission`]): evicted before its `ATTACH` is admitted, it
+    /// ends; admitted, it gives the slot back.
+    pub(crate) async fn serve_admitted_link<S>(
+        self: &Arc<Self>,
+        mut ws: WebSocketStream<S>,
+        pre_auth: Option<server::PreAuth>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    {
+        let evicted = async {
+            match &pre_auth {
+                Some(slot) => slot.evicted().await,
+                None => std::future::pending().await,
+            }
+        };
+        let received = tokio::select! {
+            received = tokio::time::timeout(ATTACH_WAIT, session::recv(&mut ws)) => received,
+            () = evicted => {
+                tracing::debug!("agent host: a connection was evicted before its ATTACH");
+                return;
+            }
+        };
+        let attach = match received {
             Ok(Ok(Frame::Attach(attach))) => attach,
             Ok(Ok(_)) => {
                 refuse(
@@ -210,6 +245,9 @@ impl Host {
             refuse(&mut ws, code, message).await;
             return;
         }
+        // Past its `ATTACH`: no longer one of the connections the admission
+        // bound counts.
+        drop(pre_auth);
         // A valid attach replaces the live connection: how a half-open one
         // is recovered. The displaced connection leaves `current` alone, so
         // this one clears it however it ends, its `HELLO` failing included.
@@ -304,6 +342,7 @@ impl Host {
         let mut key = self.session_key.lock().unwrap_or_else(|e| e.into_inner());
         match key.as_deref() {
             None => {
+                self.check_claim(&attach.session_key)?;
                 *key = Some(attach.session_key.clone());
                 Ok(())
             }
@@ -315,17 +354,72 @@ impl Host {
         }
     }
 
+    /// Whether `session_key` may claim the host: with a claim file, only the
+    /// key its commitment names. Read at the first attach, not at boot: an
+    /// actor resumed from its template's snapshot gets its own name then.
+    fn check_claim(&self, session_key: &str) -> Result<(), (&'static str, String)> {
+        let Some(file) = self.options.claim_file.as_deref() else {
+            return Ok(());
+        };
+        let unverifiable = |why: String| {
+            (
+                LinkError::UNAUTHORIZED,
+                format!("this agent host cannot check who created it: {why}"),
+            )
+        };
+        let mut text = Vec::new();
+        {
+            use std::io::Read as _;
+            std::fs::File::open(file)
+                .and_then(|f| f.take(4096).read_to_end(&mut text))
+                .map_err(|e| unverifiable(format!("{}: {e}", file.display())))?;
+        }
+        let text = String::from_utf8_lossy(&text);
+        let commitment = crate::agent_link::claim_in(&text)
+            .ok_or_else(|| unverifiable(format!("{} holds no claim", file.display())))?;
+        if crate::agent_link::claim_matches(commitment, session_key) {
+            Ok(())
+        } else {
+            Err((
+                LinkError::UNAUTHORIZED,
+                "this agent host admits only the daemon that created it".into(),
+            ))
+        }
+    }
+
     /// Apply what the links deliver, in order, until the host stops.
     pub async fn run_inbound(self: Arc<Self>, mut inbound: mpsc::Receiver<Inbound>) {
+        // Set once the agent left its input unread for [`agent::INPUT_STALL`]:
+        // keystrokes are dropped, not waited on, until it reads again.
+        let mut stalled = false;
         while let Some(item) = inbound.recv().await {
             match item {
+                Inbound::Seq(Sequenced::In(bytes)) => {
+                    let Some(input) = self.agent.input() else {
+                        continue;
+                    };
+                    let len = bytes.len();
+                    match input.send(bytes, stalled).await {
+                        agent::Queued::Queued => stalled = false,
+                        agent::Queued::Dropped => {
+                            if !stalled {
+                                tracing::warn!(
+                                    waited_ms = agent::INPUT_STALL.as_millis() as u64,
+                                    "agent host: the agent is not reading its input; dropping keystrokes until it does"
+                                );
+                            }
+                            tracing::debug!(len, "agent host: dropped keystrokes");
+                            stalled = true;
+                        }
+                        agent::Queued::Gone => {}
+                    }
+                }
                 Inbound::Seq(Sequenced::Start(spec)) => {
                     let host = Arc::clone(&self);
                     // Spawning forks and may block: off the executor.
                     let _ =
                         tokio::task::spawn_blocking(move || host.agent.start(&host, spec)).await;
                 }
-                Inbound::Seq(Sequenced::In(bytes)) => self.agent.write(bytes),
                 Inbound::Seq(Sequenced::Signal { generation, signo }) => {
                     self.agent.signal(generation, signo)
                 }
@@ -388,7 +482,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let _ = session::send(ws, &Frame::Error(LinkError::new(code, message))).await;
-    let _ = ws.close(None).await;
+    let _ = tokio::time::timeout(session::WRITE_LIMIT, ws.close(None)).await;
 }
 
 /// `dot-agent-deck agent-host`: run until killed.
@@ -562,6 +656,7 @@ mod tests {
             agent_uid: None,
             exe: PathBuf::from("/nonexistent"),
             exit_with_parent: false,
+            claim_file: None,
         }
     }
 
