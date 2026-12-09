@@ -3402,10 +3402,11 @@ impl<'a> Index<'a> {
     /// stop gate's forecast and a restore all read this list, so a cut here
     /// left an interrupted agent past it out of the plan while the forecast
     /// promised it back. Only a reply is cut ([`fit_agents`]), so they are
-    /// ordered for it: the interrupted agents not yet brought back first, in
-    /// the order they started, then the others, newest first. The order comes
-    /// from the attempts' journal state, not their verdicts, which an
-    /// incomplete read or an older record can give before that state is read.
+    /// ordered for it: the interrupted agents not yet brought back first, the
+    /// ones that can come back leading, each in the order they started, then
+    /// the others, newest first. Which group an agent is in comes from its
+    /// attempt's journal state, not its verdict, which an incomplete read or
+    /// an older record can give before that state is read.
     fn agents(&self, ordered: &[&'a WorkId], incomplete: bool) -> Vec<ItemAgent> {
         let mut attempts: Vec<&'a AttemptId> = Vec::new();
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
@@ -3437,7 +3438,11 @@ impl<'a> Index<'a> {
                 };
             }
         }
-        let key = |attempt: &AttemptId| {
+        // Within the interrupted ones not yet back, the ones that can come
+        // back lead (review, Qodo): older ones without a record must not push
+        // a resumable one out of a reply.
+        let key = |agent: &ItemAgent| {
+            let attempt = &agent.attempt;
             let interrupted = matches!(
                 self.attempt_state.get(attempt),
                 Some(
@@ -3450,13 +3455,18 @@ impl<'a> Index<'a> {
                 .get(attempt)
                 .copied()
                 .unwrap_or(usize::MAX);
+            let offered = match agent.restore {
+                RestoreVerdict::Resume => 0,
+                RestoreVerdict::StartOver { .. } => 1,
+                RestoreVerdict::NotRestorable { .. } | RestoreVerdict::Unknown => 2,
+            };
             match (interrupted, back) {
-                (true, false) => (0, started),
-                (true, true) => (1, usize::MAX - started),
-                (false, _) => (2, usize::MAX - started),
+                (true, false) => (0, offered, started),
+                (true, true) => (1, 0, usize::MAX - started),
+                (false, _) => (2, 0, usize::MAX - started),
             }
         };
-        agents.sort_by_cached_key(|agent| key(&agent.attempt));
+        agents.sort_by_cached_key(key);
         agents
     }
 

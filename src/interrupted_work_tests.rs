@@ -131,7 +131,7 @@ fn journal_restore_001_agent_lists_are_bounded_with_an_omitted_count() {
     assert_eq!(attempts.len(), 16, "distinct attempts, not duplicate rows");
 }
 
-/// Scenario: List an interrupted plain agent whose pane ran seventeen attempts, each in a conversation of its own except the seventeenth, which is in the first one's conversation. Neither the first nor the seventeenth is offered a resume, and a reply that lists only the first sixteen still shows the first as ambiguous, because the agent left out of it shares its conversation.
+/// Scenario: List an interrupted plain agent whose pane ran seventeen attempts, each in a conversation of its own except the seventeenth, which is in the first one's conversation. Neither the first nor the seventeenth is offered a resume, and a reply of sixteen, the fifteen that can come back first, still shows the first as ambiguous, because the seventeenth, left out of it, shares its conversation.
 #[spec("journal/restore/037")]
 #[test]
 fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conversation_ambiguous() {
@@ -164,24 +164,32 @@ fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conver
     };
     let derived = &list.items[0].agents;
     assert_eq!(derived.len(), MAX_ITEM_AGENTS + 1);
-    assert_eq!(derived[0].restore, ambiguous, "it shares its conversation");
-    assert_eq!(derived[MAX_ITEM_AGENTS].restore, ambiguous);
+    let verdict_of = |n: u64| {
+        let wanted = attempt(OLD, n);
+        derived
+            .iter()
+            .find(|a| a.attempt == wanted)
+            .unwrap()
+            .restore
+    };
+    assert_eq!(verdict_of(1), ambiguous, "it shares its conversation");
+    assert_eq!(verdict_of(MAX_ITEM_AGENTS as u64 + 1), ambiguous);
     fit_list(&mut list, MAX_REPLY_BYTES, 0);
     let item = &list.items[0];
     assert_eq!(item.agents.len(), MAX_ITEM_AGENTS);
     assert_eq!(item.agents_omitted, 1);
-    // All seventeen were interrupted: listed in the order they started.
-    assert_eq!(
-        item.agents[0].attempt.to_string(),
-        attempt(OLD, 1).to_string()
-    );
-    assert_eq!(
-        item.agents[0].restore, ambiguous,
-        "the omitted agent shares its conversation"
-    );
-    for agent in &item.agents[1..] {
+    // All seventeen were interrupted: the fifteen that can come back lead,
+    // then the two that share a conversation, in the order they started, so
+    // the seventeenth is the one left out.
+    for agent in &item.agents[..MAX_ITEM_AGENTS - 1] {
         assert_eq!(agent.restore, RestoreVerdict::Resume, "{}", agent.attempt);
     }
+    let last = item.agents.last().unwrap();
+    assert_eq!(last.attempt.to_string(), attempt(OLD, 1).to_string());
+    assert_eq!(
+        last.restore, ambiguous,
+        "the omitted agent shares its conversation"
+    );
 }
 
 /// Scenario: List an interrupted unit whose team ran twenty agents: sixteen finished before the restart, then four were interrupted by it with their conversations recorded. The reply the clients get lists the four interrupted agents first, each offered a resume, then the newest finished ones, leaves the four oldest finished ones out, and says "4 more agents are not shown." rather than calling them older; it does the same when the read is incomplete, and keeps a finished agent of the unit's own work that is newer than its delegation's.
@@ -247,6 +255,33 @@ fn journal_restore_285_a_cut_agent_list_keeps_the_interrupted_agents() {
     );
     assert_eq!(shown(&show.item), expected);
     assert_eq!(show.item.agents_omitted, 4);
+
+    // Review (Qodo, second round): sixteen older interrupted agents with no
+    // launch record cannot come back; a newer one with its conversation can,
+    // and leads the list rather than being left out of it.
+    let mut j = Journal::default();
+    let w = work(4);
+    j.opened(&w, Launch::Dispatch, None, Refs::default(), None);
+    for n in 1..=finished {
+        let a = attempt(OLD, n);
+        j.started(&w, &a).ended(&w, &a, EndHow::Interrupted);
+    }
+    let resumable = attempt(OLD, finished + 1);
+    j.started(&w, &resumable);
+    restore_session(&mut j, &w, &resumable, AgentType::ClaudeCode, &session(99));
+    j.ended(&w, &resumable, EndHow::Interrupted);
+    let record = restore_record(&w, &resumable, AgentType::ClaudeCode);
+    let mut list = derive_in(&j, vec![record], &[]);
+    fit_list(&mut list, MAX_REPLY_BYTES, 0);
+    let item = &list.items[0];
+    assert_eq!(item.agents_omitted, 1);
+    assert_eq!(item.agents[0].attempt, resumable);
+    assert_eq!(item.agents[0].restore, RestoreVerdict::Resume);
+    assert_eq!(
+        item.agents[1].attempt,
+        attempt(OLD, 1),
+        "the others follow in the order they started"
+    );
 
     // Review (Qodo #4): newest by when each attempt started, across the
     // item's works. A delegation's seventeen finished attempts started first,

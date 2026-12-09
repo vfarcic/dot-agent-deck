@@ -1385,7 +1385,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`), an in-memory journal and launch records.
 - **Agent:** none: seventeen recorded Claude Code attempts of one plain pane.
-- **Asserts:** the derived item names all seventeen, the first and the seventeenth, which share a conversation, both `none` / `ambiguous-record`; the fitted reply lists the first sixteen in the order they started and one omitted, the first still `none` / `ambiguous-record` and the others `resume` (PR #2497 review: the duplicate-session check runs over every attempt before the list is bounded; issue #2751: only a reply is cut).
+- **Asserts:** the derived item names all seventeen, the first and the seventeenth, which share a conversation, both `none` / `ambiguous-record`; the fitted reply lists the fifteen `resume` agents first and then the first attempt, still `none` / `ambiguous-record`, leaving the seventeenth out (PR #2497 review: the duplicate-session check runs over every attempt before the list is bounded; issue #2751: only a reply is cut).
 - **Does not assert:** an act-time refusal of such a restore (the verdict is what offers it).
 - **Platform coverage:** mac+linux.
 
@@ -2636,7 +2636,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`), an in-memory journal and launch records, through `fit_list` and `fit_show`.
 - **Agent:** none: twenty recorded Claude Code attempts of one dispatched unit, sixteen exited and the newest four interrupted with a conversation each.
-- **Asserts:** the fitted reply lists sixteen agents and four omitted: the four interrupted agents first, in the order they started, each `resume`, then the finished ones newest first; an incomplete launch-record read, which gives every agent the same verdict, lists them in the same order; the omitted wording is "4 more agents are not shown." ("1 more agent is not shown." for one), not the list's "older items"; a show cuts the item the same way; across a unit's own work and its delegation's, "newest" is when each attempt started, so the unit's finished attempt newer than the delegation's seventeen is kept and the delegation's three oldest are left out (issue #2751).
+- **Asserts:** the fitted reply lists sixteen agents and four omitted: the four interrupted agents first, in the order they started, each `resume`, then the finished ones newest first; an incomplete launch-record read, which gives every agent the same verdict, lists them in the same order; with sixteen older interrupted agents that have no launch record, a newer one that can resume leads the list rather than being left out; the omitted wording is "4 more agents are not shown." ("1 more agent is not shown." for one), not the list's "older items"; a show cuts the item the same way; across a unit's own work and its delegation's, "newest" is when each attempt started, so the unit's finished attempt newer than the delegation's seventeen is kept and the delegation's three oldest are left out (issue #2751).
 - **Does not assert:** how the TUI, the CLI or the desktop app lay the sentence out, which each reads from the shared wording.
 - **Platform coverage:** mac+linux.
 
