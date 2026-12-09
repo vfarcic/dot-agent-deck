@@ -1257,6 +1257,17 @@ fn placement_002_clear_obeys_changed_placement_and_refusal_keeps_the_old_agent()
                 plane.present(&old),
                 "an unplaceable Substrate move must preserve the predecessor: {result}"
             );
+            // The task is not delivered (the respawn failed before any
+            // replacement started), so `delegate` fails and says why.
+            assert_ne!(result["code"], 0, "an undelivered task fails: {result}");
+            assert!(
+                result["stderr"].as_str().unwrap().contains("runs_in"),
+                "the failure names the placement: {result}"
+            );
+            assert!(
+                pane_messages(&plane, "worker").is_empty(),
+                "the task was not delivered: {result}"
+            );
             ok_cli(&plane.cli("worker", &["roles"], false, false));
             assert_eq!(plane.ready("worker")["agent"], old["agent"]);
         }

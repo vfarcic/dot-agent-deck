@@ -6911,9 +6911,10 @@ async fn dispatch_one_owned(
     drop(commission_in_flight);
     // Whatever way this dispatch ends, the `delegate` reply waiting on the
     // task's id is released: by the post, or by this guard giving it up.
-    let _pending_post = AbandonPostOnDrop {
+    let mut pending_post = AbandonPostOnDrop {
         registry: Arc::clone(&registry),
         id: message_id.to_string(),
+        reason: None,
     };
 
     // PRD #1885: the refusal, when the text this dispatch read is not the
@@ -7265,6 +7266,13 @@ async fn dispatch_one_owned(
                     "delegate: respawn for clear=true failed; posting a notice to the \
                      orchestrator and no task"
                 );
+                // PRD #2662 M3: the `delegate` still waiting for this post
+                // fails with the reason rather than reporting a task that
+                // was never delivered.
+                pending_post.reason = Some(format!(
+                    "the clear = true restart of the worker in pane {pane_id} failed before \
+                     a replacement started, so the task was not delivered: {e}"
+                ));
                 // Settled before the notice goes out, so a `work-done` sent in
                 // answer to it is not laundered into a solicited one.
                 release_undelivered_commission(
@@ -7507,11 +7515,19 @@ async fn gate_pass(gates: &std::sync::Mutex<Vec<ClearRespawnGate>>, pane_id: &st
 struct AbandonPostOnDrop {
     registry: Arc<AgentPtyRegistry>,
     id: String,
+    /// Why the task will not be posted, for the `delegate` reply.
+    reason: Option<String>,
 }
 
 impl Drop for AbandonPostOnDrop {
     fn drop(&mut self) {
-        self.registry.inbox().abandon_post(&self.id);
+        match self.reason.take() {
+            Some(reason) => self
+                .registry
+                .inbox()
+                .abandon_post_because(&self.id, &reason),
+            None => self.registry.inbox().abandon_post(&self.id),
+        }
     }
 }
 
@@ -13770,7 +13786,35 @@ pub async fn handle_attested_delegate(
             "delegate: replying before every task was posted (a respawn is still under way)"
         );
     }
+    let mut response = response;
+    let undelivered = registry.inbox().take_abandon_reasons(&response.message_ids);
+    undelivered_into_error(&mut response, undelivered);
     response
+}
+
+/// PRD #2662 M3: a `delegate` whose task a failed `clear = true` restart
+/// left undelivered fails, naming why, rather than reporting the task's id
+/// as if it reached the worker. The ids of the tasks that were posted stay
+/// in the reply, and the error says which panes did get theirs.
+fn undelivered_into_error(
+    response: &mut crate::event::DelegateResponse,
+    undelivered: Vec<(String, String)>,
+) {
+    if undelivered.is_empty() || response.error.is_some() {
+        return;
+    }
+    response
+        .message_ids
+        .retain(|id| !undelivered.iter().any(|(gone, _)| gone == id));
+    let reasons: Vec<String> = undelivered.into_iter().map(|(_, why)| why).collect();
+    let mut error = reasons.join("; ");
+    if !response.message_ids.is_empty() {
+        error.push_str(&format!(
+            ". The other tasks were delivered ({}); retry only the one that failed",
+            response.message_ids.join(", ")
+        ));
+    }
+    response.error = Some(error);
 }
 
 /// Shared by [`handle_restart_role_with_state`]'s early (pre-lock) crash
