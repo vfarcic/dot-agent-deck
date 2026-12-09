@@ -229,6 +229,75 @@ fn typed_002_user_messages_including_slash_commands_are_verbatim() {
     }
 }
 
+/// Scenario: A user types and submits a prompt in the dispatcher's pane, and the dispatcher finishes and returns idle with an empty box. A later Fleet message reaches the recipient as a separate exact turn or falls back to its inbox within thirty seconds, rather than waiting forever because the earlier box was touched.
+#[test]
+#[spec("fleet-view/typed/023")]
+fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
+    // Independent control: do not warm the affected composer's probe before
+    // the human's first prompt, which could hide the reported stuck state.
+    {
+        let control = fixture();
+        let result = accepted(&request(
+            &control,
+            message(&control, "Untouched box"),
+            "typed-human-control",
+        ));
+        assert_turns(&control, &[format!("Untouched box\n{UPDATE}")]);
+        wait_state(
+            &control,
+            result["delivery_id"].as_str().unwrap(),
+            "delivered",
+            None,
+        );
+    }
+    let f = fixture();
+    let mut human = f.connect();
+    human.write("Human prompt before Fleet\r");
+    assert!(
+        common::wait_until(WAIT, || turns(&f).len() == 1),
+        "user's prompt must be submitted: {:?}; screen {}",
+        turns(&f),
+        f.screen()
+    );
+    assert_eq!(turns(&f)[0], "Human prompt before Fleet");
+    f.hook_event("thinking");
+    f.hook_event("idle");
+    let shown = "Fleet message after the human turn";
+    let reply = request(&f, message(&f, shown), "typed-after-human-submit");
+    assert_eq!(reply["ok"], true, "Fleet message accepted: {reply}");
+    assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+    let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
+    let expected = format!("{shown}\n{UPDATE}");
+    let inbox_has_message = || {
+        let out = as_agent(&f, &["inbox", "fetch", "--json"]);
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(shown)
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(30), || {
+            turns(&f).iter().any(|turn| turn == &expected) || inbox_has_message()
+        }),
+        "a submitted human prompt must not strand the next Fleet message in cannot_check_input; delivery {}; recipient turns {:?}; screen {}; admission decisions {:#?}",
+        delivery(&f, id),
+        turns(&f),
+        f.screen(),
+        decisions(&f)
+    );
+    let received = turns(&f);
+    eprintln!(
+        "Fleet after human submit: delivery={}; turns={received:?}",
+        delivery(&f, id)
+    );
+    assert_eq!(
+        &received[..1],
+        &["Human prompt before Fleet".to_owned()],
+        "human and Fleet turns never merge"
+    );
+    assert!(
+        received.iter().filter(|turn| *turn == &expected).count() <= 1,
+        "no duplicate Fleet submission: {received:?}"
+    );
+}
+
 /// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.
 #[test]
 #[spec("fleet-view/typed/003")]

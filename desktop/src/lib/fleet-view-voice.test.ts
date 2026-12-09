@@ -12,6 +12,21 @@ const rows = source.split(/^\[\[commands\]\]\s*$/m).slice(1).map((chunk) => {
 const registry = VOICE_ACTIONS as unknown as Record<string, { voice: boolean; run: (context: Record<string, unknown>, target?: Record<string, unknown>) => unknown }>;
 
 describe("desktop/fleet-view — voice contract", () => {
+  /// Scenario: inspect the registry entry used by an agent-designed page's bridge. The dynamic page action has a written no_voice reason because its buttons have no fixed spoken names; messages keep their existing voice-enabled command row.
+  it("desktop/fleet-view/024: dynamic page buttons have an explicit voice decision", async () => {
+    const actions = VOICE_ACTIONS as unknown as Record<string, { voice: boolean; no_voice?: string; run: (context: Record<string, unknown>, target?: Record<string, unknown>) => unknown }>;
+    const pageAction = actions.pressFleetPageAction;
+    expect(pageAction, "the iframe bridge dispatches through VOICE_ACTIONS.pressFleetPageAction").toBeDefined();
+    expect(pageAction.voice).toBe(false);
+    expect(pageAction.no_voice).toMatch(/agent|page|dynamic|declarative/i);
+    expect(pageAction.no_voice!.trim().length).toBeGreaterThan(20);
+    expect(actions.messageFleetDispatcher.voice).toBe(true);
+    expect(rows.filter((row) => row.invoke === "messageFleetDispatcher").map((row) => row.id)).toEqual(["message_fleet_dispatcher"]);
+    const send = vi.fn();
+    await actions.messageFleetDispatcher.run({ messageFleetDispatcher: send }, { text: CONTROL_TEXT });
+    expect(send).toHaveBeenCalledWith(CONTROL_TEXT, undefined);
+  });
+
   /// Scenario: inspect the production registry and the table embedded by Tauri. Switching to Fleet, refreshing a dispatcher and pressing a prompt by its text are voice-enabled dashboard actions with command rows.
   it.each([
     ["setOverviewMode", "set_overview_mode"],

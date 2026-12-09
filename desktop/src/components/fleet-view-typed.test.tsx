@@ -9,7 +9,7 @@ import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
-import { CONTROL_TEXT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, type FleetViews } from "../test/fleetView";
+import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, type FleetViews } from "../test/fleetView";
 
 /*
  * Issue #2620 — the Fleet view once the deck types a press into the
@@ -21,7 +21,7 @@ import { CONTROL_TEXT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, type Fleet
  */
 
 beforeEach(() => { window.localStorage.clear(); setDashboardFilter(clearDashboardFilter()); });
-afterEach(() => { cleanup(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
 
 type Delivery = FleetViews["dispatchers"][number]["deliveries"][number] & Record<string, unknown>;
 
@@ -47,6 +47,58 @@ function draw(views: FleetViews) {
 const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
 
 describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
+  /// Scenario: press the page's declared prompt through the injected iframe bridge while the deck's answer is pending. The frame immediately shows Sending and the exact text, then the real waiting reason or delivered receipt; a lost answer offers Check again, and an unknown press offers an explicit new press or dismissal without automatically sending twice.
+  it.each(["waiting", "delivered", "no-answer"] as const)("desktop/fleet-view/038: an HTML page press shows sending then %s in the frame", async (outcome) => {
+    const views = htmlPageViews();
+    const { runtime, update } = draw(views);
+    const iframe = dispatcher().querySelector("iframe");
+    expect(iframe, "the page must exist before its bridge can send a press").not.toBeNull();
+    const page = new DOMParser().parseFromString(iframe!.getAttribute("srcdoc")!, "text/html");
+    expect(page.querySelector("#hold")!.getAttribute("title"), "hover shows the exact prompt").toBe(HTML_PROMPT);
+    let resolve!: (value: { messageId: string }) => void;
+    let reject!: (reason: Error) => void;
+    runtime.sendFleetControl.mockImplementationOnce(() => new Promise((accept, refuse) => { resolve = accept; reject = refuse; }));
+    const registry = VOICE_ACTIONS as unknown as Record<string, { run: (...args: unknown[]) => unknown }>;
+    expect(registry.pressFleetPageAction, "HTML buttons use the action registry").toBeDefined();
+    const action = vi.spyOn(registry.pressFleetPageAction, "run");
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: iframe!.contentWindow, origin: "null",
+        data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: "hold", kind: "prompt", text: HTML_PROMPT },
+      }));
+    });
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(runtime.sendFleetControl).toHaveBeenCalledExactlyOnceWith({ dispatcherPaneId: PANE, revision: 7, viewId: VIEW_ID, sourceComponentId: "page", text: HTML_PROMPT, values: {}, requestId: expect.any(String) });
+    const stage = within(dispatcher()).getByRole("status");
+    expect(stage).toHaveTextContent(/sending/i);
+    expect(stage).toHaveTextContent(HTML_PROMPT.replace(/\s+/g, " "));
+    expect(stage.closest(".fleet-surface"), "delivery progress belongs to the deck's frame").toBeNull();
+    const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
+    if (outcome === "no-answer") {
+      await act(async () => { reject(new FleetControlUnanswered("the deck did not answer", true)); });
+      const warning = within(dispatcher()).getByRole("status");
+      expect(warning).toHaveTextContent(/not confirmed|no answer/i);
+      expect(warning).toHaveTextContent(HTML_PROMPT.replace(/\s+/g, " "));
+      runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" });
+      await act(async () => { fireEvent.click(within(warning).getByRole("button", { name: /check again/i })); });
+      expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+      expect(within(dispatcher()).getByRole("button", { name: /press again|send again/i })).toBeVisible();
+      await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: /clear this|dismiss/i })); });
+      expect(within(dispatcher()).queryByText(/not confirmed|no answer/i)).toBeNull();
+      expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    } else {
+      await act(async () => { resolve({ messageId: "t-html-press" }); });
+      const next = structuredClone(views);
+      next.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "page", text: HTML_PROMPT, sentAt: SENT_AT, state: outcome === "delivered" ? "delivered" : "queued", route: "typed", typedState: outcome, ...(outcome === "waiting" ? { waitReason: "agent_busy" } : {}), messageId: "t-html-press", revision: 7 } as Delivery];
+      update(next);
+      const receipt = within(dispatcher()).getByRole("status");
+      expect(receipt).toHaveTextContent(outcome === "waiting" ? /waiting: the dispatcher is busy/i : /delivered/i);
+      expect(receipt).toHaveTextContent(HTML_PROMPT.replace(/\s+/g, " "));
+      expect(receipt.closest(".fleet-surface")).toBeNull();
+      expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    }
+  });
+
   /// Scenario: a press waits because the dispatcher is busy. Its receipt says it is typed into its input box and is waiting because the dispatcher is busy, with a Cancel; pressing Cancel asks the deck to cancel that delivery on its daemon.
   it("a press made while the dispatcher is busy says it waits and why, and can be cancelled", async () => {
     const { runtime } = draw(withDeliveries([pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" })]));

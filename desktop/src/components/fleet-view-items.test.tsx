@@ -4,7 +4,8 @@ import { AgentOverview } from "./AgentOverview";
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
-import { COMPOSED_AT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
+import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { COMPOSED_AT, DECK, HTML_PAGE, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
@@ -78,6 +79,76 @@ function itemViews() {
 }
 
 describe("desktop/fleet-view — checked references, Items and message (issue #2616)", () => {
+  /// Scenario: reopen Fleet with a stored version-three agent-designed page. Its HTML is in a scripted sandbox without same-origin access, while the deck's header and usable message field remain outside the page and a refresh preserves the field's draft.
+  it("desktop/fleet-view/036: the agent page is sandboxed inside the deck's frame", () => {
+    const views = htmlPageViews();
+    const runtime = fleetRuntime(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const iframe = article.querySelector("iframe");
+    expect(iframe, "HtmlPage draws an iframe inside the deck frame").not.toBeNull();
+    const sandbox = iframe!.getAttribute("sandbox")!.split(/\s+/);
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).not.toContain("allow-same-origin");
+    expect(iframe!.getAttribute("srcdoc")).toContain("Release train");
+    expect(iframe!.getAttribute("srcdoc")).toContain("rebeccapurple");
+    const header = within(article).getByTestId("fleet-view-header");
+    const message = within(article).getByRole("textbox", { name: MESSAGE_LABEL });
+    expect(header).toBeVisible();
+    expect(message).toBeEnabled();
+    expect(header.closest("iframe")).toBeNull();
+    expect(message.closest(".fleet-surface")).toBeNull();
+    expect(iframe!.getAttribute("srcdoc")).not.toContain(MESSAGE_LABEL);
+    fireEvent.change(message, { target: { value: "A half-written instruction" } });
+    const newer = structuredClone(views);
+    newer.dispatchers[0].view!.revision += 1;
+    newer.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: HTML_PAGE.replace("Release train", "Release train updated") }]);
+    drawn.rerender(tree(newer));
+    expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toHaveValue("A half-written instruction");
+    expect(article.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    // The frame prepares exact hover text even though jsdom does not execute srcdoc scripts.
+    const page = new DOMParser().parseFromString(article.querySelector("iframe")!.getAttribute("srcdoc")!, "text/html");
+    expect(page.querySelector("#hold")!.getAttribute("title")).toBe(HTML_PROMPT);
+  });
+
+  /// Scenario: type a Fleet message and press Enter, Shift+Enter, Enter during IME composition, or Enter with a blank draft. Plain Enter sends once through the shared voice action; Shift+Enter leaves the browser's newline behavior intact, and composition or blank input sends nothing.
+  it.each(["send", "newline", "composing", "blank"] as const)("desktop/fleet-view/037: message keyboard case %s", async (kind) => {
+    const views = htmlPageViews();
+    const runtime = Object.assign(fleetRuntime(views), {
+      sendFleetViewMessage: vi.fn(async (_request: { text: string }) => ({ messageId: "t-keyboard" })),
+    });
+    const action = vi.spyOn(VOICE_ACTIONS.messageFleetDispatcher, "run");
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = within(article).getByRole("textbox", { name: MESSAGE_LABEL });
+    const text = kind === "blank" ? " \n\t " : "Tell the dispatcher exactly this — café";
+    fireEvent.change(field, { target: { value: text } });
+    const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, shiftKey: kind === "newline", isComposing: kind === "composing" });
+    await act(async () => { field.dispatchEvent(key); });
+    if (kind === "send") {
+      expect(key.defaultPrevented, "Enter must suppress the textarea's default newline").toBe(true);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text }));
+      expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dispatcherPaneId: PANE, text }));
+      expect(field).toHaveValue("");
+    } else {
+      expect(action).not.toHaveBeenCalled();
+      expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+      if (kind === "newline") {
+        // jsdom dispatches keys but does not insert native textarea text.
+        expect(key.defaultPrevented).toBe(false);
+        fireEvent.change(field, { target: { value: `${text}\n` } });
+        expect(field).toHaveValue(`${text}\n`);
+      } else expect(field).toHaveValue(text);
+    }
+    const hint = `${field.getAttribute("placeholder") ?? ""} ${article.textContent}`;
+    expect(hint).toMatch(/Enter[^.]*send/i);
+    expect(hint).toMatch(/Shift\s*\+\s*Enter[^.]*line/i);
+  });
+
   /// Scenario: open Fleet with an issue or PR whose composition supplies a fake title and URL. The deck's checked title appears, and clicking its reference opens that checked GitHub page in the app's browser.
   it.each(["issue", "pull_request"] as const)("desktop/fleet-view/017: %s shows the checked title and opens the in-app browser", async (kind) => {
     const views = fleetViews(messagesWith([{ id: "reference", component: "DeckRef", kind, repo: REPO, number: 7, title: "DISPATCHER-FAKE-TITLE", url: UNTRUSTED_URL }]));

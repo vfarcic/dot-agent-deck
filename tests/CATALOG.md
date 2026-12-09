@@ -20259,6 +20259,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** personal guidance, which is deferred, or desktop rendering.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
+- **Agent:** none.
+- **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three.
+- **Does not assert:** desktop rendering or a real agent designing a page.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/send
 
 ##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
@@ -20294,6 +20301,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
 - **Asserts:** after a version-one request, fleet send refuses Item with both catalog versions and stores nothing; after answering that request and asking for version two, the same composition is stored unchanged and ListFleetViews reports catalog_version two.
 - **Does not assert:** desktop Item rendering or the remaining Item property constraints.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/006 — HTML pages round-trip unchanged under catalog three with component-specific limits.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_006_html_page_round_trips_with_version_and_size_limits`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** catalog three stores an HtmlPage beside structured Item controls unchanged with catalog_version three; blank HTML and HTML past 128 KiB are refused with the component id and HTML reason, preserving the last good page; the size cap counts UTF-8 bytes and admits exactly the cap; negotiated versions one and two refuse HtmlPage with both versions named.
+- **Does not assert:** iframe isolation, page actions or real-agent delivery.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/refs
@@ -20342,6 +20356,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** two recording stand-in dispatchers.
 - **Asserts:** a version-two request names fleet catalog --catalog-version 2; an omitted version names version one; both requests stay below 1024 bytes and omit the repository-guidance sentinel; lowering a pending request sends no second message and makes fleet send refuse Item against version one without storing it.
 - **Does not assert:** how an already delivered request's text changes or desktop capability gating.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/005 — A catalog-three compose request makes free HTML design the default.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_005_v3_asks_for_free_design_by_default`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** one request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
+- **Does not assert:** an agent obeying the design instruction.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/typed
@@ -20476,6 +20497,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** a task that panics after recording its paste ends left_in_input, and after recording its Enter ends unconfirmed; one that panics before any write, or after a paste the writer refused, goes back to waiting; a task that answers is answered as it said.
 - **Does not assert:** that every write path records its stage (the e2e typed tests exercise those paths without a fault), or a fault on the PTY writer thread itself.
 - **Platform coverage:** mac+linux.
+
+##### fleet-view/typed/023 — A submitted human prompt does not strand a subsequent Fleet message.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** an untouched composer receives a control message; after a human types and submits a prompt and the agent returns idle, the next Fleet message reaches the recipient as a distinct exact turn or falls back to its inbox within thirty seconds; no duplicate Fleet turn or merged human/Fleet turn occurs. A failure prints the screen, recipient turns, delivery and admission decisions to distinguish CannotCheck branches.
+- **Does not assert:** real Claude Code's composer, an arbitrary launcher or a production wait-time default.
+- **Platform coverage:** linux.
 
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
@@ -20632,10 +20660,11 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
 - **Platform coverage:** browser-independent React behavior.
 
-##### desktop/fleet-view/024 — Message, reference opening and Item details have voice commands.
+##### desktop/fleet-view/024 — Frame controls have voice commands and dynamic page buttons have an explicit exemption.
 - **Layer:** desktop vitest (`desktop/src/lib/fleet-view-voice.test.ts`).
 - **Agent:** none.
 - **Asserts:** messageFleetDispatcher, restoreFleetMessage, dismissFleetMessageWarning, openFleetReference and toggleFleetItem are voice enabled without a no_voice exemption, each with one matching overview row in the embedded commands.toml; the message row accepts an optional `agent` target of kind `agent_ref` and exact dictated `text` of kind `reply_text`; restore and message warning dismissal accept only an optional agent target and no text to send.
+- **HTML page contract:** VOICE_ACTIONS.pressFleetPageAction exists with voice false and a written no_voice reason for dynamically named page controls; messageFleetDispatcher retains its voice command and sends exact text. The actual iframe and keyboard dispatch calls are exercised by desktop/fleet-view/038 and /037.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent registry/table contract.
 
@@ -20725,6 +20754,26 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** model command selection or real inbox delivery.
 - **Platform coverage:** browser-independent React behavior.
 
+##### desktop/fleet-view/036 — The stored agent-designed HTML page sits inside the deck's frame.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** stored catalog-three HtmlPage fixture.
+- **Asserts:** an iframe renders the supplied page and CSS with allow-scripts and without allow-same-origin; the deck header and enabled message field remain outside the page; a new revision changes the page while preserving the message draft; the frame prepares exact prompt hover text in srcdoc.
+- **Does not assert:** browser isolation enforcement, page layout or script execution in jsdom.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/037 — Enter sends a Fleet message and Shift+Enter inserts a line.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none.
+- **Asserts:** plain Enter prevents the textarea newline and sends the exact draft once through VOICE_ACTIONS.messageFleetDispatcher; Shift+Enter permits native newline behavior without sending; IME composition and whitespace-only drafts send nothing; a placeholder or hint explains both shortcuts.
+- **Does not assert:** an operating system's IME implementation; jsdom does not insert native textarea text, so the Shift+Enter case models the permitted browser insertion with a change event.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/038 — An HTML page press shows exact text and delivery progress in the frame.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`).
+- **Agent:** none; the test dispatches the injected bridge's postMessage because jsdom does not execute srcdoc.
+- **Asserts:** a declared prompt button's hover matches its full text; a message from its iframe dispatches through VOICE_ACTIONS.pressFleetPageAction to sendFleetControl with the held dispatcher, view and revision; the frame immediately shows Sending and exact text, then the typed waiting reason or delivered state; a lost answer offers Check again, an unknown press offers a new press and dismissal, and neither checking nor dismissal resends.
+- **Does not assert:** a real browser executing the injected click listener, real delivery, open-URL actions or the later milestone that correlates an answering page update with a press.
+- **Platform coverage:** browser-independent React behavior.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
