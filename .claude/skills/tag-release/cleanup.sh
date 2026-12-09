@@ -1063,6 +1063,12 @@ scan_unrecognised() { # <dir> <kind>
       c=$(canon "$e" || true)
       case "$sibling_root" in "$c"|"$c"/*) continue ;; esac
     fi
+    # On Darwin, likewise an entry that is or contains where ~/Downloads
+    # resolves, which it does elsewhere when ~/Downloads is a link.
+    if [ "$downloads_check" != "ok" ] && [ -n "$downloads_canon" ] && [ -d "$e" ]; then
+      c=$(canon "$e" || true)
+      case "$downloads_canon" in "$c"|"$c"/*) continue ;; esac
+    fi
     if odd_path "$e"; then hold_odd "$e" unrecognised; continue; fi
     if [ -d "$e" ]; then
       if deck_unit "$e"; then held_out+=("${e}|unrecognised|held by a live deck unit"); continue; fi

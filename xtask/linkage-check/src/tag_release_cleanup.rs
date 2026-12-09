@@ -1589,6 +1589,19 @@ fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entr
     assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
     assert!(!r.mentions("linked.log"), "{}", r.stdout);
     fs::remove_file(home.join("Downloads")).unwrap();
+    // A link into a folder of `$HOME` keeps that folder off the list too.
+    fs::create_dir_all(home.join("incoming/downloads")).unwrap();
+    fs::write(home.join("incoming/downloads/inner.log"), "log").unwrap();
+    std::os::unix::fs::symlink(home.join("incoming/downloads"), home.join("Downloads")).unwrap();
+    let r = sb.run(&repo, None);
+    assert!(
+        r.entry("UNRECOGNISED", &home.join("incoming")).is_none(),
+        "{}",
+        r.stdout
+    );
+    assert!(!r.mentions("inner.log"), "{}", r.stdout);
+    fs::remove_file(home.join("Downloads")).unwrap();
+    fs::remove_dir_all(home.join("incoming")).unwrap();
     fs::rename(sb.at("downloads-real"), home.join("Downloads")).unwrap();
 
     // A checkout directly under `$HOME` makes `$HOME` the sibling root: the
