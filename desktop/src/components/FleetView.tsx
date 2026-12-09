@@ -6,7 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge } from "../lib/fleetPage";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -78,6 +78,13 @@ export interface FleetDeckControls {
   restartLost?: () => readonly FleetLostPress[];
   /** Issue #2620 — the user checked one of {@link restartLost}: it goes. Sends nothing. */
   dismissRestartLost?: (requestId: string) => void;
+  /**
+   * PRD #2737 (PR #2759 review) — whether the user dismissed the kept outcome
+   * of an earlier press of a dispatcher's page (not sent, or not confirmed),
+   * by its request id, and the dismissal itself, which sends nothing.
+   */
+  pageReceiptDismissed?: (dispatcher: FleetDispatcher, requestId: string) => boolean;
+  dismissPageReceipt?: (dispatcher: FleetDispatcher, requestId: string) => void;
   /**
    * Issue #2620 (review D6) — Press again on a press of {@link restartLost}:
    * the control of the view now shown that has exactly its text, pressed with
@@ -1274,7 +1281,7 @@ function CancelPress({ delivery, controls, testId }: { delivery: FleetDelivery; 
 }
 
 /** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
-function DeliveryLine({ delivery, controls }: { delivery: FleetDelivery; controls?: FleetDeckControls }) {
+function DeliveryLine({ delivery, controls, onDismiss }: { delivery: FleetDelivery; controls?: FleetDeckControls; onDismiss?: () => void }) {
   const words = deliveryWords(delivery);
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   return (
@@ -1286,6 +1293,7 @@ function DeliveryLine({ delivery, controls }: { delivery: FleetDelivery; control
       {/* Issue #2616 — a press the dispatcher never got holds nothing: it says so, and why, and its control works again. */}
       {delivery.state === "not_delivered" && delivery.typedState === undefined && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
       {words.cancellable && <CancelPress delivery={delivery} controls={controls} testId={`fleet-view-cancel-${domIdentity(delivery.sourceComponentId)}`} />}
+      {onDismiss !== undefined && <button type="button" className="fleet-restart-lost-dismiss" aria-label="Dismiss" title="Sends nothing. Use it once you have checked the dispatcher's pane." onClick={onDismiss}><X size={13} aria-hidden="true" /></button>}
     </div>
   );
 }
@@ -1532,6 +1540,9 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/** How soon after an input method's composition ends an Enter is still its confirmation rather than a send (issue #2735, PR #2759 review). */
+const FLEET_COMPOSITION_ENTER_MS = 500;
+
 /** What a page's link button says when nothing on this screen can open a web page. */
 const FLEET_CANNOT_OPEN_PAGE = "This window cannot open a web page in your browser.";
 
@@ -1540,9 +1551,13 @@ const FLEET_CANNOT_OPEN_PAGE = "This window cannot open a web page in your brows
  * under the view, never by the page: Sending while the deck has not answered,
  * then the deck's own stages (waiting and why, typed, delivered), or Not
  * confirmed with Check again, Press again and "I checked, clear this". Every
- * stage shows exactly the text that went out. A delivery of an earlier page
- * is shown only while it still waits to be typed: once the dispatcher sent a
- * newer page, that page is its answer.
+ * stage shows exactly the text that went out. A delivered press of an earlier
+ * page is not shown: once the dispatcher sent a newer page, that page is its
+ * answer. An earlier press still waiting to be typed keeps its line and its
+ * Cancel, and one the deck reports not sent or not confirmed keeps its
+ * outcome, each by its own request id, beside a later press and across new
+ * pages, until the deck reports it otherwise or the user dismisses it (PR
+ * #2759 review): a newer press or page answers nothing about it.
  */
 function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
@@ -1552,8 +1567,11 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const listed = latestDelivery(ctx.dispatcher.deliveries, node.id);
   const delivery = listed !== undefined && (listed.revision === undefined || listed.revision === revision || listed.typedState === "waiting" || listed.typedState === "typing") ? listed : undefined;
   const drawnByStage = state?.sending === true || state?.uncertain === true ? undefined : delivery;
-  /* Every press of the page still waiting to be typed keeps its line and its Cancel, beside the newest press's progress: all the page's buttons are one control, so the newest press would otherwise hide an earlier one that has not gone out. */
-  const waiting = ctx.dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((entry) => entry.sourceComponentId === node.id && entry !== drawnByStage && (entry.typedState === "waiting" || entry.typedState === "typing"));
+  /* Every press of the page still waiting to be typed keeps its line and its Cancel, beside the newest press's progress: all the page's buttons are one control, so the newest press would otherwise hide an earlier one that has not gone out. So does every press the deck reports not sent or not confirmed, until the user dismisses it. */
+  const dismissed = ctx.controls.pageReceiptDismissed;
+  const kept = ctx.dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((entry) => entry.sourceComponentId === node.id && entry !== drawnByStage
+    && (pageStillWaiting(entry) || (pageOutcomeKept(entry) && dismissed?.(ctx.dispatcher, entry.requestId) !== true)));
+  const dismiss = ctx.controls.dismissPageReceipt;
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const hovered = ctx.pageHover?.get(node.id);
@@ -1579,16 +1597,26 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
       </div>
     )
     : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} /> : null;
-  if (stage === null && refusal === undefined && early === undefined && preview === null && waiting.length === 0) return null;
+  if (stage === null && refusal === undefined && early === undefined && preview === null && kept.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
       {preview}
       {early !== undefined && early !== refusal && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-refused-${domIdentity(node.id)}`}>{displayText(early, DISPLAY_LIMITS.message)}</div>}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
-      {waiting.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} />)}
+      {kept.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismiss !== undefined && pageOutcomeKept(entry) ? () => dismiss(ctx.dispatcher, entry.requestId) : undefined} />)}
       {stage}
     </div>
   );
+}
+
+/** Whether a page's press still waits to be typed, or is being typed. */
+function pageStillWaiting(delivery: FleetDelivery): boolean {
+  return delivery.typedState === "waiting" || delivery.typedState === "typing";
+}
+
+/** Whether the deck reports a page's press not sent or not confirmed: an outcome the dock keeps until the user dismisses it. */
+function pageOutcomeKept(delivery: FleetDelivery): boolean {
+  return delivery.typedState === "failed" || delivery.typedState === "unconfirmed" || (delivery.typedState === undefined && (delivery.state === "not_delivered" || delivery.state === "uncertain"));
 }
 
 /** Whether `id` is a PromptButton, which a side-by-side container draws bare. */
@@ -1984,9 +2012,13 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
   const sendable = message !== undefined && !blank && state?.sending !== true;
-  /* Issue #2735 — Enter sends, as the Send button does; Shift+Enter is the browser's new line, and an Enter that ends an input method's composition sends nothing. */
+  /* Issue #2735 — Enter sends, as the Send button does; Shift+Enter is the browser's new line, and an Enter that ends an input method's composition sends nothing. WebKit ends the composition before the confirming Enter's keydown, which then reads isComposing false with keyCode 229 (PR #2759 review): an Enter with keyCode 229, or one that comes right after a composition ended and before any key was released, is that confirmation. */
+  const compositionEnded = useRef<number | undefined>(undefined);
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    const ended = compositionEnded.current;
+    compositionEnded.current = undefined;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || (ended !== undefined && Date.now() - ended < FLEET_COMPOSITION_ENTER_MS)) return;
     event.preventDefault();
     if (!sendable) return;
     void VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: send }, { text: draft });
@@ -2004,6 +2036,8 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
           aria-describedby={keysId}
           onChange={(event) => message?.setDraft(dispatcher, event.target.value)}
           onKeyDown={onKeyDown}
+          onCompositionEnd={() => { compositionEnded.current = Date.now(); }}
+          onKeyUp={() => { compositionEnded.current = undefined; }}
         />
       </label>
       <span className="fleet-message-keys" id={keysId}>{FLEET_MESSAGE_KEYS}</span>
@@ -2094,11 +2128,19 @@ export function fleetRestartLostWords(message: boolean): string {
  * Issue #2620 (review D6) — the button of the view now shown that Press again
  * on a press last seen waiting before a restart presses: one showing exactly
  * its text, the same control if the view still has it, else the only one.
- * `undefined` when none, or more than one, shows that text.
+ * A page the dispatcher designed (PRD #2737) is one control whose buttons
+ * each send their `data-fleet-prompt`: it is a target when one of its
+ * buttons sends exactly that text (PR #2759 review). Only this restart
+ * warning looks inside a page; voice's "press" still does not.
+ * `undefined` when none, or more than one control, shows that text.
  */
 export function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
   if (entry.message) return undefined;
-  const same = fleetControlsOnScreen([dispatcher], () => values).filter((control) => !control.cut && control.text === entry.text);
+  const view = parseFleetView(dispatcher.view?.messages);
+  const pages = drawnOf(view, FLEET_PAGE_COMPONENT)
+    .filter((page) => typeof page.html === "string" && fleetPagePrompts(page.html).includes(entry.text))
+    .map((page): FleetControlOnScreen => ({ dispatcher, sourceComponentId: page.id, text: entry.text, values: {}, cut: false }));
+  const same = [...fleetControlsOnScreen([dispatcher], () => values).filter((control) => !control.cut && control.text === entry.text), ...pages];
   return same.find((control) => control.sourceComponentId === entry.sourceComponentId) ?? (same.length === 1 ? same[0] : undefined);
 }
 

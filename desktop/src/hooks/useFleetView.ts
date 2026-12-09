@@ -202,6 +202,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   const messages = useSyncExternalStore(messageStore.subscribe, messageStore.snapshot);
   /* Issue #2616 — the Items whose details are open, by deck, dispatcher and view (`viewId`): closed at first, and in a new view. */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  /* PRD #2737 (PR #2759 review) — the kept outcomes of earlier page presses the user dismissed, by deck and request id. */
+  const [dismissedReceipts, setDismissedReceipts] = useState<ReadonlySet<string>>(() => new Set());
   const latest = useRef({ fleetViews, runtime, open, picked, expanded, openAgent, openReference });
   latest.current = { fleetViews, runtime, open, picked, expanded, openAgent, openReference };
 
@@ -622,7 +624,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   /* PRD #2737 — a button of a dispatcher's page that names a web page: only an `http` or `https` address is handed to the user's browser, through the app's own opener. */
   const openWebPage = useCallback(async (url: string): Promise<string | undefined> => {
     const address = fleetWebAddress(url);
-    if (address === undefined) return "Nothing was opened: the page's button names no http or https address.";
+    if (address === undefined) return "Nothing was opened: the page's link or button names no http or https address.";
     const open = latest.current.runtime.openWebPage;
     if (!open) return "This window cannot open a web page in your browser.";
     try {
@@ -674,10 +676,12 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     },
     restartLost: () => store.lost().filter((entry) => entry.deckId === deckId),
     dismissRestartLost: (requestId) => store.dismissLost(deckId, requestId),
+    pageReceiptDismissed: (_dispatcher, requestId) => dismissedReceipts.has(`${deckId}\u0000${requestId}`),
+    dismissPageReceipt: (_dispatcher, requestId) => setDismissedReceipts((current) => new Set(current).add(`${deckId}\u0000${requestId}`)),
     pressRestartLost: (dispatcher, requestId, sourceComponentId, text, values) => pressRestartLost(deckId, dispatcher, requestId, sourceComponentId, text, values),
     sendRestartLost: (dispatcher, requestId) => sendRestartLost(deckId, dispatcher, requestId),
     /* `pressVersion` is read through the store: a press's change redraws its button. */
-  }), [openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
+  }), [dismissedReceipts, openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {

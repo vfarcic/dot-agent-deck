@@ -12,10 +12,12 @@
  *   --catalog-version 3` lists them for the agent).
  * - The exact text each button sends as its hover title: a prompt button's
  *   `data-fleet-prompt`, a link button's `data-fleet-open`, an ordinary web
- *   link's `href`.
+ *   link's address (an `<a>`, an image map's `<area>` or an SVG link).
  * - The bridge ({@link FLEET_PAGE_BRIDGE}): a click on a declared button or a
- *   web link posts `{type: FLEET_PAGE_ACTION, componentId, actionId, kind,
- *   text | url}` to the app, the button the pointer or focus is on is posted
+ *   link posts `{type: FLEET_PAGE_ACTION, componentId, actionId, kind,
+ *   text | url}` to the app (a link's address as written, which the app opens
+ *   when it is `http` or `https` and otherwise says why it did not; a link to
+ *   a part of the page scrolls this document there instead), the button the pointer or focus is on is posted
  *   as {@link FLEET_PAGE_HOVER} (and `kind: "none"` once the pointer and
  *   focus have left it), so the frame can show the exact text it sends, and
  *   the page's height is posted as it changes, so the frame is as tall as its
@@ -61,33 +63,52 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   var root = document.documentElement;
   var component = root.getAttribute("data-fleet-component") || "";
   function post(message) { parent.postMessage(message, "*"); }
-  function web(el) {
-    var href = (el.getAttribute("href") || "").trim();
-    return /^https?:\\/\\//i.test(href) ? el.href : null;
+  /* A hyperlink's address as written, always a string: an HTML or SVG <a>, or an image map's <area>, by href or SVG's xlink:href. */
+  function hrefOf(el) {
+    var name = el.localName;
+    if (name !== "a" && name !== "area") return null;
+    var href = el.getAttribute("href");
+    if (href === null) href = el.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+    if (href === null) href = el.getAttribute("xlink:href");
+    return href === null ? null : String(href).trim();
+  }
+  function web(href) { return href !== null && /^https?:\\/\\//i.test(href) ? href : null; }
+  /* The declared button or hyperlink an event's target is in. */
+  function find(target) {
+    for (var el = target instanceof Element ? target : null; el; el = el.parentElement) {
+      if (el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open") || hrefOf(el) !== null) return el;
+    }
+    return null;
   }
   function action(target) {
-    var el = target instanceof Element ? target.closest("[data-fleet-prompt],[data-fleet-open],a[href]") : null;
+    var el = find(target);
     if (!el || el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open")) return el;
-    return web(el) === null ? null : el;
+    return web(hrefOf(el)) === null ? null : el;
+  }
+  /* A link to a part of the page scrolls this document there: a srcdoc page would otherwise resolve it against the app's address and leave. */
+  function jump(fragment) {
+    var id = fragment;
+    try { id = decodeURIComponent(fragment); } catch (error) { id = fragment; }
+    var target = id === "" ? null : document.getElementById(id) || document.getElementById(fragment);
+    if (!target && id !== "") {
+      var named = document.getElementsByName(id);
+      target = named.length > 0 ? named[0] : null;
+    }
+    if (target && typeof target.scrollIntoView === "function") target.scrollIntoView();
+    else if (id === "" || id.toLowerCase() === "top") window.scrollTo(0, 0);
   }
   document.addEventListener("click", function (event) {
-    var target = event.target;
-    if (!(target instanceof Element)) return;
-    var el = target.closest("[data-fleet-prompt],[data-fleet-open],a[href]");
+    var el = find(event.target);
     if (!el) return;
+    event.preventDefault();
     var prompt = el.getAttribute("data-fleet-prompt");
     var open = el.getAttribute("data-fleet-open");
-    if (prompt === null && open === null) {
-      var href = el.getAttribute("href") || "";
-      if (href.charAt(0) === "#") return;
-      event.preventDefault();
-      var address = web(el);
-      if (address !== null) post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: address });
-      return;
-    }
-    event.preventDefault();
-    if (prompt !== null) post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt });
-    else post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: open });
+    if (prompt !== null) { post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt }); return; }
+    if (open !== null) { post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: open }); return; }
+    var href = hrefOf(el) || "";
+    if (href.charAt(0) === "#") { jump(href.slice(1)); return; }
+    /* Every other address goes to the frame as written: it opens an http or https one, and says why it opened nothing otherwise. */
+    post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: href });
   }, true);
   document.addEventListener("submit", function (event) { event.preventDefault(); }, true);
   var hovered = null;
@@ -97,7 +118,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     if (!el) { post({ type: "dot-agent-deck:fleet-hover", componentId: component, kind: "none" }); return; }
     var prompt = el.getAttribute("data-fleet-prompt");
     if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt });
-    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(el) });
+    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)) });
   }
   document.addEventListener("mouseover", function (event) { show(action(event.target)); }, true);
   document.addEventListener("focusin", function (event) { show(action(event.target)); }, true);
@@ -129,7 +150,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-wEfbXJDXvTCc9Z+R9tsY5qcXmyqIM20O4zh+zFii+vY='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-Avuq+TYpWlt0ZsyMuASu4jelDl5AO8JoeFHiurMttkI='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -238,8 +259,8 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
     if (!link.hasAttribute("data-fleet-prompt")) link.setAttribute("title", `Opens in your browser: ${link.getAttribute("data-fleet-open") ?? ""}`);
   }
   /* An ordinary web link opens in the browser too (the bridge), so it says so the same way. */
-  for (const link of Array.from(page.querySelectorAll("a[href]"))) {
-    const href = (link.getAttribute("href") ?? "").trim();
+  for (const link of Array.from(page.querySelectorAll("a, area"))) {
+    const href = (link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "").trim();
     if (!link.hasAttribute("data-fleet-prompt") && !link.hasAttribute("data-fleet-open") && /^https?:\/\//i.test(href)) link.setAttribute("title", `Opens in your browser: ${href}`);
   }
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
@@ -266,6 +287,17 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
   script.textContent = FLEET_PAGE_BRIDGE;
   (page.body ?? root).appendChild(script);
   return `<!doctype html>\n${root.outerHTML}`;
+}
+
+/**
+ * The prompts a page's buttons send (`data-fleet-prompt`), exactly as its
+ * bridge posts them, in document order; none for a page over the size limit.
+ * Press again after a restart finds the button a lost press pressed by them.
+ */
+export function fleetPagePrompts(html: string): string[] {
+  if (fleetPageTooLarge(html) || typeof DOMParser !== "function") return [];
+  const page = new DOMParser().parseFromString(html, "text/html");
+  return Array.from(page.querySelectorAll("[data-fleet-prompt]"), (button) => button.getAttribute("data-fleet-prompt") ?? "");
 }
 
 /** What a page's frame posted, once checked: a prompt to send, an address to open, or its height. */
