@@ -9,7 +9,7 @@ import {
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
   detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, dismissOneQuestion, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
   progressLine, publishInterruptedDialog, reclaimMessage, reportLines, reportRangeSentence, resolveSpokenItem, unpushedSentence, wouldRemove,
-  agentName, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
+  agentName, agentsOmittedSentence, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
   type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
@@ -780,7 +780,7 @@ function AgentFacts({ item, outcomes }: { item: InterruptedItem; outcomes?: read
           {autoOutcomeDetail(outcomes, agent.attempt) && <span className="interrupted-note" data-testid="interrupted-agent-auto-outcome">{autoOutcomeDetail(outcomes, agent.attempt)}</span>}
         </li>
       ))}
-      {(item.agents_omitted ?? 0) > 0 && <li className="interrupted-note">{omittedSentence(item.agents_omitted ?? 0)}</li>}
+      {(item.agents_omitted ?? 0) > 0 && <li className="interrupted-note">{agentsOmittedSentence(item.agents_omitted ?? 0)}</li>}
     </ul>
   );
 }

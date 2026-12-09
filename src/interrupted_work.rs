@@ -137,18 +137,59 @@ pub struct InterruptedItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitFacts>,
     /// PRD #1790 stage 3: the agents that served the item, one per distinct
-    /// attempt, at most [`MAX_ITEM_AGENTS`], each with whether it can be
-    /// restored. Empty from a daemon before stage 3.
+    /// attempt, each with whether it can be restored. Empty from a daemon
+    /// before stage 3. A reply carries at most [`MAX_ITEM_AGENTS`], the
+    /// interrupted ones kept ahead of those the restart did not stop
+    /// ([`fit_agents`], issue #2751).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<ItemAgent>,
-    /// The item's agents left out of [`Self::agents`] past
-    /// [`MAX_ITEM_AGENTS`].
+    /// The item's agents a reply left out of [`Self::agents`] past
+    /// [`MAX_ITEM_AGENTS`] ([`fit_agents`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub agents_omitted: usize,
 }
 
-/// PRD #1790 stage 3: the most agents one item lists.
+/// PRD #1790 stage 3: the most agents one item of a reply lists
+/// ([`fit_agents`]).
 pub const MAX_ITEM_AGENTS: usize = 16;
+
+/// Issue #2751: how much a person needs to see `verdict` in a cut list,
+/// lowest first: an agent that can come back, then one that was interrupted
+/// and cannot, then one already brought back, then one the restart did not
+/// stop.
+fn shown_rank(verdict: RestoreVerdict) -> u8 {
+    match verdict {
+        RestoreVerdict::Resume | RestoreVerdict::StartOver { .. } => 0,
+        RestoreVerdict::NotRestorable {
+            reason: RestoreReason::Restored,
+        } => 2,
+        RestoreVerdict::NotRestorable {
+            reason: RestoreReason::NotInterrupted,
+        } => 3,
+        RestoreVerdict::NotRestorable { .. } | RestoreVerdict::Unknown => 1,
+    }
+}
+
+/// Issue #2751: cut `item`'s agents to [`MAX_ITEM_AGENTS`] for a reply,
+/// counting the rest in [`InterruptedItem::agents_omitted`]. The ones kept
+/// are those a person needs most ([`shown_rank`]), the newest first within a
+/// rank, and they stay in the item's order. So an interrupted agent is never
+/// left out while one the restart did not stop is shown.
+pub fn fit_agents(item: &mut InterruptedItem) {
+    let total = item.agents.len();
+    if total <= MAX_ITEM_AGENTS {
+        return;
+    }
+    let mut order: Vec<usize> = (0..total).collect();
+    order.sort_by_key(|at| (shown_rank(item.agents[*at].restore), std::cmp::Reverse(*at)));
+    let mut keep = vec![false; total];
+    for at in order.into_iter().take(MAX_ITEM_AGENTS) {
+        keep[at] = true;
+    }
+    let mut kept = keep.into_iter();
+    item.agents.retain(|_| kept.next().unwrap_or(false));
+    item.agents_omitted += total - MAX_ITEM_AGENTS;
+}
 
 /// PRD #1790 stage 3: one agent of an interrupted item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1104,6 +1145,17 @@ pub fn progress_line(progress: &Progress) -> String {
         ));
     }
     parts.join("; ")
+}
+
+/// Issue #2751: what an item that left out `count` of its agents says
+/// ([`fit_agents`]). Which ones were left out is not said by age: the ones
+/// kept are the interrupted ones first.
+pub fn agents_omitted_sentence(count: usize) -> String {
+    if count == 1 {
+        "1 more agent is not shown.".to_string()
+    } else {
+        format!("{count} more agents are not shown.")
+    }
 }
 
 /// What a list that left out its oldest `count` items says.
@@ -2613,9 +2665,10 @@ pub fn json_len<T: Serialize>(value: &T) -> usize {
 /// Fit a list into a reply of at most `budget` bytes, setting aside
 /// `reserve_per_item` bytes for each item kept (the Git facts a list adds
 /// afterwards): each item carries at most [`MAX_LISTED_REPORTS`] report
-/// entries, each string at most [`MAX_FIELD_BYTES`], and items are kept,
-/// newest first, while the whole list fits and at most [`MAX_LISTED_ITEMS`]
-/// are kept. [`InterruptedList::omitted`] counts the items left out. The
+/// entries and at most [`MAX_ITEM_AGENTS`] agents ([`fit_agents`]), each
+/// string at most [`MAX_FIELD_BYTES`], and items are kept, newest first,
+/// while the whole list fits and at most [`MAX_LISTED_ITEMS`] are kept.
+/// [`InterruptedList::omitted`] counts the items left out. The
 /// list's own items are cut in place, so what a reclaim or a dismissal acts
 /// on must be resolved from an unfitted list.
 pub fn fit_list(list: &mut InterruptedList, budget: usize, reserve_per_item: usize) {
@@ -2635,6 +2688,7 @@ pub fn fit_list(list: &mut InterruptedList, budget: usize, reserve_per_item: usi
             item.reports_omitted += item.reports.len() - MAX_LISTED_REPORTS;
             item.reports.truncate(MAX_LISTED_REPORTS);
         }
+        fit_agents(item);
         cut_fields(item);
         // The item and the comma before it.
         let size = json_len(item)
@@ -2664,11 +2718,11 @@ pub fn fit_show(
 }
 
 /// Fit a show of `item`, `item` as derived (every kept report listed), into
-/// a reply of at most `budget` bytes. The item's strings are cut to
-/// [`MAX_FIELD_BYTES`]. Its report entries are kept from the `page`-th
-/// (0 when no page is asked for), in order, while they take at most
-/// [`MAX_SHOWN_ENTRY_BYTES`] and, for a page asked for, at most
-/// [`MAX_SHOWN_REPORTS`] of them; [`InterruptedItem::reports_omitted`]
+/// a reply of at most `budget` bytes. Its agents are cut as a list cuts
+/// them ([`fit_agents`]), and its strings to [`MAX_FIELD_BYTES`]. Its report
+/// entries are kept from the `page`-th (0 when no page is asked for), in
+/// order, while they take at most [`MAX_SHOWN_ENTRY_BYTES`] and, for a page
+/// asked for, at most [`MAX_SHOWN_REPORTS`] of them; [`InterruptedItem::reports_omitted`]
 /// counts every other report of the item, those before the page included.
 /// [`InterruptedShow::reports_from`] is where the entries start and
 /// [`InterruptedShow::next_reports_from`] where the next page would, so
@@ -2684,6 +2738,7 @@ pub fn fit_show_page(
     budget: usize,
     mut read: impl FnMut(&str) -> ShownReport,
 ) -> InterruptedShow {
+    fit_agents(&mut item);
     cut_fields(&mut item);
     let available = item.reports.len();
     let total = available + item.reports_omitted;
@@ -3339,7 +3394,7 @@ impl<'a> Index<'a> {
             ts_ms: last.map_or(0, |line| line.ts_ms),
         };
         let progress = self.progress(&ordered);
-        let (agents, agents_omitted) = self.agents(&ordered, incomplete);
+        let agents = self.agents(&ordered, incomplete);
         InterruptedItem {
             id: root.clone(),
             kind,
@@ -3354,15 +3409,19 @@ impl<'a> Index<'a> {
             progress,
             git: None,
             agents,
-            agents_omitted,
+            agents_omitted: 0,
         }
     }
 
     /// PRD #1790 stage 3: the item's agents, one per distinct attempt in the
-    /// order its works (`ordered`, root first) name them, at most
-    /// [`MAX_ITEM_AGENTS`], and how many were left out. Each verdict comes
+    /// order its works (`ordered`, root first) name them. Each verdict comes
     /// from the journal and the launch records alone.
-    fn agents(&self, ordered: &[&'a WorkId], incomplete: bool) -> (Vec<ItemAgent>, usize) {
+    ///
+    /// Issue #2751: every agent, uncut. The automatic restore's plan, the
+    /// stop gate's forecast and a restore all read this list, so a cut here
+    /// left an interrupted agent past it out of the plan while the forecast
+    /// promised it back. Only a reply is cut ([`fit_agents`]).
+    fn agents(&self, ordered: &[&'a WorkId], incomplete: bool) -> Vec<ItemAgent> {
         let mut attempts: Vec<&'a AttemptId> = Vec::new();
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
         for work in ordered {
@@ -3377,19 +3436,10 @@ impl<'a> Index<'a> {
         }
         // PRD #1790 Stage 4: a team's agents are restored like any other,
         // each in its role ([`Self::agent`]).
-        let omitted = attempts.len().saturating_sub(MAX_ITEM_AGENTS);
-        // Review (Qodo #6): the duplicate check runs over every attempt of
-        // the item, the ones left out of the list included, so an omitted
-        // agent in the same conversation still makes a listed one ambiguous.
-        let mut agents: Vec<ItemAgent> = Vec::with_capacity(attempts.len().min(MAX_ITEM_AGENTS));
-        let mut sessions: Vec<Option<&str>> = Vec::with_capacity(attempts.len());
-        for (at, attempt) in attempts.iter().enumerate() {
-            let (agent, session) = self.agent(attempt, incomplete);
-            sessions.push(session);
-            if at < MAX_ITEM_AGENTS {
-                agents.push(agent);
-            }
-        }
+        let (mut agents, sessions): (Vec<ItemAgent>, Vec<Option<&str>>) = attempts
+            .iter()
+            .map(|attempt| self.agent(attempt, incomplete))
+            .unzip();
         // Two agents resumed into one conversation would both write to it.
         let mut resumers: HashMap<&str, usize> = HashMap::new();
         for session in sessions.iter().flatten() {
@@ -3402,7 +3452,7 @@ impl<'a> Index<'a> {
                 };
             }
         }
-        (agents, omitted)
+        agents
     }
 
     /// One agent of an item, and the session it would be resumed into when

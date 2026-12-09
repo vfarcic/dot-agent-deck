@@ -527,6 +527,11 @@ export function reportRangeSentence(first: number, last: number, total: number):
   return first === last ? `Report ${first} of ${total}.` : `Reports ${first} to ${last} of ${total}.`;
 }
 
+/** `agents_omitted_sentence` (issue #2751): the agents a reply left out are the ones the restart did not stop first, not the oldest. */
+export function agentsOmittedSentence(count: number): string {
+  return count === 1 ? "1 more agent is not shown." : `${count} more agents are not shown.`;
+}
+
 /** `omitted_sentence`. */
 export function omittedSentence(count: number): string {
   return count === 1 ? "1 older item is not shown." : `${count} older items are not shown.`;

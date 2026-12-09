@@ -101,7 +101,7 @@ fn journal_restore_001_single_agents_offer_resume_from_the_latest_session() {
     }
 }
 
-/// Scenario: List an interrupted team with twenty distinct agent attempts. The item carries at most sixteen agents and reports how many were omitted, so the restored-agent list remains bounded.
+/// Scenario: List an interrupted team with twenty distinct agent attempts. The derived item names all twenty, and the reply the clients get carries at most sixteen and reports how many were omitted, so the restored-agent list remains bounded.
 #[spec("journal/restore/001")]
 #[test]
 fn journal_restore_001_agent_lists_are_bounded_with_an_omitted_count() {
@@ -115,7 +115,11 @@ fn journal_restore_001_agent_lists_are_bounded_with_an_omitted_count() {
         j.started(&w, &a).ended(&w, &a, EndHow::Interrupted);
         records.push(restore_record(&w, &a, AgentType::ClaudeCode));
     }
-    let list = derive_in(&j, records, &[]);
+    let mut list = derive_in(&j, records, &[]);
+    // Issue #2751: what the restore and the forecast read is every agent.
+    assert_eq!(list.items[0].agents.len(), 20);
+    assert_eq!(list.items[0].agents_omitted, 0);
+    fit_list(&mut list, MAX_REPLY_BYTES, 0);
     let item = &list.items[0];
     assert_eq!(item.agents.len(), 16);
     assert_eq!(item.agents_omitted, 4);
@@ -127,7 +131,7 @@ fn journal_restore_001_agent_lists_are_bounded_with_an_omitted_count() {
     assert_eq!(attempts.len(), 16, "distinct attempts, not duplicate rows");
 }
 
-/// Scenario: List an interrupted plain agent whose pane ran seventeen attempts, each in a conversation of its own except the seventeenth, which is in the first one's conversation. Only sixteen agents are listed, and the first is not offered a resume, because the agent left out of the list shares its conversation.
+/// Scenario: List an interrupted plain agent whose pane ran seventeen attempts, each in a conversation of its own except the seventeenth, which is in the first one's conversation. Neither the first nor the seventeenth is offered a resume, and a reply that lists only sixteen of them, leaving the first out, still shows the seventeenth as ambiguous.
 #[spec("journal/restore/037")]
 #[test]
 fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conversation_ambiguous() {
@@ -154,24 +158,91 @@ fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conver
         j.ended(&w, &a, EndHow::Interrupted);
         records.push(restore_record(&w, &a, AgentType::ClaudeCode));
     }
-    let list = derive_in(&j, records, &[]);
+    let mut list = derive_in(&j, records, &[]);
+    let ambiguous = RestoreVerdict::NotRestorable {
+        reason: RestoreReason::AmbiguousRecord,
+    };
+    let derived = &list.items[0].agents;
+    assert_eq!(derived.len(), MAX_ITEM_AGENTS + 1);
+    assert_eq!(derived[0].restore, ambiguous, "it shares its conversation");
+    assert_eq!(derived[MAX_ITEM_AGENTS].restore, ambiguous);
+    fit_list(&mut list, MAX_REPLY_BYTES, 0);
     let item = &list.items[0];
     assert_eq!(item.agents.len(), MAX_ITEM_AGENTS);
     assert_eq!(item.agents_omitted, 1);
+    // The cut keeps the newer of the two that cannot come back.
     assert_eq!(
-        item.agents[0].attempt.to_string(),
-        attempt(OLD, 1).to_string()
+        item.agents.last().unwrap().attempt.to_string(),
+        attempt(OLD, MAX_ITEM_AGENTS as u64 + 1).to_string()
     );
     assert_eq!(
-        item.agents[0].restore,
-        RestoreVerdict::NotRestorable {
-            reason: RestoreReason::AmbiguousRecord
-        },
+        item.agents.last().unwrap().restore,
+        ambiguous,
         "the omitted agent shares its conversation"
     );
-    for agent in &item.agents[1..] {
+    for agent in &item.agents[..MAX_ITEM_AGENTS - 1] {
         assert_eq!(agent.restore, RestoreVerdict::Resume, "{}", agent.attempt);
     }
+}
+
+/// Scenario: List an interrupted unit whose team ran twenty agents: sixteen finished before the restart, then four were interrupted by it with their conversations recorded. The reply the clients get keeps all four interrupted agents, each offered a resume, leaves four finished ones out, and says "4 more agents are not shown." rather than calling them older.
+#[spec("journal/restore/285")]
+#[test]
+fn journal_restore_285_a_cut_agent_list_keeps_the_interrupted_agents() {
+    use crate::event::AgentType;
+    let session = |n: u64| format!("{n:08x}-0000-4cde-8fab-0123456789ab");
+    let mut j = Journal::default();
+    let w = work(1);
+    j.opened(&w, Launch::Dispatch, None, Refs::default(), None);
+    let mut records = Vec::new();
+    let finished = MAX_ITEM_AGENTS as u64;
+    for n in 1..=finished + 4 {
+        let a = attempt(OLD, n);
+        j.started(&w, &a);
+        if n > finished {
+            restore_session(&mut j, &w, &a, AgentType::ClaudeCode, &session(n));
+            j.ended(&w, &a, EndHow::Interrupted);
+        } else {
+            j.ended(&w, &a, EndHow::Exited);
+        }
+        records.push(restore_record(&w, &a, AgentType::ClaudeCode));
+    }
+    let mut list = derive_in(&j, records, &[]);
+    fit_list(&mut list, MAX_REPLY_BYTES, 0);
+    let item = &list.items[0];
+    assert_eq!(item.agents.len(), MAX_ITEM_AGENTS);
+    assert_eq!(item.agents_omitted, 4);
+    let resumed: Vec<String> = item
+        .agents
+        .iter()
+        .filter(|agent| agent.restore == RestoreVerdict::Resume)
+        .map(|agent| agent.attempt.to_string())
+        .collect();
+    let interrupted: Vec<String> = (finished + 1..=finished + 4)
+        .map(|n| attempt(OLD, n).to_string())
+        .collect();
+    assert_eq!(resumed, interrupted, "every interrupted agent is listed");
+    // The finished ones kept are the newest, in the item's order.
+    assert_eq!(
+        item.agents[0].attempt.to_string(),
+        attempt(OLD, 5).to_string()
+    );
+    assert_eq!(
+        agents_omitted_sentence(item.agents_omitted),
+        "4 more agents are not shown."
+    );
+    assert_eq!(agents_omitted_sentence(1), "1 more agent is not shown.");
+    // A show cuts the item the same way.
+    let derived = derive_in(&j, Vec::new(), &[]);
+    let shown = fit_show(
+        derived.items[0].clone(),
+        &[],
+        false,
+        MAX_REPLY_BYTES,
+        |_| unreachable!("no report is read"),
+    );
+    assert_eq!(shown.item.agents.len(), MAX_ITEM_AGENTS);
+    assert_eq!(shown.item.agents_omitted, 4);
 }
 
 /// Scenario: List an interrupted Pi and an interrupted OpenCode, each with the conversation id the agent itself reported. Both offer resume by that id; an OpenCode line an older deck wrote, without the mark that its id is OpenCode's own, offers Start over because its id may name an older conversation, and an id of the wrong syntax offers Start over as invalid.

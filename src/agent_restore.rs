@@ -1333,10 +1333,15 @@ fn prepare(
     let works = CloseSets::build(&snap.read).works_under(&item.id);
     let sessions = Sessions::of(&snap.read);
     let live = |run: &str| journal.run_is_live(run);
+    // Issue #2751: a request naming no agent restores the ones a reply of
+    // the item shows, which keeps it to [`MAX_ITEM_AGENTS`], the interrupted
+    // ones first; one naming agents finds them among all of the item's.
+    let mut shown = item.clone();
+    crate::interrupted_work::fit_agents(&mut shown);
     let chosen: Vec<Result<&crate::interrupted_work::ItemAgent, RestoreRefused>> = if attempts
         .is_empty()
     {
-        let offered: Vec<_> = item
+        let offered: Vec<_> = shown
             .agents
             .iter()
             .filter(|agent| offers(agent.restore, want))
