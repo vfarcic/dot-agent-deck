@@ -903,6 +903,11 @@ mod tests {
     /// longer names it.
     #[test]
     fn a_request_stored_after_the_delete_timeout_is_still_reconciled() {
+        // Its own name: `BACKGROUND_DELETES` is process-global, and other
+        // tests' guards list `r` there.
+        const NAME: &str = "stored-late-r";
+        const LATE_ITEM: &str = "/apis/certificates.k8s.io/v1/namespaces/ate-system/podcertificaterequests/stored-late-r";
+        let listed = || BACKGROUND_DELETES.lock().unwrap().iter().any(|n| n == NAME);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -914,7 +919,7 @@ mod tests {
             "GET" if dropped.elapsed() >= stored_after => Some((
                 200,
                 serde_json::json!({
-                    "metadata": {"name": "r", "uid": "stored-late"},
+                    "metadata": {"name": NAME, "uid": "stored-late"},
                     "spec": {"podUID": "pod-uid-of-the-check"},
                 }),
             )),
@@ -924,17 +929,13 @@ mod tests {
         }));
         runtime.block_on(async {
             let mut late = guard(&api.kube);
+            late.ours.item = LATE_ITEM.into();
             late.ours.uid = None;
             drop(late);
         });
-        assert!(
-            BACKGROUND_DELETES
-                .lock()
-                .unwrap()
-                .contains(&"r".to_string())
-        );
+        assert!(listed());
         let deadline = std::time::Instant::now() + stored_after + Duration::from_secs(10);
-        while api.count("DELETE", ITEM) == 0 {
+        while api.count("DELETE", LATE_ITEM) == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the late request was never deleted"
@@ -950,15 +951,13 @@ mod tests {
             "{bodies:?}"
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while BACKGROUND_DELETES
-            .lock()
-            .unwrap()
-            .contains(&"r".to_string())
-        {
-            assert!(std::time::Instant::now() < deadline);
+        while listed() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shutdown list still names the reconciled request"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(warn_unfinished_deletes(), 0);
     }
 
     /// A request that is already gone when the check deletes it counts as

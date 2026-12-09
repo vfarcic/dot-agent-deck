@@ -3784,7 +3784,7 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
   const unsent = params.get("substrate-unsent");
   return {
     older: params.get("substrate") === "older",
-    checkReport: check === "router-pass" || check === "router-fail" ? check : undefined,
+    checkReport: check === "router-pass" || check === "router-fail" || check === "disk-not-applied" ? check : undefined,
     heldSaves: hold ? new Set([hold]) : undefined,
     unansweredSaves: unanswered ? new Set([unanswered]) : undefined,
     unsentSaves: unsent ? new Set([unsent]) : undefined,
@@ -3797,8 +3797,8 @@ class FixtureDeckBridge implements DeckBridge {
   /**
    * PRD #2662: an in-memory Substrate settings file per deck. `substrate=older`
    * answers every deck as a daemon that predates the settings;
-   * `substrate-check=router-pass` or `router-fail` makes the check answer that
-   * report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
+   * `substrate-check=router-pass`, `router-fail` or `disk-not-applied` makes
+   * the check answer that report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
    * that key unanswered; `substrate-unanswered=<key>` stores a save of that
    * key and answers it as unconfirmed, as a lost reply leaves it;
    * `substrate-unsent=<key>` refuses a save of that key as never sent; and

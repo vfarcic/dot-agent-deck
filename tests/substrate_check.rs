@@ -330,8 +330,10 @@ fn check_002_report_order_totals_and_router_classification() {
 }
 
 /// Scenario: read the connection check reports the docs screenshots show
-/// (`tests/fixtures/substrate-check-reports.json`: every piece passing, and
-/// the same with an unexpected router answer) and rebuild each piece from the
+/// (`tests/fixtures/substrate-check-reports.json`: every piece passing, the
+/// same with an unexpected router answer, and every piece passing with
+/// size.disk set, which the settings piece says is not applied yet) and
+/// rebuild each piece from the
 /// daemon's own verdict functions for the same inputs: each sentence, state
 /// and remedy is the one the daemon would answer, so neither client's image
 /// shows wording the daemon never writes.
@@ -357,9 +359,11 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         remedy: None,
         missing: vec![],
     };
-    let common = || {
+    let mut with_disk = complete.clone();
+    with_disk.apply("size.disk", "40Gi").unwrap();
+    let common = |settings: &SubstrateSettings| {
         vec![
-            settings_piece(&complete),
+            settings_piece(settings),
             passed(
                 PieceId::Kubeconfig,
                 kubeconfig_pass_message(
@@ -388,11 +392,22 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
             scope_piece(atespace),
         ]
     };
-    for (name, router_answer, ok) in [
-        ("router-pass", "HTTP/1.1 200 OK\r\n\r\n", true),
-        ("router-fail", "HTTP/1.1 502 Bad Gateway\r\n\r\n", false),
+    for (name, settings, router_answer, ok) in [
+        ("router-pass", &complete, "HTTP/1.1 200 OK\r\n\r\n", true),
+        (
+            "router-fail",
+            &complete,
+            "HTTP/1.1 502 Bad Gateway\r\n\r\n",
+            false,
+        ),
+        (
+            "disk-not-applied",
+            &with_disk,
+            "HTTP/1.1 200 OK\r\n\r\n",
+            true,
+        ),
     ] {
-        let mut pieces = common();
+        let mut pieces = common(settings);
         pieces.push(router_piece(
             "router.example.test:443",
             &classify_response(router_answer),

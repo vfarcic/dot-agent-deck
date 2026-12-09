@@ -32,6 +32,7 @@ describe("the Substrate fixture (PRD #2662)", () => {
   it("answers the same check reports as the TUI's docs capture", () => {
     expect(FIXTURE_CHECK_REPORTS["router-pass"]).toEqual(reports["router-pass"]);
     expect(FIXTURE_CHECK_REPORTS["router-fail"]).toEqual(reports["router-fail"]);
+    expect(FIXTURE_CHECK_REPORTS["disk-not-applied"]).toEqual(reports["disk-not-applied"]);
   });
 
   /** Scenario: with substrate-check=router-pass the check answers every piece passing, with the daemon's labels, marks and verdict; router-fail fails only the router, with its remedy. */

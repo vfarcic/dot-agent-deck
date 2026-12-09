@@ -92,5 +92,51 @@
         "message": "The router identity (spiffe://cluster.local/ns/ate-system/sa/atenet-client) reaches every actor in the cluster, in every atespace, not only this deck's (dot-agent-deck-k7m2q4xa): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity."
       }
     ]
+  },
+  "disk-not-applied": {
+    "ok": true,
+    "atespace": "dot-agent-deck-k7m2q4xa",
+    "pieces": [
+      {
+        "id": "settings",
+        "state": "pass",
+        "message": "Every required setting is set. size.disk is not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."
+      },
+      {
+        "id": "kubeconfig",
+        "state": "pass",
+        "message": "Using /home/dev/.kube/config, context substrate, with a client certificate."
+      },
+      {
+        "id": "cluster",
+        "state": "pass",
+        "message": "The Kubernetes API at https://substrate.example.test:6443 answered (Kubernetes v1.37.0)."
+      },
+      {
+        "id": "control_api",
+        "state": "pass",
+        "message": "The control API at substrate.example.test:443 answered over verified TLS, authenticating as system:serviceaccount:ate-system:ate-client. In Substrate's default install that account is a bootstrap owner of the whole Substrate install, far more than the editor role on this deck's atespace; to give the deck a narrower token, set token_file (`dot-agent-deck substrate set token_file <path>`) to a token with the editor role on the atespace only."
+      },
+      {
+        "id": "atespace",
+        "state": "pass",
+        "message": "Atespace dot-agent-deck-k7m2q4xa exists (0 actors now) and system:serviceaccount:ate-system:ate-client can create and manage actors in it (editor)."
+      },
+      {
+        "id": "router_identity",
+        "state": "pass",
+        "message": "Obtained a client certificate for spiffe://cluster.local/ns/ate-system/sa/atenet-client from a PodCertificateRequest in ate-system (512 ms)."
+      },
+      {
+        "id": "router",
+        "state": "pass",
+        "message": "The router at router.example.test:443 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable."
+      },
+      {
+        "id": "router_scope",
+        "state": "info",
+        "message": "The router identity (spiffe://cluster.local/ns/ate-system/sa/atenet-client) reaches every actor in the cluster, in every atespace, not only this deck's (dot-agent-deck-k7m2q4xa): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity."
+      }
+    ]
   }
 }

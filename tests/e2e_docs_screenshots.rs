@@ -4096,6 +4096,27 @@ fn docs_screenshot_substrate_edit() {
     });
 }
 
+/// Scenario: Launch the deck, press `,`, set the connection settings, select
+/// size.disk and press Enter. Capture the form mid-edit with `40Gi` typed and
+/// the selected setting's description saying Substrate 1.0.1 does not apply
+/// it yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_disk() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    // kubeconfig is selected: eight rows down to size.disk.
+    deck.send_keys(&DOWN.repeat(8));
+    deck.wait_for_string("› size.disk");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(b"40Gi");
+    capture_substrate(&deck, "substrate-disk", |grid| {
+        grid.contains("40Gi") && grid.contains("[Save Enter]") && grid.contains("Not applied yet")
+    });
+}
+
 /// Scenario: Launch the deck, press `,`, set the connection settings and
 /// press `t`. Capture the connection check: the missing image and the
 /// kubeconfig fail with their remedies, the pieces after them are skipped,
@@ -4267,6 +4288,12 @@ fn docs_screenshot_substrate_unconfirmed_unreadable() {
 /// `report` from `tests/fixtures/substrate-check-reports.json`, set every
 /// required setting, and press `t`.
 fn substrate_checked_against(report: &str) -> (TuiDeck, tempfile::TempDir) {
+    substrate_checked_with(report, None)
+}
+
+/// [`substrate_checked_against`], with size.disk also set to `disk` when it
+/// is given.
+fn substrate_checked_with(report: &str, disk: Option<&str>) -> (TuiDeck, tempfile::TempDir) {
     let reports: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/substrate-check-reports.json"))
             .expect("the check report fixture is JSON");
@@ -4282,6 +4309,12 @@ fn substrate_checked_against(report: &str) -> (TuiDeck, tempfile::TempDir) {
     substrate_fill(&deck);
     deck.send_keys(&DOWN.repeat(4));
     substrate_set_selected(&deck, "image", SUBSTRATE_IMAGE);
+    if let Some(disk) = disk {
+        // image is selected: four rows down to size.disk.
+        deck.send_keys(&DOWN.repeat(4));
+        deck.wait_for_string("› size.disk");
+        substrate_set_selected(&deck, "size.disk", disk);
+    }
     deck.send_keys(b"t");
     (deck, scratch)
 }
@@ -4301,6 +4334,22 @@ fn docs_screenshot_substrate_check_pass() {
         grid.contains(SUBSTRATE_IMAGE_HEAD)
             && grid.contains("[ok  ] Router: The router at router.example.test:443 accepted")
             && grid.contains("[note] Router identity's reach:")
+            && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings, an
+/// image pinned by digest and size.disk, and press `t` against a fixture
+/// cluster that accepts the deck. Capture the check: every piece passes, and
+/// the settings line says size.disk is not applied yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_disk() {
+    html_dir();
+    let (deck, _scratch) = substrate_checked_with("disk-not-applied", Some("40Gi"));
+    capture_substrate(&deck, "substrate-check-disk", |grid| {
+        grid.contains("[ok  ] Settings:")
+            && grid.contains("not applied yet")
             && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
     });
 }

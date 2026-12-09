@@ -242,7 +242,7 @@ type DaemonPiece = { id: string; state: SubstratePieceState; message: string; re
 type DaemonReport = { ok: boolean; atespace: string; pieces: DaemonPiece[] };
 
 /** Names of the check reports the fixture can answer instead of its own (`substrate-check=<name>`). */
-export type FixtureCheckReport = "router-pass" | "router-fail";
+export type FixtureCheckReport = "router-pass" | "router-fail" | "disk-not-applied";
 
 const FIXTURE_ROUTER_IDENTITY = "spiffe://cluster.local/ns/ate-system/sa/atenet-client";
 const FIXTURE_PRINCIPAL = "system:serviceaccount:ate-system:ate-client";
@@ -250,6 +250,12 @@ const FIXTURE_SCOPE: DaemonPiece = {
   id: "router_scope",
   state: "info",
   message: `The router identity (${FIXTURE_ROUTER_IDENTITY}) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity.`,
+};
+/** The settings piece when size.disk is set (`DISK_NOT_APPLIED` in src/substrate/check.rs). */
+const FIXTURE_DISK_NOT_APPLIED: DaemonPiece = {
+  id: "settings",
+  state: "pass",
+  message: "Every required setting is set. size.disk is not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default.",
 };
 /** Every piece before the router, passing: the daemon's words for the docs' cluster. */
 const FIXTURE_REACHED_ROUTER: DaemonPiece[] = [
@@ -265,6 +271,13 @@ const FIXTURE_REACHED_ROUTER: DaemonPiece[] = [
   { id: "router_identity", state: "pass", message: `Obtained a client certificate for ${FIXTURE_ROUTER_IDENTITY} from a PodCertificateRequest in ate-system (512 ms).` },
 ];
 
+/** The router accepting the deck's identity. */
+const FIXTURE_ROUTER_PASS: DaemonPiece = {
+  id: "router",
+  state: "pass",
+  message: "The router at router.example.test:443 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable.",
+};
+
 /**
  * The connection check reports the docs screenshots show, in the daemon's
  * shape. `tests/fixtures/substrate-check-reports.json` holds the same, which
@@ -275,15 +288,13 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
   "router-pass": {
     ok: true,
     atespace: FIXTURE_ATESPACE,
-    pieces: [
-      ...FIXTURE_REACHED_ROUTER,
-      {
-        id: "router",
-        state: "pass",
-        message: "The router at router.example.test:443 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable.",
-      },
-      FIXTURE_SCOPE,
-    ],
+    pieces: [...FIXTURE_REACHED_ROUTER, FIXTURE_ROUTER_PASS, FIXTURE_SCOPE],
+  },
+  // Every piece passing with size.disk set: the settings piece says the disk is not applied yet.
+  "disk-not-applied": {
+    ok: true,
+    atespace: FIXTURE_ATESPACE,
+    pieces: [FIXTURE_DISK_NOT_APPLIED, ...FIXTURE_REACHED_ROUTER.slice(1), FIXTURE_ROUTER_PASS, FIXTURE_SCOPE],
   },
   "router-fail": {
     ok: false,

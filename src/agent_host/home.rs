@@ -166,14 +166,15 @@ const STDERR_AFTER_EXIT: Duration = Duration::from_secs(1);
 /// The most of the seeding child's stderr kept for its error.
 const STDERR_KEPT: usize = 64 << 10;
 
-/// Run `command` with `request` as JSON on its stdin, and return within
-/// `limit`: its pipes are served on this thread, by `poll(2)` on descriptors
-/// it owns, and closed when it returns. Past `limit` the seed fails; however
-/// it ends, the child's process group is killed before the child is reaped,
-/// so nothing it started keeps running. Its stderr (the first 64 KiB, read
-/// for at most [`STDERR_AFTER_EXIT`] after it exits) is the error when it
-/// fails, and a child that exits without reading its stdin is still waited
-/// for.
+/// Run `command` with `request` as JSON on its stdin. Its pipes are served
+/// on this thread, by `poll(2)` on descriptors it owns, until `limit`
+/// passes, then closed; past `limit` the seed fails. However it ends, the
+/// child's original process group is sent `SIGKILL` before the child is
+/// reaped, so what it started stops unless it moved to another process
+/// group; the `wait` that reaps it is synchronous, not bounded by `limit`.
+/// Its stderr (the first 64 KiB, read for at most [`STDERR_AFTER_EXIT`]
+/// after it exits) is the error when it fails, and a child that exits
+/// without reading its stdin is still waited for.
 pub(crate) fn run_seed_child(
     mut command: std::process::Command,
     request: &SeedRequest,
@@ -192,21 +193,49 @@ pub(crate) fn run_seed_child(
         .spawn()
         .map_err(|e| format!("cannot start the seed: {e}"))?;
     let deadline = std::time::Instant::now() + limit;
-    let nonblocking = |fd: OwnedFd| {
+    // A pipe that cannot be made non-blocking fails the seed (it is then
+    // killed and reaped below) rather than block this thread.
+    let mut setup: Option<String> = None;
+    let mut nonblocking = |fd: OwnedFd| {
         // SAFETY: `fcntl(2)` on a descriptor `fd` owns.
-        unsafe {
+        let set = unsafe {
             let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+            flags >= 0 && libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
+        };
+        if set {
+            Some(fd)
+        } else {
+            let e = std::io::Error::last_os_error();
+            setup.get_or_insert_with(|| format!("cannot make the seed's pipe non-blocking: {e}"));
+            None
         }
-        fd
     };
-    let mut stdin = child.stdin.take().map(OwnedFd::from).map(nonblocking);
-    let mut stderr = child.stderr.take().map(OwnedFd::from).map(nonblocking);
+    let mut stdin = child
+        .stdin
+        .take()
+        .map(OwnedFd::from)
+        .and_then(&mut nonblocking);
+    let mut stderr = child
+        .stderr
+        .take()
+        .map(OwnedFd::from)
+        .and_then(&mut nonblocking);
+    // A pipe not ready yet, or a call a signal interrupted, is tried again
+    // on the next turn; any other error closes the pipe.
+    let retry = |kind: std::io::ErrorKind| {
+        matches!(
+            kind,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        )
+    };
     let mut written = 0;
     let mut text = Vec::new();
     // When the child exited, how long its stderr is still read.
     let mut drain_by: Option<std::time::Instant> = None;
     let finished: Result<(), String> = loop {
+        if let Some(e) = setup.take() {
+            break Err(e);
+        }
         if drain_by.is_none() {
             match crate::hooks_manage::probe_leader_exited(&mut child) {
                 Ok(true) => {
@@ -271,7 +300,7 @@ pub(crate) fn run_seed_child(
                     // Closed, so the child reads the end of its request.
                     stdin = None;
                 }
-            } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock {
+            } else if !retry(std::io::Error::last_os_error().kind()) {
                 // A child that exited first breaks the pipe: its exit and
                 // its stderr say why.
                 stdin = None;
@@ -289,9 +318,7 @@ pub(crate) fn run_seed_child(
                     // Enough to say why: no more is read.
                     stderr = None;
                 }
-            } else if n == 0
-                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
-            {
+            } else if n == 0 || !retry(std::io::Error::last_os_error().kind()) {
                 stderr = None;
             }
         }
@@ -399,8 +426,9 @@ fn read_regular_then(path: &Path, after_check: impl FnOnce()) -> Result<Option<V
     Ok(Some(bytes))
 }
 
-/// Refuse `path` when it is a symlink: the seed writes only what is in the
-/// home itself.
+/// Refuse `path` when it is a symlink, so the seed does not write through a
+/// link at that name. Only the last component is checked: the parents of
+/// `path` are resolved by path, as the user running the seed resolves them.
 fn refuse_symlink(path: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => Err(format!(

@@ -606,8 +606,10 @@ impl SubstrateTransport {
         &self.atespace
     }
 
-    /// What deletes the actor once the pane's session ends: it runs on the
-    /// session's thread, after the link stopped, bounded by
+    /// What deletes the actor once the pane's session ends: after the link
+    /// stopped, it runs on an `agent-link-cleanup` thread of its own while
+    /// the session's thread settles its other cleanups (on the session's
+    /// thread only when no thread could be spawned for it), bounded by
     /// [`DELETE_LIMIT`]. When the start failed before the actor was asked
     /// for, there is nothing to delete and it does nothing.
     pub fn cleanup(&self) -> Box<dyn FnOnce() + Send> {

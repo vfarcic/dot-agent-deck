@@ -24252,10 +24252,11 @@ impl AgentPtyRegistry {
                     pending,
                     "shutdown: agent links still cleaning up (an agent in Substrate may keep its actor)"
                 );
-                // An identity request still being deleted is not waited
-                // out: each is named, with how to delete it by hand.
-                crate::substrate::cluster::warn_unfinished_deletes();
             }
+            // An identity request still being deleted is not waited out:
+            // each is named, with how to delete it by hand, whether or not a
+            // link session still holds it.
+            crate::substrate::cluster::warn_unfinished_deletes();
         }
 
         // PRD #1889: what the work journal's writer still holds, within a

@@ -1701,6 +1701,18 @@ desktopScenario("substrate-check", async (page) => {
   await report.scrollIntoViewIfNeeded();
 });
 
+// Editing size.disk: its description, under the field, says the deck does
+// not apply it yet.
+desktopScenario("substrate-disk", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  await panel.getByRole("button", { name: "Edit size.disk", exact: true }).click();
+  await panel.getByLabel("New value for size.disk").fill("40Gi");
+  const row = panel.getByTestId("substrate-row-size.disk");
+  await expect(row.getByTestId("substrate-description")).toContainText("Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk");
+  await row.scrollIntoViewIfNeeded();
+});
+
 // The daemon has the save and has not answered (`substrate-hold=image`): the
 // edit stays open, saving, with Cancel disabled.
 desktopScenario("substrate-saving", async (page) => {
@@ -1776,6 +1788,21 @@ desktopScenario("substrate-check-pass", async (page) => {
   await expect(report.getByTestId("substrate-piece-router")).toContainText("accepted the deck's identity");
   await expect(report).toContainText("The deck can reach Substrate.");
   await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
+});
+
+// size.disk set, then a check that passes: the settings line says the disk
+// is not applied yet.
+desktopScenario("substrate-check-disk", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-check=disk-not-applied");
+  await fillSubstrate(panel);
+  await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
+  await setSubstrate(panel, "size.disk", "40Gi");
+  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
+  const report = panel.getByTestId("substrate-report");
+  await expect(report.getByTestId("substrate-piece-settings")).toContainText("size.disk is not applied yet");
+  await expect(report).toContainText("The deck can reach Substrate.");
+  // The settings line at the top of the view, with the pieces after it below.
+  await report.getByTestId("substrate-piece-settings").evaluate((el) => el.scrollIntoView({ block: "start" }));
 });
 
 desktopScenario("substrate-check-router-fail", async (page) => {

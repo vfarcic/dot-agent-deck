@@ -23,7 +23,8 @@ pub const HOST_LOG_HOOKS: usize = 4096;
 /// bytes; past it, a write fails rather than the log growing. Keystrokes
 /// take at most half of it, by the log's own weights
 /// ([`Sequenced::weight`]), so the other half is left to starts and
-/// signals however many small keystroke frames wait for the host.
+/// signals however many small keystroke frames wait for the host; the one
+/// exception is the first entry of an empty log ([`Bound::Refuse`]).
 pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 
 /// What a log does when it is full.
@@ -36,6 +37,11 @@ pub enum Bound {
     DropOldestOutput { max_bytes: usize, max_hooks: usize },
     /// The daemon's: refuse the new entry, and an `IN` entry already when
     /// the `IN` entries kept would weigh more than half of `max_bytes`.
+    /// Neither cap applies to an empty log, which takes any one entry, so an
+    /// entry heavier than its cap is not refused forever; an `IN` entry
+    /// heavier than half of `max_bytes` can then fill more than its half.
+    /// The daemon's pane writer sends at most `remote_pty::IN_CHUNK` (16 KiB)
+    /// a frame, well inside half of [`DAEMON_LOG_BYTES`].
     Refuse { max_bytes: usize },
 }
 
