@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
@@ -6,7 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageTheme } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge } from "../lib/fleetPage";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_UPDATED_VIEW_LINE, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -1222,6 +1222,9 @@ interface DrawContext {
   /** PRD #2737 — the page button under the pointer or focus, by page: what the frame's dock says it sends. */
   pageHover?: ReadonlyMap<string, FleetPageHovered>;
   setPageHover?: (componentId: string, hovered: FleetPageHovered | undefined) => void;
+  /** PRD #2737 — a page press refused before anything was sent, by the page's component id, drawn in the dock. */
+  pageRefused?: ReadonlyMap<string, string>;
+  setPageRefused?: (componentId: string, why: string | undefined) => void;
 }
 
 /** PRD #2737 — a page button under the pointer or focus: the exact prompt it sends, or the address it opens. */
@@ -1429,29 +1432,33 @@ function useFleetPageTheme() {
 }
 
 /**
- * PRD #2737 — a page the dispatcher designed (`HtmlPage`), drawn in a frame
- * that runs nothing but the deck's bridge and reaches nothing of the app's
- * (`lib/fleetPage.ts`). The frame is as tall as its page says it is. A press
- * of a page's prompt button sends exactly its declared text to this
+ * PRD #2737 — a page the dispatcher designed (`HtmlPage`), drawn in a
+ * sandboxed frame whose own content security policy lets the deck's bridge
+ * run and no script of the agent's, and loads nothing from the network or
+ * the app (`lib/fleetPage.ts`). The frame is as tall as its page says it is.
+ * A press of a page's prompt button sends exactly its declared text to this
  * dispatcher, through the same press as a PromptButton's; a link button opens
- * its web page in the user's browser. The progress of a press is the frame's,
- * under the view ({@link PageProgress}); a link that did not open says why
- * here.
+ * its web page in the user's browser. The progress of a press, and a press
+ * refused before anything was sent, are the frame's, in the dock under the
+ * view ({@link PageProgress}); a link that did not open says why here. A page
+ * over the catalog's size is not parsed at all: the frame says so instead.
  */
 function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const theme = useFleetPageTheme();
   const html = typeof node.html === "string" ? node.html : "";
-  const srcdoc = useMemo(() => fleetPageSrcdoc(html, node.id, theme), [html, node.id, theme]);
+  const tooLarge = useMemo(() => fleetPageTooLarge(html), [html]);
+  const srcdoc = useMemo(() => (tooLarge ? "" : fleetPageSrcdoc(html, node.id, theme)), [html, node.id, theme, tooLarge]);
   const [height, setHeight] = useState<number | undefined>(undefined);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
   const latest = useRef(ctx);
   latest.current = ctx;
-  useEffect(() => {
+  /* Attached as the frame is committed, before its page can post: a page whose bridge runs at once (nothing of its own to wait for) is heard from its first message. */
+  useLayoutEffect(() => {
     const listen = (event: MessageEvent) => {
       const own = frame.current?.contentWindow;
       /* Only this frame's own page is heard: another frame's, or the app's, is not this page's press. */
-      if (own === null || own === undefined || event.source !== own) return;
+      if (own === null || own === undefined || event.source !== own || event.origin !== "null") return;
       const message = fleetPageMessage(event.data);
       if (message === undefined) return;
       const now = latest.current;
@@ -1464,7 +1471,16 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "prompt") {
-        void VOICE_ACTIONS.pressFleetPageAction.run({ pressFleetPageAction: (text) => now.controls.press(now.dispatcher, node.id, text, {}) }, { text: message.text });
+        /* A press refused before it was sent (the button's last press still waits for the deck, or was not confirmed) says so in the dock; a send's own answer is already drawn there as its line or its Not confirmed block. */
+        now.setPageRefused?.(node.id, undefined);
+        void VOICE_ACTIONS.pressFleetPageAction.run({
+          pressFleetPageAction: (text) => now.controls.press(now.dispatcher, node.id, text, {}),
+          reportRefused: (why) => {
+            const after = latest.current;
+            if (why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED || why === after.controls.lineFor?.(after.dispatcher, node.id)) return;
+            after.setPageRefused?.(node.id, why);
+          },
+        }, { text: message.text });
         return;
       }
       setOpenWhy(undefined);
@@ -1474,9 +1490,21 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }, { text: message.url });
     };
     window.addEventListener("message", listen);
-    return () => window.removeEventListener("message", listen);
+    return () => {
+      window.removeEventListener("message", listen);
+      /* A page replaced or removed takes its Sends to preview and its refusal with it: the dock never describes a button that is gone. */
+      latest.current.setPageHover?.(node.id, undefined);
+      latest.current.setPageRefused?.(node.id, undefined);
+    };
   }, [node.id]);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
+  if (tooLarge) {
+    return (
+      <div className="fleet-page" data-testid={`fleet-view-page-${domIdentity(node.id)}`}>
+        <p className="fleet-empty" role="note" data-testid={`fleet-view-page-too-large-${domIdentity(node.id)}`}>This page is too large to draw: its HTML is over Fleet's size limit of {FLEET_PAGE_MAX_BYTES / 1024} KiB. Ask {name} for a smaller page.</p>
+      </div>
+    );
+  }
   return (
     <div className="fleet-page" data-testid={`fleet-view-page-${domIdentity(node.id)}`}>
       <iframe
@@ -1508,9 +1536,13 @@ const FLEET_CANNOT_OPEN_PAGE = "This window cannot open a web page in your brows
 function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
   const refusal = ctx.controls.lineFor?.(ctx.dispatcher, node.id);
+  const early = ctx.pageRefused?.get(node.id);
   const revision = ctx.dispatcher.view?.revision;
   const listed = latestDelivery(ctx.dispatcher.deliveries, node.id);
   const delivery = listed !== undefined && (listed.revision === undefined || listed.revision === revision || listed.typedState === "waiting" || listed.typedState === "typing") ? listed : undefined;
+  const drawnByStage = state?.sending === true || state?.uncertain === true ? undefined : delivery;
+  /* Every press of the page still waiting to be typed keeps its line and its Cancel, beside the newest press's progress: all the page's buttons are one control, so the newest press would otherwise hide an earlier one that has not gone out. */
+  const waiting = ctx.dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((entry) => entry.sourceComponentId === node.id && entry !== drawnByStage && (entry.typedState === "waiting" || entry.typedState === "typing"));
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const hovered = ctx.pageHover?.get(node.id);
@@ -1535,12 +1567,14 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
         <UncertainPress id={node.id} state={state} again={again} ctx={ctx} />
       </div>
     )
-    : delivery !== undefined ? <DeliveryLine delivery={delivery} controls={ctx.controls} /> : null;
-  if (stage === null && refusal === undefined && preview === null) return null;
+    : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} /> : null;
+  if (stage === null && refusal === undefined && early === undefined && preview === null && waiting.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
       {preview}
+      {early !== undefined && early !== refusal && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-refused-${domIdentity(node.id)}`}>{displayText(early, DISPLAY_LIMITS.message)}</div>}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
+      {waiting.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} />)}
       {stage}
     </div>
   );
@@ -2105,6 +2139,15 @@ function RestartLostLines({ entries, dispatcher, values, controls, testId }: { e
 /** What the message field says when nothing on this screen can send it. */
 const FLEET_CANNOT_MESSAGE = "This window cannot send a message to a dispatcher.";
 
+/** `current` with `key` set to `value`, or removed when `value` is `undefined`; `current` itself when nothing changes. */
+function keyedSet<T>(current: ReadonlyMap<string, T>, key: string, value: T | undefined): ReadonlyMap<string, T> {
+  if (value === undefined ? !current.has(key) : current.get(key) === value) return current;
+  const next = new Map(current);
+  if (value === undefined) next.delete(key);
+  else next.set(key, value);
+  return next;
+}
+
 /** One dispatcher: the deck's line, then the view it composed. */
 function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher: FleetDispatcher; controls: FleetDeckControls; values: ReadonlyMap<string, unknown>; setValue: (path: string, value: unknown) => void }) {
   const view = useMemo(() => parsedFleetView(dispatcher.view?.messages), [dispatcher.view?.messages]);
@@ -2115,16 +2158,14 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
     return next;
   }, [values, view.data]);
   const [pageHover, setPageHoverMap] = useState<ReadonlyMap<string, FleetPageHovered>>(() => new Map());
-  const setPageHover = (componentId: string, hovered: FleetPageHovered | undefined) => setPageHoverMap((current) => {
-    if (hovered === undefined && !current.has(componentId)) return current;
-    const next = new Map(current);
-    if (hovered === undefined) next.delete(componentId);
-    else next.set(componentId, hovered);
-    return next;
-  });
+  const setPageHover = (componentId: string, hovered: FleetPageHovered | undefined) => setPageHoverMap((current) => keyedSet(current, componentId, hovered));
+  const [pageRefused, setPageRefusedMap] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const setPageRefused = (componentId: string, why: string | undefined) => setPageRefusedMap((current) => keyedSet(current, componentId, why));
   const ctx: DrawContext = {
     pageHover,
     setPageHover,
+    pageRefused,
+    setPageRefused,
     dispatcher,
     group: `fleet:${domIdentity(dispatcher.view?.viewId ?? "")}:${instance}`,
     view,
@@ -2145,7 +2186,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
       {typeof dispatcher.refused === "string" && dispatcher.view === null
         ? <p className="fleet-empty" role="note" data-testid="fleet-view-refused">The deck could not draw this dispatcher's view: {displayText(dispatcher.refused, DISPLAY_LIMITS.message)}. Press Refresh to ask it for a new one.</p>
         : dispatcher.view
-        ? <div className="fleet-surface" key={dispatcher.view.revision}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
+        ? <div className="fleet-surface" key={`${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
       {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, then the message box, kept in view as the page scrolls. */}
@@ -2183,8 +2224,8 @@ export function FleetDeckBody({ views, unowned, controls, values, setValue }: {
       )}
       {views.dispatchers.map((dispatcher) => (
         <DispatcherView
-          /* PRD #2737 — the frame (header, dock, message box) stays mounted across the view's revisions; what the dispatcher composed is keyed by revision below. */
-          key={`${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}\u0000${dispatcher.view?.viewId ?? ""}`}
+          /* PRD #2737 — the frame (header, dock, message box) stays mounted while the same agent of the same daemon process holds the pane: a dispatcher's first view, and every later publication with its new view id and revision, replace only what it composed (`.fleet-surface`, keyed by view id and revision), so the message box keeps its focus, selection and draft. */
+          key={`${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}\u0000${dispatcher.incarnation ?? ""}`}
           dispatcher={dispatcher}
           controls={controls}
           values={values(dispatcher.dispatcherPaneId)}

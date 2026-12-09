@@ -3573,6 +3573,11 @@ fn fleet_page_address(url: &str) -> Result<tauri::Url, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Nothing was opened: the address carries a user name or password.".into());
     }
+    // Parsing percent-encodes what is not ASCII, so the address handed on
+    // can be longer than the one the page named.
+    if parsed.as_str().len() > FLEET_PAGE_URL_MAX_BYTES {
+        return Err("Nothing was opened: the page's address is too long.".into());
+    }
     Ok(parsed)
 }
 
@@ -13982,5 +13987,9 @@ command = "configured-planner"
             assert!(fleet_page_address(refused).is_err(), "{refused}");
         }
         assert!(fleet_page_address(&format!("https://example.com/{}", "a".repeat(5000))).is_err());
+        // Under the bound as named, over it once percent-encoded.
+        let encoded = format!("https://example.com/{}", "\u{e9}".repeat(1500));
+        assert!(encoded.len() <= FLEET_PAGE_URL_MAX_BYTES);
+        assert!(fleet_page_address(&encoded).is_err());
     }
 }

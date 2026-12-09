@@ -1,27 +1,34 @@
 /*
  * PRD #2737 — the page a dispatcher designs in HTML (catalog version 3's
  * `HtmlPage`), as the Fleet view draws it: a sandboxed frame whose document
- * is the dispatcher's HTML with three things the deck adds.
+ * is the dispatcher's HTML with what the deck adds.
  *
+ * - The page's own content security policy ({@link FLEET_PAGE_POLICY}), the
+ *   first element of its head: the bridge runs by its hash and no script of
+ *   the agent's does, and nothing loads from the network or the app.
  * - The theme: `class="deck-light"` or `class="deck-dark"` on `<html>` and the
  *   `--deck-*` CSS variables, read from the app's own tokens, so the page can
  *   follow the app's light and dark themes (`dot-agent-deck fleet catalog
  *   --catalog-version 3` lists them for the agent).
  * - The exact text each button sends as its hover title: a prompt button's
- *   `data-fleet-prompt`, a link button's `data-fleet-open`.
- * - The bridge ({@link FLEET_PAGE_BRIDGE}): a click on a declared button posts
- *   `{type: FLEET_PAGE_ACTION, componentId, actionId, kind, text | url}` to
- *   the app, the button the pointer or focus is on is posted as
- *   {@link FLEET_PAGE_HOVER}, so the frame can show the exact text it sends,
- *   and the page's height is posted as it changes, so the frame is as tall as
- *   its page. The frame acts only on a message whose source is its
- *   own frame's window.
+ *   `data-fleet-prompt`, a link button's `data-fleet-open`, an ordinary web
+ *   link's `href`.
+ * - The bridge ({@link FLEET_PAGE_BRIDGE}): a click on a declared button or a
+ *   web link posts `{type: FLEET_PAGE_ACTION, componentId, actionId, kind,
+ *   text | url}` to the app, the button the pointer or focus is on is posted
+ *   as {@link FLEET_PAGE_HOVER} (and `kind: "none"` once the pointer and
+ *   focus have left it), so the frame can show the exact text it sends, and
+ *   the page's height is posted as it changes, so the frame is as tall as its
+ *   page. The frame acts only on a message whose source is its own frame's
+ *   window and whose origin is the sandbox's opaque `"null"`.
  *
  * The frame's sandbox allows scripts and nothing else: no same-origin access,
- * forms, popups or top navigation. The app's content security policy, which a
- * `srcdoc` document inherits, runs no script but the bridge, whose hash it
- * names (`desktop/src-tauri/tauri.conf.json`; `fleetPage.test.ts` checks the
- * two stay in step). Hardening against a hostile page is PRD #2738's.
+ * forms, popups or top navigation. A `srcdoc` document also inherits the
+ * app's content security policy, which names the bridge's hash too
+ * (`desktop/src-tauri/tauri.conf.json`); `fleetPage.test.ts` checks both stay
+ * in step with the bridge. The browser fixture and the screenshot pipeline
+ * run with no app policy, so there the page's own policy is the one that
+ * applies. Hardening against a hostile page is PRD #2738's.
  */
 
 /** The catalog component a dispatcher's page is. */
@@ -37,8 +44,10 @@ export const FLEET_PAGE_SANDBOX = "allow-scripts";
 /** The shortest and tallest the frame is drawn, in CSS pixels. */
 export const FLEET_PAGE_MIN_HEIGHT = 120;
 export const FLEET_PAGE_MAX_HEIGHT = 20000;
-/** The longest prompt or address a page's message may carry, in characters. */
+/** The longest prompt or address a page's message may carry, in UTF-16 code units (`String.length`). */
 const FLEET_PAGE_MAX_TEXT = 8192;
+/** The most UTF-8 bytes a page's HTML may hold: the daemon's `MAX_HTML_BYTES`, 128 KiB. */
+export const FLEET_PAGE_MAX_BYTES = 131072;
 
 /**
  * The bridge the deck adds to every page. Constant text: its SHA-256 is in the
@@ -50,6 +59,15 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   var root = document.documentElement;
   var component = root.getAttribute("data-fleet-component") || "";
   function post(message) { parent.postMessage(message, "*"); }
+  function web(el) {
+    var href = (el.getAttribute("href") || "").trim();
+    return /^https?:\\/\\//i.test(href) ? el.href : null;
+  }
+  function action(target) {
+    var el = target instanceof Element ? target.closest("[data-fleet-prompt],[data-fleet-open],a[href]") : null;
+    if (!el || el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open")) return el;
+    return web(el) === null ? null : el;
+  }
   document.addEventListener("click", function (event) {
     var target = event.target;
     if (!(target instanceof Element)) return;
@@ -61,7 +79,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       var href = el.getAttribute("href") || "";
       if (href.charAt(0) === "#") return;
       event.preventDefault();
-      if (/^https?:/i.test(el.href)) post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: el.href });
+      var address = web(el);
+      if (address !== null) post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: address });
       return;
     }
     event.preventDefault();
@@ -70,26 +89,26 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }, true);
   document.addEventListener("submit", function (event) { event.preventDefault(); }, true);
   var hovered = null;
-  function hover(event) {
-    var target = event.target;
-    var el = target instanceof Element ? target.closest("[data-fleet-prompt],[data-fleet-open]") : null;
+  function show(el) {
     if (el === hovered) return;
     hovered = el;
     if (!el) { post({ type: "dot-agent-deck:fleet-hover", componentId: component, kind: "none" }); return; }
     var prompt = el.getAttribute("data-fleet-prompt");
     if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt });
-    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.getAttribute("data-fleet-open") });
+    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(el) });
   }
-  document.addEventListener("mouseover", hover, true);
-  document.addEventListener("focusin", hover, true);
-  document.addEventListener("mouseleave", function () { hovered = null; hover({ target: document.activeElement }); });
+  document.addEventListener("mouseover", function (event) { show(action(event.target)); }, true);
+  document.addEventListener("focusin", function (event) { show(action(event.target)); }, true);
+  document.addEventListener("focusout", function (event) { show(action(event.relatedTarget)); }, true);
+  document.addEventListener("mouseleave", function () { show(document.hasFocus() ? action(document.activeElement) : null); });
+  window.addEventListener("blur", function () { show(null); });
   var last = -1;
   function size() {
     var body = document.body;
     var height = root.getBoundingClientRect().height;
     if (body) {
       var style = getComputedStyle(body);
-      height = Math.max(height, body.getBoundingClientRect().bottom + (parseFloat(style.marginBottom) || 0));
+      height = Math.max(height, body.getBoundingClientRect().bottom + (window.scrollY || 0) + (parseFloat(style.marginBottom) || 0));
     }
     height = Math.ceil(height);
     if (height !== last) { last = height; post({ type: "dot-agent-deck:fleet-height", componentId: component, height: height }); }
@@ -102,6 +121,22 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   window.addEventListener("load", size);
   size();
 })();`;
+
+/**
+ * The SHA-256 of {@link FLEET_PAGE_BRIDGE}, as a CSP source. The page's own
+ * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
+ * `fleetPage.test.ts` fails, naming the right value, when either is stale.
+ */
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-wEfbXJDXvTCc9Z+R9tsY5qcXmyqIM20O4zh+zFii+vY='";
+
+/**
+ * The page's own content security policy, the first element of its head:
+ * nothing by default; the bridge by its hash and no other script; the page's
+ * inline CSS and `data:` images, which the catalog's guidance offers; no
+ * requests, frames, plugins, base address or form targets. A `srcdoc` frame
+ * also inherits the app's policy, and a resource loads only when both allow it.
+ */
+export const FLEET_PAGE_POLICY = `default-src 'none'; script-src ${FLEET_PAGE_BRIDGE_HASH}; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
 
 /** The app's tokens a page's `--deck-*` variables are read from. */
 const THEME_TOKENS: readonly (readonly [string, string])[] = [
@@ -160,6 +195,28 @@ export function fleetPageTheme(): FleetPageTheme {
 }
 
 /**
+ * Whether `html` is over {@link FLEET_PAGE_MAX_BYTES} once encoded as UTF-8,
+ * counted without encoding it, so a page from a daemon that let an oversized
+ * one through is refused before any parsing.
+ */
+export function fleetPageTooLarge(html: string): boolean {
+  if (html.length > FLEET_PAGE_MAX_BYTES) return true;
+  if (html.length * 3 <= FLEET_PAGE_MAX_BYTES) return false;
+  let bytes = 0;
+  for (let i = 0; i < html.length; i++) {
+    const unit = html.charCodeAt(i);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < html.length && (html.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+    if (bytes > FLEET_PAGE_MAX_BYTES) return true;
+  }
+  return false;
+}
+
+/**
  * The document a page's frame shows: the dispatcher's HTML, its own CSS
  * untouched, with the deck's theme, each button's exact text as its hover
  * title, and the bridge.
@@ -177,11 +234,30 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
   for (const link of Array.from(page.querySelectorAll("[data-fleet-open]"))) {
     if (!link.hasAttribute("data-fleet-prompt")) link.setAttribute("title", `Opens in your browser: ${link.getAttribute("data-fleet-open") ?? ""}`);
   }
+  /* An ordinary web link opens in the browser too (the bridge), so it says so the same way. */
+  for (const link of Array.from(page.querySelectorAll("a[href]"))) {
+    const href = (link.getAttribute("href") ?? "").trim();
+    if (!link.hasAttribute("data-fleet-prompt") && !link.hasAttribute("data-fleet-open") && /^https?:\/\//i.test(href)) link.setAttribute("title", `Opens in your browser: ${href}`);
+  }
+  /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
+  for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
+    if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();
+  }
   const head = page.head ?? root.insertBefore(page.createElement("head"), root.firstChild);
   const style = page.createElement("style");
   style.setAttribute("data-deck", "theme");
   style.textContent = `:root { ${theme.vars.map(([name, value]) => `${name}: ${value};`).join(" ")} }`;
   head.insertBefore(style, head.firstChild);
+  /* The frame takes the page's height, so a root sized to the frame (100vh, height: 100%) would grow it without end: the page's html and body take their content's height. */
+  const base = page.createElement("style");
+  base.setAttribute("data-deck", "base");
+  base.textContent = "html, body { height: auto !important; min-height: 0 !important; }";
+  head.insertBefore(base, style);
+  /* The page's own policy, first in its head so it applies before anything of the agent's loads. */
+  const policy = page.createElement("meta");
+  policy.setAttribute("http-equiv", "Content-Security-Policy");
+  policy.setAttribute("content", FLEET_PAGE_POLICY);
+  head.insertBefore(policy, base);
   const script = page.createElement("script");
   script.setAttribute("data-deck", "bridge");
   script.textContent = FLEET_PAGE_BRIDGE;

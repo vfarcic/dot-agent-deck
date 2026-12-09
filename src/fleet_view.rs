@@ -351,7 +351,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
         props: &[required(
             "html",
             PropType::Html(MAX_HTML_BYTES),
-            "a whole document you design, with its own CSS and scripts",
+            "a whole document you design in HTML and CSS; no script of yours runs in it",
         )],
         draws: "A page you design in HTML and CSS, drawn in a sandboxed frame inside the Fleet view with the deck's header above it and the user's message box below it. Buttons act through the attributes described under \"Page buttons\".",
     },
@@ -720,13 +720,14 @@ pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `Html
 ## Page sections\n\n\
 Give each part of the page a stable `id` (`<section id=\"release-train\">`) and keep it across the pages you send, so the next page can change a part without the user losing their place.\n\n\
 ## Page buttons\n\n\
-A page acts only through buttons that carry one of two attributes, each with a stable `id`:\n\n\
+A page acts through buttons that carry one of two attributes, each with a stable `id`:\n\n\
 - `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn. The user sees that text when hovering over the button, and the deck shows it, and how far it got, under the page. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, which your input box runs as a command. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\">Merge #41</button>`.\n\
 - `data-fleet-open=\"<https URL>\"`: pressing it opens that web page in the user's browser. Only `http` and `https` addresses open. Example: `<a id=\"pr-41\" href=\"https://github.com/o/r/pull/41\" data-fleet-open=\"https://github.com/o/r/pull/41\">#41</a>`.\n\n\
+An ordinary link with an `http` or `https` `href` also opens in the user's browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice instead, and leave free text to the message box the deck draws under the page.\n\n\
 After acting on a press, send an updated page: acknowledge the press in the section it concerns at once, then report progress there, so the user sees the outcome on the page.\n\n\
 ## What the page can use\n\n\
 Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do not run in the app, and nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n\
-The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name or a message box: the deck draws both.\n\n";
+The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name or a message box: the deck draws both. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.\n\n";
 
 /// PRD #2737: a small version-3 view, printed as that version's example.
 pub const EXAMPLE_PAGE_VIEW: &str = r#"[
@@ -797,8 +798,13 @@ pub fn catalog_text_at(version: u32) -> String {
         out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     }
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
-        MAX_VIEW_BYTES / 1024
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled{}.\n\n",
+        MAX_VIEW_BYTES / 1024,
+        if version >= CATALOG_VERSION_HTML {
+            format!(", and a page button's `data-fleet-prompt` up to the same {MAX_SENT_TEXT_CHARS}")
+        } else {
+            String::new()
+        }
     ));
     out.push_str("## Example\n\n```json\n");
     out.push_str(if version >= CATALOG_VERSION_HTML {

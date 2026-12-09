@@ -20391,7 +20391,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/004 — A waiting press preserves a human draft.
 - **Layer:** L2 native composer, attach input, daemon and probe, lane 1 (`tests/e2e_typed_delivery.rs`).
 - **Agent:** synthetic Claude Code dispatcher.
-- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty; clearing it releases the press as a separate exact turn and delivered state.
+- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty: once the composer probe's check (Ctrl+G) of the box has run, nothing more is written, and nothing is pasted or submitted into the draft; clearing it releases the press as a separate exact turn and delivered state.
 - **Does not assert:** a real agent's editing bindings or desktop drawing.
 - **Platform coverage:** linux.
 
@@ -20510,6 +20510,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** synthetic Claude Code dispatcher with a real composer probe.
 - **Asserts:** after a human submits a prompt and the agent returns idle, a Fleet message sent immediately after a real PTY resize reaches the recipient as a separate exact turn or its inbox within thirty seconds. An independent pane without the resize is the control. Failure diagnostics include its receipt, screen, recipient turns and admission decisions. Reproduces #2736's visible wait with a transient screen refusal, followed by no scheduled retry.
 - **Does not assert:** that resizing caused the maintainer's occurrence of #2736, real Claude Code's response to resizing, or the desktop GUI generating a resize; the attach protocol sends it.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/025 — A press the deck cannot check reaches the agent's inbox after the bound.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound`), plus a fast unit case of the bound's environment override (`src/typed_delivery.rs`).
+- **Agent:** synthetic Claude Code dispatcher started through a launcher that swaps its executable, so no composer probe binds.
+- **Asserts:** after a human types into the box and erases it, a Fleet message waits because the deck cannot check the box (the admission decision names `InputHold` and `CannotCheckInput`) and nothing is typed; once the daemon's `DOT_AGENT_DECK_TYPED_CANNOT_CHECK_INBOX_AFTER_MS` bound (2 s here, 120 s by default) has passed, and not before, the message is in the dispatcher's inbox exactly once and its Fleet record carries `route` `inbox` and `inbox_reason` `cannot_check_input` under the inbox message's id. In the unit case, a positive millisecond value replaces the default and no value, zero or a non-number leaves it.
+- **Does not assert:** the production 120-second wait, the desktop's or CLI's wording of the inbox reason, a probe whose checks keep failing, or a real agent.
 - **Platform coverage:** linux.
 
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
@@ -20785,8 +20792,8 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/039 — The page frame's document carries the page, the theme, exact hover text and the CSP-hashed bridge.
 - **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`).
 - **Agent:** none; HTML fixtures.
-- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials.
-- **Does not assert:** a real webview enforcing the policy or running the bridge.
+- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; the page's own policy is the first element of its head, names `FLEET_PAGE_BRIDGE_HASH` (which must equal the bridge's SHA-256) as its only script source and denies `connect-src`, `frame-src`, `child-src`, `object-src`, `base-uri` and `form-action`; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials.
+- **Does not assert:** a real webview enforcing the policy or running the bridge (desktop/fleet-view/042 runs both engines).
 - **Platform coverage:** browser-independent.
 
 ##### desktop/fleet-view/040 — Leaving the page clears its button preview.

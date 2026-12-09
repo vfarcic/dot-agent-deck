@@ -31,12 +31,14 @@ Everything inside the view is the dispatcher's choice: what it shows, how it lay
 
 A dispatcher usually sends a **page** it designed for what is going on, laid out its own way: a headline, the decisions that wait on you set apart, a queue of pull requests with what to read, a timeline. The deck gives the page the app's colours, so a page that uses them follows the app's light or dark theme. A newer page from the dispatcher replaces the one on screen, and what you typed in the message box stays.
 
-The page acts only through its buttons:
+The page acts through its buttons and links, and nothing else in it runs:
 
 - **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** line under the page. Pressing it sends that text to the dispatcher, the way any [press](#act-on-it) goes.
-- **A link** opens its web page in your browser. Only `http` and `https` addresses open; if one does not, the page says why under it.
+- **A link** opens its web page in your browser, and shows its address the same way before you press it. Only `http` and `https` addresses open; if one does not, the page says why under it. A link to a part of the page scrolls there.
 
-Under the page, the deck shows how your press is doing, with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing. The dispatcher answers a press by sending an updated page, which shows what it did. Once the deck has taken a press, the page's other buttons still work: unlike an item's buttons, they are not one decision.
+A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispatcher for a smaller one; the message box still works.
+
+Under the page, the deck shows how your press is doing, with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing. A press still waiting for the dispatcher keeps its line and its **Cancel** when you press another button, and a press refused before anything was sent (the last one is still on its way, or was not confirmed) says so there. The dispatcher answers a press by sending an updated page, which shows what it did. Once the deck has taken a press, the page's other buttons still work: unlike an item's buttons, they are not one decision.
 
 A dispatcher can also build its view from the deck's own parts instead (items, cards, choices, charts), described in the sections below.
 
@@ -49,7 +51,7 @@ A pull request, issue or agent named in a view is drawn from the deck's own chec
 - **The default branch's CI** shows whether the newest commit's checks pass, fail or run, labelled such as `main CI`.
 - **An agent** shows its live status.
 
-**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. The app opens only what the deck checked, never an address the dispatcher wrote. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
+**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote; a link on the dispatcher's own page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
 
 ## Items: one thing that needs you, in one place
 

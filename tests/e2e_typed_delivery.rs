@@ -352,6 +352,89 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
     }
 }
 
+/// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, then have a human type into its box and erase it again, so the deck genuinely cannot check that the box is empty. A Fleet message waits as cannot_check_input with nothing typed, and once the daemon's shortened bound has passed it reaches the dispatcher's inbox, with its Fleet record following the inbox message (issue #2736).
+#[test]
+#[spec("fleet-view/typed/025")]
+fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
+    const BOUND: Duration = Duration::from_secs(2);
+    let bound_ms = BOUND.as_millis().to_string();
+    let env = [
+        ENV[0],
+        (
+            dot_agent_deck::typed_delivery::ENV_CANNOT_CHECK_INBOX_AFTER_MS,
+            bound_ms.as_str(),
+        ),
+    ];
+    let f = Fixture::dispatcher_through(
+        "claude",
+        r#"sh -c 'cp -p "$0" "$0.new" && mv -f "$0.new" "$0" && exec "$0" "$@"'"#,
+        &env,
+    );
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    let mut human = f.connect();
+    human.write("human-touch-2736");
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains("human-touch-2736")),
+        "the human's keys must reach the box: {}",
+        f.screen()
+    );
+    human.write("\x15");
+    assert!(
+        common::wait_until(WAIT, || !f.screen().contains("human-touch-2736")),
+        "the human's erase must empty the box: {}",
+        f.screen()
+    );
+    let human_bytes = f.input();
+    let shown = "Fleet message the deck cannot check for";
+    let asked = std::time::Instant::now();
+    let reply = request(&f, message(&f, shown), "typed-cannot-check-inbox");
+    let typed_id = accepted(&reply)["delivery_id"].as_str().unwrap().to_owned();
+    assert!(
+        inbox_view::wait_for(
+            &f.daemon.attach_socket,
+            PANE,
+            shown,
+            Duration::from_secs(30)
+        ),
+        "a press the deck cannot check must reach the inbox after the bound; delivery {}; fleet {}; screen {}; admission decisions {:#?}",
+        delivery(&f, &typed_id),
+        fleet(&f),
+        f.screen(),
+        decisions(&f)
+    );
+    assert!(
+        asked.elapsed() >= BOUND,
+        "the inbox post waits for the bound: {:?}",
+        asked.elapsed()
+    );
+    let log = decisions(&f);
+    assert!(
+        log.iter()
+            .any(|l| l.contains("composer_source=InputHold") && l.contains("CannotCheckInput")),
+        "the press waited because the deck could not check the box: {log:#?}"
+    );
+    assert_eq!(
+        inbox_view::count_containing(&f.daemon.attach_socket, PANE, shown),
+        1,
+        "posted to the inbox once"
+    );
+    let record = fleet(&f)["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["route"] == "inbox" && d["inbox_reason"] == "cannot_check_input")
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert!(
+        record.is_object() && record["message_id"] != typed_id.as_str(),
+        "the Fleet record follows the inbox message: {}",
+        fleet(&f)
+    );
+    f.stable(&human_bytes);
+    assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
+}
+
 /// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.
 #[test]
 #[spec("fleet-view/typed/003")]
@@ -553,7 +636,7 @@ fn typed_016_human_keys_during_submit_delay_stay_in_their_own_turn() {
     );
 }
 
-/// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft; clearing the draft lets the exact button text arrive as its own submitted turn.
+/// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft, once the deck's composer probe has checked the box; clearing the draft lets the exact button text arrive as its own submitted turn.
 #[test]
 #[spec("fleet-view/typed/004")]
 fn typed_004_a_press_never_merges_into_a_human_draft() {
@@ -569,8 +652,23 @@ fn typed_004_a_press_never_merges_into_a_human_draft() {
     ));
     let id = result["delivery_id"].as_str().unwrap();
     wait_state(&f, id, "waiting", Some("input_not_empty"));
+    // The deck checks the box the human typed into with its composer probe
+    // (Ctrl+G, 0x07), asked by the waiting press on the probe's own
+    // schedule, so under load the check can land after the press reads
+    // waiting. Wait for it and for the probe to finish before taking the
+    // bytes that must then stay as they are, as typed/021 does.
+    assert!(
+        common::wait_until(WAIT, || f.input().contains(&0x07)),
+        "the deck must check the box the human typed into: {:?}",
+        f.input()
+    );
+    f.wait_open();
     let before = f.input();
     f.stable(&before);
+    assert!(
+        !before.windows(6).any(|w| w == b"\x1b[200~") && !before.contains(&b'\r'),
+        "nothing pasted or submitted into the draft: {before:?}"
+    );
     assert!(turns(&f).is_empty());
     assert!(
         f.screen().contains("human-draft-2620"),

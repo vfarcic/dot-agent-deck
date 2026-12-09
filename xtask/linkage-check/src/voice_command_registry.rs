@@ -642,10 +642,11 @@ fn registry_entries(source: &str, findings: &mut Vec<String>) -> BTreeMap<String
                         // PRD #2737: an explicit `voice: false` says the same
                         // as no `voice` at all; the entry still needs its
                         // `no_voice` reason to be classified.
+                        entry.voice = false;
                     } else {
                         findings.push(format!(
-                            "{REGISTRY_TS}:{}: `{}`'s `voice` is {:?}; the only classification this rule reads is the \
-                             literal `true`",
+                            "{REGISTRY_TS}:{}: `{}`'s `voice` is {:?}; the only classifications this rule reads are the \
+                             literals `true` and `false`",
                             field.line,
                             property.key,
                             literal.trim()

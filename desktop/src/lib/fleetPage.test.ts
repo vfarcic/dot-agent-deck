@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -83,6 +83,20 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
       expect(scriptSrc, `FLEET_PAGE_BRIDGE changed: put ${hash} in tauri.conf.json's script-src (csp and devCsp)`).toContain(hash);
       expect(scriptSrc).not.toContain("'unsafe-inline'");
     }
+  });
+
+  /// Scenario: build a page's document from HTML that carries its own scripts and base address. The page's own content security policy is the first element of its head, names the bridge's current hash and no other script source, and denies requests, frames, plugins, base addresses and form targets.
+  it("desktop/fleet-view/039: the page's own policy comes first and names the bridge's hash", () => {
+    const hash = `'sha256-${createHash("sha256").update(FLEET_PAGE_BRIDGE, "utf8").digest("base64")}'`;
+    expect(FLEET_PAGE_BRIDGE_HASH, `FLEET_PAGE_BRIDGE changed: set FLEET_PAGE_BRIDGE_HASH to ${hash}`).toBe(hash);
+    const doc = new DOMParser().parseFromString(fleetPageSrcdoc(`<html><head><base href="https://example.com/"><script>window.x = 1</script></head><body><p>Hi</p></body></html>`, "page", THEME), "text/html");
+    const first = doc.head.firstElementChild!;
+    expect(first.tagName).toBe("META");
+    expect(first.getAttribute("http-equiv")).toBe("Content-Security-Policy");
+    const directives = new Map(first.getAttribute("content")!.split(";").map((part) => part.trim().split(/\s+/)).map(([name, ...values]) => [name, values.join(" ")]));
+    expect(directives.get("default-src")).toBe("'none'");
+    expect(directives.get("script-src")).toBe(hash);
+    for (const denied of ["connect-src", "frame-src", "child-src", "object-src", "base-uri", "form-action"]) expect(directives.get(denied), denied).toBe("'none'");
   });
 
   /// Scenario: feed the frame's message handler what a page might post. Only a declared prompt with text, an open with an address, a finite height, or the button now hovered is acted on.

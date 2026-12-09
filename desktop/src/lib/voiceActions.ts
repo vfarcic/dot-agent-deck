@@ -1040,7 +1040,7 @@ export type VoiceActionEntry = {
    * needs a `no_voice` reason.
    */
   voice?: boolean;
-  /** Why this capability is not a spoken command. Mutually exclusive with `voice`. */
+  /** Why this capability is not a spoken command. Mutually exclusive with `voice: true`. */
   no_voice?: string;
 };
 
@@ -1880,7 +1880,7 @@ export const VOICE_ACTIONS = {
   pressFleetPageAction: {
     label: "Press a button of the page a dispatcher designed for its Fleet view",
     voice: false,
-    no_voice: "the buttons of an agent-designed page are named by the agent in HTML the deck does not read, and change with every page it sends, so there is no fixed spoken name a command row could match; the prompt each one sends is shown on hover, and the deck's own Fleet controls and message box stay reachable by voice",
+    no_voice: "the buttons of an agent-designed page are named by the agent in HTML the daemon does not parse, and change with every page it sends, so there is no fixed spoken name a command row could match; the prompt each one sends is shown on hover, and the deck's own Fleet controls and message box stay reachable by voice",
     needs: ["pressFleetPageAction"],
     run: async (context: Pick<VoiceActionContext, "pressFleetPageAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
       const refused = target?.text ? await context.pressFleetPageAction(target.text) : FLEET_CONTROL_UNHEARD;
@@ -1891,7 +1891,7 @@ export const VOICE_ACTIONS = {
   openFleetPageLink: {
     label: "Open a web page a dispatcher's Fleet page links to in the browser",
     voice: false,
-    no_voice: "the links of an agent-designed page are named by the agent in HTML the deck does not read, and change with every page it sends, so no command row could name one; the issues, pull requests and CI the deck checks itself open by voice through `open_fleet_reference`",
+    no_voice: "the links of an agent-designed page are named by the agent in HTML the daemon does not parse, and change with every page it sends, so no command row could name one; the issues, pull requests and CI the deck checks itself open by voice through `open_fleet_reference`",
     needs: ["openFleetPageLink"],
     run: async (context: Pick<VoiceActionContext, "openFleetPageLink"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
       const refused = target?.text ? await context.openFleetPageLink(target.text) : "Nothing was opened: the page named no address.";

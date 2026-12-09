@@ -51,6 +51,32 @@ pub const SUBMIT_CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_s
 /// starts this clock: it holds the press for as long as it is there.
 pub const CANNOT_CHECK_INBOX_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Issue #2736: the daemon's environment variable that replaces
+/// [`CANNOT_CHECK_INBOX_AFTER`], in milliseconds, the way
+/// [`crate::doorbell::ENV_WAKE_STALL_AFTER_MS`] replaces the doorbell's
+/// wake-stall bound, so an end-to-end test can watch the inbox fallback
+/// without waiting two minutes. Zero or a value that is not a number is
+/// ignored.
+pub const ENV_CANNOT_CHECK_INBOX_AFTER_MS: &str =
+    "DOT_AGENT_DECK_TYPED_CANNOT_CHECK_INBOX_AFTER_MS";
+
+/// [`CANNOT_CHECK_INBOX_AFTER`], or what [`ENV_CANNOT_CHECK_INBOX_AFTER_MS`]
+/// says, read once per process.
+pub fn cannot_check_inbox_after() -> std::time::Duration {
+    static AFTER: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| {
+        cannot_check_inbox_after_from(std::env::var(ENV_CANNOT_CHECK_INBOX_AFTER_MS).ok())
+    })
+}
+
+/// [`cannot_check_inbox_after`] for the environment value `raw`.
+fn cannot_check_inbox_after_from(raw: Option<String>) -> std::time::Duration {
+    match raw.and_then(|raw| raw.trim().parse::<u64>().ok()) {
+        Some(ms) if ms > 0 => std::time::Duration::from_millis(ms),
+        _ => CANNOT_CHECK_INBOX_AFTER,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Refusal codes (TypedPressResult::code when outcome is `refused`)
 // ---------------------------------------------------------------------------
@@ -1610,15 +1636,16 @@ impl TypedDeliveryStore {
     /// Issue #2736: what typed press `id` is to be posted to its agent's
     /// inbox as at `now`: it still waits, as its generation's oldest,
     /// because the deck can't check the box, and has done so without a
-    /// break for at least [`CANNOT_CHECK_INBOX_AFTER`]. `None` otherwise.
+    /// break for at least [`cannot_check_inbox_after`]
+    /// ([`CANNOT_CHECK_INBOX_AFTER`] unless a test set it). `None` otherwise.
     pub fn inbox_post_due(&self, id: &str, now: std::time::Instant) -> Option<InboxPost> {
+        let after = cannot_check_inbox_after();
         let inner = self.lock();
         let d = inner.deliveries.get(id)?;
         let overdue = d.state == TypedState::Waiting
             && d.wait_reason == Some(WaitReason::CannotCheckInput)
-            && d.cannot_check_since.is_some_and(|since| {
-                now.saturating_duration_since(since) >= CANNOT_CHECK_INBOX_AFTER
-            });
+            && d.cannot_check_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= after);
         overdue.then(|| d.inbox_post.clone()).flatten()
     }
 
@@ -2377,6 +2404,27 @@ mod tests {
             reason: "fleet-view-message",
             subject: "fleet view message".into(),
             body: "Message from the user in Fleet: hi".into(),
+        }
+    }
+
+    /// Scenario: Read the inbox-fallback bound from the daemon's environment value. A positive number of milliseconds replaces the two-minute default; no value, zero or a value that is not a number leaves the default (issue #2736).
+    #[test]
+    fn typed_delivery_the_cannot_check_bound_reads_its_environment_override() {
+        assert_eq!(
+            cannot_check_inbox_after_from(Some("1500".into())),
+            std::time::Duration::from_millis(1500)
+        );
+        for ignored in [
+            None,
+            Some("0".into()),
+            Some("soon".into()),
+            Some(String::new()),
+        ] {
+            assert_eq!(
+                cannot_check_inbox_after_from(ignored.clone()),
+                CANNOT_CHECK_INBOX_AFTER,
+                "{ignored:?}"
+            );
         }
     }
 
