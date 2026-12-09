@@ -838,6 +838,9 @@ pub struct PreparedRun {
     run_id: String,
     pane_id: String,
     agent_id: Option<String>,
+    /// Where the run's git context is read from: the agent's working
+    /// directory on this machine, `None` for an agent on an agent host,
+    /// whose working directory names nothing here.
     cwd: Option<PathBuf>,
     committed: bool,
 }
@@ -1145,6 +1148,15 @@ impl Telemetry {
             // from them. Reporting usage from the agent host is later work.
             AgentHost::Remote => UsageDirs::default(),
         };
+        // PRD #2662: an agent on an agent host works in the actor's
+        // filesystem, so a repository at the same path on this machine is
+        // not its own: its branch, commit and repository name are not read.
+        // The cwd still names the unit a dispatched run belongs to, which is
+        // the daemon's own record of where it started the run.
+        let git_cwd = match host {
+            AgentHost::Daemon => cwd.clone(),
+            AgentHost::Remote => None,
+        };
         // This run's own usage file, else none: over any value the spawn
         // inherited, which names another run's file (a run started from
         // inside another agent's pane, or by a daemon started in one).
@@ -1173,7 +1185,7 @@ impl Telemetry {
             run_id: start.run_id.clone(),
             pane_id: start.pane_id.clone(),
             agent_id: start.agent_id.clone(),
-            cwd,
+            cwd: git_cwd,
             committed: false,
         };
         if let Some(exporting) = &self.exporting {
@@ -1185,7 +1197,7 @@ impl Telemetry {
                 .as_deref()
                 .and_then(|cwd| exporting.branch_reads.read(cwd));
             exporting.shared.with_tracker(|t| {
-                t.prepare_run_in(start, now_unix_nanos(), prepared.cwd.as_deref());
+                t.prepare_run_in(start, now_unix_nanos(), cwd.as_deref());
                 t.set_usage_dirs(&run_id, usage_dirs);
                 t.set_branch(&run_id, branch);
             });
