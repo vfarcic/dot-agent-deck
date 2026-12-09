@@ -3455,10 +3455,12 @@ impl<'a> Index<'a> {
                 .get(attempt)
                 .copied()
                 .unwrap_or(usize::MAX);
+            // Resume and start over rank alike: both clients ask about the
+            // first agent that can come back, which stays the earliest one,
+            // as before this order existed.
             let offered = match agent.restore {
-                RestoreVerdict::Resume => 0,
-                RestoreVerdict::StartOver { .. } => 1,
-                RestoreVerdict::NotRestorable { .. } | RestoreVerdict::Unknown => 2,
+                RestoreVerdict::Resume | RestoreVerdict::StartOver { .. } => 0,
+                RestoreVerdict::NotRestorable { .. } | RestoreVerdict::Unknown => 1,
             };
             match (interrupted, back) {
                 (true, false) => (0, offered, started),
