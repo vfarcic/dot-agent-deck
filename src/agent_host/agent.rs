@@ -432,7 +432,8 @@ pub(crate) fn agent_env(
 fn prepare_dirs(host: &Host) -> Result<(), String> {
     for dir in [&host.options.home, &host.options.work] {
         match host.options.agent_uid {
-            Some(uid) => give_dir(dir, uid)?,
+            // The agent's group is its uid, as `setpriv --regid` makes it.
+            Some(uid) => give_dir(dir, uid, uid)?,
             None => {
                 if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
                     return Err(format!(
@@ -459,7 +460,12 @@ fn prepare_dirs(host: &Host) -> Result<(), String> {
 /// root's): one the agent owns, it can open up again, and then what this
 /// hands over is whatever directory the agent put at the name, which it
 /// could rename already.
-fn give_dir(dir: &std::path::Path, uid: u32) -> Result<(), String> {
+///
+/// `gid` is separate from `uid` although the host always passes the uid as
+/// both: a caller that is not root may only give a directory to a group it
+/// is in, and a test running as an ordinary user is often not in a group
+/// numbered like its uid (macOS puts users in `staff`, 20).
+fn give_dir(dir: &std::path::Path, uid: u32, gid: u32) -> Result<(), String> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
     let fail = |what: &str| {
@@ -539,8 +545,8 @@ fn give_dir(dir: &std::path::Path, uid: u32) -> Result<(), String> {
     // SAFETY: `raw` is a descriptor this function just opened.
     let dir_fd = unsafe { OwnedFd::from_raw_fd(raw) };
     // SAFETY: `fchown(2)` on the directory's own descriptor.
-    if unsafe { libc::fchown(dir_fd.as_raw_fd(), uid, uid) } != 0 {
-        return Err(fail(&format!("cannot give it to {uid}")));
+    if unsafe { libc::fchown(dir_fd.as_raw_fd(), uid, gid) } != 0 {
+        return Err(fail(&format!("cannot give it to {uid}:{gid}")));
     }
     Ok(())
 }
@@ -783,27 +789,29 @@ mod tests {
         let parent = scratch.path().join("deck");
         std::fs::create_dir(&parent).unwrap();
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
-        // SAFETY: `getuid(2)` has no preconditions.
-        let me = unsafe { libc::getuid() };
-        give_dir(&parent.join("home"), me).unwrap();
+        // SAFETY: `getuid(2)` and `getgid(2)` have no preconditions.
+        let (me, my_group) = unsafe { (libc::getuid(), libc::getgid()) };
+        give_dir(&parent.join("home"), me, my_group).unwrap();
         assert!(parent.join("home").is_dir());
+        let given = std::fs::metadata(parent.join("home")).unwrap();
+        assert_eq!((given.uid(), given.gid()), (me, my_group));
         assert_eq!(std::fs::metadata(&parent).unwrap().mode() & 0o777, 0o755);
         // Again, on what is already there.
-        give_dir(&parent.join("home"), me).unwrap();
+        give_dir(&parent.join("home"), me, my_group).unwrap();
 
         let target = scratch.path().join("elsewhere");
         std::fs::create_dir(&target).unwrap();
         std::os::unix::fs::symlink(&target, parent.join("link")).unwrap();
-        let err = give_dir(&parent.join("link"), me).unwrap_err();
+        let err = give_dir(&parent.join("link"), me, my_group).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         std::fs::write(parent.join("file"), "x").unwrap();
-        let err = give_dir(&parent.join("file"), me).unwrap_err();
+        let err = give_dir(&parent.join("file"), me, my_group).unwrap_err();
         assert!(err.contains("not a directory"), "{err}");
         assert_eq!(std::fs::metadata(&target).unwrap().uid(), me);
 
         // A parent that is itself a symlink is not followed.
         std::os::unix::fs::symlink(&target, scratch.path().join("linked")).unwrap();
-        let err = give_dir(&scratch.path().join("linked").join("home"), me).unwrap_err();
+        let err = give_dir(&scratch.path().join("linked").join("home"), me, my_group).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert!(!target.join("home").exists());
     }

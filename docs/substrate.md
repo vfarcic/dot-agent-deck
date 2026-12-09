@@ -9,6 +9,8 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 - **The two Substrate addresses the deck's machine can reach**: the control API and the router, each as `host:port`.
 - **A container image** for the deck's agents to run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`. The image holds DOT Deck's own `dot-agent-deck` at `/usr/local/bin/dot-agent-deck`, at the same version as the deck, and the agent's CLI. Build it from `images/agent/Dockerfile` in a checkout of the deck's release tag, from the repository's root: `docker build -f images/agent/Dockerfile --build-arg DAD_VERSION=<the deck's version> -t <registry>/<name>:<tag> .`, then push it and use its digest. Without `DAD_VERSION`, the deck warns that Claude Code's hooks run another version.
 
+**Build a new image and set its digest each time you upgrade the deck**: an image built from another version of the deck can fail to start. An agent started from such an image goes from `Substrate · starting` to `Substrate · link lost` within about two minutes, and its pane's last line says why. The connection check does not look inside the image, so it does not catch this.
+
 A deck's settings belong to its daemon and are stored on the deck's machine, in `substrate.toml` beside the daemon's `config.toml` (`~/.config/dot-agent-deck/substrate.toml` on Linux). A deck on another machine is configured the same way from any client attached to it, and its settings are kept on that machine. No setting holds a secret: each is an address, a path on the deck's machine, or a name.
 
 ## Connect a deck from the desktop app
@@ -51,7 +53,7 @@ dot-agent-deck substrate test                     # the connection check
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 
-The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster, where these commands cannot reach the deck.
+The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes, such as a machine where the deck cannot tell which pane a connection comes from. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster, where these commands cannot reach the deck.
 
 ## The settings
 
