@@ -435,6 +435,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const voiceStop = useCallback((onSplit?: () => void) => bridge.voiceStop(onSplit), [bridge]);
   const voiceStatus = useCallback(() => bridge.voiceStatus(), [bridge]);
   const voiceCancel = useCallback(() => bridge.voiceCancel(), [bridge]);
+  const voiceBoundary = useCallback(() => bridge.voiceBoundary(), [bridge]);
   // PRD #1497 — reading's speech and its turn sentences.
   const voiceSpeechPlan = useCallback(() => bridge.voiceSpeechPlan(), [bridge]);
   const voiceSpeechAudio = useCallback((text: string) => bridge.voiceSpeechAudio(text), [bridge]);
@@ -942,6 +943,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     voiceStop,
     voiceStatus,
     voiceCancel,
+    voiceBoundary,
     voiceSpeechPlan,
     voiceSpeechAudio,
     voiceReadingStart,

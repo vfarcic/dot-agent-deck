@@ -283,6 +283,8 @@ function sequencedVoice(steps: Array<{ outcome: VoiceTranscriptionOutcomeDto; st
  * test queued another answer, and every stop is silent unless the test queued
  * words. `say` queues one utterance (a status that ends it, then its words);
  * `speaking` queues a read that hears speech without ending the segment.
+ * `voiceBoundary` starts the next segment afresh unless `onset` said the first
+ * sound of a word is already in this one (`desktop_voice_boundary`).
  */
 function scriptedVoice() {
   const statuses: Partial<VoiceStatusDto>[] = [];
@@ -295,8 +297,17 @@ function scriptedVoice() {
       : voiceStatus({ state: "recording", available: true, backend: "remote", speech: false, ...statuses.shift() })),
     voiceStop: vi.fn(async () => transcription(stops.shift() ?? SILENT)),
   });
+  let heardSince = false;
+  const voiceBoundary = vi.fn(async () => {
+    const kept = heardSince;
+    heardSince = false;
+    return !kept;
+  });
   return {
-    voice,
+    voice: { ...voice, voiceBoundary } as VoiceControls,
+    onset() {
+      heardSince = true;
+    },
     say(said: string) {
       statuses.push({ state: "done", speech: true });
       stops.push(heard(said));
@@ -2621,7 +2632,7 @@ describe("voice control panel", () => {
     await act(async () => { fireEvent.click(screen.getByText("open A")); await Promise.resolve(); await Promise.resolve(); });
     await poll();
     mic.say("approve project commands");
-    if (early) mic.speaking();
+    if (early) mic.onset();
     mic.say("open settings");
     await poll();
     await flush();
@@ -2664,6 +2675,65 @@ describe("voice control panel", () => {
     await flush();
     expect(trust.approveProjectTrust).toHaveBeenCalledTimes(1);
     expect(started).toEqual(["/work/b"]);
+  });
+
+  /**
+   * PR #2752 review (Qodo). Scenario: with no review on screen, the user says
+   * "approve project commands"; before the microphone has taken the words,
+   * review A opens. Nothing is approved and the report says the review
+   * changed: the words were said before A was on screen.
+   */
+  it("does not let a review that appeared after the words were spoken take them", async () => {
+    vi.useFakeTimers();
+    const mic = scriptedVoice();
+    const { trust, started, Reviews } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolver(result(APPROVE_REVIEW)), mic.voice)} /><Reviews /></>);
+
+    await turnVoiceOn(mic.voice);
+    mic.onset();
+    await act(async () => { fireEvent.click(screen.getByText("open A")); await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getByTestId("project-trust-project")).toHaveTextContent("/work/a");
+    mic.say("approve project commands");
+    await poll();
+    await flush();
+    expect(trust.approveProjectTrust).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(screen.getByText(REVIEW_MOVED_ON)).toBeInTheDocument();
+  });
+
+  /**
+   * PR #2752 review (Qodo, Greptile). Scenario: review A is on screen and the
+   * user says "open the overview and approve project commands"; while the
+   * words are transcribed, A is cancelled and review B opens. The overview
+   * opens, the approval step is refused, and B is not approved.
+   */
+  it("holds a chain's later approval step to the review the sentence was spoken against", async () => {
+    vi.useFakeTimers();
+    const said = "open the overview and approve project commands";
+    const voice = automaticVoice(heard(said));
+    let finish: (value: VoiceTranscriptionDto) => void = () => {};
+    voice.voiceStop.mockImplementation(() => new Promise<VoiceTranscriptionDto>((resolve) => { finish = resolve; }));
+    type ChainStep = Extract<VoiceResultDto["outcome"], { kind: "chain" }>["steps"][number];
+    const steps: ChainStep[] = [
+      { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "deck" },
+      { said: "approve project commands", action: "approve_project_commands", invoke: "approveProjectCommands", params: [], sentence: "Approving the project commands.", screen: "overview" },
+    ];
+    const { trust, started, Reviews } = reviewHarness();
+    render(<><DeckShell runtime={runtime(resolver(result({ kind: "chain", transcript: said, steps, sentence: "Opening the agent dashboard, then approving the project commands." })), voice)} /><Reviews /></>);
+
+    await turnVoiceOn(voice);
+    await act(async () => { fireEvent.click(screen.getByText("open A")); await Promise.resolve(); await Promise.resolve(); });
+    await completeAutomaticUtterance(voice);
+    await act(async () => { fireEvent.click(within(screen.getByTestId("project-trust-dialog")).getByRole("button", { name: "Cancel" })); await Promise.resolve(); });
+    await act(async () => { fireEvent.click(screen.getByText("open B")); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { finish(transcription(heard(said))); await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CHAIN_SETTLE_MS * 2); });
+    await flush();
+
+    expect(trust.approveProjectTrust).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(screen.getByTestId("voice-report")).toHaveTextContent("Step 2 (“approve project commands”) was refused: the project commands review changed. Step 1 (“open the overview”) ran.");
+    await act(async () => { fireEvent.click(within(screen.getByTestId("project-trust-dialog")).getByRole("button", { name: "Cancel" })); await Promise.resolve(); });
   });
 
   /** Two connected decks, each asking the "Let agents stop the deck?" question, deck A shown first while it asks. */
@@ -4675,6 +4745,7 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
     const ANSWERS: Record<string, VoiceResultDto> = {
       "dismiss the first one": named("dismiss the first one", "dismissInterrupted", "the first one"),
       "dismiss the second one": named("dismiss the second one", "dismissInterrupted", "the second one"),
+      "dismiss the ninth one": named("dismiss the ninth one", "dismissInterrupted", "the ninth one"),
       "show interrupted work on alpha": { ...SHOW, outcome: { ...SHOW.outcome, params: [{ name: "deck", kind: "deck_ref", spoken: "alpha", value: "deck-a", label: "alpha" }] } as VoiceResultDto["outcome"] },
     };
     const resolveBy = vi.fn(async (said: string) => ANSWERS[said]);
@@ -4711,20 +4782,36 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
       say("dismiss the first one");
       await poll();
       expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-one");
-      /* The panel's own change to the dialog started a fresh segment: the one open while it changed was taken, silent. */
-      expect(voice.voiceStop).toHaveBeenCalledTimes(2);
+      /* The panel's own change to the dialog started a fresh segment, with no transcription of the one it ended. */
+      expect((voice as VoiceControls & { voiceBoundary: ReturnType<typeof vi.fn> }).voiceBoundary).toHaveBeenCalledTimes(2);
+      expect(voice.voiceStop).toHaveBeenCalledTimes(1);
       say("dismiss the second one");
       await poll();
       expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-two");
       expect(screen.queryByText(INTERRUPTED_MOVED_ON)).toBeNull();
     });
 
+    /** Scenario: deck A's dialog is open and the user says "dismiss the ninth one", which names no item and changes nothing; the user then clicks the second row. The click's change is not counted as the spoken action's own, so the microphone is not asked to start afresh for it. */
+    it("does not count a click's change as a refused spoken action's own", async () => {
+      const { voice, say } = await scripted();
+      const boundaries = (voice as VoiceControls & { voiceBoundary: ReturnType<typeof vi.fn> }).voiceBoundary;
+      await openOn("deck-a");
+      say("dismiss the ninth one");
+      await poll();
+      expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
+      const before = boundaries.mock.calls.length;
+      await act(async () => { fireEvent.click(screen.getAllByTestId("interrupted-row")[1]); await Promise.resolve(); });
+      await flush();
+      expect(screen.getAllByTestId("interrupted-row")[1]).toHaveAttribute("aria-pressed", "true");
+      expect(boundaries).toHaveBeenCalledTimes(before);
+    });
+
     /** Scenario: as above, but the user had already started speaking when the first action changed the dialog. Those words are not taken as said to the new question: "dismiss the second one" is refused, the question still names alpha-one, and the report says the list changed. */
     it("does not relabel words already being spoken when the panel's own action changed the dialog", async () => {
-      const { voice, say, speaking } = await scripted();
+      const { voice, say, onset } = await scripted();
       await openOn("deck-a");
       say("dismiss the first one");
-      speaking();
+      onset();
       say("dismiss the second one");
       await poll();
       expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-one");

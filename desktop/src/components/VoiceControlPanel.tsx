@@ -1014,7 +1014,7 @@ function dictationRefused(label: string, reason: string): string {
 }
 
 /** The voice half of the runtime, which a runtime may not have at all. */
-type Voice = Pick<DeckRuntimeState, "declareVoiceScreen" | "resolveVoice" | "answerVoiceChoice" | "answerVoiceNumber" | "resolveVoiceQuestion" | "sendVoiceAnswer" | "cancelVoiceAnswer" | "voiceCommands" | "voiceStart" | "voiceStop" | "voiceStatus" | "voiceCancel" | "sendTerminalInput" | "desktopFeatures" | "voiceSpeechPlan" | "voiceSpeechAudio" | "voiceReadingStart" | "voiceReadingStop" | "onVoiceReadingConsentOff" | "onVoiceReadingConsentOn">;
+type Voice = Pick<DeckRuntimeState, "declareVoiceScreen" | "resolveVoice" | "answerVoiceChoice" | "answerVoiceNumber" | "resolveVoiceQuestion" | "sendVoiceAnswer" | "cancelVoiceAnswer" | "voiceCommands" | "voiceStart" | "voiceStop" | "voiceStatus" | "voiceCancel" | "voiceBoundary" | "sendTerminalInput" | "desktopFeatures" | "voiceSpeechPlan" | "voiceSpeechAudio" | "voiceReadingStart" | "voiceReadingStop" | "onVoiceReadingConsentOff" | "onVoiceReadingConsentOn">;
 
 /**
  * PRD #1631 — the answer to the question the agent on screen is waiting on,
@@ -1256,13 +1256,15 @@ type VoiceContext = {
  * Issue #2740 — the project commands review and the Interrupted work dialog
  * are bound the same way, each on its own ({@link DialogBinding}), with one
  * difference: a change the panel's own dispatched operation made to that kind
- * of dialog ({@link OwnDialogChange}) does not bind the open segment to what
- * it shows next, even from none. The segment is spoken against the dialog
- * that changed, and the panel starts a fresh capture boundary instead
- * ({@link VoiceControlPanel}'s `boundary`): when the microphone says nobody
- * has spoken into the segment yet, the segment is taken as it stands, and the
- * next one starts with the new dialog on screen. Already-captured audio is
- * never relabelled. This is what keeps the released two-step flows working —
+ * of dialog ({@link OwnDialogChange}), or the dialog's appearance where none
+ * was, does not bind the open segment to what it shows next. The segment is
+ * spoken against the dialog as it was, and the panel asks the microphone for
+ * a fresh capture boundary instead ({@link VoiceControlPanel}'s `boundary`):
+ * when not one frame of the segment so far has risen out of the room, the
+ * microphone starts the next one afresh, decided under the lock its device
+ * thread fills it under, and that one is bound to the dialog on screen. A
+ * runtime with no such boundary binds a first appearance as before.
+ * Already-captured audio is never relabelled. This is what keeps the released two-step flows working —
  * "dismiss the first one" then "confirm dismiss", "show interrupted work" then
  * "dismiss the first one" after the list is listed again — when the second
  * utterance is said after the first one's dialog change is on screen.
@@ -2100,7 +2102,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    * other answer, even when the numbered rows still look the same.
    */
   const heardContext = useRef<VoiceContext | undefined>(undefined);
-  const { declareVoiceScreen, resolveVoice, answerVoiceChoice, answerVoiceNumber, resolveVoiceQuestion, sendVoiceAnswer, cancelVoiceAnswer, voiceCommands, voiceStart, voiceStop, voiceStatus, voiceCancel, sendTerminalInput } = runtime;
+  const { declareVoiceScreen, resolveVoice, answerVoiceChoice, answerVoiceNumber, resolveVoiceQuestion, sendVoiceAnswer, cancelVoiceAnswer, voiceCommands, voiceStart, voiceStop, voiceStatus, voiceCancel, voiceBoundary, sendTerminalInput } = runtime;
   /* PRD #1497 — reading and the speech queue it speaks through. A sentence
      that could not be spoken is reported in the row, and so is one about
      reading itself (a deck that cannot be read). Which pane is open is asked
@@ -2607,9 +2609,9 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        change in the same call. */
     const at = Date.now();
     ownChanges.current = ownChanges.current.filter((ticket) => at <= ticket.until);
-    for (const kind of ownDialogKinds(outcome.invoke)) {
-      ownChanges.current.push({ kind, at: kind === "trustReview" ? shownReviewToken() : shownInterruptedToken(), opens: outcome.invoke === "showInterruptedWork", until: at + VOICE_OWN_DIALOG_CHANGE_MS });
-    }
+    const noted: OwnDialogChange[] = ownDialogKinds(outcome.invoke).map((kind) => ({ kind, at: kind === "trustReview" ? shownReviewToken() : shownInterruptedToken(), opens: outcome.invoke === "showInterruptedWork", until: at + VOICE_OWN_DIALOG_CHANGE_MS }));
+    ownChanges.current.push(...noted);
+    const retire = () => { ownChanges.current = ownChanges.current.filter((ticket) => !noted.includes(ticket)); };
     /* Restored rather than cleared (review round 5), so a dispatch nested in
        another cannot drop the outer one's declaration on its way out. */
     const outer = dispatching.current;
@@ -2617,7 +2619,11 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     try {
       /* G-fix7: every agent the outcome names, bound to the process that
          listed it at the declaration (the gate above held it there). */
-      return onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, reviewToDispatch(declared), permissionToDispatch(declared));
+      const dispatched = onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, reviewToDispatch(declared), permissionToDispatch(declared));
+      /* Issue #2740 (PR #2752 review, Qodo) — an operation that was refused,
+         or ran nothing, changes no dialog: a later change is not its own. */
+      if (!dispatched || refusedRef.current) retire();
+      return dispatched;
     } finally {
       dispatching.current = outer;
       /* PR #1451 round 3, change 4 — what voice just did may have changed the
@@ -3231,36 +3237,73 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    */
   const segmentGeneration = useRef(0);
   /**
-   * Issue #2740 — the segment that wants a fresh capture boundary, by its
-   * generation: one during which an operation this panel dispatched changed
-   * the review or the Interrupted work dialog. The next status read takes it
-   * as it stands if nobody has spoken into it, so what is said next is in a
-   * segment that starts with the new dialog on screen; one that already holds
-   * speech is left whole, spoken against the dialog that changed.
-   * `boundaryPoll` asks for that read at once rather than at the next tick.
+   * Issue #2740 — a fresh capture boundary, asked of the microphone
+   * (`voiceBoundary`) when the review or the Interrupted work dialog changes
+   * under an open segment because of this panel's own operation, or appears
+   * where none was. The microphone starts the next utterance afresh only when
+   * not one frame of the segment so far has risen out of the room, and says
+   * so; the segment that follows is bound to `next`, the dialogs on screen
+   * when the boundary was asked for, followed through every change until the
+   * answer came. Otherwise the segment is left whole, still unable to answer
+   * the dialog that changed. `again` asks once more after a boundary during
+   * which another such change came.
    */
-  const boundary = useRef<number>(undefined);
-  const boundaryPoll = useRef<() => void>(undefined);
+  const boundaryRef = useRef(voiceBoundary);
+  useEffect(() => { boundaryRef.current = voiceBoundary; }, [voiceBoundary]);
+  const readerRef = useRef(reader);
+  useEffect(() => { readerRef.current = reader; }, [reader]);
+  const boundary = useRef<{ generation: number; next: SpokenToken; again: boolean }>(undefined);
+  const askBoundary = useCallback(() => {
+    const ask = boundaryRef.current;
+    if (ask === undefined || !onRef.current) return;
+    if (boundary.current) {
+      boundary.current.again = true;
+      return;
+    }
+    const asked = { generation: segmentGeneration.current, next: shownSpokenToken(), again: false };
+    boundary.current = asked;
+    void ask().catch(() => false).then((restarted) => {
+      /* Voice was switched off or on meanwhile: that ended this boundary. */
+      if (boundary.current !== asked) return;
+      boundary.current = undefined;
+      /* A take started the next segment meanwhile, bound as it started. */
+      if (!restarted || asked.generation !== segmentGeneration.current) return;
+      segmentGeneration.current += 1;
+      spokenDialogs.current = asked.next;
+      readerRef.current.startSegment(false);
+      if (asked.again) askBoundary();
+    });
+  }, []);
   useEffect(() => onShownDialogChange((change) => {
     const spoken = spokenDialogs.current;
+    const asked = boundary.current;
     if (change.kind === "agentPermission") {
-      spokenDialogs.current = { ...spoken, ...followBinding(spoken, { value: change.token, uncertain: false }) };
+      const later = { value: change.token, uncertain: false };
+      spokenDialogs.current = { ...spoken, ...followBinding(spoken, later) };
+      if (asked) asked.next = { ...asked.next, ...followBinding(asked.next, later) };
       return;
     }
     const key = change.kind === "trustReview" ? "review" : "interrupted";
     const now = Date.now();
     ownChanges.current = ownChanges.current.filter((ticket) => now <= ticket.until);
-    if (attributeOwnChange(ownChanges.current, change, now)) {
+    const own = attributeOwnChange(ownChanges.current, change, now);
+    /* PR #2752 review (Qodo) — a dialog appearing where none was does not
+       bind the open segment either, when the microphone can start a fresh one:
+       words said before it appeared may already be in the segment. */
+    const first = !own && boundaryRef.current !== undefined && change.previous === undefined && spoken[key].value === undefined && !spoken[key].uncertain;
+    /* A segment the boundary being asked for would start: it started before
+       this change, so it cannot answer this dialog either. */
+    if (asked) asked.next = { ...asked.next, [key]: { value: asked.next[key].value, uncertain: true } };
+    if (own || first) {
       /* The words in this segment so far were said to the dialog as it was:
          they stay spoken against it, and a fresh segment starts for the next
          ones, never this one relabelled. */
       spokenDialogs.current = { ...spoken, [key]: { value: spoken[key].value, uncertain: true } };
-      boundary.current = segmentGeneration.current;
-      boundaryPoll.current?.();
+      askBoundary();
       return;
     }
     spokenDialogs.current = { ...spoken, [key]: followBinding(spoken[key], { value: change.token, uncertain: false }) };
-  }), []);
+  }), [askBoundary]);
   /* Issue #2740 — switching voice on or off ends every operation's claim on a dialog change, and any boundary asked for. */
   useEffect(() => {
     ownChanges.current = [];
@@ -3910,9 +3953,6 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       if (carried) reader.startSegment(true);
       hearNumbers();
       setPhase("listening");
-      /* Issue #2740 — a boundary asked for while the last utterance was
-         worked out is taken now, before the next words can begin in it. */
-      if (boundary.current === segmentGeneration.current) boundaryPoll.current?.();
     } catch (cause) {
       if (!ours()) return;
       setPhase("idle");
@@ -3982,7 +4022,19 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       /* PR #2733 review R1 — every step is held to the stop question the
          utterance was spoken against, and dispatches with it, never with
          whichever question shows when the step runs. */
-      const spokenOn = { agentPermission: declared.agentPermission, agentPermissionChanges: declared.agentPermissionChanges };
+      /* Issue #2740 (PR #2752 review, Qodo and Greptile) — and to the review
+         and the Interrupted work dialog as they were spoken against, unless a
+         step before this one acts on that dialog: a later step then acts on
+         the dialog the chain itself brought up ("show interrupted work, then
+         dismiss the first one"), judged as it stands. */
+      const earlier = chain.steps.slice(0, index);
+      const chainChanged = (kind: OwnDialogKind) => earlier.some((before) => ownDialogKinds(before.invoke).includes(kind));
+      const spokenOn = {
+        agentPermission: declared.agentPermission,
+        agentPermissionChanges: declared.agentPermissionChanges,
+        ...(chainChanged("trustReview") ? {} : { spokenReview: declared.spokenReview, spokenReviewChanges: declared.spokenReviewChanges }),
+        ...(chainChanged("interrupted") ? {} : { interrupted: declared.interrupted, interruptedChanges: declared.interruptedChanges }),
+      };
       const judgedOn: VoiceContext = index === 0 ? declared : { ...now, screen: step.screen, deck: switched ? now.deck : declared.deck, newAgent: declared.newAgent, instance: declared.instance, generation: declared.generation, trustReview: declared.trustReview, ...spokenOn, incarnations: declared.incarnations };
       const lost = dispatchLost(judgedOn, now, step.params, step.invoke);
       if (lost) {
@@ -4228,7 +4280,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    * so what the user says meanwhile is the start of the next utterance rather
    * than lost — the next `listen` carries on with it.
    */
-  const takeUtterance = useCallback(async (capped = false, atBoundary = false) => {
+  const takeUtterance = useCallback(async (capped = false) => {
     if (!voiceStop) return;
     const ours = claim();
     /* A new utterance has arrived, so whatever was about to be sent is no
@@ -4240,12 +4292,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        Unconditional, where it used to ask whether dictation was on: there is no
        mode to ask about any more, and a pending send is a pending send whatever
        the next utterance turns out to be. */
-    /* Issue #2740 — not for a fresh capture boundary, which is taken because
-       nobody has spoken into the segment: no new utterance has arrived. */
-    if (!atBoundary) cancelPendingSend();
+    cancelPendingSend();
     /* PRD #1631 (audit A3) — and an answer's countdown stops here too, before
        the transcription is awaited: whatever was just said may be "cancel". */
-    if (!atBoundary) stopAnswerForSpeech();
+    stopAnswerForSpeech();
     /* PR #2733 review (Qodo), and issue #2740 for the review and Interrupted
        work — the dialogs these words were spoken against, taken with the
        segment before the transcription is awaited and carried unchanged to the
@@ -4425,20 +4475,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       else await discardCapped();
       return;
     }
-    if (status.state === "done") {
-      await takeUtterance();
-      return;
-    }
-    /* Issue #2740 — a fresh capture boundary: nobody has spoken into the
-       segment since the dialog changed under it, so it is taken as it is and
-       the next words start a segment of their own. With speech in it, it is
-       left whole and stays spoken against the dialog that changed. A runtime
-       that does no speech detection (`undefined`) cannot say, and is left
-       whole too. */
-    if (boundary.current === generation && status.speech !== undefined) {
-      boundary.current = undefined;
-      if (status.speech === false) await takeUtterance(false, true);
-    }
+    if (status.state === "done") await takeUtterance();
   }, [armNudge, cancelPendingSend, discardCapped, hearNumbers, stopAnswerForSpeech, stopNudge, takeUtterance, voiceStatus]);
 
   /*
@@ -4449,10 +4486,6 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
   */
   const latest = useRef(poll);
   useEffect(() => { latest.current = poll; }, [poll]);
-  useEffect(() => {
-    boundaryPoll.current = () => { if (phaseRef.current === "listening") void latest.current(); };
-    return () => { boundaryPoll.current = undefined; };
-  }, []);
 
   /*
     Running for exactly as long as voice is on, rather than for as long as the
