@@ -26,7 +26,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
-- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing, RunNow fires nothing and SetSubstrateSetting writes nothing (PRD #2662's three Substrate verbs, the read included, are in the table). Representative client reads, GetSubstrateSettings among them, still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
+- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing, RunNow fires nothing and SetSubstrateSetting writes nothing, though it carries a router address the handler would store (PRD #2662's three Substrate verbs, the read included, are in the table). Representative client reads, GetSubstrateSettings among them, still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
 - **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements.
 - **Platform coverage:** mac+linux.
 
@@ -127,7 +127,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/kind/002 — A shell's displayed agent badge does not change its caller authority.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** a synthetic person shell reporting a Claude hook, and an orchestration shell; no real agent.
-- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge. An otherwise equivalent orchestration shell is restricted as Agent.
+- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge, and is served `get-substrate-settings` (PRD #2662: a person's own shell runs `substrate show`). An otherwise equivalent orchestration shell is restricted as Agent.
 - **Does not assert:** respawn, Start over, restore or kindless persisted-record migration.
 - **Platform coverage:** mac+linux.
 
@@ -20861,7 +20861,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/004 — An agent's pane cannot test, change or read the deck's Substrate connection.
 - **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` with the request-origin lookups replaced, no daemon process and no cluster.
 - **Agent:** none.
-- **Asserts:** a sender the daemon cannot place as a person (PRD #1886's `Unverified` caller) has `test-substrate-connection` refused with PRD #1886's `CLIENT_ONLY_REFUSED_FROM_AGENT` and no report, and `set-substrate-setting` and `get-substrate-settings` refused with the same sentence (no settings in the reply), before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
+- **Asserts:** a sender the daemon cannot place as a person (PRD #1886's `Unverified` caller) has `test-substrate-connection` refused with PRD #1886's `CLIENT_ONLY_REFUSED_FROM_AGENT` and no report, and `set-substrate-setting` (carrying a router address the handler would store) and `get-substrate-settings` refused with the same sentence (no settings in the reply), before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
 - **Platform coverage:** mac+linux.
 

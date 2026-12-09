@@ -462,7 +462,10 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             assert!(tested.get("substrate_test").is_none(), "{tested}");
             let set = ask(
                 &endpoint,
-                json!({"op": "set-substrate-setting", "key": "image", "value": "img:agent"}),
+                // A value the handler would store (a valid router
+                // address), so the unchanged file below proves the gate
+                // held rather than the value's validation.
+                json!({"op": "set-substrate-setting", "key": "router", "value": "10.0.0.99:30844"}),
             )
             .await;
             assert_eq!(set["ok"], false, "{set}");

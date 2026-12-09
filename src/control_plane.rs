@@ -625,6 +625,8 @@ mod tests {
             "authoring_kind": "dispatcher",
             "project_config_exists": true,
             "restore_warning": "careful",
+            "placement": {"runs_in":"substrate","atespace":"deck-space-7",
+                "actor":"actor-seven","link":"connected"},
         }))
         .unwrap()
     }
@@ -639,7 +641,9 @@ mod tests {
             orchestration: "team".into(),
             is_orchestrator: true,
         };
-        let reply = serde_json::to_value(agent_directory(&[full_record()], vec![role])).unwrap();
+        let full = full_record();
+        assert!(full.placement.is_some(), "the input carries a placement");
+        let reply = serde_json::to_value(agent_directory(&[full], vec![role])).unwrap();
         let keys: Vec<&str> = reply
             .as_object()
             .unwrap()
@@ -676,7 +680,15 @@ mod tests {
         );
         // Not one byte of the excluded values survives.
         let text = reply.to_string();
-        for excluded in ["claude", "/ctx", "careful", "dispatcher"] {
+        for excluded in [
+            "claude",
+            "/ctx",
+            "careful",
+            "dispatcher",
+            "substrate",
+            "deck-space-7",
+            "actor-seven",
+        ] {
             assert!(!text.contains(excluded), "{excluded} leaked: {text}");
         }
     }

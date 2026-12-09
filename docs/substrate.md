@@ -51,7 +51,7 @@ dot-agent-deck substrate test                     # the connection check
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 
-The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself ([Set by the deck](configuration-environment.md#set-by-the-deck)).
+The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster, where these commands cannot reach the deck.
 
 ## The settings
 

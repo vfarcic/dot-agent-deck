@@ -16662,8 +16662,10 @@ impl AgentPtyRegistry {
         // actor) is an agent's pane whatever its command or its spawn path
         // said, as a dispatch or a schedule fire is: the kind is forced here,
         // before anything is started, for every path that places one. Its
-        // actor is handed neither endpoint (`remote_pane_env` strips the pin
-        // below, and the host sets `UNREACHABLE_ATTACH_SOCKET`).
+        // actor is handed neither of the daemon's endpoints (`remote_pane_env`
+        // strips the pin below and the hook socket, and the host sets
+        // `UNREACHABLE_ATTACH_SOCKET`); its `DOT_AGENT_DECK_SOCKET` is the
+        // actor-local hook relay, which carries status events only.
         if remote {
             opts.pane_kind = Some(crate::control_plane::PaneKind::Agent);
         }
