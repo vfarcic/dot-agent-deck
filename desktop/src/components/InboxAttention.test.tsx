@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import words from "../../../tests/fixtures/inbox-display.json";
 import { AgentTile } from "./AgentTile";
@@ -33,18 +33,17 @@ function snapshot(inbox: Record<string, unknown>): DesktopSnapshotDto {
   };
 }
 
-function tile(agent: AgentSession, onInboxAction = vi.fn(async () => ({ outcome: "applied" }))) {
-  render(<AgentTile agent={agent} presentation="tile" showDetails={false} mode="live"
-    selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+function tile(agent: AgentSession) {
+  render(<AgentTile agent={agent} presentation="tile" mode="live"
+    selected={false} tab="terminal" onSelect={vi.fn()}
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-    onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()}
-    onInboxAction={onInboxAction} />);
+    onTerminalResize={vi.fn(async () => {})} />);
   return within(screen.getByRole("article", { name: "test / Coder" }));
 }
 
 describe("deck messages that need a decision (PRD #1666 §6)", () => {
-  /// Scenario: The daemon's snapshot lists one uncertain delivery; the tile says delivery uncertain and what it means, and lists the message with Retry and Cancel.
-  it("shows one uncertain delivery with its reason, sender, subject and both actions", () => {
+  /// Scenario: The daemon's snapshot lists one uncertain delivery; the tile says delivery uncertain and what it means, and lists the message with its sender and subject.
+  it("shows one uncertain delivery with its reason, sender and subject", () => {
     const agent = mapDesktopSnapshot(snapshot({ attention: [item(first, "uncertain")] })).agents[0];
     const card = tile(agent);
     expect(card.getByTestId("inbox-badge-7")).toHaveTextContent(`${words.glyph} ${words.uncertain}`);
@@ -52,12 +51,10 @@ describe("deck messages that need a decision (PRD #1666 §6)", () => {
     const row = card.getByTestId(`inbox-attention-${first}`);
     expect(row).toHaveTextContent("the orchestrator");
     expect(row).toHaveTextContent(`review ${first.slice(-3)}`);
-    expect(within(row).getByRole("button", { name: words.retry })).toBeVisible();
-    expect(within(row).getByRole("button", { name: words.cancel })).toBeVisible();
   });
 
-  /// Scenario: Two deliveries on one card are uncertain and one is out of attempts; the tile counts them together and offers only Cancel for the exhausted one.
-  it("counts several on one card and offers only Cancel once a message is out of attempts", () => {
+  /// Scenario: Two deliveries on one card are uncertain and one is out of attempts; the tile counts them together and marks the exhausted one out of attempts.
+  it("counts several on one card and marks a message out of attempts", () => {
     const agent = mapDesktopSnapshot(snapshot({
       attention: [item(first, "uncertain"), item(second, "out_of_attempts")],
     })).agents[0];
@@ -66,8 +63,6 @@ describe("deck messages that need a decision (PRD #1666 §6)", () => {
     expect(card.getByTestId("inbox-notice-7")).toHaveTextContent(words.uncertainReason);
     const exhausted = card.getByTestId(`inbox-attention-${second}`);
     expect(exhausted).toHaveTextContent(words.outOfAttempts);
-    expect(within(exhausted).queryByRole("button", { name: words.retry })).toBeNull();
-    expect(within(exhausted).getByRole("button", { name: words.cancel })).toBeVisible();
   });
 
   /// Scenario: The only uncertain delivery on a card is out of attempts; the tile still says delivery uncertain, and its notice says what running out of attempts means instead of offering Retry, as the TUI's card does.
@@ -77,29 +72,25 @@ describe("deck messages that need a decision (PRD #1666 §6)", () => {
     expect(card.getByTestId("inbox-badge-7")).toHaveTextContent(`${words.glyph} ${words.uncertain}`);
     expect(card.getByTestId("inbox-notice-7")).toHaveTextContent(words.outOfAttempts);
     expect(card.getByTestId("inbox-notice-7")).not.toHaveTextContent(words.retry);
-    expect(within(card.getByTestId(`inbox-attention-${first}`)).queryByRole("button", { name: words.retry })).toBeNull();
   });
 
-  /// Scenario: A message held for an hour shows the attention sentence and still offers Retry and Cancel, without marking the agent failed.
-  it("shows held_long as attention with both actions", () => {
+  /// Scenario: A message held for an hour shows the attention sentence and lists the message, without marking the agent failed.
+  it("shows held_long as attention", () => {
     const agent = mapDesktopSnapshot(snapshot({ attention: [item(first, "held_long")] })).agents[0];
     const card = tile(agent);
     expect(card.getByTestId("inbox-notice-7")).toHaveTextContent(words.heldLong);
-    const row = card.getByTestId(`inbox-attention-${first}`);
-    expect(within(row).getByRole("button", { name: words.retry })).toBeVisible();
+    expect(card.getByTestId(`inbox-attention-${first}`)).toHaveTextContent("the orchestrator");
     expect(card.queryByText(/^error$/i)).toBeNull();
   });
 
-  /// Scenario: The daemon's snapshot lists a deck message a Pi agent may not have received; the tile says so instead of calling it uncertain, explains that Retry may make the agent get it twice, and offers Retry and Cancel, without marking the agent failed.
-  it("shows a message that may not have reached the agent with its duplicate warning and both actions", () => {
+  /// Scenario: The daemon's snapshot lists a deck message a Pi agent may not have received; the tile says so instead of calling it uncertain, explains that Retry may make the agent get it twice, and lists the message, without marking the agent failed.
+  it("shows a message that may not have reached the agent with its duplicate warning", () => {
     const agent = mapDesktopSnapshot(snapshot({ attention: [item(first, "not_started")] })).agents[0];
     const card = tile(agent);
     expect(card.getByTestId("inbox-badge-7")).toHaveTextContent(`${words.glyph} ${words.notStarted}`);
     expect(card.getByTestId("inbox-notice-7")).toHaveTextContent(words.notStartedReason);
     const row = card.getByTestId(`inbox-attention-${first}`);
     expect(row).toHaveTextContent(words.notStartedReason);
-    expect(within(row).getByRole("button", { name: words.retry })).toBeVisible();
-    expect(within(row).getByRole("button", { name: words.cancel })).toBeVisible();
     expect(card.queryByText(/^error$/i)).toBeNull();
   });
 
@@ -132,74 +123,23 @@ describe("deck messages that need a decision (PRD #1666 §6)", () => {
     expect(tile(agent).getByTestId("inbox-notice-7")).toHaveTextContent(words.notStartedReason);
   });
 
-  /// Scenario: Retry on a message that may not have reached the agent is pressed after a turn started and the deck no longer lists it; the row says so in the shared words.
-  it("says when Retry on a not-started message came too late", async () => {
-    const onInboxAction = vi.fn(async () => ({ outcome: "not_applicable" }));
-    const agent = mapDesktopSnapshot(snapshot({ attention: [item(first, "not_started", 6)] })).agents[0];
-    const card = tile(agent, onInboxAction);
-    fireEvent.click(within(card.getByTestId(`inbox-attention-${first}`)).getByRole("button", { name: words.retry }));
-    await waitFor(() => expect(onInboxAction).toHaveBeenCalledWith(
-      { deckId: agent.daemonId, agentId: "7", incarnation: "listed-inbox-process-a" },
-      { paneId: "worker", messageId: first, revision: 6 },
-      "retry",
-    ));
-    expect(await card.findByText(words.actionGone)).toBeVisible();
-  });
-
   /// Scenario: The desktop's copy of the words is the shared fixture, the copy the TUI's words are checked against too.
   it("uses exactly the shared words", () => {
     expect(INBOX_WORDS).toEqual(words);
   });
 
-  /// Scenario: Pressing Retry asks the daemon for that message at the revision the tile shows; when another client acted first, the row says so in the shared words.
-  it("sends Retry at the item's revision and says when another client got there first", async () => {
-    const onInboxAction = vi.fn(async () => ({ outcome: "stale" }));
-    const agent = mapDesktopSnapshot(snapshot({ attention: [item(first, "uncertain", 9)] })).agents[0];
-    const card = tile(agent, onInboxAction);
-    fireEvent.click(within(card.getByTestId(`inbox-attention-${first}`)).getByRole("button", { name: words.retry }));
-    await waitFor(() => expect(onInboxAction).toHaveBeenCalledWith(
-      { deckId: agent.daemonId, agentId: "7", incarnation: "listed-inbox-process-a" },
-      { paneId: "worker", messageId: first, revision: 9 },
-      "retry",
-    ));
-    expect(await card.findByText(words.actionStale)).toBeVisible();
-  });
-
-  /// Scenario: Pressing Cancel asks the daemon to stop delivering that message and the row says it was cancelled.
-  it("sends Cancel and reports the deck's answer", async () => {
-    const onInboxAction = vi.fn(async () => ({ outcome: "applied" }));
-    const agent = mapDesktopSnapshot(snapshot({ attention: [item(first, "uncertain")] })).agents[0];
-    const card = tile(agent, onInboxAction);
-    fireEvent.click(within(card.getByTestId(`inbox-attention-${first}`)).getByRole("button", { name: words.cancel }));
-    await waitFor(() => expect(onInboxAction).toHaveBeenCalledWith(
-      { deckId: agent.daemonId, agentId: "7", incarnation: "listed-inbox-process-a" },
-      { paneId: "worker", messageId: first, revision: 4 },
-      "cancel",
-    ));
-    expect(await card.findByText(words.cancelApplied)).toBeVisible();
-  });
-
-  /// Scenario: Nine deliveries on one card are uncertain. Each is listed with its own Retry and Cancel in one list that scrolls in place, and Cancel on the last one asks the daemon for that message at its revision, as the TUI's picker does for the row its cursor is on.
-  it("lists every one of many deliveries, each with its own actions", async () => {
-    const onInboxAction = vi.fn(async () => ({ outcome: "applied" }));
+  /// Scenario: Nine deliveries on one card are uncertain. Each is listed in one list that scrolls in place, as the TUI's picker lists them.
+  it("lists every one of many deliveries", () => {
     const ids = Array.from({ length: 9 }, (_, n) => `m-k3xzq2ab-0f3c9a71d2e4b8${String(n).padStart(2, "0")}`);
     const agent = mapDesktopSnapshot(snapshot({
       attention: ids.map((id, n) => item(id, "uncertain", 10 + n)),
     })).agents[0];
-    const card = tile(agent, onInboxAction);
+    const card = tile(agent);
     const list = card.getByTestId("inbox-attention-list-7");
     expect(list).toHaveClass("agent-inbox-attention");
     for (const id of ids) {
-      const row = within(list).getByTestId(`inbox-attention-${id}`);
-      expect(within(row).getByRole("button", { name: words.retry })).toBeInTheDocument();
-      expect(within(row).getByRole("button", { name: words.cancel })).toBeInTheDocument();
+      expect(within(list).getByTestId(`inbox-attention-${id}`)).toHaveTextContent(`review ${id.slice(-3)}`);
     }
-    fireEvent.click(within(card.getByTestId(`inbox-attention-${ids[8]}`)).getByRole("button", { name: words.cancel }));
-    await waitFor(() => expect(onInboxAction).toHaveBeenCalledWith(
-      { deckId: agent.daemonId, agentId: "7", incarnation: "listed-inbox-process-a" },
-      { paneId: "worker", messageId: ids[8], revision: 18 },
-      "cancel",
-    ));
   });
 
   /// Scenario: The agent's integration is out of date, its CLI too old, or it has not connected yet; the tile shows that notice in the words the TUI uses.

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import { mapDesktopSnapshot, type DesktopSnapshotDto } from "../lib/bridge";
@@ -32,11 +32,10 @@ function liveAgent(overrides: Partial<DtoAgent>): AgentSession {
 }
 
 function tile(agent: AgentSession, mode: RuntimeMode = "live", voiceNumber?: number) {
-  render(<AgentTile agent={agent} presentation="tile" showDetails={false} mode={mode} voiceNumber={voiceNumber}
-    selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+  render(<AgentTile agent={agent} presentation="tile" mode={mode} voiceNumber={voiceNumber}
+    selected={false} tab="terminal" onSelect={vi.fn()}
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-    onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()}
-    onRename={vi.fn(async () => {})} />);
+    onTerminalResize={vi.fn(async () => {})} />);
   return screen.getByRole("article");
 }
 
@@ -116,63 +115,15 @@ describe("the agent tile's header (issue #2001)", () => {
     expect(occurrences(header, "claude")).toBe(1);
   });
 
-  /// Scenario: A live agent the user named "dot-agent-deck" is on the deck with its pull request and inbox badge; its name, its binary, its status and the rename pencil are all on the title's one line, and no second identity line is left under it.
-  it("puts the name, the binary and the rename pencil on one line", () => {
+  /// Scenario: A live agent the user named "dot-agent-deck" is on the deck with its pull request and inbox badge; its name, its binary and its status are all on the title's one line, and no second identity line is left under it.
+  it("puts the name, the binary and the status on one line", () => {
     const card = tile(liveAgent({ displayName: "dot-agent-deck" }));
     const line = card.querySelector(".agent-title-line");
     if (!line) throw new Error("the tile has a title line");
     expect(within(line as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent(/^dot-agent-deck$/);
     expect(line).toHaveTextContent("claude");
     expect(line).toHaveTextContent(/working/i);
-    expect(within(line as HTMLElement).getByRole("button", { name: "Rename dot-agent-deck" })).toBeVisible();
     expect(card.querySelector(".agent-identity > div > p:not([class])")).toBeNull();
-  });
-
-  /// Scenario: Press the pencil on the title line of an agent named "dot-agent-deck", type "reviewer" and press Enter; the deck is asked to rename that agent.
-  it("still renames from the pencil on the title line", () => {
-    const onRename = vi.fn(async () => {});
-    render(<AgentTile agent={liveAgent({ displayName: "dot-agent-deck" })} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
-      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename dot-agent-deck" }));
-    const field = screen.getByRole("textbox", { name: "Rename dot-agent-deck" });
-    fireEvent.change(field, { target: { value: "reviewer" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    expect(onRename).toHaveBeenCalledExactlyOnceWith("7", "reviewer", "header-process-a");
-  });
-
-  /// Scenario: Press the pencil on an agent named "Payment API review", delete the whole name and press Enter, then do the same with only spaces and press the Save button; each time the deck is asked to clear that agent's name, as an empty Rename does in the TUI.
-  it("clears the agent's name when the rename field is saved empty", () => {
-    const onRename = vi.fn(async () => {});
-    render(<AgentTile agent={liveAgent({ displayName: "Payment API review" })} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
-      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename Payment API review" }));
-    let field = screen.getByRole("textbox", { name: "Rename Payment API review" });
-    fireEvent.change(field, { target: { value: "" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    expect(onRename).toHaveBeenLastCalledWith("7", "", "header-process-a");
-
-    fireEvent.click(screen.getByRole("button", { name: "Rename Payment API review" }));
-    field = screen.getByRole("textbox", { name: "Rename Payment API review" });
-    fireEvent.change(field, { target: { value: "   " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Payment API review name" }));
-    expect(onRename).toHaveBeenCalledTimes(2);
-    expect(onRename).toHaveBeenLastCalledWith("7", "", "header-process-a");
-  });
-
-  /// Scenario: Press the pencil on an agent named "reviewer" and press Enter without changing the name; the deck is asked nothing.
-  it("asks nothing when the name is saved unchanged", () => {
-    const onRename = vi.fn(async () => {});
-    render(<AgentTile agent={liveAgent({ displayName: "reviewer" })} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
-      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename reviewer" }));
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename reviewer" }), { key: "Enter" });
-    expect(onRename).not.toHaveBeenCalled();
   });
 
   /// Scenario: An agent whose name was cleared in the TUI is listed again with no name; its tile is titled with its agent type, the default, rather than left blank.
@@ -188,7 +139,6 @@ describe("the agent tile's header (issue #2001)", () => {
       tab: { kind: "orchestration", name: "team", roleIndex: 1, roleName: "coder", isStartRole: false },
     }), "live", 3);
     expect(card).toHaveAccessibleName("3. team / coder");
-    expect(within(card).getByRole("button", { name: "Rename team / coder" })).toBeVisible();
     expect(within(card).getByRole("tablist")).toHaveAccessibleName("team / coder details");
   });
 

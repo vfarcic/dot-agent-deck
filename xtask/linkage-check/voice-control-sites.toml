@@ -35,66 +35,6 @@ reason = "Dismisses one informational kept-worktree notice; the close itself alr
 [[site]]
 file = "desktop/src/App.tsx"
 handler = "onClick"
-code = "() => setPaletteOpen(true)"
-reason = "The deck's Command button: opens the command palette, a pointer/keyboard launcher whose entries all dispatch through VOICE_ACTIONS. Voice is its own launcher; `list_commands` shows what can be said."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = '() => void perform({ type: snapshot.paused ? "resume_run" : "pause_run" }, snapshot.paused ? "Fixture resumed." : "Fixture paused.")'
-reason = "Pause/Resume on the deterministic demo fixture; disabled in live mode, so it is not a capability a real deck offers."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "requestUpgrade"
-reason = "Deck toolbar Upgrade: opens the daemon upgrade dialog, which restarts a daemon and its agents. Kept off voice so a misheard utterance cannot start it."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "requestStop"
-reason = "Deck toolbar Close/Stop: asks to close the selected agent, or to stop the local daemon. Voice stops an agent with `stop_agent` (its own confirmation); stopping a whole daemon is kept off voice."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = '() => void perform({ type: "advance_fixture" })'
-reason = "Advance fixture on the demo-data banner: demo-fixture only. The palette's Advance fixture already goes through VOICE_ACTIONS.advanceFixture."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "requestStartDaemon"
-reason = "Connection banner Start daemon: starts the local daemon after a confirmation. Not voice-reachable: when no daemon answers, the deck shows no agents for voice to act on and this is the one-time recovery click."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "requestUpgrade"
-reason = "Connection banner Upgrade: the daemon upgrade flow, kept off voice because it restarts a daemon and its agents."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "requestRestartDaemon"
-reason = "Connection banner Replace daemon: replaces an incompatible daemon, stopping its agents; kept off voice."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "requestConnectAnyway"
-reason = "Connection banner Connect anyway: overrides a compatibility refusal. A deliberate risk the user takes by hand, not by a possibly misheard utterance."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "() => void runtime.reconnect(snapshot.connection.deckId)"
-reason = "Connection banner Reconnect: retries this deck's daemon connection, and no other deck's (issue #1994). A recovery click shown only while the deck is disconnected."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
 code = "() => onDismissWarning?.(warning.id)"
 reason = "Dismisses a cleanup-warning toast: a dismissal."
 
@@ -127,60 +67,6 @@ file = "desktop/src/App.tsx"
 handler = "onClick"
 code = "onDismissTrust"
 reason = "Dismisses the toast saying what an in-deck approval request's review did (approved, declined, answered elsewhere): a dismissal. The review's Approve and Deny go through `approveProjectCommands` and `cancelProjectCommands` (issue #2330)."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Events drawer close X: a dismissal (the drawer's opening half is VOICE_ACTIONS.toggleEvidenceDrawer)."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "() => onSelect(item.id)"
-reason = "Selects one transition event inside the open Events drawer: in-panel inspection of a diagnostic list, not a voice capability."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "onProfiles"
-reason = "Empty deck's Configure agents: forwards `onProfiles`, which DeckSurface wires to VOICE_ACTIONS.openAgentProfiles."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "onReconnect"
-reason = "Empty deck's Reconnect: retries the daemon connection; a recovery click shown only when the deck has no agents."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onMouseDown"
-code = "onClose"
-reason = "Command palette backdrop: a dismissal."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onChange"
-code = "(event) => setQuery(event.target.value)"
-reason = "Typing the command palette's search query: field editing, not a capability."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "() => { run(); onClose(); }"
-reason = "Runs a command palette entry; every entry's `run` dispatches through VOICE_ACTIONS (built in DeckSurface's `commands`)."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onMouseDown"
-code = "onClose"
-reason = "Keyboard shortcut sheet backdrop: a dismissal."
-
-[[site]]
-file = "desktop/src/App.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Keyboard shortcut sheet close: a dismissal."
 
 # --- desktop/src/components/AddDeck.tsx ---
 
@@ -280,12 +166,6 @@ reason = "`TextRow` forwards a text input's edits to its `onChange` prop: field 
 
 [[site]]
 file = "desktop/src/components/AgentOverview.tsx"
-handler = "onClick"
-code = "openDeck"
-reason = "Dashboard Open daemons: `openDeck` dispatches VOICE_ACTIONS.openDeck (`open_deck`); the ratchet sees only the identifier."
-
-[[site]]
-file = "desktop/src/components/AgentOverview.tsx"
 handler = "onChange"
 code = "setColumns"
 reason = "Passes `setColumns` to the column picker's `onChange` prop; the picker's own checkboxes are listed below."
@@ -347,12 +227,6 @@ reason = "A daemon card's New agent: forwards `onNewAgent`, which the overview w
 [[site]]
 file = "desktop/src/components/AgentOverview.tsx"
 handler = "onClick"
-code = "onOpenDeck"
-reason = "Dashboard note's Open daemons: forwards `onOpenDeck`, which is VOICE_ACTIONS.openDeck (`open_deck`)."
-
-[[site]]
-file = "desktop/src/components/AgentOverview.tsx"
-handler = "onClick"
 code = "onStartDaemon"
 reason = "Dashboard note's Start daemon: starts the local daemon when none answers; a one-time recovery click, the dashboard's twin of the deck banner's."
 
@@ -367,12 +241,6 @@ file = "desktop/src/components/AgentOverview.tsx"
 handler = "onClick"
 code = "onReconnect"
 reason = "Dashboard note's Reconnect after an unreadable agent list: retries the connection; a recovery click."
-
-[[site]]
-file = "desktop/src/components/AgentOverview.tsx"
-handler = "onClick"
-code = "onOpenDeck"
-reason = "Dashboard note's Open daemons: forwards `onOpenDeck`, which is VOICE_ACTIONS.openDeck (`open_deck`)."
 
 [[site]]
 file = "desktop/src/components/AgentOverview.tsx"
@@ -468,45 +336,9 @@ reason = "Clicking a dashboard row: `openFromRow` calls the `OpenAgentContext` v
 
 [[site]]
 file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = '() => void act("retry")'
-reason = "Retry on the one deck message its row lists, pressed by hand: it acts on that message at once. Voice reaches Retry through VOICE_ACTIONS.confirmRetryInboxMessage (`retry_inbox_message`, issue #2148), which names the message by the agent it was sent to and opens a confirmation listing every message it would retry, so a spoken Retry never acts without a press."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = '() => void act("cancel")'
-reason = "Cancel on the one deck message its row lists, pressed by hand: it acts on that message at once. Voice reaches Cancel through VOICE_ACTIONS.confirmCancelInboxMessage (`cancel_inbox_message`, issue #2148), which names the message by the agent it was sent to and opens a confirmation listing every message it would cancel; a bare spoken \"cancel\" stays `close`'s."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
 handler = "onMouseDown"
 code = "onSelect"
 reason = "Pressing anywhere on a tile selects it: forwards `onSelect`, which DeckSurface wires to VOICE_ACTIONS.focusAgent (`no_voice`: selecting without enlarging; voice opens an agent with `open_agent`)."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onChange"
-code = "(event) => setRenameDraft(event.target.value)"
-reason = "Typing an agent's new name into the tile's rename field: field editing."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = "commitRename"
-reason = "Gap: saves an agent's new display name typed in the tile's rename field. No row renames an agent."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = "() => setRenameDraft(undefined)"
-reason = "Cancels the tile's rename field: a dismissal."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = "() => setRenameDraft(agent.displayName)"
-reason = "Gap: the tile's pencil, which opens its rename field. No row renames an agent."
 
 [[site]]
 file = "desktop/src/components/AgentTile.tsx"
@@ -550,12 +382,6 @@ handler = "onInput"
 code = "handleInput"
 reason = "Keystrokes typed into the agent's terminal: terminal input. Voice types into an agent with `dictate_to_agent`."
 
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = "() => onEvidenceSelect(item.id)"
-reason = "Selects a hand-off event in the tile's hand-offs tab: forwards `onEvidenceSelect`, which DeckSurface wires to VOICE_ACTIONS.toggleEvidenceDrawer."
-
 # --- desktop/src/components/AppearancePanel.tsx ---
 
 [[site]]
@@ -564,178 +390,6 @@ handler = "onChange"
 code = "() => onSave({ ...settings, appearance: { ...settings.appearance, mode: choice.value } })"
 reason = "Settings → Appearance light/dark/system radio; a per-field preference edit inside the Settings sheet, which voice opens (`open_settings`) — no row picks the value itself."
 
-# --- desktop/src/components/ConfigurationPanels.tsx ---
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onMouseDown"
-code = "onClose"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): backdrop, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): close X, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => void state.refresh()"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): Refresh re-reads the daemon's projects; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => void state.select(item.path)"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): picks a project from the daemon's list; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onSubmit"
-code = "(event) => { event.preventDefault(); void submitPasted(); }"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): Resolve submits a typed project path; part of a typed form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => setPasted(event.target.value)"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): typing a project path: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => state.clearSelection()"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): Clear selection; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onConfigureOrchestration"
-reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`): Configure orchestration forwards `onConfigureOrchestration`, which App.tsx wires to VOICE_ACTIONS.openOrchestrationOrder."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onMouseDown"
-code = "onClose"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): backdrop, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): close X, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => setName(event.target.value)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Orchestration name select: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => { runNameTouched.current = true; setRunName(event.target.value); }"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): typing the run name: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onChooseProject"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Choose one forwards `onChooseProject`, which App.tsx wires to VOICE_ACTIONS.openProjects."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = '() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), roleCount: roles.length, rows: 32, cols: 120, configRevision: project?.configRevision })'
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Activate orchestration launches the configured run; follows the editor's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): the fixture-mode footer's Use preview, which only closes the editor: a dismissal."
-
-
-# --- desktop/src/components/RoleCommandsPanel.tsx ---
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onMouseDown"
-code = "onClose"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): backdrop, a dismissal."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): close X, a dismissal."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "onChooseProject"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Choose one forwards `onChooseProject`, which App.tsx wires to VOICE_ACTIONS.openProjects."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onSubmit"
-code = "(event) => { event.preventDefault(); save(); }"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Save to project submits the typed command fields; part of a typed form, and a write to a git-tracked file kept off a possibly misheard utterance."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onChange"
-code = "(event) => setName(event.target.value)"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the orchestration picker: a selection inside the sheet; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onChange"
-code = "(event) => { if (editable) setDrafts((current) => withDraft(current, key, event.target.value)); }"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): typing a role's command: field editing."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onChange"
-code = "(event) => { if (editable) setAgentDrafts((current) => withDraft(current, key, event.target.value)); }"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): choosing a role's agent beside its command: field editing in a typed form, saved only by Save to project; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "reset"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Undo changes discards the typed edits; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "reload"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Reload re-reads the project's commands after a stale save or a save whose outcome is not known; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "retry"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Retry re-reads the project's commands after a failed Reload; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "reapprove"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Review and approve opens the project-commands review, whose own Approve is the registry's `approveProjectCommands`; this only opens it, as the Runs launch's Activate does."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "writeLegacy"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the migration banner's Write to this orchestration: a one-time move of commands an earlier version kept on this device into a git-tracked file; kept manual."
-
-[[site]]
-file = "desktop/src/components/RoleCommandsPanel.tsx"
-handler = "onClick"
-code = "forgetLegacy"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the migration banner's Forget saved commands: deletes device-local data once; kept off a possibly misheard utterance."
 # --- desktop/src/components/ConfirmDialog.tsx ---
 
 [[site]]
@@ -940,18 +594,6 @@ code = "() => { close(true); item.onSelect(); }"
 reason = "One item of a ⋯ menu: closes the menu and runs the item's `onSelect`, which every host passes as a single `VOICE_ACTIONS.<id>.run(…)` dispatch (Card actions, Needs you only, Show card, a card's primary action), so the capability is the registry entry the host names, already voice-reachable."
 
 # --- desktop/src/components/NavigationRail.tsx ---
-
-[[site]]
-file = "desktop/src/components/NavigationRail.tsx"
-handler = "onClick"
-code = "toDeck"
-reason = "The rail's Daemons button. `toDeck` dispatches VOICE_ACTIONS.openDeck / showRuns itself; the ratchet sees only the identifier."
-
-[[site]]
-file = "desktop/src/components/NavigationRail.tsx"
-handler = "onClick"
-code = "onShowShortcuts"
-reason = "The rail's Keyboard shortcuts button: opens the shortcut sheet, which lists keyboard shortcuts — meaningless to a voice user, who has `list_commands` for the spoken ones."
 
 [[site]]
 file = "desktop/src/components/NavigationRail.tsx"

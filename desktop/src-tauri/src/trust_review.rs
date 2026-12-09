@@ -1,8 +1,7 @@
 //! PRD #1885: the desktop half of the trust prompt, `Review project commands`.
 //!
 //! Before the app starts an orchestration from a project's config — the New
-//! agent dialog's orchestration launch and the Runs screen's Activate — the
-//! webview asks the deck that launch goes to whether that orchestration's
+//! agent dialog's orchestration launch — the webview asks the deck that launch goes to whether that orchestration's
 //! commands and prompts are approved as they now read
 //! ([`desktop_project_trust_state`]). An approved, unchanged one starts as
 //! before. Otherwise the webview shows the review dialog, and the user's
@@ -43,7 +42,7 @@
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
 use dot_agent_deck::untrusted_text::{escape_control_and_bidi, is_bidi_format_char};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{State, Webview};
 
 use crate::dto::{safe_message, validate_pasted_project_path};
@@ -233,8 +232,7 @@ fn validate_target(path: &str, orchestration: &str) -> Result<(), String> {
 }
 
 /// The deck a review is for: the one `deck_id` names (the New agent dialog's),
-/// or, without one, the selected deck as the Runs screen's launch takes it —
-/// refused under All Decks, exactly as that launch is.
+/// or, without one, the selected deck — refused under All Decks.
 async fn review_daemon(
     state: &DesktopState,
     deck_id: Option<&str>,
@@ -304,8 +302,7 @@ pub(crate) async fn approve_project_trust_on(
 }
 
 /// PRD #1885: whether `orchestration` of the project in `path` is approved on
-/// the deck `deck_id` names (the selected deck when absent, as the Runs
-/// screen's launch takes it), and the text the review dialog shows when it is
+/// the deck `deck_id` names (the selected deck when absent), and the text the review dialog shows when it is
 /// not. Read-only.
 #[tauri::command]
 pub(crate) async fn desktop_project_trust_state(
@@ -334,170 +331,6 @@ pub(crate) async fn desktop_approve_project_trust(
 ) -> Result<DesktopProjectTrust, String> {
     crate::ensure_main_webview(&webview)?;
     approve_project_trust_on(&state, deck_id.as_deref(), &path, &orchestration, &digest).await
-}
-
-/// Issue #824: what the role-commands editor says, and keeps read-only, for a
-/// deck whose daemon cannot write a project's config (it does not advertise
-/// `project-role-commands`). Nothing is sent to such a deck.
-pub(crate) const ROLE_COMMANDS_UNSUPPORTED: &str = "This daemon cannot write project config, so \
-     the commands here are read-only. Upgrade the daemon, or edit the project's config file in \
-     an editor.";
-
-/// Issue #824 (Qodo): the code a role-commands save answers with when the
-/// deck wrote the file but could not read the new text back. It leads an
-/// `Err` so the webview's answer keeps one shape; the editor words it as
-/// saved, never as a refusal, and reads the project again.
-pub(crate) const ROLE_COMMANDS_SAVED_UNREAD: &str = "saved-unread";
-
-/// One role's new command, as the role-commands editor sends it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopRoleCommandEdit {
-    /// The role's name, as the deck's trust view named it.
-    pub name: String,
-    pub command: String,
-    /// Sent only when the user set it; absent leaves the role's `agent` as it
-    /// is.
-    #[serde(default)]
-    pub agent: Option<String>,
-}
-
-/// The deck a role-commands request names, and nothing else: an id this app
-/// does not observe is refused before any deck is contacted.
-async fn named_daemon(
-    state: &DesktopState,
-    deck_id: &str,
-) -> Result<std::sync::Arc<crate::daemon_bridge::TrustedDaemon>, String> {
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    Ok(daemon)
-}
-
-/// [`desktop_project_role_commands_support`] minus the webview.
-pub(crate) async fn project_role_commands_support_on(
-    state: &DesktopState,
-    deck_id: &str,
-) -> Result<Option<String>, String> {
-    let daemon = named_daemon(state, deck_id).await?;
-    let capabilities = crate::daemon_bridge::bounded_reply(
-        "the capability handshake",
-        daemon.client.capabilities(),
-    )
-    .await?;
-    Ok(
-        (!capabilities.supports(dot_agent_deck::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS))
-            .then(|| ROLE_COMMANDS_UNSUPPORTED.to_string()),
-    )
-}
-
-/// [`desktop_set_project_role_commands`] minus the webview.
-pub(crate) async fn set_project_role_commands_on(
-    state: &DesktopState,
-    deck_id: &str,
-    path: &str,
-    orchestration: &str,
-    expected_revision: &str,
-    roles: Vec<DesktopRoleCommandEdit>,
-) -> Result<DesktopProjectTrust, String> {
-    validate_target(path, orchestration)?;
-    if expected_revision.is_empty() || expected_revision.chars().any(char::is_control) {
-        return Err("the save names no revision of the config it was edited from".into());
-    }
-    if roles.is_empty() {
-        return Err("the save names no role to change".into());
-    }
-    let daemon = named_daemon(state, deck_id).await?;
-    let edits = roles
-        .into_iter()
-        .map(|role| dot_agent_deck::daemon_protocol::RoleCommandEdit {
-            name: role.name,
-            command: role.command,
-            agent: role.agent,
-        })
-        .collect();
-    // The deck's refusal as it composed it, code first (`stale-revision: …`),
-    // so the editor can word it by its code.
-    let write = async {
-        daemon
-            .client
-            .set_project_role_commands(path, orchestration, expected_revision, edits)
-            .await
-            .map_err(|error| match error {
-                dot_agent_deck::daemon_client::ClientError::Server(refusal) => refusal,
-                other => other.to_string(),
-            })
-    };
-    let answer = crate::daemon_bridge::bounded_reply("SetProjectRoleCommands", write).await?;
-    role_commands_answer(match answer {
-        GatedQuery::Answered(view) => {
-            GatedQuery::Answered(view.map(|view| review_from_view!(&view)))
-        }
-        GatedQuery::Unsupported => GatedQuery::Unsupported,
-    })
-}
-
-/// What a role-commands save answers the webview: the review of the new text,
-/// [`ROLE_COMMANDS_SAVED_UNREAD`] for a write the deck could not read back,
-/// or the read-only sentence for a deck that cannot write project config.
-fn role_commands_answer(
-    answer: GatedQuery<Option<DesktopProjectTrustView>>,
-) -> Result<DesktopProjectTrust, String> {
-    match answer {
-        GatedQuery::Answered(Some(review)) => Ok(DesktopProjectTrust::Review(review)),
-        GatedQuery::Answered(None) => Err(format!(
-            "{ROLE_COMMANDS_SAVED_UNREAD}: the deck wrote the file but could not read it back"
-        )),
-        GatedQuery::Unsupported => Ok(DesktopProjectTrust::Unsupported {
-            reason: ROLE_COMMANDS_UNSUPPORTED.to_string(),
-        }),
-    }
-}
-
-/// Issue #824: whether the deck `deck_id` names can write a project's role
-/// commands — `None` when it can, the sentence the editor shows when it
-/// cannot. Asks the deck for nothing but its capabilities.
-#[tauri::command]
-pub(crate) async fn desktop_project_role_commands_support(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-) -> Result<Option<String>, String> {
-    crate::ensure_main_webview(&webview)?;
-    project_role_commands_support_on(&state, &deck_id).await
-}
-
-/// Issue #824: write `roles`' commands into `orchestration` of the project
-/// in `path` on the deck `deck_id` names, from the config the editor read at
-/// `expected_revision`. The deck keeps every comment and refuses, writing
-/// nothing, when the file changed since (`stale-revision`), when the
-/// orchestration's current text is not approved (`not-approved`), and for the
-/// other codes the role-commands editor words. On success the answer is the
-/// review of the new text, which the editor offers to approve; a write whose
-/// new text the deck could not read back answers
-/// [`ROLE_COMMANDS_SAVED_UNREAD`]. Withheld from a
-/// deck that does not advertise `project-role-commands`, which answers
-/// [`DesktopProjectTrust::Unsupported`] with nothing sent.
-#[tauri::command]
-pub(crate) async fn desktop_set_project_role_commands(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    path: String,
-    orchestration: String,
-    expected_revision: String,
-    roles: Vec<DesktopRoleCommandEdit>,
-) -> Result<DesktopProjectTrust, String> {
-    crate::ensure_main_webview(&webview)?;
-    set_project_role_commands_on(
-        &state,
-        &deck_id,
-        &path,
-        &orchestration,
-        &expected_revision,
-        roles,
-    )
-    .await
 }
 
 /// The refusal for a deck that raises no in-deck approval requests: it is
@@ -553,30 +386,6 @@ pub(crate) async fn desktop_deny_trust_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Issue #824 (Qodo). Scenario: the deck answers a role-commands save `ok`
-    /// with no view — it wrote the file but could not read it back. The
-    /// webview gets the `saved-unread` code, which the editor words as saved
-    /// (`desktop/src/lib/roleCommands.ts` carries the same code), never a
-    /// refusal.
-    #[test]
-    fn a_save_the_deck_could_not_read_back_answers_saved_unread() {
-        let answer = role_commands_answer(GatedQuery::Answered(None));
-        let error = answer.expect_err("not a review");
-        assert!(
-            error.starts_with(&format!("{ROLE_COMMANDS_SAVED_UNREAD}:")),
-            "{error}"
-        );
-        let editor = include_str!("../../src/lib/roleCommands.ts");
-        assert!(
-            editor.contains(&format!("\"{ROLE_COMMANDS_SAVED_UNREAD}\"")),
-            "roleCommands.ts must carry the code {ROLE_COMMANDS_SAVED_UNREAD:?}"
-        );
-        assert!(matches!(
-            role_commands_answer(GatedQuery::Unsupported),
-            Ok(DesktopProjectTrust::Unsupported { .. })
-        ));
-    }
 
     /// The words the webview's dialog shows must be the TUI's (CLAUDE.md rule
     /// 22). The TUI's live in `dot_agent_deck::trust_prompt`; the webview's

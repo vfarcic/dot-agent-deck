@@ -9,9 +9,7 @@ use dot_agent_deck::agent_pty::{
 use dot_agent_deck::authoring_seeds::AuthoringKind;
 use dot_agent_deck::daemon_client::{Endpoint, Incarnation};
 use dot_agent_deck::daemon_protocol::PROTOCOL_VERSION;
-use dot_agent_deck::event::{
-    AgentType, ProjectListing, ProjectOrchestration, ResolvedProject, Writable,
-};
+use dot_agent_deck::event::{AgentType, ProjectOrchestration, ResolvedProject, Writable};
 use dot_agent_deck::state::SessionStatus;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::JavaScriptChannelId;
@@ -1036,8 +1034,8 @@ pub struct DesktopAgent {
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
-    /// (`StopAgent`, `StopOrchestration`, `RenameAgent`, an inbox action, a
-    /// voice answer, opening its terminal). The action is then sent only to that process: after a
+    /// (`StopAgent`, `StopOrchestration`, a voice answer, opening its
+    /// terminal). The action is then sent only to that process: after a
     /// restart, a successor that numbered an unrelated agent with this id is
     /// sent nothing, and the action fails with
     /// [`dot_agent_deck::daemon_client::AGENT_GONE_AFTER_RESTART`]. Absent
@@ -1563,10 +1561,6 @@ pub enum DesktopAction {
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the
     /// form's Name as the run's title, and every role run with the command its
     /// project config gives it — on the deck, which reads the config there.
-    ///
-    /// [`Self::ActivateOrchestration`] is the Runs screen's launch of the same
-    /// thing: since issue #824 it too runs the configured commands, and differs
-    /// only in taking the selected deck when it names none.
     StartOrchestration {
         /// The target deck's wire id, required for [`Self::StartAgent`]'s
         /// reason.
@@ -1581,45 +1575,11 @@ pub enum DesktopAction {
         #[serde(default)]
         display_title: Option<String>,
         /// The `configRevision` the dialog resolved against, echoed to
-        /// `prepare-orchestration` as the Runs launch echoes it.
+        /// `prepare-orchestration` so a config edited meanwhile is refused.
         #[serde(default)]
         config_revision: Option<String>,
         rows: Option<u16>,
         cols: Option<u16>,
-    },
-    ActivateOrchestration {
-        /// PRD #1885 review: the deck the Runs launch was started on, captured
-        /// by the webview when the user pressed Activate, so the review's
-        /// query, its approval and this activation all go to that one deck
-        /// even if the selection moves meanwhile. Absent from a webview built
-        /// before the field existed, which launches on the selected deck.
-        #[serde(default)]
-        deck_id: Option<String>,
-        /// The orchestration name, as offered by the daemon's
-        /// `resolve-project` reply for `cwd`.
-        name: String,
-        /// The run's title — the form's Name (issue #1044). Absent when the
-        /// Name is empty, which is the TUI's rule and
-        /// [`Self::StartOrchestration`]'s: the tab then takes the
-        /// orchestration's name. `#[serde(default)]`, so a webview built before
-        /// the field existed still launches, untitled.
-        #[serde(default)]
-        display_title: Option<String>,
-        /// The daemon-**canonical** project path, exactly as
-        /// `resolve-project` or `list-projects` spelled it. PRD #819 M6: the
-        /// webview never derives this from its own environment and never
-        /// re-spells it, because canonicalising a symlinked path changes its
-        /// basename and an empty orchestration name is derived from that
-        /// basename (PRD #220).
-        cwd: String,
-        rows: Option<u16>,
-        cols: Option<u16>,
-        /// The `configRevision` the webview last resolved against, echoed
-        /// through to `prepare-orchestration`. `#[serde(default)]` and absent means
-        /// "no expectation": a launch assembled without a resolve still works,
-        /// it just does not get the staleness check.
-        #[serde(default)]
-        config_revision: Option<String>,
     },
     StopAgent {
         /// The deck the agent runs on — `connection.deckId`, resolved with
@@ -1683,16 +1643,6 @@ pub enum DesktopAction {
         /// deck, which is what every caller sent before.
         #[serde(default)]
         deck_id: Option<String>,
-    },
-    RenameAgent {
-        agent_id: String,
-        #[serde(alias = "name")]
-        display_name: String,
-        /// PRD #1666 part 2 (G-fix4): the row's
-        /// [`DesktopAgent::incarnation`]. Both the listing that reads the
-        /// agent's cwd and the relabel are bound to it.
-        #[serde(default)]
-        incarnation: Incarnation,
     },
     AttachTerminal {
         agent_id: String,
@@ -1985,8 +1935,8 @@ pub enum TerminalState {
 // ---------------------------------------------------------------------------
 // PRD #819 M6: the project surface, entirely daemon-sourced.
 //
-// These are the webview's shape for `crate::event::{ProjectListing,
-// ResolvedProject}` — camelCase, and carrying every daemon-supplied identity
+// These are the webview's shape for `crate::event::ResolvedProject` —
+// camelCase, and carrying every daemon-supplied identity
 // **byte for byte** alongside a separate, scrubbed, display-only twin.
 //
 // # PRD #819 audit fix (P2, finding 1): why there are two fields, not one
@@ -1996,7 +1946,7 @@ pub enum TerminalState {
 // exists to establish — the daemon owns canonical identity — because the
 // desktop stores these values and later sends them back: `path` becomes
 // `PrepareOrchestration.cwd` and every `StartAgent.cwd`, an orchestration `name`
-// becomes `ActivateOrchestration.name`, a role `name` becomes the pane's
+// becomes `StartOrchestration.name`, a role `name` becomes the pane's
 // `display_name`, and `config_revision` is echoed back so a config
 // edited under the picker is refused. Two concrete failures followed:
 //
@@ -2040,36 +1990,6 @@ pub enum TerminalState {
 /// finds every place a daemon identity is turned into renderable text.
 fn display_only(identity: &str) -> String {
     safe_message(identity)
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopProjectListing {
-    pub projects: Vec<DesktopProject>,
-    /// The project most recently active on this daemon, if any — a fact derived
-    /// from live state, never a stored preference. Absent when the daemon has
-    /// nothing live, which is the empty state rather than an error.
-    ///
-    /// **Verbatim**, because it is compared against [`DesktopProject::path`] to
-    /// mark the active row: a scrubbed copy of one and a verbatim copy of the
-    /// other would silently stop matching.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub primary: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopProject {
-    /// The daemon-canonical absolute path, **byte for byte**. This is the
-    /// identity, and the exact string that goes back on `resolve-project`,
-    /// `prepare-orchestration` and every `StartAgent.cwd`. The webview must never
-    /// re-spell it — and, since the audit fix, neither does this seam.
-    pub path: String,
-    /// [`Self::path`] made safe to render. Never sent anywhere.
-    pub display_path: String,
-    /// The daemon's projected basename, made safe to render. Display-only on
-    /// both sides: nothing sends a project's *name* back, only its path.
-    pub display_name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2131,21 +2051,6 @@ fn map_orchestration(orchestration: ProjectOrchestration) -> DesktopOrchestratio
                 start: role.start,
             })
             .collect(),
-    }
-}
-
-pub(crate) fn map_project_listing(listing: ProjectListing) -> DesktopProjectListing {
-    DesktopProjectListing {
-        projects: listing
-            .projects
-            .into_iter()
-            .map(|project| DesktopProject {
-                display_path: display_only(&project.path),
-                display_name: display_only(&project.name),
-                path: project.path,
-            })
-            .collect(),
-        primary: listing.primary,
     }
 }
 
@@ -2422,11 +2327,6 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopFeatures {
-    pub show_deck: bool,
-    pub show_projects: bool,
-    pub show_orchestrations: bool,
-    pub show_agent_profiles: bool,
-    pub show_agent_details: bool,
     /// PRD #2557 — the overview's Fleet mode, the dispatcher's composed view.
     pub show_fleet_view: bool,
 }
@@ -2437,11 +2337,6 @@ impl DesktopFeatures {
     pub(crate) fn current() -> Self {
         use dot_agent_deck::features;
         Self {
-            show_deck: features::show_desktop_deck(),
-            show_projects: features::show_desktop_projects(),
-            show_orchestrations: features::show_desktop_orchestrations(),
-            show_agent_profiles: features::show_desktop_agent_profiles(),
-            show_agent_details: features::show_desktop_agent_details(),
             show_fleet_view: features::show_desktop_fleet_view(),
         }
     }
@@ -6817,39 +6712,6 @@ mod tests {
         format!("/srv/pro{CONTROL}jects/api")
     }
 
-    /// Scenario: the daemon lists a project whose canonical path carries a
-    /// strippable control character. The DTO must carry that path byte for
-    /// byte — it is the string that goes back on `resolve-project`,
-    /// `prepare-orchestration` and every `StartAgent.cwd` — while the display twin
-    /// is scrubbed. `primary` is checked in the same test because the webview
-    /// compares it against `path` to mark the active row: scrubbing one and not
-    /// the other silently breaks that marker.
-    #[test]
-    fn a_control_bearing_canonical_path_reaches_the_daemon_unmodified() {
-        let path = control_bearing_path();
-        let mapped = map_project_listing(ProjectListing {
-            projects: vec![dot_agent_deck::event::KnownProject {
-                path: path.clone(),
-                name: format!("a{CONTROL}pi"),
-            }],
-            primary: Some(path.clone()),
-        });
-
-        assert_eq!(mapped.projects[0].path, path, "the identity was rewritten");
-        assert_eq!(
-            mapped.primary.as_deref(),
-            Some(path.as_str()),
-            "primary must be the same spelling as the path it marks"
-        );
-        assert_eq!(mapped.projects[0].display_path, "/srv/projects/api");
-        assert_eq!(mapped.projects[0].display_name, "api");
-        assert!(
-            !mapped.projects[0].display_path.contains(CONTROL)
-                && !mapped.projects[0].display_name.contains(CONTROL),
-            "the DISPLAY half must still be escaped"
-        );
-    }
-
     /// Scenario: the daemon resolves a project whose canonical path carries a
     /// control character and whose config revision is echoed back on the
     /// launch. Both are identities; the basename shown beside them is not.
@@ -7255,11 +7117,6 @@ mod tests {
         assert_eq!(
             DesktopFeatures::current(),
             DesktopFeatures {
-                show_deck: false,
-                show_projects: false,
-                show_orchestrations: false,
-                show_agent_profiles: false,
-                show_agent_details: false,
                 show_fleet_view: false,
             }
         );
@@ -7268,11 +7125,6 @@ mod tests {
         assert_eq!(
             DesktopFeatures::current(),
             DesktopFeatures {
-                show_deck: true,
-                show_projects: true,
-                show_orchestrations: true,
-                show_agent_profiles: true,
-                show_agent_details: true,
                 show_fleet_view: true,
             }
         );
@@ -7283,22 +7135,12 @@ mod tests {
     #[test]
     fn desktop_features_serialise_in_camel_case() {
         let value = serde_json::to_value(DesktopFeatures {
-            show_deck: true,
-            show_projects: false,
-            show_orchestrations: false,
-            show_agent_profiles: true,
-            show_agent_details: false,
             show_fleet_view: true,
         })
         .expect("serialises");
         assert_eq!(
             value,
             serde_json::json!({
-                "showDeck": true,
-                "showProjects": false,
-                "showOrchestrations": false,
-                "showAgentProfiles": true,
-                "showAgentDetails": false,
                 "showFleetView": true,
             })
         );

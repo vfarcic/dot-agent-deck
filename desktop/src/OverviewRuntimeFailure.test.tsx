@@ -6,25 +6,19 @@ import { DEFAULT_DESKTOP_SETTINGS as DEFAULT_SETTINGS, fixtureDesktopFeatures, t
 import type { DeckDirectoryListing, NewAgentOptions } from "./types";
 
 /**
- * PRD #1223 audit W2 — the daemon's toast was the ONLY surface rendering
- * `runtime.error`, and the overview mounts *instead of* the daemon.
- *
- * The New agent flow lives on the overview, and its dialog deliberately leaves
- * the runtime's error alone once it is unmounted, because by then that error is
- * the only copy of the failure — and, for a launch whose rollback could not
- * confirm every stop, the only place the user can learn that roles may still be
- * running. So a delayed failure arriving while the user is back on the overview
- * was reported nowhere, and the overview's Refresh calls `reconnect()`, which
- * clears it unseen.
+ * PRD #1223 audit W2 — a launch failure that lands while the overview is up
+ * must reach the user there: the overview's toast stack renders
+ * `runtime.error`, and for a launch whose rollback could not confirm every
+ * stop it is the place the user learns that roles may still be running. The
+ * overview's Refresh calls `reconnect()`, which would clear it unseen.
  *
  * # Why the REAL runtime, and not a runtime fake with `error` prefilled
  *
  * `App.test.tsx` has that test already (`shows the runtime's unconfirmed roles
- * on the toast`) and it renders `ControlDeck` — the daemon — with the state
- * handed to it. It cannot fail for this defect, because the defect is *which
- * screen is mounted when the failure lands*. This file drives the real hook
- * over a stub bridge so the failure travels the way it does in the app: a start
- * the user submitted, answered after the dialog that submitted it is gone.
+ * on the toast`) and it renders `DeckShell` with the state handed to it. It
+ * cannot fail for a defect in how the failure travels. This file drives the
+ * real hook over a stub bridge so the failure travels the way it does in the
+ * app: a start the user submitted, answered while the overview is up.
  */
 const HOME: DeckDirectoryListing = { kind: "listing", path: "/home/dev", displayPath: "/home/dev", parent: "/home", entries: [], truncated: false };
 const OPTIONS: NewAgentOptions = { kind: "deck", agents: [], authoringKinds: [], lastCommand: "claude" };
@@ -58,8 +52,6 @@ const { bridge } = vi.hoisted(() => ({
     onVoiceReadingConsentOff: vi.fn(async () => () => {}),
     onVoiceReadingConsentOn: vi.fn(async () => () => {}),
     setShownTerminals: vi.fn(async () => {}),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     listDirectories: vi.fn(async () => structuredClone(HOME)),
     newAgentOptions: vi.fn(async () => structuredClone(OPTIONS)),
     newAgentOrchestrations: vi.fn(async () => ({ kind: "orchestrations" as const, path: "/home/dev", orchestrations: [], live: [] })),
@@ -103,8 +95,8 @@ describe("a launch failure that lands while the overview is up (PRD #1223 audit 
     bridge.newAgentOptions.mockImplementation(async () => structuredClone(OPTIONS));
   });
 
-  /** Scenario: a remote unit's cleanup keeps its worktree after the unit disappeared. The Dashboard names the source daemon and directory, preserves two reports across Refresh and navigation, and dismisses just the requested notice. */
-  it("shows kept worktrees after the cards are gone on both dashboard and deck", async () => {
+  /** Scenario: a remote unit's cleanup keeps its worktree after the unit disappeared. The Dashboard names the source daemon and directory, preserves two reports across Refresh and a trip to Settings and back, and dismisses just the requested notice. */
+  it("shows kept worktrees after the cards are gone, across Refresh and Settings", async () => {
     const fleet = createFixtureFleet("fleet").map((deck) => ({ ...deck, agents: [] }));
     bridge.connect.mockResolvedValue(fleet);
     render(<App />);
@@ -123,7 +115,7 @@ describe("a launch failure that lands while the overview is up (PRD #1223 audit 
     expect(toasts[1]).toHaveTextContent("Uncommitted work here, if any, is KEPT:");
     expect(toasts[1]).toHaveTextContent("/remote/otherworktree");
     await act(async () => latestRuntime!.reconnect());
-    fireEvent.click(screen.getAllByTestId("overview-open-deck")[0]);
+    fireEvent.click(screen.getByTestId("open-settings"));
     expect(screen.getAllByTestId("worktree-kept-toast")).toHaveLength(2);
     fireEvent.click(screen.getAllByRole("button", { name: "Dismiss kept worktree notice" })[0]);
     expect(screen.getAllByTestId("worktree-kept-toast")).toHaveLength(1);
@@ -147,11 +139,9 @@ describe("a launch failure that lands while the overview is up (PRD #1223 audit 
 
   /**
    * Scenario: on the overview, open New agent, pick the daemon and its home
-   * directory and press Start. While the daemon is still thinking, leave for the
-   * deck screen and come back — which unmounts the dialog, so the runtime's
-   * error becomes the only copy of the failure. The start then fails with roles
-   * its rollback could not confirm stopped. Those roles must be on screen,
-   * named, before the user touches Refresh.
+   * directory and press Start. While the daemon is still thinking, the start
+   * fails with roles its rollback could not confirm stopped. Those roles must
+   * be on screen, named, before the user touches Refresh.
    */
   it("shows the unconfirmed roles on the overview, without a refresh", async () => {
     let rejectStart: ((cause: unknown) => void) | undefined;
@@ -166,12 +156,6 @@ describe("a launch failure that lands while the overview is up (PRD #1223 audit 
     fireEvent.click(screen.getByTestId("new-agent-start"));
     await waitFor(() => expect(bridge.runAction).toHaveBeenCalled());
 
-    // Away and back. The dialog goes with the screen, which is the state the
-    // runtime holds these roles for at all.
-    fireEvent.click(screen.getByTestId("overview-open-deck"));
-    fireEvent.click(await screen.findByTestId("open-overview"));
-    await waitFor(() => expect(screen.queryByTestId("new-agent-dialog")).toBeNull());
-
     await act(async () => {
       rejectStart?.(new LaunchCleanupError(
         "failed to start orchestration role coder: refused; cleanup could not confirm stop for 2 of 2 already-started role(s): orchestrator (agent-0: stop refused), planner (agent-1: stop refused)",
@@ -180,12 +164,11 @@ describe("a launch failure that lands while the overview is up (PRD #1223 audit 
       await Promise.resolve();
     });
 
-    const toast = await screen.findByTestId("toast");
-    const warning = screen.getByTestId("toast-cleanup-warning");
+    const warning = await screen.findByTestId("toast-cleanup-warning");
     expect(warning).toHaveTextContent("2 roles may still be running on Local daemon");
     expect(warning).toHaveTextContent("orchestrator");
     expect(warning).toHaveTextContent("planner");
-    expect(toast).toHaveTextContent("failed to start orchestration role");
+    expect(document.body).toHaveTextContent("failed to start orchestration role");
     // On the overview, and before any Refresh — the button that would have
     // erased this is still untouched.
     expect(screen.getByTestId("overview-new-agent")).toBeTruthy();
@@ -221,8 +204,8 @@ describe("an unconfirmed-stop warning outlives the failure slot (issue #1234)", 
     await waitFor(() => expect(screen.getByTestId("overview-new-agent")).toBeTruthy());
 
     await act(async () => {
-      const launch = latestRuntime!.runAction({ type: "pause_run" }).catch(() => {});
-      const other = latestRuntime!.runAction({ type: "pause_run" }).catch(() => {});
+      const launch = latestRuntime!.runAction({ type: "start_daemon" }).catch(() => {});
+      const other = latestRuntime!.runAction({ type: "start_daemon" }).catch(() => {});
       rejectLaunch?.(new LaunchCleanupError(
         "failed to start orchestration role coder: refused; cleanup could not confirm stop for 1 of 1 already-started role(s): orchestrator (agent-0: stop refused)",
         ["orchestrator"],

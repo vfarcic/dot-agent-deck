@@ -95,7 +95,7 @@ import { QUESTION_ALWAYS_DECLINED, QUESTION_ANSWER_CANCELLED, QUESTION_CANCEL_FA
 import { INBOX_WORDS, inputHeldText } from "../lib/inboxWords";
 import type { AnswerSettlement, InputHeldCause } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { desktopFeaturesOf, type AgentTarget, type DeckFleet, type DeckRuntimeState } from "../types";
+import { type AgentTarget, type DeckFleet, type DeckRuntimeState } from "../types";
 import { agentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { AGENT_GONE_AFTER_RESTART } from "../lib/agentIdentity";
 import { shownReviewToken } from "../lib/projectTrust";
@@ -229,7 +229,7 @@ export const SCREEN_MOVED_ON = "You moved to another screen while that was being
  *
  * Opening the dialog leaves the base screen as `overview`, so the screen check
  * alone let an answer through that Rust grounded under the OTHER declaration —
- * a `close` or `open_deck` judged by the ordinary token list, dispatched into a
+ * a `close` judged by the ordinary token list, dispatched into a
  * dialog whose own grounding (`heard_as_whole_while`) would have refused it,
  * and discarding the draft. See {@link sameNewAgentDeclaration} for which
  * changes count.
@@ -257,7 +257,7 @@ export const INTERRUPTED_MOVED_ON = "The interrupted work list changed while tha
  *
  * Two presences, and they are exactly what the grounding reads: whether the
  * dialog is declared at all (the `new_agent_dialog` requirement, which selects
- * `close`'s and `open_deck`'s `heard_as_whole_while` lists) and whether its
+ * `close`'s `heard_as_whole_while` list) and whether its
  * form is (`new_agent_form`, which gates the fill rows).
  *
  * **The Rust table parser holds contextual grounding to exactly these two
@@ -1055,8 +1055,6 @@ export function newAnswerLease(): string {
   return String(lastAnswerLease);
 }
 
-/** The command table's row for the deck, whose screen issue #1198 hides by default. */
-const OPEN_DECK_COMMAND = "open_deck";
 
 /**
  * Whose prompt has words in it that nobody has sent yet (PRD #802 D6, rebuilt).
@@ -1787,8 +1785,7 @@ interface VoiceControlPanelProps {
    * Where this panel publishes the context members only IT can serve
    * (PRD #802, the `voice_off` row).
    *
-   * The mirror of `DeckSurface`'s `voiceChannel` and the same mechanism: a
-   * mutable slot read at DISPATCH time, so the host always dispatches through
+   * A mutable slot read at DISPATCH time, so the host always dispatches through
    * this render's closures rather than a copy taken when it last rendered. It
    * points the other way round the screen switch — a screen publishes upward to
    * the shell, and this publishes sideways to the same shell — which is what
@@ -1997,12 +1994,6 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
   const overlappedRef = useRef(false);
   /** PRD #1497 — reading and the app's speech, as declared with an utterance. */
   const declaredReading = (): VoiceReadingStateDto => ({ reading: reader.reader.on, speaking: overlappedRef.current });
-  /* Issue #1198 — the list of what can be said leaves out the deck while the
-     deck is hidden, even from its "elsewhere" half: it is not somewhere else,
-     it is not there. The crate withholds the row from the model as well
-     (`voice::schema::annotate_for`); this covers the overlay's own render,
-     including against an older crate that still lists it as callable. */
-  const showDeck = desktopFeaturesOf(runtime).showDeck;
 
   const [on, setOnState] = useState(false);
   const [phase, setPhaseState] = useState<VoicePhase>("idle");
@@ -4460,10 +4451,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        promise continuation, and the prop captured when the callback was built
        may be a screen the user has already left. */
     void voiceCommands(screenRef.current, directoriesRef.current?.(), newAgentRef.current?.()).then(
-      (commands) => { if (vocabularyRequest.current === mine) setVocabulary({ commands: showDeck ? commands : commands.filter((command) => command.id !== OPEN_DECK_COMMAND) }); },
+      (commands) => { if (vocabularyRequest.current === mine) setVocabulary({ commands }); },
       (cause) => { if (vocabularyRequest.current === mine) setVocabulary({ problem: sentenceOf(cause) }); },
     );
-  }, [showDeck, voiceCommands]);
+  }, [voiceCommands]);
 
   /*
     Escape closes it. The overlay is the one thing this surface puts over the
@@ -5311,8 +5302,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     PRD #802 — publish the members only this surface can serve, so a row naming
     one of them is callable on every screen.
 
-    `DeckSurface`'s own publish is the model and the reasoning is the same:
-    **no dependency array on purpose**, because the object closes over this
+    **No dependency array on purpose**, because the object closes over this
     render's callbacks and a host reading the slot at dispatch time must get the
     last committed ones rather than the first. Nothing dispatches between a
     commit and its effects, so the momentary `undefined` the cleanup leaves is

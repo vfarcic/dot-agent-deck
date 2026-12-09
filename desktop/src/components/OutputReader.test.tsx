@@ -28,9 +28,9 @@ function Sheet({ onClose }: { onClose: () => void }) {
 describe("OutputReader on the overlay stack", () => {
   /** Scenario: Open an agent's Reader from its tile; the rest of the window is inert, voice's "close" closes the reader, and focus goes back to the Reader button with the window live again. */
   it("fences the window and closes on voice's close", () => {
-    render(<><button data-testid="rail">Daemons</button><AgentTile agent={AGENT} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()} onTabChange={vi.fn()}
-      onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} /></>);
+    render(<><button data-testid="rail">Daemons</button><AgentTile agent={AGENT} presentation="tile" mode="live"
+      selected={false} tab="terminal" onSelect={vi.fn()} onTabChange={vi.fn()}
+      onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} /></>);
     const launcher = screen.getByTestId("reader-open-7");
     launcher.focus();
     fireEvent.click(launcher);

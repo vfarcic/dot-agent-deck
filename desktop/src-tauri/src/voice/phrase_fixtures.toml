@@ -542,7 +542,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "open-agent-zoom"
 utterance = "zoom the tester"
-screen = "deck"
+screen = "overview"
 action = "open_agent"
 outcome = "dispatch"
 resolved_agent = "agent-tester"
@@ -551,7 +551,7 @@ resolved_agent = "agent-tester"
 [[fixtures]]
 name = "switch-deck-build-box"
 utterance = "switch deck to the build box"
-screen = "deck"
+screen = "overview"
 action = "switch_deck"
 outcome = "dispatch"
 resolved_deck = "deck-build-box"
@@ -559,7 +559,7 @@ resolved_deck = "deck-build-box"
 [[fixtures]]
 name = "switch-deck-local"
 utterance = "switch deck to local"
-screen = "deck"
+screen = "overview"
 action = "switch_deck"
 outcome = "dispatch"
 resolved_deck = "deck-local"
@@ -569,7 +569,7 @@ resolved_deck = "deck-local"
 [[fixtures]]
 name = "switch-deck-select-all-daemons"
 utterance = "select all daemons"
-screen = "deck"
+screen = "overview"
 action = "switch_deck"
 outcome = "dispatch"
 resolved_deck = "all-daemons"
@@ -593,7 +593,7 @@ resolved_deck = "all-daemons"
 [[fixtures]]
 name = "switch-deck-daemon-to-all"
 utterance = "switch daemon to all"
-screen = "deck"
+screen = "overview"
 action = "switch_deck"
 outcome = "dispatch"
 resolved_deck = "all-daemons"
@@ -636,7 +636,7 @@ tie_may_be_settled = true
 [[fixtures]]
 name = "switch-deck-unknown"
 utterance = "switch deck to the ghost box"
-screen = "deck"
+screen = "overview"
 action = "switch_deck"
 outcome = "param_unresolved"
 
@@ -660,7 +660,7 @@ resolved_agent = "agent-tester"
 [[fixtures]]
 name = "open-agent-by-state"
 utterance = "show me the one that's stuck"
-screen = "deck"
+screen = "overview"
 action = "open_agent"
 outcome = "dispatch"
 resolved_agent = "agent-tester"
@@ -668,7 +668,7 @@ resolved_agent = "agent-tester"
 [[fixtures]]
 name = "open-agent-ambiguous-name"
 utterance = "zoom coder"
-screen = "deck"
+screen = "overview"
 action = "open_agent"
 outcome = "param_ambiguous"
 candidates = ["agent-atlas-one", "agent-atlas-two"]
@@ -690,7 +690,7 @@ resolved_agent = "agent-mercury"
 [[fixtures]]
 name = "open-agent-go-to-dispatcher"
 utterance = "go to the dispatcher"
-screen = "deck"
+screen = "overview"
 fleet = "facets"
 action = "open_agent"
 outcome = "dispatch"
@@ -789,7 +789,7 @@ outcome = "unavailable"
 [[fixtures]]
 name = "open-overview-the-agent-dashboard"
 utterance = "show me the agent dashboard"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "dispatch"
 
@@ -799,7 +799,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "clear-dashboard-filter-show-me-everything"
 utterance = "show me everything"
-screen = "deck"
+screen = "overview"
 action = "clear_dashboard_filter"
 outcome = "dispatch"
 
@@ -813,89 +813,42 @@ outcome = "dispatch"
 [[fixtures]]
 name = "open-overview-running"
 utterance = "which agents are running?"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "dispatch"
 
 [[fixtures]]
 name = "open-overview-attention"
 utterance = "what needs my attention?"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "dispatch"
 
 [[fixtures]]
 name = "open-overview-unavailable"
 utterance = "show me the dashboard"
-# The agent screen: the one rail offers Overview on the deck and the overview
-# alike (#1197), and it is inert only behind an agent's modal pane.
+# The agent screen: the rail offers the dashboard on the overview (#1197), and
+# it is inert only behind an agent's modal pane.
 screen = "agent"
 action = "open_overview"
 outcome = "unavailable"
 
-# These first four `open_deck` fixtures run with the experimental deck shown.
-# The deck-hidden fixtures following them exercise the shipped overview: a
-# bare "go back" routes to `close`, while explicit deck requests resolve to
-# `open_deck` and are refused with the hidden-deck hint.
-[[fixtures]]
-name = "open-deck-back"
-utterance = "go back"
-screen = "overview"
-action = "open_deck"
-outcome = "dispatch"
-
-[[fixtures]]
-name = "open-deck-terminals"
-utterance = "take me back to the terminals"
-screen = "overview"
-action = "open_deck"
-outcome = "dispatch"
-
-[[fixtures]]
-name = "open-deck-panes"
-utterance = "show the panes again"
-screen = "overview"
-action = "open_deck"
-outcome = "dispatch"
-
-[[fixtures]]
-name = "open-deck-unavailable"
-utterance = "take me back to the terminals"
-# The agent screen, for `open-overview-unavailable`'s reason (#1197).
-screen = "agent"
-action = "open_deck"
-outcome = "unavailable"
-
+# A bare "go back" on the dashboard is `close`'s. The name is from when the
+# Daemons screen was hidden behind the experimental flag, before it was
+# removed (2026-12-09).
 [[fixtures]]
 name = "deck-hidden-go-back"
 utterance = "go back"
 screen = "overview"
-deck_hidden = true
 action = "close"
 outcome = "dispatch"
-
-[[fixtures]]
-name = "deck-hidden-back-to-deck"
-utterance = "back to the deck"
-screen = "overview"
-deck_hidden = true
-action = "open_deck"
-outcome = "unavailable"
-
-[[fixtures]]
-name = "deck-hidden-open-deck"
-utterance = "open the deck"
-screen = "overview"
-deck_hidden = true
-action = "open_deck"
-outcome = "unavailable"
 
 # `close` is callable everywhere — the overlay it dismisses can be up on any
 # screen — so its fixtures are spread across the screens rather than probing an
 # availability column that has no false case. The two that matter are the
-# collisions: a bare "go back" on the AGENT screen must reach this row and not
-# `open_deck` (which claims the same phrase for the overview), and "close this"
-# on the deck must still reach this row rather than falling to `none`.
+# collisions: a bare "go back" on the AGENT screen must reach this row, and
+# "close this" on the dashboard must still reach this row rather than falling
+# to `none`.
 
 [[fixtures]]
 name = "close-back"
@@ -919,15 +872,14 @@ action = "close"
 outcome = "dispatch"
 
 [[fixtures]]
-name = "close-from-the-deck"
+name = "close-from-the-dashboard"
 utterance = "close this"
-screen = "deck"
+screen = "overview"
 action = "close"
 outcome = "dispatch"
 
-# PRD #1223, closing audit H1 — over the New agent dialog, `close` and
-# `open_deck` would each unmount it with its form, so there both need the whole
-# utterance. These pin that the plain requests still route and land, and that a
+# PRD #1223, closing audit H1 — over the New agent dialog, `close` would
+# unmount it with its form, so there it needs the whole utterance. These pin that the plain requests still route and land, and that a
 # close word inside a naming request is the naming request.
 [[fixtures]]
 name = "close-the-new-agent-dialog"
@@ -953,14 +905,6 @@ form = true
 action = "name_new_agent"
 outcome = "dispatch"
 dictate_prefix = "name it"
-
-[[fixtures]]
-name = "open-deck-over-the-new-agent-dialog"
-utterance = "go back to the deck"
-screen = "overview"
-form = true
-action = "open_deck"
-outcome = "dispatch"
 
 # Issue #1247 — "cancel" over the dialog CLOSES it, which keeps the form as a
 # draft; only "discard" throws it away. The Discard button's label and its
@@ -1002,7 +946,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "approve-project-commands-on-the-runs-screen"
 utterance = "approve the project commands"
-screen = "deck"
+screen = "overview"
 action = "approve_project_commands"
 outcome = "dispatch"
 
@@ -1034,7 +978,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "remind-star-later-by-the-docs-words"
 utterance = "remind me later"
-screen = "deck"
+screen = "overview"
 action = "remind_star_later"
 outcome = "dispatch"
 
@@ -1063,8 +1007,8 @@ outcome = "dispatch"
 
 # Issue #1263 — the deck field once the dialog is open. Over a dialog with no
 # form yet, and over a live form (where a different deck clears the directory);
-# the field's label said with a deck's name; and the deck screen, where there is
-# no dialog, must say where it works rather than guess.
+# the field's label said with a deck's name; and the dashboard with no dialog
+# open must say where it works rather than guess.
 [[fixtures]]
 name = "choose-deck-in-the-open-dialog"
 utterance = "use the build box deck"
@@ -1105,7 +1049,7 @@ resolved_deck = "deck-build-box"
 [[fixtures]]
 name = "choose-deck-unavailable"
 utterance = "set the new agent's deck to the build box"
-screen = "deck"
+screen = "overview"
 action = "choose_deck"
 outcome = "unavailable"
 
@@ -1113,7 +1057,7 @@ outcome = "unavailable"
 [[fixtures]]
 name = "switch-deck-use-build-box"
 utterance = "use the build box deck"
-screen = "deck"
+screen = "overview"
 action = "switch_deck"
 outcome = "dispatch"
 resolved_deck = "deck-build-box"
@@ -1129,12 +1073,12 @@ action = "name_new_agent"
 outcome = "dispatch"
 dictate_prefix = "name it"
 
-# Settings is exposed only from the deck; overview and agent requests must be unavailable.
-
+# Settings is exposed from the dashboard's rail; agent requests must be
+# unavailable.
 [[fixtures]]
 name = "open-settings-direct"
 utterance = "open settings"
-screen = "deck"
+screen = "overview"
 action = "open_settings"
 outcome = "dispatch"
 
@@ -1149,7 +1093,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "open-settings-api-key"
 utterance = "where do I set my API key?"
-screen = "deck"
+screen = "overview"
 action = "open_settings"
 outcome = "dispatch"
 
@@ -1165,8 +1109,8 @@ outcome = "dispatch"
 [[fixtures]]
 name = "open-settings-deck-collision"
 utterance = "go back to settings"
-# Both rows are callable here since #1197; "back" is `open_deck`'s word on the
-# overview, and "go back to settings" must still reach Settings.
+# Callable here since #1197; a bare "go back" is `close`'s, and "go back to
+# settings" must still reach Settings.
 screen = "overview"
 action = "open_settings"
 outcome = "dispatch"
@@ -1393,7 +1337,7 @@ outcome = "unavailable"
 [[fixtures]]
 name = "no-match-clock"
 utterance = "what time is it?"
-screen = "deck"
+screen = "overview"
 action = "none"
 outcome = "no_match"
 
@@ -1408,7 +1352,7 @@ outcome = "no_match"
 [[fixtures]]
 name = "voice-off-plain"
 utterance = "voice off"
-screen = "deck"
+screen = "overview"
 action = "voice_off"
 outcome = "dispatch"
 
@@ -1435,7 +1379,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "list-commands-what-can-i-say"
 utterance = "what can I say?"
-screen = "deck"
+screen = "overview"
 action = "list_commands"
 outcome = "dispatch"
 
@@ -1456,7 +1400,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "list-commands-what-can-you-do"
 utterance = "what can you do?"
-screen = "deck"
+screen = "overview"
 action = "list_commands"
 outcome = "dispatch"
 
@@ -1507,7 +1451,7 @@ dictate_prefix = "ask it to"
 [[fixtures]]
 name = "dictate-unavailable"
 utterance = "let's write a prompt run the login tests"
-screen = "deck"
+screen = "overview"
 action = "dictate_to_agent"
 outcome = "unavailable"
 
@@ -1655,7 +1599,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "dictation-off-unavailable"
 utterance = "type off"
-screen = "deck"
+screen = "overview"
 action = "dictation_off"
 outcome = "unavailable"
 
@@ -1868,7 +1812,7 @@ outcome = "dispatch"
 # so these pin the whole pipeline's answer for the phrasings users say. None of
 # the three has `screens` (decision 2 of 2026-10-09): "reading on" and "reading
 # off" flip the Settings switch from any screen, so each is pinned on the
-# overview and the deck as well as in an agent's pane.
+# overview as well as in an agent's pane.
 [[fixtures]]
 name = "reading-on"
 utterance = "reading on"
@@ -1891,9 +1835,9 @@ action = "reading_on"
 outcome = "dispatch"
 
 [[fixtures]]
-name = "reading-on-on-the-deck"
+name = "reading-on-on-the-dashboard"
 utterance = "Reading on."
-screen = "deck"
+screen = "overview"
 action = "reading_on"
 outcome = "dispatch"
 
@@ -1912,9 +1856,9 @@ action = "reading_off"
 outcome = "dispatch"
 
 [[fixtures]]
-name = "reading-off-on-the-deck"
+name = "reading-off-on-the-dashboard"
 utterance = "reading off"
-screen = "deck"
+screen = "overview"
 action = "reading_off"
 outcome = "dispatch"
 
@@ -2351,8 +2295,8 @@ outcome = "unavailable"
 
 # PRD #1223 — `open_new_agent`, the first row with a `deck_ref` and the first
 # optional param. The bare phrase must open the dialog; a named deck must
-# resolve against the planted fleet; and the deck screen must say where the
-# dialog lives rather than guess.
+# resolve against the planted fleet; and a pull request page must say where
+# the dialog lives rather than guess.
 #
 # These fixtures, and the six other deck-less openers below, used to assert
 # `no_deck = true` — nothing preselected. That held only because reference
@@ -2422,7 +2366,7 @@ names_unavailable_deck = true
 [[fixtures]]
 name = "open-new-agent-unavailable"
 utterance = "start a new agent"
-screen = "deck"
+screen = "pull_request"
 action = "open_new_agent"
 outcome = "unavailable"
 
@@ -2825,12 +2769,12 @@ resolved_agent = "agent-tester"
 [[fixtures]]
 name = "stop-agent-unavailable"
 utterance = "stop the reviewer"
-screen = "deck"
+screen = "pull_request"
 action = "stop_agent"
 outcome = "unavailable"
 
 # PRD #2119: Generate config opens a Yes/No confirmation for the named agent;
-# the agent screen offers it too, and the deck screen does not.
+# the agent screen offers it too, and a pull request page does not.
 [[fixtures]]
 name = "generate-config-with-the-tester"
 utterance = "generate config with the tester"
@@ -2842,42 +2786,8 @@ resolved_agent = "agent-tester"
 [[fixtures]]
 name = "generate-config-unavailable"
 utterance = "generate config with the tester"
-screen = "deck"
+screen = "pull_request"
 action = "generate_config"
-outcome = "unavailable"
-
-# Issue #2148: Retry and Cancel on a deck message waiting on the user, by the
-# agent it was sent to, on the Daemons screen where the tiles list them. Each
-# opens a confirmation; the dashboard draws no deck message.
-[[fixtures]]
-name = "retry-inbox-message-to-the-tester"
-utterance = "retry the message to the tester"
-screen = "deck"
-action = "retry_inbox_message"
-outcome = "dispatch"
-resolved_agent = "agent-tester"
-
-[[fixtures]]
-name = "retry-inbox-message-resend"
-utterance = "resend the tester's deck message"
-screen = "deck"
-action = "retry_inbox_message"
-outcome = "dispatch"
-resolved_agent = "agent-tester"
-
-[[fixtures]]
-name = "cancel-inbox-message-to-the-tester"
-utterance = "cancel the message to the tester"
-screen = "deck"
-action = "cancel_inbox_message"
-outcome = "dispatch"
-resolved_agent = "agent-tester"
-
-[[fixtures]]
-name = "cancel-inbox-message-unavailable"
-utterance = "cancel the message to the tester"
-screen = "overview"
-action = "cancel_inbox_message"
 outcome = "unavailable"
 
 [[fixtures]]
@@ -3057,14 +2967,6 @@ form = true
 action = "close"
 outcome = "dispatch"
 
-[[fixtures]]
-name = "open-deck-show-me-over-the-new-agent-dialog"
-utterance = "show me the deck"
-screen = "overview"
-form = true
-action = "open_deck"
-outcome = "dispatch"
-
 # PRD #1223 — a control's visible label is part of its voice vocabulary. Reading
 # a button aloud is the most natural thing a user can do, so each of these is a
 # label on the New agent dialog or the overview, said as it is written, and must
@@ -3122,13 +3024,6 @@ name = "new-agent-button-label"
 utterance = "New agent"
 screen = "overview"
 action = "open_new_agent"
-outcome = "dispatch"
-
-[[fixtures]]
-name = "open-deck-button-label"
-utterance = "Open deck"
-screen = "overview"
-action = "open_deck"
 outcome = "dispatch"
 
 [[fixtures]]
@@ -3190,9 +3085,8 @@ outcome = "dispatch"
 
 # PR #1451 round 3, change 4 — turning the page of a list voice shows a page
 # at a time. The rows need no declaration (the app answers "nothing pages"
-# itself), so they are callable on the dashboard and the Daemons screen and
-# never over an agent's pane. A "go back" that names a page is a page turn; a
-# "go back" that names a screen is not.
+# itself), so they are callable on the dashboard and never over an agent's
+# pane. A "go back" that names a page is a page turn.
 [[fixtures]]
 name = "next-page"
 utterance = "next page"
@@ -3203,7 +3097,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "next-page-go-to-the-next-page"
 utterance = "Go to the next page."
-screen = "deck"
+screen = "overview"
 action = "next_page"
 outcome = "dispatch"
 
@@ -3220,13 +3114,6 @@ name = "previous-page-go-back-a-page"
 utterance = "go back a page"
 screen = "overview"
 action = "previous_page"
-outcome = "dispatch"
-
-[[fixtures]]
-name = "page-turn-negative-back-to-the-daemons-is-a-screen"
-utterance = "go back to the daemons"
-screen = "overview"
-action = "open_deck"
 outcome = "dispatch"
 
 [[fixtures]]
@@ -3411,7 +3298,7 @@ resolved_agent_type = "codex"
 [[fixtures]]
 name = "dashboard-filter-agents-on-build-box"
 utterance = "show the agents on build box"
-screen = "deck"
+screen = "overview"
 action = "filter_dashboard"
 outcome = "dispatch"
 resolved_deck = "deck-build-box"
@@ -3481,13 +3368,6 @@ action = "clear_dashboard_filter"
 outcome = "dispatch"
 
 [[fixtures]]
-name = "dashboard-clear-show-everything-from-the-daemons-screen"
-utterance = "show everything"
-screen = "deck"
-action = "clear_dashboard_filter"
-outcome = "dispatch"
-
-[[fixtures]]
 name = "dashboard-clear-show-all-agents"
 utterance = "show all agents"
 screen = "overview"
@@ -3526,7 +3406,7 @@ resolved_agent = "agent-tester"
 [[fixtures]]
 name = "dashboard-filter-control-show-the-dashboard"
 utterance = "show the dashboard"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "dispatch"
 
@@ -3537,8 +3417,8 @@ outcome = "dispatch"
 # On the dashboard with no agent named it asks which of the planted fleet's
 # four, each offered as a choice (`open-pr-on-the-dashboard-asks-which-agent`,
 # which replaced the refusal this case got while `open_pr` was the agent
-# screen's alone). The negatives: the PR does not open from the Daemons screen,
-# and the hand-off has nothing to hand off with no PR open.
+# screen's alone). The negatives: the PR does not open over a pull request
+# page, and the hand-off has nothing to hand off with no PR open.
 [[fixtures]]
 name = "open-pr"
 utterance = "open the PR"
@@ -3595,20 +3475,20 @@ outcome = "dispatch"
 resolved_agent = "agent-reviewer"
 
 [[fixtures]]
-name = "open-pr-unavailable-on-the-daemons-screen"
+name = "open-pr-unavailable-on-the-pull-request-page"
 utterance = "open the PR"
-screen = "deck"
+screen = "pull_request"
 action = "open_pr"
 outcome = "unavailable"
 
 # An agent's PR by its number ("open the PR for agent 3") is answered on the
 # dashboard from the numbered list (`voice::numbers`, PullRequest) and never
-# reaches the model there. On the Daemons screen, whose tiles are numbered too,
-# the webview leaves it to the model, which refuses it like any other `open_pr`.
+# reaches the model there. Over a pull request page the webview leaves it to
+# the model, which refuses it like any other `open_pr`.
 [[fixtures]]
-name = "open-pr-by-agent-number-unavailable-on-the-daemons-screen"
+name = "open-pr-by-agent-number-unavailable-on-the-pull-request-page"
 utterance = "open the PR for agent 1"
-screen = "deck"
+screen = "pull_request"
 action = "open_pr"
 outcome = "unavailable"
 
@@ -3683,7 +3563,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "chain-overview-then-tester"
 utterance = "open the overview and then the tester"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "chain"
 steps = ["open_overview", "open_agent"]
@@ -3691,7 +3571,7 @@ steps = ["open_overview", "open_agent"]
 [[fixtures]]
 name = "chain-dashboard-then-reviewer"
 utterance = "show the dashboard then open the reviewer"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "chain"
 steps = ["open_overview", "open_agent"]

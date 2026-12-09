@@ -736,7 +736,7 @@ pub(crate) mod tests {
     use crate::voice::{DesktopAgent, Transcript};
 
     fn commands() -> Vec<AnnotatedCommand> {
-        annotate(table(), Screen::Deck)
+        annotate(table(), Screen::Overview)
     }
 
     // -- the enum and the param union --------------------------------------
@@ -752,7 +752,6 @@ pub(crate) mod tests {
                 "open_overview".to_string(),
                 "filter_dashboard".to_string(),
                 "clear_dashboard_filter".to_string(),
-                "open_deck".to_string(),
                 "close".to_string(),
                 "open_settings".to_string(),
                 "add_daemon".to_string(),
@@ -816,8 +815,6 @@ pub(crate) mod tests {
                 "stop_agent".to_string(),
                 "generate_config".to_string(),
                 "close_orchestration".to_string(),
-                "retry_inbox_message".to_string(),
-                "cancel_inbox_message".to_string(),
                 "set_overview_mode".to_string(),
                 "refresh_fleet_view".to_string(),
                 "press_fleet_control".to_string(),
@@ -940,7 +937,7 @@ pub(crate) mod tests {
         .join("\n");
         let parsed = crate::voice::table::CommandTable::parse(&source).expect("parses");
         assert_eq!(
-            param_names(&annotate(&parsed, Screen::Deck)),
+            param_names(&annotate(&parsed, Screen::Overview)),
             vec!["agent".to_string()]
         );
     }
@@ -1730,8 +1727,8 @@ pub(crate) mod tests {
 
     #[test]
     fn voice_prompt_extracts_a_bare_fence_with_no_info_string() {
-        let extracted = answer("```\n{\"action\":\"open_deck\"}\n```");
-        assert_eq!(extracted.action, "open_deck");
+        let extracted = answer("```\n{\"action\":\"open_overview\"}\n```");
+        assert_eq!(extracted.action, "open_overview");
     }
 
     #[test]
@@ -1761,9 +1758,9 @@ pub(crate) mod tests {
         // answer, and one of them could parse.
         let extracted = answer(concat!(
             "{\"action\":\"init\",\"params\":{}}\n",
-            "```json\n{\"action\":\"open_deck\"}\n```\n"
+            "```json\n{\"action\":\"open_overview\"}\n```\n"
         ));
-        assert_eq!(extracted.action, "open_deck");
+        assert_eq!(extracted.action, "open_overview");
     }
 
     #[test]
@@ -1777,14 +1774,14 @@ pub(crate) mod tests {
 
     #[test]
     fn voice_prompt_tolerates_trailing_prose_after_the_object() {
-        let extracted = answer("{\"action\":\"open_deck\"}\n\nHope that helps!");
-        assert_eq!(extracted.action, "open_deck");
+        let extracted = answer("{\"action\":\"open_overview\"}\n\nHope that helps!");
+        assert_eq!(extracted.action, "open_overview");
     }
 
     #[test]
     fn voice_prompt_reads_an_unclosed_fence_by_falling_back_to_the_scan() {
-        let extracted = answer("```json\n{\"action\":\"open_deck\"}");
-        assert_eq!(extracted.action, "open_deck");
+        let extracted = answer("```json\n{\"action\":\"open_overview\"}");
+        assert_eq!(extracted.action, "open_overview");
     }
 
     #[test]
@@ -1801,7 +1798,7 @@ pub(crate) mod tests {
             Err(ExtractError::NoAnswer)
         );
         assert_eq!(
-            extract_answer("{\"action\": \"open_deck\""),
+            extract_answer("{\"action\": \"open_overview\""),
             Err(ExtractError::NoAnswer)
         );
         assert_eq!(
@@ -1837,14 +1834,14 @@ pub(crate) mod tests {
         // about to produce one, and the scan must not spend the whole output
         // proving it.
         let mut flood = "{\"noise\":1}\n".repeat(MAX_JSON_CANDIDATES * 4);
-        flood.push_str("{\"action\":\"open_deck\"}");
+        flood.push_str("{\"action\":\"open_overview\"}");
         assert_eq!(extract_answer(&flood), Err(ExtractError::NoAnswer));
     }
 
     #[test]
     fn voice_prompt_scan_is_bounded_against_a_flood_of_bytes() {
         let mut flood = "x".repeat(MAX_SCAN_BYTES + 16);
-        flood.push_str("{\"action\":\"open_deck\"}");
+        flood.push_str("{\"action\":\"open_overview\"}");
         assert_eq!(extract_answer(&flood), Err(ExtractError::NoAnswer));
     }
 
@@ -1854,7 +1851,7 @@ pub(crate) mod tests {
         // three-byte character. A banner in any non-ASCII language is exactly
         // this input.
         let mut flood = "\u{2026}".repeat(MAX_SCAN_BYTES); // 3 bytes each
-        flood.push_str("{\"action\":\"open_deck\"}");
+        flood.push_str("{\"action\":\"open_overview\"}");
         assert_eq!(extract_answer(&flood), Err(ExtractError::NoAnswer));
         assert!(window(&flood).len() <= MAX_SCAN_BYTES);
         assert!(flood.is_char_boundary(window(&flood).len()));
@@ -1864,7 +1861,7 @@ pub(crate) mod tests {
     fn voice_prompt_extraction_survives_multibyte_output() {
         // `char_indices` rather than `find('{')` in a byte loop: a banner in
         // any language must not put the scan on a non-boundary.
-        let extracted = answer("……… ⟨banner⟩ …\n{\"action\":\"open_deck\"}");
-        assert_eq!(extracted.action, "open_deck");
+        let extracted = answer("……… ⟨banner⟩ …\n{\"action\":\"open_overview\"}");
+        assert_eq!(extracted.action, "open_overview");
     }
 }

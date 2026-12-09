@@ -351,7 +351,7 @@ export function suggestOrchestrationName(basename: string, liveTitles: readonly 
 /**
  * Whether `name` is a run title the desktop crate will pass on — the same test
  * as the daemon's `is_valid_display_name` (`src/agent_pty.rs`), which
- * `activate_orchestration_action` applies before any deck is contacted: not empty, at
+ * `validate_orchestration_start` applies before any deck is contacted: not empty, at
  * most 128 UTF-8 BYTES, no C0 control byte or DEL, and no bidi formatting mark
  * (`is_bidi_format_char`). A sheet that checks this can refuse a name where it
  * is typed rather than after a confirmation dialog (issue #1044).

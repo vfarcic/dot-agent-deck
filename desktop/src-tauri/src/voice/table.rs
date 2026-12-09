@@ -24,7 +24,7 @@ pub const TABLE_SOURCE: &str = include_str!("commands.toml");
 /// id is refused by [`TableError::ReservedId`].
 pub const NO_MATCH_ACTION: &str = "none";
 
-/// Which top-level surface is in front — the three `DeckView` kinds in
+/// Which top-level surface is in front — the two `DeckView` kinds in
 /// `desktop/src/types.ts`, the in-app pull request browser (PRD #1401), and
 /// the closed set the `screens` column draws from.
 ///
@@ -43,24 +43,17 @@ pub const NO_MATCH_ACTION: &str = "none";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Screen {
-    Deck,
     Overview,
     Agent,
-    /// The in-app pull request browser, open over one of the three above.
+    /// The in-app pull request browser, open over one of the two above.
     PullRequest,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 4] = [
-        Screen::Deck,
-        Screen::Overview,
-        Screen::Agent,
-        Screen::PullRequest,
-    ];
+    pub const ALL: [Screen; 3] = [Screen::Overview, Screen::Agent, Screen::PullRequest];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Screen::Deck => "deck",
             Screen::Overview => "overview",
             Screen::Agent => "agent",
             Screen::PullRequest => "pull_request",
@@ -499,8 +492,8 @@ pub struct CommandRow {
     pub meaning: Meaning,
     /// The context in which a reversible row is read as strictly as an
     /// irreversible one — the `whole_while` column (PRD #1223, closing audit
-    /// H1, kept by PRD #1733). `None` for every row but `open_deck` and
-    /// `close`, both keyed on the New agent dialog. See
+    /// H1, kept by PRD #1733). `None` for every row but `close`, keyed on the
+    /// New agent dialog. See
     /// [`CommandRow::meaning_for`].
     pub whole_while: Option<Requirement>,
     /// A refuse-only guard: the transcript must contain one of these, or a
@@ -1075,7 +1068,7 @@ pub enum TableError {
     MissingInvoke { id: String },
     /// A row missing one of the other required columns.
     MissingField { id: String, field: &'static str },
-    /// A `screens` entry that is not one of the three `DeckView` kinds.
+    /// A `screens` entry that is not one of the [`Screen`] kinds.
     UnknownScreen { id: String, screen: String },
     /// A `requires` entry outside the closed [`Requirement`] set.
     UnknownRequirement { id: String, requirement: String },
@@ -1329,8 +1322,7 @@ const OVERVIEW_MODE_ASKS_TO_WITHOUT_FLEET: &str =
 ///
 /// `show_fleet_view` is an argument rather than a read of the flag, so the
 /// command seams in `lib.rs` are where `features::show_desktop_fleet_view()`
-/// is called (CLAUDE.md rule 9: gate at the seam), as [`super::schema::hidden_by_flag`]
-/// takes `show_deck`. With it on this is [`table`], unchanged. With it off it
+/// is called (CLAUDE.md rule 9: gate at the seam). With it on this is [`table`], unchanged. With it off it
 /// is the table a build without the Fleet view had: no [`FLEET_VIEW_ROWS`],
 /// and [`OVERVIEW_MODE_ROW`] describing two views, with every row's
 /// [`CommandRow::offers_fleet_view`] false. It is a presentation gate: it
@@ -1370,8 +1362,8 @@ mod tests {
             "id = \"open_agent\"",
             "description = \"Open one agent.\"",
             "invoke = \"openAgent\"",
-            "screens = [\"deck\"]",
-            "unavailable_hint = \"it works from the deck\"",
+            "screens = [\"overview\"]",
+            "unavailable_hint = \"it works from the dashboard\"",
             "report = \"Opening {agent}.\"",
             "asks_to = \"open an agent\"",
             "try_saying = \"open {agent}\"",
@@ -1415,29 +1407,20 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("open_agent", "openAgent", vec!["deck", "overview"]),
-                ("open_overview", "openOverview", vec!["deck", "overview"]),
-                (
-                    "filter_dashboard",
-                    "filterDashboard",
-                    vec!["deck", "overview"]
-                ),
+                ("open_agent", "openAgent", vec!["overview"]),
+                ("open_overview", "openOverview", vec!["overview"]),
+                ("filter_dashboard", "filterDashboard", vec!["overview"]),
                 // No screens: clearing the filter shows the whole dashboard
                 // from wherever it is said (issue #1496).
                 ("clear_dashboard_filter", "clearDashboardFilter", vec![]),
-                ("open_deck", "openDeck", vec!["deck", "overview"]),
                 // No screens: callable everywhere. `close` is here because the
                 // voice surface's own overlay can be up on any of the three and
                 // `screens` cannot express "an overlay is open"; the precedence
                 // between that overlay and an agent pane is decided at dispatch.
                 ("close", "closeTopmost", vec![]),
-                ("open_settings", "openSettings", vec!["deck", "overview"]),
-                ("add_daemon", "addDaemon", vec!["deck", "overview"]),
-                (
-                    "add_deck_with_agent",
-                    "addDeckWithAgent",
-                    vec!["deck", "overview"]
-                ),
+                ("open_settings", "openSettings", vec!["overview"]),
+                ("add_daemon", "addDaemon", vec!["overview"]),
+                ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
                 (
                     "show_dashboard_counters",
@@ -1490,7 +1473,7 @@ mod tests {
                     vec!["overview"]
                 ),
                 ("send_saved_task", "sendSavedTask", vec!["overview"]),
-                ("switch_deck", "switchDeck", vec!["deck", "overview"]),
+                ("switch_deck", "switchDeck", vec!["overview"]),
                 // No screens: see the row's own comment — stopping must never
                 // be unavailable.
                 ("voice_off", "stopVoice", vec![]),
@@ -1528,8 +1511,8 @@ mod tests {
                 ),
                 // Turning the page of a list shown a page at a time while
                 // voice is on (PR #1451 round 3, change 4).
-                ("next_page", "nextPage", vec!["deck", "overview"]),
-                ("previous_page", "previousPage", vec!["deck", "overview"]),
+                ("next_page", "nextPage", vec!["overview"]),
+                ("previous_page", "previousPage", vec!["overview"]),
                 // Scrolling the agent dashboard, which no longer pages (issue
                 // #1492) — `overview`, plus `requires = ["new_agent_dialog_closed"]`.
                 // PRD #1401: and the page of a pull request open in the app.
@@ -1583,50 +1566,50 @@ mod tests {
                 (
                     "approve_project_commands",
                     "approveProjectCommands",
-                    vec!["deck", "overview", "agent", "pull_request"],
+                    vec!["overview", "agent", "pull_request"],
                 ),
                 // PRD #1886: the stop-deck question's two answers, on every
                 // screen it opens over.
                 (
                     "keep_deck_stop_to_me",
                     "keepDeckStopToMe",
-                    vec!["deck", "overview", "agent", "pull_request"],
+                    vec!["overview", "agent", "pull_request"],
                 ),
                 (
                     "let_agents_stop_deck",
                     "letAgentsStopDeck",
-                    vec!["deck", "overview", "agent", "pull_request"],
+                    vec!["overview", "agent", "pull_request"],
                 ),
                 // Issue #2511: the "approval waiting" marker's click.
                 (
                     "show_approval_request",
                     "showApprovalRequest",
-                    vec!["deck", "overview", "agent", "pull_request"],
+                    vec!["overview", "agent", "pull_request"],
                 ),
                 // PRD #2174: the star reminder's three buttons, on every
                 // screen the app opens on.
-                ("star_repo", "starRepo", vec!["deck", "overview", "agent"]),
+                ("star_repo", "starRepo", vec!["overview", "agent"]),
                 (
                     "remind_star_later",
                     "remindStarLater",
-                    vec!["deck", "overview", "agent"]
+                    vec!["overview", "agent"]
                 ),
                 (
                     "dismiss_star_prompt",
                     "dismissStarPrompt",
-                    vec!["deck", "overview", "agent"]
+                    vec!["overview", "agent"]
                 ),
                 // PRD #211: the Antigravity notice's two rows, on the star
                 // reminder's screens (its Later is `close`).
                 (
                     "open_antigravity_issues",
                     "openAntigravityIssues",
-                    vec!["deck", "overview", "agent"]
+                    vec!["overview", "agent"]
                 ),
                 (
                     "dismiss_antigravity_notice",
                     "dismissAntigravityNotice",
-                    vec!["deck", "overview", "agent"]
+                    vec!["overview", "agent"]
                 ),
                 // PRD #802 D5's set: each only opens a confirmation.
                 ("stop_agent", "confirmStopAgent", vec!["overview", "agent"]),
@@ -1640,18 +1623,7 @@ mod tests {
                     "confirmCloseOrchestration",
                     vec!["overview"]
                 ),
-                // Issue #2148: Retry and Cancel on a deck message, on the
-                // Daemons screen. Each only opens a confirmation.
-                (
-                    "retry_inbox_message",
-                    "confirmRetryInboxMessage",
-                    vec!["deck"]
-                ),
-                (
-                    "cancel_inbox_message",
-                    "confirmCancelInboxMessage",
-                    vec!["deck"]
-                ), // PRD #2374: the agent cards, on the dashboard and, since PR #2491, the agent pane.
+                // PRD #2374: the agent cards, on the dashboard and, since PR #2491, the agent pane.
                 ("set_overview_mode", "setOverviewMode", vec!["overview"]),
                 // PRD #2557: the Fleet view's Refresh and its buttons.
                 ("refresh_fleet_view", "refreshFleetView", vec!["overview"]),
@@ -1968,7 +1940,7 @@ mod tests {
         let row = &table.rows()[0];
         assert_eq!(row.id, "open_agent");
         assert_eq!(row.invoke, "openAgent");
-        assert_eq!(row.screens, vec![Screen::Deck]);
+        assert_eq!(row.screens, vec![Screen::Overview]);
         assert_eq!(row.params.len(), 1);
     }
 
@@ -1983,7 +1955,7 @@ mod tests {
 
     #[test]
     fn voice_table_rejects_a_wrongly_typed_value() {
-        let source = one_row().replace("screens = [\"deck\"]", "screens = \"deck\"");
+        let source = one_row().replace("screens = [\"overview\"]", "screens = \"overview\"");
         let error = CommandTable::parse(&source).expect_err("refused");
         assert!(
             matches!(error, TableError::Malformed { .. }),
@@ -2064,7 +2036,7 @@ mod tests {
         for (line, field) in [
             ("description = \"Open one agent.\"\n", "description"),
             (
-                "unavailable_hint = \"it works from the deck\"\n",
+                "unavailable_hint = \"it works from the dashboard\"\n",
                 "unavailable_hint",
             ),
             ("report = \"Opening {agent}.\"\n", "report"),
@@ -2085,17 +2057,23 @@ mod tests {
 
     #[test]
     fn voice_table_rejects_an_unknown_screen() {
-        let source =
-            one_row().replace("screens = [\"deck\"]", "screens = [\"deck\", \"settings\"]");
-        let error = CommandTable::parse(&source).expect_err("refused");
-        assert_eq!(
-            error,
-            TableError::UnknownScreen {
-                id: "open_agent".to_string(),
-                screen: "settings".to_string(),
-            }
-        );
-        assert!(error.to_string().contains("`deck`, `overview`, `agent`"));
+        // `deck`, the Daemons screen's, was a screen until that screen was
+        // removed (2026-12-09); a table still naming it is refused.
+        for unknown in ["settings", "deck"] {
+            let source = one_row().replace(
+                "screens = [\"overview\"]",
+                &format!("screens = [\"overview\", \"{unknown}\"]"),
+            );
+            let error = CommandTable::parse(&source).expect_err("refused");
+            assert_eq!(
+                error,
+                TableError::UnknownScreen {
+                    id: "open_agent".to_string(),
+                    screen: unknown.to_string(),
+                }
+            );
+            assert!(error.to_string().contains("`overview`, `agent`"));
+        }
     }
 
     #[test]
@@ -2442,9 +2420,8 @@ mod tests {
     }
 
     /// The rows read more strictly in a declared context (PRD #1223, closing
-    /// audit H1), pinned with the context: `open_deck` and `close`, over the
-    /// New agent dialog — the two rows whose dispatch unmounts it — and
-    /// nothing else.
+    /// audit H1), pinned with the context: `close`, over the New agent dialog
+    /// — the row whose dispatch unmounts it — and nothing else.
     #[test]
     fn voice_table_context_grounded_rows_are_the_deliberate_set() {
         let contextual: Vec<(&str, Requirement)> = super::table()
@@ -2452,13 +2429,7 @@ mod tests {
             .iter()
             .filter_map(|row| row.whole_while.map(|requires| (row.id.as_str(), requires)))
             .collect();
-        assert_eq!(
-            contextual,
-            vec![
-                ("open_deck", Requirement::NewAgentDialog),
-                ("close", Requirement::NewAgentDialog),
-            ]
-        );
+        assert_eq!(contextual, vec![("close", Requirement::NewAgentDialog)]);
         let close = super::table().row("close").expect("row");
         let dialog = VoiceNewAgent { form: None };
         assert_eq!(
@@ -2585,14 +2556,14 @@ mod tests {
     fn voice_table_callable_on_reads_screens() {
         let table = CommandTable::parse(&one_row()).expect("parses");
         let row = &table.rows()[0];
-        assert!(row.callable_on(Screen::Deck));
-        assert!(!row.callable_on(Screen::Overview));
+        assert!(row.callable_on(Screen::Overview));
         assert!(!row.callable_on(Screen::Agent));
+        assert!(!row.callable_on(Screen::PullRequest));
     }
 
     #[test]
     fn voice_table_absent_screens_is_callable_everywhere() {
-        let source = one_row().replace("screens = [\"deck\"]\n", "");
+        let source = one_row().replace("screens = [\"overview\"]\n", "");
         let table = CommandTable::parse(&source).expect("parses");
         let row = &table.rows()[0];
         assert!(row.screens.is_empty());
@@ -2603,7 +2574,7 @@ mod tests {
 
     #[test]
     fn voice_table_empty_screens_is_callable_everywhere() {
-        let source = one_row().replace("screens = [\"deck\"]", "screens = []");
+        let source = one_row().replace("screens = [\"overview\"]", "screens = []");
         let table = CommandTable::parse(&source).expect("parses");
         let row = &table.rows()[0];
         for screen in Screen::ALL {
@@ -2657,6 +2628,14 @@ mod tests {
                 "reading_on",
                 "reading_off",
                 "hush_reading",
+                // Issue #1492 / #1673 / PRD #1401: the scrolls run on the
+                // dashboard, in an agent's pane and over a pull request page,
+                // which since the Daemons screen's removal (2026-12-09) is
+                // every screen.
+                "scroll_down",
+                "scroll_up",
+                "scroll_to_top",
+                "scroll_to_bottom",
                 // Issue #2511: the "approval waiting" marker shows over every
                 // screen, and the review it opens is answered where it opens.
                 "approve_project_commands",
@@ -2683,33 +2662,29 @@ mod tests {
 
     #[test]
     fn voice_table_the_go_back_claims_stay_scoped_to_the_bare_phrase() {
-        // Two rows claim the phrase "go back" for their own screen, and each
-        // scopes its claim to the BARE form with the word `bare`. That word is
-        // what keeps `open-settings-deck-collision` — "go back to settings" on
-        // the overview, where the answer is the NOT-callable `open_settings` —
-        // out of the callability tie-break's reach, since `open_deck` is
-        // callable there and claims the phrase (see `schema::TOOL_INSTRUCTIONS`).
+        // `close` claims the phrase "go back", and scopes its claim to the BARE
+        // form with the word `bare`. That word is what keeps
+        // `open-settings-deck-collision` — "go back to settings" — `open_settings`'s
+        // rather than a close (see `schema::TOOL_INSTRUCTIONS`).
         //
         // Pinned here rather than left to the phrase fixtures because no test
         // sends those to a model since issue #2138, and the live tests that
         // remain need a credential and run in no CI.
-        for id in ["open_deck", "close"] {
-            let row = super::table().row(id).expect("a shipped row");
-            assert!(
-                row.description.contains("\"go back\""),
-                "`{id}` stopped claiming the phrase: {}",
-                row.description
-            );
-            assert!(
-                row.description.contains("bare \"go back\""),
-                "`{id}` claims \"go back\" unscoped — the word `bare` is what keeps open-settings-deck-collision off the tie-break: {}",
-                row.description
-            );
-        }
+        let row = super::table().row("close").expect("a shipped row");
+        assert!(
+            row.description.contains("\"go back\""),
+            "`close` stopped claiming the phrase: {}",
+            row.description
+        );
+        assert!(
+            row.description.contains("bare \"go back\""),
+            "`close` claims \"go back\" unscoped — the word `bare` is what keeps open-settings-deck-collision a settings request: {}",
+            row.description
+        );
     }
 
     /// Scenario: load the shipped table and check which actions can be used
-    /// from each screen, including deck switching from the two base screens.
+    /// from each screen, including daemon switching from the agent dashboard.
     #[test]
     fn voice_table_callable_per_screen_for_the_shipped_rows() {
         let table = super::table();
@@ -2724,46 +2699,6 @@ mod tests {
                 .map(|row| row.id.as_str())
                 .collect::<Vec<_>>()
         };
-        // The shared rail exposes Overview, Deck, and Settings from either
-        // base screen, so the voice rows are callable from both.
-        assert_eq!(
-            callable(Screen::Deck),
-            vec![
-                "open_agent",
-                "open_overview",
-                "filter_dashboard",
-                "clear_dashboard_filter",
-                "open_deck",
-                "close",
-                "open_settings",
-                "add_daemon",
-                "add_deck_with_agent",
-                "switch_deck",
-                "voice_off",
-                "list_commands",
-                "reading_on",
-                "reading_off",
-                "hush_reading",
-                "next_page",
-                "previous_page",
-                // PRD #1885: the review dialog's approve, where it opens (the
-                // Runs screen); with none open the app says so.
-                "approve_project_commands",
-                // Issue #2511: the "approval waiting" marker's click.
-                "show_approval_request",
-                // PRD #2174: the star reminder's buttons; with none showing
-                // the app says so.
-                "star_repo",
-                "remind_star_later",
-                "dismiss_star_prompt",
-                "open_antigravity_issues",
-                "dismiss_antigravity_notice",
-                // Issue #2148: Retry and Cancel on a deck message, where the
-                // tiles list the messages. Each only opens a confirmation.
-                "retry_inbox_message",
-                "cancel_inbox_message"
-            ]
-        );
         assert_eq!(
             callable(Screen::Overview),
             vec![
@@ -2771,7 +2706,6 @@ mod tests {
                 "open_overview",
                 "filter_dashboard",
                 "clear_dashboard_filter",
-                "open_deck",
                 "close",
                 "open_settings",
                 "add_daemon",
@@ -2982,7 +2916,7 @@ mod tests {
             );
             assert_eq!(row.meaning, Meaning::Asks, "{}", row.id);
         }
-        for screen in [Screen::Deck, Screen::Overview, Screen::Agent] {
+        for screen in [Screen::Overview, Screen::Agent] {
             assert!(
                 clear.callable(screen, None, None),
                 "clear the filter must work on {screen:?}"
@@ -3070,7 +3004,9 @@ mod tests {
             assert_eq!(Screen::parse(screen.as_str()), Some(screen));
         }
         assert_eq!(Screen::parse("settings"), None);
-        assert_eq!(Screen::parse("Deck"), None);
+        assert_eq!(Screen::parse("Overview"), None);
+        // The Daemons screen's, removed 2026-12-09.
+        assert_eq!(Screen::parse("deck"), None);
     }
 
     #[test]
@@ -3115,7 +3051,7 @@ mod tests {
         assert_eq!(row.invoke, "switchDeck");
         // "Showing" remains true when the selected deck was already active.
         assert_eq!(row.report, "Showing {deck}.");
-        assert_eq!(row.screens, vec![Screen::Deck, Screen::Overview]);
+        assert_eq!(row.screens, vec![Screen::Overview]);
         assert_eq!(
             row.params,
             vec![ParamSpec {
@@ -3124,7 +3060,6 @@ mod tests {
                 optional: false,
             }]
         );
-        assert!(row.callable(Screen::Deck, None, None));
         assert!(row.callable(Screen::Overview, None, None));
         assert!(!row.callable(Screen::Agent, None, None));
     }
@@ -3345,7 +3280,6 @@ mod tests {
                 "{id}"
             );
             assert!(row.callable(Screen::Overview, None, Some(&live)), "{id}");
-            assert!(!row.callable(Screen::Deck, None, Some(&live)), "{id}");
             assert!(!row.callable(Screen::Agent, None, Some(&live)), "{id}");
         }
     }
@@ -3373,8 +3307,6 @@ mod tests {
                 ("stop_agent", "confirmStopAgent"),
                 ("generate_config", "confirmGenerateConfig"),
                 ("close_orchestration", "confirmCloseOrchestration"),
-                ("retry_inbox_message", "confirmRetryInboxMessage"),
-                ("cancel_inbox_message", "confirmCancelInboxMessage"),
             ]
         );
         for (id, _) in &asking {
@@ -3393,8 +3325,6 @@ mod tests {
                 row.screens,
                 if matches!(*id, "stop_agent" | "generate_config") {
                     vec![Screen::Overview, Screen::Agent]
-                } else if matches!(*id, "retry_inbox_message" | "cancel_inbox_message") {
-                    vec![Screen::Deck]
                 } else {
                     vec![Screen::Overview]
                 },
@@ -3600,10 +3530,8 @@ mod tests {
     /// `close_orchestration`, the row that stops several agents at once, whose
     /// verbs are also the words a user closes a view with, and PRD #1885's
     /// `approve_project_commands`, which approves project commands only when
-    /// the user said "approve", PRD #1886's two answers to the stop-deck
-    /// question, which answer only when the answer was said, and issue #2148's
-    /// `cancel_inbox_message`, which cancels a deck message only when the user
-    /// said "message".
+    /// the user said "approve", and PRD #1886's two answers to the stop-deck
+    /// question, which answer only when the answer was said.
     #[test]
     fn voice_table_conjunctive_rows_are_the_deliberate_set() {
         let conjunctive: Vec<(&str, Vec<&str>)> = super::table()
@@ -3639,9 +3567,6 @@ mod tests {
                         "all the roles"
                     ]
                 ),
-                // Issue #2148: "cancel" alone is `close`'s, which closes what
-                // is on top; cancelling a deck message names the message.
-                ("cancel_inbox_message", vec!["message", "messages"])
             ]
         );
     }
@@ -3736,7 +3661,7 @@ mod tests {
         assert!(!start.callable(Screen::Overview, None, None));
         assert!(start.callable(Screen::Overview, None, Some(&open_no_form)));
         assert!(start.callable(Screen::Overview, None, Some(&form())));
-        assert!(!start.callable(Screen::Deck, None, Some(&open_no_form)));
+        assert!(!start.callable(Screen::Agent, None, Some(&open_no_form)));
     }
 
     /// #1263 and #1247 — the deck field's row and Discard's, pinned: each runs
@@ -3771,7 +3696,7 @@ mod tests {
             );
             assert!(row.callable(Screen::Overview, None, Some(&form())), "{id}");
             assert!(
-                !row.callable(Screen::Deck, None, Some(&open_no_form)),
+                !row.callable(Screen::Agent, None, Some(&open_no_form)),
                 "{id}"
             );
         }
@@ -3853,8 +3778,8 @@ mod tests {
     }
 
     /// PR #1451 round 3, change 4: turning the page of whatever list on screen
-    /// is split into pages while voice is on — the Daemons screen's tiles, the
-    /// New agent dialog's directories and modes. On the agent dashboard, which
+    /// is split into pages while voice is on — the New agent dialog's
+    /// directories and modes. On the agent dashboard, which
     /// scrolls instead (issue #1492), the app scrolls it by a screen.
     /// Pinned by value; neither takes a param or needs a declaration, because
     /// the app answers "nothing here has pages" itself, and neither is
@@ -3875,14 +3800,13 @@ mod tests {
                 .row(id)
                 .unwrap_or_else(|| panic!("{id} is in the table"));
             assert_eq!(row.invoke, invoke, "{id}");
-            assert_eq!(row.screens, vec![Screen::Deck, Screen::Overview], "{id}");
+            assert_eq!(row.screens, vec![Screen::Overview], "{id}");
             assert!(row.requires.is_empty(), "{id}");
             assert!(row.params.is_empty(), "{id}");
             assert_eq!(row.report, report, "{id}");
             assert_eq!(row.meaning, Meaning::Asks, "{id}");
             assert!(row.description.to_lowercase().contains(word), "{id}");
             assert!(row.callable(Screen::Overview, None, None), "{id}");
-            assert!(row.callable(Screen::Deck, None, None), "{id}");
             assert!(!row.callable(Screen::Agent, None, None), "{id}");
         }
         let back = table.row("previous_page").expect("present");
@@ -3944,7 +3868,6 @@ mod tests {
                 !row.callable(Screen::Overview, None, Some(&dialog)),
                 "{id}: under the New agent dialog"
             );
-            assert!(!row.callable(Screen::Deck, None, None), "{id}");
             assert!(row.callable(Screen::Agent, None, None), "{id}");
             assert!(row.callable(Screen::PullRequest, None, None), "{id}");
         }
@@ -3974,9 +3897,7 @@ mod tests {
         assert_eq!(open.meaning, Meaning::Asks);
         assert!(open.description.to_lowercase().contains("pull request"));
         assert!(open.action_words.iter().any(|word| word == "pr"));
-        for screen in [Screen::Deck, Screen::PullRequest] {
-            assert!(!open.callable(screen, None, None), "open_pr on {screen}");
-        }
+        assert!(!open.callable(Screen::PullRequest, None, None));
         assert!(open.callable(Screen::Overview, None, None));
         assert!(open.callable(Screen::Agent, None, None));
 
@@ -3988,7 +3909,7 @@ mod tests {
         assert!(handoff.params.is_empty());
         assert_eq!(handoff.meaning, Meaning::Asks);
         assert!(handoff.description.to_lowercase().contains("browser"));
-        for screen in [Screen::Deck, Screen::Overview, Screen::Agent] {
+        for screen in [Screen::Overview, Screen::Agent] {
             assert!(
                 !handoff.callable(screen, None, None),
                 "open_pr_in_browser on {screen}"
@@ -4021,7 +3942,7 @@ mod tests {
                 "{id}"
             );
             assert!(
-                !row(id).callable(Screen::Deck, Some(&with_parent), None),
+                !row(id).callable(Screen::Agent, Some(&with_parent), None),
                 "{id}: off the overview"
             );
         }
@@ -4039,14 +3960,14 @@ mod tests {
         let parsed = CommandTable::parse(&one_row()).expect("parses");
         let row = &parsed.rows()[0];
         assert!(row.requires.is_empty());
-        assert!(row.callable(Screen::Deck, None, None));
+        assert!(row.callable(Screen::Overview, None, None));
     }
 
     #[test]
     fn voice_table_parses_requires_and_rejects_an_unknown_requirement() {
         let source = one_row().replace(
-            "screens = [\"deck\"]",
-            "screens = [\"deck\"]\nrequires = [\"parent_directory\", \"parent_directory\"]",
+            "screens = [\"overview\"]",
+            "screens = [\"overview\"]\nrequires = [\"parent_directory\", \"parent_directory\"]",
         );
         let parsed = CommandTable::parse(&source).expect("parses");
         // A repeat is folded, as a repeated screen is.
@@ -4056,8 +3977,8 @@ mod tests {
         );
 
         let source = one_row().replace(
-            "screens = [\"deck\"]",
-            "screens = [\"deck\"]\nrequires = [\"dialog_open\"]",
+            "screens = [\"overview\"]",
+            "screens = [\"overview\"]\nrequires = [\"dialog_open\"]",
         );
         let error = CommandTable::parse(&source).expect_err("refused");
         assert_eq!(

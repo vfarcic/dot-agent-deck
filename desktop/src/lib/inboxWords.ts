@@ -1,4 +1,4 @@
-import type { AgentInbox, AgentSession, HoldDetail, InboxActionVerb, InboxAttentionItem, InputHeldCause } from "../types";
+import type { AgentInbox, AgentSession, HoldDetail, InboxAttentionItem, InputHeldCause } from "../types";
 import { agentTitle } from "./agentNames";
 
 /**
@@ -480,17 +480,5 @@ export function attentionReason(kind: InboxAttentionItem["kind"]): string {
     case "out_of_attempts": return INBOX_WORDS.outOfAttempts;
     case "held_long": return INBOX_WORDS.heldLong;
     case "not_started": return INBOX_WORDS.notStartedReason;
-  }
-}
-
-/** PRD #1666 §2: the row's words for the daemon's answer to Retry or Cancel. */
-export function inboxActionText(verb: InboxActionVerb, outcome: string): string {
-  switch (outcome) {
-    case "applied": return verb === "retry" ? INBOX_WORDS.retryApplied : INBOX_WORDS.cancelApplied;
-    case "stale": return INBOX_WORDS.actionStale;
-    case "already_settled": return INBOX_WORDS.actionSettled;
-    case "retry_limit": return INBOX_WORDS.retryLimit;
-    case "unsupported": return INBOX_WORDS.actionUnsupported;
-    default: return INBOX_WORDS.actionGone;
   }
 }

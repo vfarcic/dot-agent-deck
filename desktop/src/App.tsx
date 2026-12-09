@@ -1,41 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
-  Blocks,
-  Bot,
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  CircleArrowUp as ArrowUpCircleIcon,
-  CircleStop,
-  Command,
-  FlaskConical,
-  FolderGit2,
-  Gauge,
-  GitBranch,
-  HelpCircle,
-  History,
-  LayoutList,
-  Network,
-  PanelRight,
-  Pause,
-  Play,
-  RefreshCw,
-  Search,
-  Send,
-  Settings2,
-  ShieldAlert,
+  CircleArrowUp as FlaskConical,
   ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  SquareTerminal,
   Star as StarIcon,
   X,
-  Zap,
-} from "lucide-react";
-import { AgentOverview, CONFIRMATION_ALREADY_OPEN, DASHBOARD_COVERED, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_FOR_THIS_AGENT, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, modalOpen, orchestrationCloseOf, orchestrationOf, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
-import { worktreePreview, type WorktreeKeptEntry } from "./lib/worktreeClose";
+  } from "lucide-react";
+import { AgentOverview, CONFIRMATION_ALREADY_OPEN, DASHBOARD_COVERED, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_FOR_THIS_AGENT, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, modalOpen, orchestrationOf, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
+import { type WorktreeKeptEntry } from "./lib/worktreeClose";
 import { KeptWorktreeText } from "./components/KeptWorktreeText";
 import { NavigationRail, type RailContext } from "./components/NavigationRail";
 import { AgentTile, shownPanelTab, type AgentTileProps } from "./components/AgentTile";
@@ -44,13 +16,8 @@ import { EndedCardPane } from "./components/EndedCardPane";
 import { createPaneCardsChannel, usePaneCards, type PaneCardsChannel } from "./lib/paneCards";
 import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmState } from "./components/ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
-import { DeckSelector, chooseDeckSelection } from "./components/DeckSelector";
+import { chooseDeckSelection } from "./components/DeckSelector";
 import { AddDeckDialog, AddDeckOpener, type AddDeckStarted, type AddDeckVoiceRequests } from "./components/AddDeck";
-import { HandoffRail } from "./components/HandoffRail";
-import { DeckAttention } from "./components/DeckAttention";
-import { SelectDeckNote } from "./components/SelectDeckNote";
-import { ProjectsPanel, OrchestrationPanel } from "./components/ConfigurationPanels";
-import { RoleCommandsPanel } from "./components/RoleCommandsPanel";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { VoiceControlPanel, type AgentIncarnation, type VoicePane } from "./components/VoiceControlPanel";
 import { PullRequestBrowser, pullRequestBrowserCovered, type PullRequestBrowserSession } from "./components/PullRequestBrowser";
@@ -66,14 +33,8 @@ import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayText, sanitizeText } from "./lib/displayText";
 import { voicePaneAgent } from "./lib/promptKeys";
-import { CONNECT_ANYWAY_BODY, disconnectedDetails, disconnectedRemedy, incompatibleRemedy, startDaemonConfirmCopy } from "./lib/connectionRemedy";
-import { localUpgradeAtStart, upgradeKindOf, upgradeOffered } from "./lib/upgrade";
-import { ConnectionDetail } from "./components/ConnectionDetail";
-import { HookBinaryNotices } from "./components/HookBinaryNotice";
-import { ORCHESTRATION_TITLE_TAKEN, liveOrchestrationDirectories, liveOrchestrationTitles } from "./lib/newAgent";
+import { localUpgradeAtStart, upgradeKindOf } from "./lib/upgrade";
 import { useDeckRuntime } from "./hooks/useDeckRuntime";
-import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "./lib/stopDaemon";
-import { useDaemonProjects } from "./hooks/useDaemonProjects";
 import { useDesktopSettings, type DesktopSettingsState } from "./hooks/useDesktopSettings";
 import { useQuestionNotifications } from "./hooks/useQuestionNotifications";
 import { NOTICE_PEER_PROPS, OVERLAY_LAYER, overlayAbove, topmostOverlayClose, useInertBackground, useNoOverlayAbove } from "./hooks/useInertBackground";
@@ -82,27 +43,22 @@ import { useHeldAgentRecord, type HeldAgentRecord } from "./hooks/useHeldAgentRe
 import { useZoom } from "./hooks/useZoom";
 import { CARD_ACTIONS_NOT_AVAILABLE } from "./hooks/useCardActionsEditor";
 import { useLocalUpgradeAtStart } from "./hooks/useLocalUpgradeAtStart";
-import { useShellOverlays, type RailScreen, type ScreenOverlays } from "./hooks/useShellOverlays";
-import { useVoiceOn, VoiceOn } from "./hooks/useVoiceOn";
-import { DialogNumbered, useNumberedList, useNumbersShown, VoiceChoiceOpen, VoiceNumberingContext, type NumberedLayer, type VoiceNumbering } from "./hooks/useVoiceNumbers";
-import { usePager, VoicePagingContext, type VoicePaging } from "./hooks/useVoicePages";
-import { NO_NUMBERED_LIST, sameNumberedSections, type VoiceNumberedEntryDto, type VoiceNumberedListDto, type VoiceNumberedSectionDto } from "./lib/voiceNumbers";
-import { offPageSentence, offPageTarget, pageMarker, pageSlice, pageTurnRefusal, type VoiceOffPageItem, type VoicePager } from "./lib/voicePages";
+import { useShellOverlays, type RailScreen } from "./hooks/useShellOverlays";
+import { VoiceOn } from "./hooks/useVoiceOn";
+import { DialogNumbered, VoiceChoiceOpen, VoiceNumberingContext, type NumberedLayer, type VoiceNumbering } from "./hooks/useVoiceNumbers";
+import { VoicePagingContext, type VoicePaging } from "./hooks/useVoicePages";
+import { NO_NUMBERED_LIST, sameNumberedSections, type VoiceNumberedListDto, type VoiceNumberedSectionDto } from "./lib/voiceNumbers";
+import { offPageSentence, offPageTarget, pageTurnRefusal, type VoicePager } from "./lib/voicePages";
 import { agentKey, boundAgentKey, sameIncarnation } from "./lib/agentKey";
-import { confirmInboxActionFor, type InboxScreenNow } from "./lib/inboxVoice";
 import { dashboardFilterFromParams } from "./lib/dashboardFilter";
-import { VOICE_ACTIONS, dispatchVoiceAction, saysCommand, type DashboardScroll, type DeckOverlay, type NewAgentVoice, type VoiceContextChannel, type VoiceDispatchContext, type VoiceDispatchTarget, type VoiceOverviewContext, type VoiceOverviewPublished, type VoicePanelContext, type VoiceScreenContext, type PullRequestContext, type VoiceActionContext } from "./lib/voiceActions";
+import { VOICE_ACTIONS, dispatchVoiceAction, saysCommand, type DashboardScroll, type NewAgentVoice, type VoiceDispatchContext, type VoiceDispatchTarget, type VoiceOverviewContext, type VoiceOverviewPublished, type VoicePanelContext, type PullRequestContext, type VoiceActionContext } from "./lib/voiceActions";
 import { terminalInputState, unreachableDeckTerminalState } from "./lib/terminalInput";
 import { useRestartNotice, type RestartOf } from "./hooks/useRestartNotice";
 import { autoRestoreNotice } from "./lib/agentIdentity";
 import { INTERRUPTED_UNREAD, interruptedFooter, listedCount, mayHaveInterrupted } from "./lib/interruptedWork";
 import { bindViewIncarnation, viewAgent, viewAgentReplaced, viewBound } from "./lib/viewIdentity";
 import { applyAppearance } from "./lib/appearance";
-import { selectsAllDecks } from "./lib/endpoints";
-import { deckScreenSnapshot } from "./lib/deckScreen";
-import { LaunchCleanupError, StartDaemonError } from "./lib/actionError";
 import { CleanupWarning } from "./components/CleanupWarning";
-import { ProjectTrustDialog } from "./components/ProjectTrustDialog";
 import { StarPromptGate } from "./components/StarPromptDialog";
 import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
@@ -111,12 +67,10 @@ import { chooseShownStarPrompt, useStarPrompt } from "./lib/starPrompt";
 import { answerShownAgentPermission } from "./lib/agentPermissions";
 import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { chooseShownAntigravityNotice, useAntigravityNotice } from "./lib/antigravityNotice";
-import { approveShownReview, isNotApproved, reviewDeckChangedNotice, useProjectTrustReview, type ProjectTrustView } from "./lib/projectTrust";
-import type { RoleCommandsTarget } from "./lib/roleCommands";
+import { approveShownReview } from "./lib/projectTrust";
 import type { VoiceDirectoriesDto, VoiceNewAgentDto, VoiceOutcomeDto } from "./lib/bridge";
-import { desktopFeaturesOf } from "./types";
-import type { AgentSession, AgentTarget, CleanupWarningEntry, DeckAction, DeckRuntimeState, DeckSnapshot, DeckView, EvidenceItem, PanelTab, OrchestrationLaunchConfig } from "./types";
-import { DEFAULT_VOICE_SETTINGS, isWorkUnderWay, modeScopedKey } from "./lib/bridge";
+import type { AgentSession, AgentTarget, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView, PanelTab } from "./types";
+import { DEFAULT_VOICE_SETTINGS } from "./lib/bridge";
 import { READING_LABEL_MAX_CHARS, type ReadingAgent } from "./lib/reading";
 import { agentSpokenName } from "./lib/agentNames";
 import { questionAgentName } from "./lib/voiceQuestion";
@@ -128,67 +82,6 @@ export const AGENT_OPENED_ATTEMPTS = 3;
 /** Issue #2454: the wait before a failed report of an open is sent again. */
 export const AGENT_OPENED_RETRY_MS = 2000;
 
-/**
- * Issue #824 — where earlier versions kept the Orchestrations sheet's role
- * order (and, before issue #1045 renamed "workflow" to "orchestration", the
- * legacy key). The order never changed what an activation ran — the crate put
- * every launch into the config's order — so it is not migrated: both keys are
- * removed once at startup ({@link removeRetiredStorageKeys}) and nothing reads
- * or writes them.
- */
-const ORCHESTRATION_STORAGE_KEY = modeScopedKey("dot-agent-deck.desktop.orchestration-preview.v1");
-const LEGACY_WORKFLOW_STORAGE_KEY = modeScopedKey("dot-agent-deck.desktop.workflow-preview.v1");
-
-/** Issue #824 — remove the retired role-order keys. Storage that cannot be written keeps them, which costs nothing: nothing reads them. */
-export function removeRetiredStorageKeys(): void {
-  try {
-    window.localStorage.removeItem(ORCHESTRATION_STORAGE_KEY);
-    window.localStorage.removeItem(LEGACY_WORKFLOW_STORAGE_KEY);
-  } catch {
-    // Nothing reads them, so a failed removal changes nothing.
-  }
-}
-
-/**
- * The daemon's stable refusal codes this screen recognises, matched as CODES
- * rather than as prose. Each is the first token of `AttachResponse.error`,
- * followed by `": "` — and the sentence after it is deliberately uninformative
- * for a path the daemon does not already know, so this screen must not depend
- * on how much it said.
- *
- * `unresolved` (`daemon_protocol::PROJECT_ERR_UNRESOLVED`): the path did not
- * resolve. `stale-revision` (`PROJECT_ERR_STALE_REVISION`): it did, but against
- * different config bytes than the picker read — the TOCTOU gate M4 added, whose
- * remedy is to resolve again.
- *
- * The last three are token-time refusals, all of which mean "nothing was
- * started" and two of which arrive from the PRD #819 audit fix:
- *
- * - `stale-token` (`PROJECT_ERR_STALE_TOKEN`): the preparation is unknown to
- *   this daemon or has aged out of its TTL.
- * - `stale-preparation` (`PROJECT_ERR_STALE_PREPARATION`): the preparation was
- *   ours and live, but the project, its config or the published context moved
- *   under it — most ordinarily because a second launch in the same project
- *   replaced the context at its fixed path. The remedy is a real one the user
- *   can take: prepare again, which is what re-resolving and re-launching does.
- * - `unsupported-platform` (`PROJECT_ERR_UNSUPPORTED_PLATFORM`): the daemon
- *   will not publish a coordinator context on its platform, because the
- *   owner-only guarantee the publish documents is Unix-only. No amount of
- *   retrying helps, so this one says so instead of inviting one.
- *
- * `preparation-mismatch` (`PROJECT_ERR_PREPARATION_MISMATCH`, PRD #819 Greptile
- * P1(a)) is deliberately NOT in that list and falls through to the generic
- * notice carrying the daemon's own sentence. It means this app submitted a
- * project, orchestration or role other than the one the daemon prepared, which is a
- * defect in this client rather than a state the user can be walked out of —
- * re-preparing and sending the same thing again earns the same refusal, so
- * offering that as a remedy would be a lie. Nothing was started either way.
- */
-const PROJECT_UNRESOLVED_CODE = "unresolved: ";
-const PROJECT_STALE_REVISION_CODE = "stale-revision: ";
-const PROJECT_STALE_TOKEN_CODE = "stale-token: ";
-const PROJECT_STALE_PREPARATION_CODE = "stale-preparation: ";
-const PROJECT_UNSUPPORTED_PLATFORM_CODE = "unsupported-platform: ";
 /** PRD #1401 — what opening a pull request answers when its agent is no longer listed. */
 const PULL_REQUEST_AGENT_GONE = "That agent is no longer on its daemon.";
 /** Issue #2418 — what opening a card's checked reference answers when its daemon no longer lists that card. */
@@ -257,27 +150,6 @@ function listedCard(cards: DeckRuntimeState["agentCards"], target: Pick<CardRefe
   if (!snapshot?.tree) return undefined;
   return snapshot.entries.find((entry) => entry.instance_id === target.instanceId && entry.key === target.cardKey);
 }
-const DESKTOP_EVIDENCE_QUERY = "(min-width: 1260px)";
-
-function evidenceOpenOnFirstLoad(): boolean {
-  if (typeof window === "undefined") return true;
-  if (typeof window.matchMedia === "function") return window.matchMedia(DESKTOP_EVIDENCE_QUERY).matches;
-  return window.innerWidth >= 1260;
-}
-
-/**
- * Every {@link DeckOverlay}, for the deck's blanket close. Written as a
- * record's keys so that adding an overlay to the union is a type error here
- * rather than an overlay the Deck button and `Escape` silently leave open —
- * the property the `Record<DeckOverlay, …>` of setters this replaced carried.
- */
-const DECK_OVERLAYS = Object.keys({ projects: true, profiles: true, orchestration: true, settings: true } satisfies Record<DeckOverlay, true>) as DeckOverlay[];
-
-/**
- * The registry entry voice's `open_deck` row invokes — typed against the
- * registry, so renaming the entry breaks this rather than the gate below.
- */
-const OPEN_DECK_INVOKE: keyof typeof VOICE_ACTIONS = "openDeck";
 
 /**
  * The registry entry voice's `switch_deck` row invokes (PRD #1195 M3), whose
@@ -321,69 +193,39 @@ const CARD_ACTION_EDITOR_INVOKES: readonly (keyof typeof VOICE_ACTIONS)[] = ["ed
 /*
  * PR #2491 review T1 — every entry a Card actions editor row invokes. The rows
  * run on the dashboard and over an agent's pane, but the editor is the
- * dashboard's: over a pane opened from the Daemons screen, or with no daemon
- * on screen showing cards, the dashboard publishes none of its members, and
- * voice says why in words rather than "not wired".
+ * dashboard's: with no daemon on screen showing cards, the dashboard publishes
+ * none of its members, and voice says why in words rather than "not wired".
  */
 const CARD_ACTIONS_EDITOR_ROW_INVOKES: readonly (keyof typeof VOICE_ACTIONS)[] = [
   "openCardActionsEditor", "addCardAction", "editCardAction", "removeCardAction", "refreshCardActions", "chooseCardActionIcon",
   "askBeforeSendingCardAction", "sendCardActionWithoutAsking", "offerCardActionOnEveryCard", "offerCardActionWhenAgentsChoose",
   "showCardActionOnCard", "showCardActionOnlyInCardTab",
 ];
-/** PR #2491 review T1 — a Card actions editor row said over a pane the Daemons screen opened. */
-const CARD_ACTIONS_NOT_ON_DECK_PANE = "The Card actions editor opens over an agent's pane opened from the agent dashboard, not from the Daemons screen.";
 /*
  * PR #2491 review (Qodo 6) — the dashboard's card rows that run over an
- * agent's pane too, and what each says over a pane the Daemons screen opened,
- * where no dashboard publishes their members: in words, as the editor's rows
- * above, never "not wired".
+ * agent's pane too: where no dashboard publishes their members, voice says so
+ * in words, as for the editor's rows above, never "not wired".
  */
-const STEP_NOT_ON_DECK_PANE = "Moving between agents works over an agent's pane opened from the agent dashboard, not from the Daemons screen.";
-const DASHBOARD_CARD_ROW_REFUSALS: Partial<Record<keyof typeof VOICE_ACTIONS, string>> = {
-  nextAgentCard: STEP_NOT_ON_DECK_PANE,
-  previousAgentCard: STEP_NOT_ON_DECK_PANE,
-  nextNeedsYouCard: STEP_NOT_ON_DECK_PANE,
-  showAgentCard: "An agent's card opens over a pane opened from the agent dashboard, not from the Daemons screen.",
-  runCardAction: "A card's actions are pressed over a pane opened from the agent dashboard, not from the Daemons screen.",
-  cancelCardPress: "A card's waiting press is cancelled over a pane opened from the agent dashboard, not from the Daemons screen.",
-};
+const DASHBOARD_CARD_ROWS: readonly (keyof typeof VOICE_ACTIONS)[] = ["nextAgentCard", "previousAgentCard", "nextNeedsYouCard", "showAgentCard", "runCardAction", "cancelCardPress"];
 /** The same rows said where the dashboard is on screen but no daemon on it shows cards. */
 const DASHBOARD_CARDS_NOT_SHOWN = "No daemon on the agent dashboard shows cards.";
 /** The Settings sheet as `SettingsSheet` renders it, for asking the fence's stack whether anything is drawn over it. */
 const SETTINGS_PANEL = "[data-testid='settings-panel']";
-
-/**
- * Issue #1198 — what a view that names the deck is shown as while the deck is
- * hidden: the overview, and a pane opened over the deck opens over the
- * overview instead. Views that do not name the deck come back unchanged.
- */
-function overviewInsteadOfDeck(view: DeckView): DeckView {
-  if (view.kind === "deck") return { kind: "overview" };
-  if (view.kind === "agent" && view.from === "deck") return { ...view, from: "overview" };
-  return view;
-}
 
 export default function App() {
   return <DeckShell runtime={useDeckRuntime()} />;
 }
 
 /**
- * Owns which top-level surface is mounted. The overview renders *instead of*
- * the deck, so the state belongs above `ControlDeck` rather than as one more
- * boolean inside it — none of the deck's own `useState` booleans is a view, and
- * five of the rail's seven buttons are overlay toggles over an always-mounted
- * deck. `DeckView` is a discriminated union from the start so PRD #745
- * iteration 3's group and single-agent views arrive as added variants.
+ * Owns which top-level surface is mounted: the overview, or an agent's pane over
+ * it. `DeckView` is a discriminated union so further views arrive as added
+ * variants.
  *
  * The overview is the default (issue #1196): it is the landing screen PRD
  * #745 built, and the rail lists it first. Nothing persists the last view, so
- * every launch opens there; a caller that wants the deck passes
- * `initialView`, as the tests do.
- *
- * PRD #1105 M2 narrowed the first sentence rather than repealing it. The two
- * SCREEN variants still replace one another; the `"agent"` variant does not —
- * it names the screen to keep mounted underneath and renders the pane over it,
- * which is why the switch below reads `base` rather than `view.kind`.
+ * every launch opens there; a caller that wants an agent's pane passes
+ * `initialView`, as the tests do. The `"agent"` variant keeps the overview
+ * mounted underneath and renders the pane over it.
  */
 /**
  * PRD #1541 — told about every write the user makes into an agent's terminal
@@ -439,23 +281,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const fleetNow = useRef(runtime.fleet);
   fleetNow.current = runtime.fleet;
   // voice-registry-exempt: the store behind `setView`, the registry-owned setter every navigation writes through; nothing else writes it
-  const [requestedView, setRequestedView] = useState<DeckView>(() => bindViewIncarnation(initialView, runtime.fleet));
+  const [view, setRequestedView] = useState<DeckView>(() => bindViewIncarnation(initialView, runtime.fleet));
   /* Every navigation goes through here, so no agent view is ever held without
      the incarnation of the record it was opened on (`bindViewIncarnation`). */
   const setView = useCallback((next: DeckView | ((current: DeckView) => DeckView)) => {
     setRequestedView((current) => bindViewIncarnation(typeof next === "function" ? next(current) : next, fleetNow.current));
   }, []);
-  /**
-   * Issue #1198 — the app's experimental surfaces, read once at startup. The
-   * deck is one of them, so while it is hidden a view that names it — an
-   * `initialView`, a deep link, a pane opened over it — is SHOWN as the
-   * overview instead. Derived rather than written back, so nothing about the
-   * request is lost and no effect races the first render; every navigation
-   * control that could ask for the deck is itself withheld below (the rail,
-   * the overview's Open deck buttons, voice's `open_deck`).
-   */
-  const features = desktopFeaturesOf(runtime);
-  const view = useMemo(() => (features.showDeck ? requestedView : overviewInsteadOfDeck(requestedView)), [features.showDeck, requestedView]);
   /**
    * Issue #1635 — a newer release of this app (or of the CLI beside it): asked
    * at start and every `UPDATE_RECHECK_INTERVAL`, shown in the rail on every
@@ -487,14 +318,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     setSelfUpgradeDaemon({ daemon: local && { deckId: local.deckId, deckName: deckName(local), kind: upgradeKindOf(local), offer: local.upgradeOffer } });
   }, [fleet, upgradeDaemon]);
   /**
-   * The settings document and the zoom keys live HERE, not in the deck,
-   * because both are the app's and not one screen's — and `DeckShell` is the
-   * only component mounted for every view. The deck is unmounted while the
-   * overview is up, which is exactly how the zoom keys came to be dead on the
-   * overview: they were bound in `ControlDeck`, so they went away with it.
-   * `zooms on the overview, not only on the deck` in
-   * `components/AgentOverview.test.tsx` is the guard, with the deck case
-   * beside it as its control.
+   * The settings document and the zoom keys live HERE because both are the app's and not one screen's — and `DeckShell` is the
+   * only component mounted for every view.
    *
    * A second view added later gets zoom for free. One that renders its own
    * settings state instead of taking this one would re-create the bug.
@@ -525,22 +350,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const latestSettings = useRef(settings);
   latestSettings.current = settings;
   /**
-   * PRD #802 M7 — where the mounted deck publishes the context it can serve.
-   *
-   * A `useRef` and not state: nothing renders from it, and the only reader is
-   * `dispatchVoice` below, at the moment a command runs. Making it state would
-   * re-render the whole shell on every commit of the deck beneath it, to serve
-   * a value nothing displays.
-   */
-  const deckVoiceContext = useRef<VoiceScreenContext | undefined>(undefined);
-  /**
    * PRD #802 — the VOICE SURFACE's own half of the dispatch context.
    *
-   * The deck publishes upward through `deckVoiceContext` while it is mounted,
-   * which is what makes a deck-only row servable. The voice surface is mounted
+   * The voice surface is mounted
    * on **every** screen — it is this component's second child, beside the screen
    * switch — so what it publishes here is servable everywhere, which is exactly
-   * what `voice_off` needs and what neither the deck nor this shell can offer.
+   * what `voice_off` needs and what this shell cannot offer.
    */
   const panelVoiceContext = useRef<VoicePanelContext | undefined>(undefined);
   /** PRD #1541 — where the voice panel listens for keyboard writes ({@link KeyboardInput}). */
@@ -581,7 +396,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     setPaneConfigNotice((current) => current && agentView && current.deckId === agentView.deckId && current.agentId === agentView.agentId ? current : undefined);
   }, [agentView]);
   // A stopped agent can disappear from the listing before its action replies.
-  // In either order, an agent close returns to the Dashboard, even from Daemons.
+  // In either order, an agent close returns to the Dashboard.
   const stoppingAttempt = useRef<{ view: NonNullable<typeof agentView> } | undefined>(undefined);
   useEffect(() => {
     if (!agentStopConfirm) return;
@@ -608,10 +423,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * than an action anybody asked for. The registry is the dispatch seam for
    * things a user — or voice — does, and closing a view nobody asked to close
    * is not one of them.
-   *
-   * The deck's own Close button is NOT routed here: {@link DeckSurface} builds
-   * its own context and dispatches there, so routing it here as well would put
-   * two dispatches on one click.
    */
   const closeAgentView = useCallback(() => VOICE_ACTIONS.closeAgentView.run({ closeAgentView: closeAgent }), [closeAgent]);
   /**
@@ -650,7 +461,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
          pane to the previous, next or next needing-you agent, as its header's
          buttons do, but only while the keyboard is not in the terminal or a
          field: there they are the user's typing, and reach the agent. */
-      if (event.metaKey || event.ctrlKey || event.altKey || agentView.from !== "overview") return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       const step = event.key === "[" ? "previousAgentCard" : event.key === "]" ? "nextAgentCard" : event.key === "n" ? "nextNeedsYouCard" : undefined;
       if (!step) return;
       const focused = document.activeElement;
@@ -663,25 +474,17 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [agentView, closeAgentView, paneCards]);
-  const base = agentView?.from ?? view.kind;
   /**
    * Issue #1197 — the one rail, and the overlays it shows as open. Held here
-   * because this is the only component mounted for every screen; the deck's
-   * panels read their half through `DeckSurface`'s `overlays` prop.
+   * because this is the only component mounted for every view.
    */
-  const screen: RailScreen = base === "overview" ? "overview" : "deck";
-  const { open: overlaysOpen, setOverlay, closeOverlays, deck: deckOverlays } = useShellOverlays(screen);
+  const screen: RailScreen = "overview";
+  const { open: overlaysOpen, setOverlay, closeOverlays } = useShellOverlays();
   const railContext = useMemo<RailContext>(() => ({
     navigate: setView,
-    // Settings opens over whichever screen is up; the deck's own panels exist
-    // only on the deck, so asking for one elsewhere goes there first.
-    openOverlay: (overlay) => {
-      if (overlay === "settings") return setOverlay(screen, overlay, true);
-      if (screen !== "deck") setView({ kind: "deck" });
-      setOverlay("deck", overlay, true);
-    },
-    closeOverlays: () => closeOverlays(screen),
-  }), [closeOverlays, screen, setOverlay]);
+    openOverlay: (overlay) => setOverlay(overlay, true),
+    closeOverlays: () => closeOverlays(),
+  }), [closeOverlays, setOverlay]);
   /**
    * Issue #2663 — Add a deck opens over whichever screen is up, as Settings
    * does, so finishing or cancelling it returns to that screen. The
@@ -693,16 +496,16 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const openAddDaemon = useCallback(() => {
     setAddDeckAgent(undefined);
     // voice-registry-exempt: this IS the dispatch context's `openAddDaemon`, which every control reaches through `VOICE_ACTIONS.addDaemon`
-    setOverlay(screen, "addDaemon", true);
-  }, [screen, setOverlay]);
-  const closeAddDaemon = useCallback(() => setOverlay(screen, "addDaemon", false), [screen, setOverlay]);
+    setOverlay("addDaemon", true);
+  }, [setOverlay]);
+  const closeAddDaemon = useCallback(() => setOverlay("addDaemon", false), [setOverlay]);
   /* Reported 2026-12-07 — once the agent Add a deck started is running, its
      pane opens over the screen the dialog was on, with the keyboard in its
      terminal, as New agent leaves the agent it started (issue #2685). */
   const openAddDeckAgent = useCallback((target: AddDeckStarted) => {
-    setOverlay(screen, "addDaemon", false);
-    VOICE_ACTIONS.openAgent.run(railContext, { ...target, from: screen === "overview" ? "overview" : "deck" });
-  }, [railContext, screen, setOverlay]);
+    setOverlay("addDaemon", false);
+    VOICE_ACTIONS.openAgent.run(railContext, { ...target, from: "overview" });
+  }, [railContext, setOverlay]);
   /* Issue #2663 — voice's `add_deck_with_agent`: Add a deck, told which agent
      the user named. An open dialog takes the name itself, through the
      handler it registers here: it starts that agent from its picker, and
@@ -715,18 +518,17 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (addDeckOpen) return "Add a deck is still opening; say it again in a moment.";
     setAddDeckAgent(agent);
     // voice-registry-exempt: this IS the dispatch context's `openAddDeckWithAgent`, which voice reaches through `VOICE_ACTIONS.addDeckWithAgent`
-    setOverlay(screen, "addDaemon", true);
+    setOverlay("addDaemon", true);
     return undefined;
-  }, [addDeckOpen, screen, setOverlay]);
+  }, [addDeckOpen, setOverlay]);
   /**
-   * `Escape` closes Settings over the overview. The deck's own blanket
-   * dismissal covers it there, and the overview has no such handler.
+   * `Escape` closes Settings over the overview.
    */
-  const overviewSettingsOpen = screen === "overview" && Boolean(overlaysOpen.settings);
+  const overviewSettingsOpen = Boolean(overlaysOpen.settings);
   useEffect(() => {
     if (!overviewSettingsOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOverlay("overview", "settings", false);
+      if (event.key === "Escape") setOverlay("settings", false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -803,8 +605,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (agentView && !viewBound(agentView) && paneAgent) setView(() => ({ ...agentView, incarnation: paneAgent.incarnation }));
   }, [agentView, paneAgent, setView]);
   /**
-   * Issue #2454 — opening an agent (its full-window pane from the dashboard, or
-   * its overlay on the deck) tells its daemon, once per open, which clears the
+   * Issue #2454 — opening an agent (its full-window pane from the dashboard)
+   * tells its daemon, once per open, which clears the
    * "Needs you" the agent's card report raised. Sent when the view's agent
    * resolves to a listed record, bound to the process that listed it; leaving
    * the view forgets it, so opening the same agent again tells the daemon again.
@@ -876,19 +678,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * which is the distinction `pruneFleet` already *"refuses to cross on its
    * own"* (`lib/bridge.ts`). That case keeps today's behaviour: the view
    * survives and the pane returns if the deck does.
-   *
-   * **The DECK-origin pane is not held either, and that is measured rather than
-   * assumed.** A promoted pane marks everything off its own ancestor path
-   * `inert` ({@link useInertBackground}, whose doc names a connection banner as
-   * exactly the background content it re-marks), so a held deck-origin pane
-   * would explain that the deck is not answering while putting the `Reconnect`
-   * control that fixes it behind an inert barrier — verified on the fixture:
-   * banner `inert`, button inheriting it. The deck screen already says the
-   * thing, in its own banner, with the remedy attached, and shows no tiles a
-   * reader could misread as live; the overview has no such sentence anywhere,
-   * which is what makes the pane the only surface that can speak there. Both
-   * halves are pinned by `leaves a deck-origin pane's screen to explain itself,
-   * with its remedy reachable`.
    */
   const heldPaneAgent = useHeldAgentRecord(agentView, paneAgent);
   /**
@@ -1014,8 +803,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   /**
    * PRD #1105 M4 — the shown set for the OVERVIEW tree, declared here because
    * this is the only component that can see the overview and the pane over it
-   * in one commit. `undefined` on the deck path hands ownership to
-   * {@link DeckSurface} without declaring anything; see {@link useShownTerminals}.
+   * in one commit; see {@link useShownTerminals}.
    *
    * The declaration names the pane's OWN deck, never the selected one, so a
    * selection move neither retargets it nor tears it down: the joined key is
@@ -1034,48 +822,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * socket for an agent that no longer exists, serialising against the attaches
    * of panes that do.
    */
-  const overviewShown = base === "overview"
-    ? (agentView && paneAgent && paneDeckAttachable ? [{ deckId: agentView.deckId, agentId: agentView.agentId, incarnation: paneAgent.incarnation }] : [])
-    : undefined;
+  const overviewShown = agentView && paneAgent && paneDeckAttachable ? [{ deckId: agentView.deckId, agentId: agentView.agentId, incarnation: paneAgent.incarnation }] : [];
   useShownTerminals(runtime.setShownTerminals, overviewShown);
-  /**
-   * PRD #1105's security audit — the deck-origin pane is FENCED on identity,
-   * and closes rather than retargets.
-   *
-   * A deck-origin pane means "this agent, on the deck you are looking at": the
-   * deck surface renders the selected deck and no other, so the pane's claim
-   * and the view's `deckId` are the same claim. When the selected deck moves
-   * out from under it — by the deck selector under an open pane, by a
-   * `selectionFallback` the crate reports, or by another window writing the
-   * settings document — that claim is no longer true of anything on screen.
-   * Holding the pane open would promote the NEW deck's agent of the same
-   * per-daemon monotonic id under the old one's name, with matching role text
-   * and no deck identity in the dialog, and would route the user's keystrokes
-   * to it.
-   *
-   * Closing is chosen over suspending because it is the only option that
-   * leaves nothing to be wrong about: a suspended pane still has to say whose
-   * agent it is showing, and the honest answer is "nobody's". The user lands on
-   * the deck they just selected, which is what they asked for.
-   *
-   * The render below does not wait for this effect. `DeckSurface` promotes a
-   * tile only on the full `(deckId, agentId)` match, so the mismatch commit
-   * shows no pane at all and this closes the view behind it — the pane's
-   * lookup, its shown declaration and its input authority never degrade to a
-   * bare id, not even for one frame.
-   *
-   * An UNKNOWN selected deck is not a mismatch, which is why this is its own
-   * comparison rather than `!paneDeckSelected` above. `reconnect`'s failure
-   * path rebuilds `connection` without a `deckId`, and a transiently
-   * unidentified deck is not evidence that the pane's deck changed — where for
-   * the attach declaration it is exactly grounds to declare nothing. The two
-   * conditions genuinely differ on that one input, and collapsing them would
-   * close a deck-origin pane every time a reconnect failed.
-   */
-  const deckPaneRetargeted = agentView?.from === "deck" && selectedDeckId !== undefined && agentView.deckId !== selectedDeckId;
-  useEffect(() => {
-    if (deckPaneRetargeted) closeAgent();
-  }, [deckPaneRetargeted, closeAgent]);
   /**
    * PRD #1105 open question 3, answered — **the view does not outlive its
    * subject.** The daemon can end an agent while it is overlaid, and before this
@@ -1121,12 +869,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    *
    * # Both origins, one condition
    *
-   * The deck path's shown declaration was never at risk — {@link DeckSurface}
-   * derives it from `snapshot.agents`, so a retired agent shrinks the set and
-   * the joined key changes on its own — and its render self-heals, because
-   * `paneAgentId` resolves to `undefined` and promotes no tile. What it shared
-   * with the overview was precisely this stale view, so the condition is written
-   * for `agentView` rather than for `base === "overview"`.
+   * The condition is written for `agentView`, the stale view itself.
    */
   /**
    * PR #2491 review J1 — a card the deck keeps while its agent is gone (an
@@ -1139,7 +882,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * boolean, so the shell re-renders only when it flips.
    */
   const retainedCard = useSyncExternalStore(paneCards.subscribe, () => (
-    agentView?.from === "overview" && paneCards.get()?.cardFor(agentView.deckId, agentView.agentId, agentView.incarnation) !== undefined
+    agentView !== undefined && paneCards.get()?.cardFor(agentView.deckId, agentView.agentId, agentView.incarnation) !== undefined
   ));
   /*
    * PR #2491 review L1 and L2 — once a view has been shown card-backed, it
@@ -1163,7 +906,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const keptCardListing = wasCardBacked && paneDeckAttachable && paneDeck
     ? cardListing(runtime.agentCards?.[agentView.deckId], paneDeck.connection, agentView.agentId, agentView.incarnation)
     : undefined;
-  const cardBackedPane = agentView !== undefined && agentView.from === "overview" && paneAgent === undefined && !paneAgentReplaced
+  const cardBackedPane = agentView !== undefined && paneAgent === undefined && !paneAgentReplaced
     && stoppingAttempt.current?.view !== agentView
     && (paneDeckAttachable ? retainedCard || (wasCardBacked && keptCardListing !== "omitted") : wasCardBacked);
   if (cardBackedPane && endedPaneView !== agentView) setEndedPaneView(agentView);
@@ -1191,9 +934,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   // voice-registry-exempt: the open pane's tab, written by its tab strip and by `choosePaneTab` (the registry's showCardTab / showTerminalTab), forgotten on every navigation
   const [paneTabChoice, setPaneTabChoice] = useState<{ ofView: DeckView; tab: PanelTab }>();
   const overviewPaneTab: PanelTab = agentView === undefined ? "terminal"
-    : paneTabChoice?.ofView === requestedView ? paneTabChoice.tab
+    : paneTabChoice?.ofView === view ? paneTabChoice.tab
     : agentView.cardTab === true || cardBackedPane ? "card" : "terminal";
-  const changePaneTab = useCallback((tab: PanelTab) => setPaneTabChoice({ ofView: requestedView, tab }), [requestedView]);
+  const changePaneTab = useCallback((tab: PanelTab) => setPaneTabChoice({ ofView: view, tab }), [view]);
   /**
    * Voice's switch between the open pane's Card and Terminal tabs. Defined
    * after `cardBackedPane`, because the ended pane has the Card tab too.
@@ -1205,12 +948,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!agentView) return "No agent's pane is open.";
     if (tab === "terminal") {
       if (paneTab !== "card") return "No card is showing.";
-    } else if (!cardBackedPane && !(agentView.from === "overview" && paneCards.get()?.shownFor(agentView.deckId))) {
+    } else if (!cardBackedPane && !(paneCards.get()?.shownFor(agentView.deckId))) {
       return "This agent's daemon shows no cards.";
     }
-    setPaneTabChoice({ ofView: requestedView, tab });
+    setPaneTabChoice({ ofView: view, tab });
     return undefined;
-  }, [agentView, cardBackedPane, paneCards, paneTab, requestedView]);
+  }, [agentView, cardBackedPane, paneCards, paneTab, view]);
   useEffect(() => {
     if (!paneAgentRetired) return;
     // voice-registry-exempt: the stopped subject disappeared; retiring its view is an invariant, not another control
@@ -1221,8 +964,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * PRD #1401 — the in-app pull request browser: whose pull request is open,
    * and the view it was opened over.
    *
-   * Held HERE because it opens over the deck's pane and the overview's alike,
-   * and this is the one component mounted for both. It does not outlive what
+   * Held HERE because it opens over the overview and its pane alike, and this
+   * is the one component mounted for both. It does not outlive what
    * it was opened over: leaving that view, or the agent leaving a deck that is
    * answering, closes it (the effect below), the way the agent's pane closes
    * when its own subject goes.
@@ -1399,7 +1142,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * (`terminalInputState`: its lease, its status, the last delivery verdict),
    * plus the deck having a live link at all; nothing is sent to find out.
    */
-  const paneShownAgent = base === "overview" ? (paneDeck && !paneAgentReplaced ? paneAgentShown : undefined) : paneAgent;
+  const paneShownAgent = paneDeck && !paneAgentReplaced ? paneAgentShown : undefined;
   const paneInput = agentView && paneShownAgent ? terminalInputState(paneShownAgent) : undefined;
   const voicePane = useMemo<VoicePane | undefined>(() => (agentView && paneShownAgent && paneInput
     ? {
@@ -1435,10 +1178,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     : undefined), [agentView, heldPaneAgent, paneDeckAttachable, paneInput, paneShownAgent, paneTab, prBrowser]);
   /**
    * PRD #1260 — a D5 confirmation open on whichever screen is mounted, which
-   * outranks dictation. Both the overview and the deck report theirs here
-   * (review round 5: the deck's stop confirmation used to be invisible to the
-   * voice gate); only one of them is mounted at a time, and each reports
-   * `false` as it unmounts.
+   * outranks dictation. The overview reports its own here, and reports `false`
+   * as it unmounts.
    */
   // voice-registry-exempt: a mirror of the mounted screen's own confirmation state, written only by its report so the voice panel can see it; it opens nothing
   const [screenConfirmationOpen, setConfirmationOpen] = useState(false);
@@ -1582,24 +1323,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * the classification flip in `voiceActions.ts`; the rest of what M8 measured is
    * test assertions pinning the shipped row set by value.
    *
-   * # The context is the deck's members plus the shell's two, and a dispatch the
-   * host cannot serve is REFUSED rather than attempted
+   * # The context is the shell's two plus what the mounted surfaces publish,
+   * and a dispatch the host cannot serve is REFUSED rather than attempted
    *
    * `navigate` and `closeAgentView` are the two the SHELL owns, and they are
-   * always there. The overlay togglers, the tile selection and the fixture
-   * stepper belong to `DeckSurface`, which publishes them up through
-   * `deckVoiceContext` while it is mounted (PRD #802 M7) — so a row naming one of
-   * them is servable on the deck and the overlay rows stopped being a plumbing
-   * project.
-   *
-   * **The shell's two are spread LAST on purpose.** The deck's own `navigate`
-   * and `closeAgentView` forward to the props this component passed it, so they
-   * are the same navigations by a longer route; taking the shell's directly
-   * keeps behaviour identical whether or not a deck happens to be mounted, which
-   * is what stops the overview and the deck disagreeing about what a command
-   * does.
-   *
-   * On the overview the slot reads `undefined` and the context is the two alone.
+   * always there. With nothing else published the context is the two alone.
    * That is not a silent narrowing: `dispatchVoiceAction` checks each entry's
    * declared `needs` first and answers `false`, which becomes `undefined` here
    * and `NOTHING_DISPATCHED` in the report. The alternative was what M6 shipped —
@@ -1614,7 +1342,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * history to be wrong about.
    *
    * **Not every command is a navigation any more.** `open_settings` puts an
-   * overlay over the deck and leaves the view exactly where it was, so a
+   * overlay over the screen and leaves the view exactly where it was, so a
    * `setView(previous)` for it restores a screen nothing left and the button
    * would sit there doing visibly nothing — an affordance lying about what it
    * reverses. So the navigation is OBSERVED rather than declared: the two
@@ -1721,7 +1449,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
          confirms and the pane it types into refuse a restarted deck's agent
          under the same id. */
       ...(agent ? ("incarnation" in agent ? { incarnation: agent.incarnation } : {}) : agentView && viewBound(agentView) ? { incarnation: agentView.incarnation } : {}),
-      from: base === "overview" ? "overview" : "deck",
+      from: "overview",
       /* What the DECK calls it, which is what Rust resolved the spoken words
          against — never the spoken words themselves. A surface that named the
          agent the way the user said it would confirm the mishearing rather
@@ -1770,9 +1498,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     };
     let moved = false;
     const context: VoiceDispatchContext = {
-      ...deckVoiceContext.current,
-      /* The overview's, which is never mounted beside the deck, so the two
-         cannot both publish (PRD #1223 U5). */
+      /* The overview's (PRD #1223 U5). */
       ...overviewVoiceContext.current,
       ...(agentView ? { confirmStopAgent: confirmPaneStop, confirmGenerateConfig: confirmPaneGenerate } : {}),
       /* After the deck's, and the two sets are disjoint by construction — see
@@ -1785,7 +1511,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       /* PR #2491 decision 2026-11-26 — the open pane's Card and Terminal tabs. */
       choosePaneTab,
       /* PRD #1885 — the review dialog's Approve and start, wherever it is open:
-         over the New agent dialog or over the Runs screen. With none open it
+         over the New agent dialog. With none open it
          answers that there is nothing to approve. Bound to the review that
          was on screen when the words were DECLARED (its token): one cancelled
          and replaced, or re-shown with new text, while the words were being
@@ -1814,7 +1540,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       dismissAntigravityNotice: () => chooseShownAntigravityNotice("dismiss"),
       /* Only while Settings is open and nothing is drawn over it, so `close`
          reads its presence as "Settings is on top" (#1197, PR #1680 review). */
-      ...(overlaysOpen.settings && !overlayAbove(document.querySelector(SETTINGS_PANEL)) ? { closeSettings: () => setOverlay(screen, "settings", false) } : {}),
+      ...(overlaysOpen.settings && !overlayAbove(document.querySelector(SETTINGS_PANEL)) ? { closeSettings: () => setOverlay("settings", false) } : {}),
       /* The topmost overlay when it is one with no member of its own — the
          deck's command menu, its shortcut sheet, a configuration sheet — read
          from the fence's stack, which orders them as they are drawn. */
@@ -1902,17 +1628,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       navigate: (next) => { moved = true; setView(next); },
       closeAgentView: () => { moved = true; closeAgent(); },
     };
-    /* Issue #1198 — the deck is hidden, so voice does not go there even when a
-       resolver names it. The crate already withholds `open_deck` from what the
-       model is offered (`voice::schema::annotate_for`); this is the same gate at
-       the dispatch seam, for an answer that arrives anyway. Refused like any
-       dispatch the host cannot serve, so the report says nothing ran. */
-    if (outcome.invoke === OPEN_DECK_INVOKE && !features.showDeck) return undefined;
     /* PR #1451 round 3, change 4 — voice acts only on what is on screen. An
-       answer naming an item a paged list shows on another page (an agent
-       tile on the Daemons screen's page 2, resolved by Rust against the whole
-       deck) is
-       refused with that page, and nothing runs. */
+       answer naming an item a paged list shows on another page (resolved by
+       Rust against the whole list) is refused with that page, and nothing
+       runs. */
     const pager = readPager();
     const offPage = pager && offPageTarget(outcome.params, pager.elsewhere, selectedDeckId);
     if (pager && offPage) {
@@ -1920,18 +1639,17 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       return {};
     }
     if (CARD_ACTIONS_EDITOR_ROW_INVOKES.includes(outcome.invoke as keyof typeof VOICE_ACTIONS) && typeof context.openCardActionsEditor !== "function") {
-      panelVoiceContext.current?.reportRefused?.(agentView && base !== "overview" ? CARD_ACTIONS_NOT_ON_DECK_PANE : CARD_ACTIONS_NOT_AVAILABLE);
+      panelVoiceContext.current?.reportRefused?.(CARD_ACTIONS_NOT_AVAILABLE);
       return {};
     }
-    const cardRowRefusal = DASHBOARD_CARD_ROW_REFUSALS[outcome.invoke as keyof typeof VOICE_ACTIONS];
-    if (cardRowRefusal !== undefined && VOICE_ACTIONS[outcome.invoke as keyof typeof VOICE_ACTIONS].needs.some((member) => typeof context[member] !== "function")) {
-      panelVoiceContext.current?.reportRefused?.(agentView && base !== "overview" ? cardRowRefusal : DASHBOARD_CARDS_NOT_SHOWN);
+    if (DASHBOARD_CARD_ROWS.includes(outcome.invoke as keyof typeof VOICE_ACTIONS) && VOICE_ACTIONS[outcome.invoke as keyof typeof VOICE_ACTIONS].needs.some((member) => typeof context[member] !== "function")) {
+      panelVoiceContext.current?.reportRefused?.(DASHBOARD_CARDS_NOT_SHOWN);
       return {};
     }
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, base, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, features.showDeck, onPrBrowserPage, openAddDeckWithAgent, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, screen, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */
@@ -1991,11 +1709,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     }
     return numberedRead.current;
   }, []);
-  /* The COMPOSITE identity, never the bare id. See `deckPaneRetargeted` above
-     and `DeckSurface`'s own promotion condition. */
+  /* The COMPOSITE identity, never the bare id. */
   const openAgent = agentView ? { deckId: agentView.deckId, agentId: agentView.agentId, ...(viewBound(agentView) ? { incarnation: agentView.incarnation } : {}) } : undefined;
-  const screenNode = base === "overview"
-    ? (
+  const screenNode = (
       <>
         {/* voice-registry-exempt: the overview's navigator, which it names as `navigate` in its own registry context and dispatches through `VOICE_ACTIONS` */}
         <AgentOverview runtime={runtime} settings={settings} onNavigate={setView} agentPaneOpen={agentView !== undefined} agentPane={openAgent} paneCards={paneCards} voiceChannel={overviewVoiceContext} newAgentVoice={newAgentVoice} onConfirmationChange={setConfirmationOpen} onNewAgentChange={setNewAgentOpen} onConfigRequestSent={configRequestSent} notice={noticeOf(selfUpgrade) !== dismissedSelfUpgrade ? <SelfUpgradeBanner check={selfUpgrade} onOpen={openSelfUpgrade} onDismiss={() => setDismissedSelfUpgrade(noticeOf(selfUpgrade))} /> : undefined} selfUpgrade={{ check: selfUpgrade, api: selfUpgradeApi, onClosed: recheckSelfUpgrade }} />
@@ -2026,9 +1742,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         */}
         <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
       </>
-    )
-    // voice-registry-exempt: the deck's navigator, which it names as `navigate` in its own registry context and dispatches through `VOICE_ACTIONS`
-    : <DeckSurface runtime={runtime} settings={settings} onNavigate={setView} openAgent={openAgent} onCloseAgent={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} voiceChannel={deckVoiceContext} overlays={deckOverlays} onConfirmationChange={setConfirmationOpen} onPaneTabChange={setPaneTab} restartNotice={restartNotices} restartInterrupted={restartInterrupted} starNotice={starNotice} onDismissStarNotice={dismissStarNotice} antigravityNotice={antigravityToast} onDismissAntigravityNotice={dismissAntigravityToast} trustNotice={trustNotice} onDismissTrustNotice={dismissTrustNotice} />;
+  );
   /*
     PRD #802 M6 — the voice surface is a SIBLING of the screen switch, and this
     shape is the whole of that decision.
@@ -2044,9 +1758,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     The children are POSITIONAL, which is what makes the panel survive: React
     reconciles by position, so the screen at index 1 may change type freely while
     the panel at index 2 keeps the same fiber and therefore the same panel state.
-    This deliberately returns one fragment on both paths rather than the screen
-    alone on one of them, because a fragment on one path and a `DeckSurface` on
-    the other is a different root type and would remount everything under it.
 
     The rail (issue #1197) and the Settings sheet sit beside the screen for the
     same reason: they are the app's, not one screen's, so neither is torn down
@@ -2061,7 +1772,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
      the New agent dialog it would leave voice's `close` closing the form
      behind it (Greptile, PR #2321). */
   /* Qodo, PR #2321: and while ANY overlay is open — an agent's pane, the
-     command palette, the shortcut guide, a project-commands review — read from
+     a project-trust review — read from
      the overlay stack rather than listed one by one (`StarPromptGate`); and
      while the connection banner is up, which its backdrop would cover. */
   const connectionBanner = runtime.snapshot.connection.status !== "connected" || Boolean(runtime.snapshot.connection.buildStampMismatchOnly) || Boolean(runtime.snapshot.connection.selectionFallback);
@@ -2077,15 +1788,14 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       <DialogNumbered.Provider value={dialogNumbered}>
       <VoiceChoiceOpen.Provider value={choiceOpen}>
       <KeyboardInput.Provider value={noteKeyboard}>
-        {/* voice-registry-exempt: the rail's shortcut-sheet button — the sheet is a `ShellOverlay`, not a `DeckOverlay`, and no registry entry opens it */}
-        <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} features={features} onShowShortcuts={screen === "deck" ? () => setOverlay("deck", "shortcuts", true) : undefined} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
+        <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
         {screenNode}
         {agentStopConfirm && <ConfirmDialog state={agentStopConfirm} onClose={() => setAgentStopConfirm(undefined)} />}
         {selfUpgradeDaemon && selfUpgrade && selfUpgradeApi && <LocalUpgradeFlow entry="notice" copies={{ check: selfUpgrade, api: selfUpgradeApi }} daemon={selfUpgradeDaemon.daemon} runtime={runtime} onClose={() => { setSelfUpgradeDaemon(undefined); recheckSelfUpgrade(); }} />}
         {/* The newer-release dialog asks before upgrading anything, so it counts as a confirmation for voice too (issue #1635). */}
         {/* PRD #1401: with the pull request browser open, voice is on the browser's screen. */}
         <VoiceControlPanel runtime={runtime} screen={prBrowser ? "pull_request" : view.kind} onDispatch={dispatchVoice} channel={panelVoiceContext} directories={readDirectories} newAgent={readNewAgent} newAgentInstance={readNewAgentInstance} endpoints={readEndpoints} pane={voicePane} fleet={runtime.fleet} selectedDeckId={selectedDeckId} confirmationOpen={confirmationOpen || selfUpgradeOpen} reading={settings.loaded ? readingSwitch : undefined} readingAgents={readingAgents} readingDecks={readingDecks} onReadingSwitch={switchReading} onReadingNoticeShown={readingNoticeShown} onVoiceChange={setVoiceOn} agentIncarnations={readAgentIncarnations} numbered={readNumbered} pages={readPager} dashboard={readDashboard} onChoiceChange={setChoiceOpen} keyboard={panelKeyboard} />
-        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay(screen, "settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckAgent={addDeckAgent} addDeckVoiceRequests={addDeckVoiceRequests} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
+        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckAgent={addDeckAgent} addDeckVoiceRequests={addDeckVoiceRequests} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due} onChoose={star.choose} />
@@ -2203,8 +1913,8 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
      available there, rather than switching the pane to Terminal with nothing
      pressed. */
   const offersCard = cards !== undefined && (withCards || tab === "card");
-  /* What the pane shows — `shownPanelTab`, as `AgentTile` renders it (issue #1400). */
-  const shownTab = shownPanelTab(tab, desktopFeaturesOf(runtime).showAgentDetails, offersCard);
+  /* What the pane shows — `shownPanelTab`, as `AgentTile` renders it. */
+  const shownTab = shownPanelTab(tab, offersCard);
   useEffect(() => { tabShown.current?.(shownTab); }, [shownTab]);
   useEffect(() => () => { tabShown.current?.("terminal"); }, []);
   const cardHeader = offersCard ? { controls: cards.controls } : undefined;
@@ -2220,7 +1930,6 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
       cardHeader={cardHeader}
       cardTab={cardTab}
       agent={agent}
-      showDetails={desktopFeaturesOf(runtime).showAgentDetails}
       mode={runtime.mode}
       selected
       tab={tab}
@@ -2244,12 +1953,6 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
          so its presence IS the claim that what the header shows is older than
          now. One prop, read by the two colour cues and the wording together. */
       recordFreshness={held ? "held" : "live"}
-      /* This deck's, for the same reason the agent above is: the bridge records
-         hook events for the selected deck alone, so a non-selected deck's entry
-         carries none rather than somebody else's. The terminal crosses decks;
-         the evidence ring does not, and PRD #742 DECISION 1 keeps it that
-         way. */
-      evidence={deck.evidence}
       /* By the COMPOSITE key, for the same reason the agent above is resolved
          that way: a verdict recorded against the previously selected deck's
          `planner` would otherwise disable this pane and print that deck's
@@ -2261,40 +1964,11 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
       onTerminalInput={keyboardInput}
       onTerminalResize={runtime.resizeTerminal}
       appliedGeometry={runtime.appliedGeometry?.[boundAgentKey({ deckId: view.deckId, agentId: agent.id, incarnation: agent.incarnation })]}
-      /* The evidence drawer is the deck's, and no screen is mounted here that
-         could open it — so the handoffs tab lists evidence and selecting one
-         does nothing, rather than pretending at a drawer that is not there.
-         `onRename` is absent for the sharper version of the same reason: a
-         rename reports its outcome through the deck's toast, and a rename that
-         fails silently is worse than a header without the pencil. Both are
-         capabilities this screen genuinely lacks rather than presentation
-         differences, which is why neither is expressed through
-         `presentation`. */
-      onEvidenceSelect={() => undefined}
       onClose={onClose}
       stopContext={stopContext}
       generateConfig={generateConfig}
     />
   );
-}
-
-/**
- * PR #1451 round 3, change 4 — how many tiles the Daemons screen shows per
- * page while voice pages them: the 2 × 2 grid the 1–4 focus keys reach, so the
- * numbers on a page and the keys agree.
- */
-const TILE_PAGE = 4;
-
-/**
- * Issue #1668 — what voice calls a tile, in its numbered list, its off-page
- * sentence and the palette's Focus entry. An orchestration agent is named by
- * {@link agentSpokenName}, its run's title and its name, as the overview's
- * heading and Reading name it: every run of one orchestration names its roles
- * alike, so "Coder" alone could be any run's. A standalone agent keeps the role
- * its tile is headed with.
- */
-function tileVoiceName(agent: AgentSession): string {
-  return agent.tab.kind === "orchestration" ? agentSpokenName(agent) : agent.role;
 }
 
 /**
@@ -2361,46 +2035,6 @@ function AgentPaneFrame({ open, offPage, onOpen, onClose, stopContext, generateC
   );
 }
 
-/**
- * The deck with a settings state of its own.
- *
- * A three-line wrapper so the deck can still be rendered standalone — which is
- * what the tests do, and what every caller did before the settings state moved
- * up to {@link DeckShell}. The alternative was an optional `settings` prop on
- * {@link DeckSurface} falling back to its own hook, and that carries a trap
- * this does not: two live settings instances, one of them rendered by nothing,
- * so a later `save` against the wrong one would write state no screen reads.
- * Here there is exactly one instance per tree.
- */
-export function ControlDeck(props: { runtime: DeckRuntimeState; onNavigate?: (view: DeckView) => void }) {
-  const settings = useDesktopSettings(props.runtime);
-  useAppliedAppearance(settings);
-  // Issue #1197: the rail and the Settings sheet are the shell's, so a deck
-  // rendered on its own carries the same pair {@link DeckShell} does.
-  const { open, setOverlay, closeOverlays, deck } = useShellOverlays("deck");
-  const context: RailContext = {
-    navigate: (view) => props.onNavigate?.(view),
-    openOverlay: (overlay) => setOverlay("deck", overlay, true),
-    closeOverlays: () => closeOverlays("deck"),
-  };
-  // voice-registry-exempt: the standalone deck's opener for `AddDeckOpener`, which its selector reaches through `VOICE_ACTIONS.addDaemon`
-  const openAddDaemon = useCallback(() => setOverlay("deck", "addDaemon", true), [setOverlay]);
-  const closeAddDaemon = useCallback(() => setOverlay("deck", "addDaemon", false), [setOverlay]);
-  const { onNavigate } = props;
-  const openAddDeckAgent = useCallback((target: AddDeckStarted) => {
-    setOverlay("deck", "addDaemon", false);
-    if (onNavigate) VOICE_ACTIONS.openAgent.run({ navigate: onNavigate }, { ...target, from: "deck" });
-  }, [onNavigate, setOverlay]);
-  return (
-    <AddDeckOpener.Provider value={openAddDaemon}>
-      {/* voice-registry-exempt: the rail's shortcut-sheet button — the sheet is a `ShellOverlay`, not a `DeckOverlay`, and no registry entry opens it */}
-      <NavigationRail screen="deck" overlays={open} context={context} connection={props.runtime.snapshot.connection} features={desktopFeaturesOf(props.runtime)} onShowShortcuts={() => setOverlay("deck", "shortcuts", true)} />
-      <DeckSurface {...props} settings={settings} overlays={deck} />
-      <ShellSettings runtime={props.runtime} settings={settings} open={open.settings ?? false} onClose={() => setOverlay("deck", "settings", false)} addDaemonOpen={open.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
-    </AddDeckOpener.Provider>
-  );
-}
-
 /** A deck tile's identity: its deck, agent id and the daemon process that listed it. */
 /**
  * PRD #743: the Appearance choice, put on the document root on LOAD as well as
@@ -2409,11 +2043,8 @@ export function ControlDeck(props: { runtime: DeckRuntimeState; onNavigate?: (vi
  * click rather than after the disk write, and there is no restart and no second
  * path that could disagree with this one.
  *
- * Called by the shell that owns the settings instance (`DeckShell`, and
- * `ControlDeck` for a deck rendered on its own), not by a screen: it lived in
- * `DeckSurface` until PR #2491, so on the Dashboard — the screen the app opens
- * on since #1307, with the deck behind the experimental flag — a choice made in
- * Settings applied only at the next launch.
+ * Called by the shell that owns the settings instance (`DeckShell`), not by a
+ * screen, so a choice made in Settings applies at once on every screen.
  */
 function useAppliedAppearance(settings: DesktopSettingsState): void {
   useEffect(() => {
@@ -2427,1133 +2058,6 @@ function useAppliedAppearance(settings: DesktopSettingsState): void {
     if (!settings.chosen) return;
     applyAppearance(settings.settings.appearance.mode);
   }, [settings.chosen, settings.settings.appearance.mode]);
-}
-
-function tileKey(agent: { daemonId: string; id: string; incarnation?: string }): string {
-  return `${agent.daemonId}\u0000${agent.id}\u0000${agent.incarnation ?? ""}`;
-}
-
-export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseAgent, stopContext, generateConfig, voiceChannel, overlays: shellOverlays, onConfirmationChange, onPaneTabChange, restartNotice, restartInterrupted, starNotice, onDismissStarNotice, antigravityNotice, onDismissAntigravityNotice, trustNotice, onDismissTrustNotice }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; onNavigate?: (view: DeckView) => void; openAgent?: { deckId: string; agentId: string; incarnation?: string }; onCloseAgent?: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; voiceChannel?: VoiceContextChannel; overlays?: ScreenOverlays; onConfirmationChange?: (open: boolean) => void; onPaneTabChange?: (tab: PanelTab) => void; restartNotice?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; starNotice?: string; onDismissStarNotice?: () => void; antigravityNotice?: string; onDismissAntigravityNotice?: () => void; trustNotice?: TrustRequestNotice; onDismissTrustNotice?: () => void }) {
-  const { mode, setShownTerminals } = runtime;
-  const keyboardInput = useKeyboardInput(runtime.sendTerminalInput);
-  // #1083: this screen cannot merge across decks, so under All Decks it shows
-  // "Select a deck" and renders nothing of the local deck the selection
-  // resolves to underneath — see `deckScreenSnapshot`. Two sources, either of
-  // which is enough: the stored token, which moves the moment the selector is
-  // used, and the crate's own `allDecks` on the snapshot, which travels WITH
-  // the local deck's content — so a start with All Decks stored cannot flash
-  // local tiles while the settings read is still in flight.
-  const allDecks = selectsAllDecks(settings.settings.endpoints) || runtime.snapshot.allDecks === true;
-  const snapshot = useMemo(() => deckScreenSnapshot(runtime.snapshot, allDecks), [runtime.snapshot, allDecks]);
-  const features = desktopFeaturesOf(runtime);
-  /**
-   * Issue #1197 — the overlay booleans are held by the shell that renders the
-   * one rail, because the rail shows them as active and Settings opens over the
-   * overview as well. A deck rendered bare, as some tests do, keeps a state of
-   * its own so it still renders the same.
-   */
-  const ownOverlays = useShellOverlays("deck").deck;
-  const overlays = shellOverlays ?? ownOverlays;
-  const setOverlay = overlays.set;
-  /**
-   * Which tile is promoted, decided on the FULL `(deckId, agentId)` identity.
-   *
-   * PRD #1105's security audit. This prop was a bare `openAgentId`, and agent
-   * ids are per-daemon monotonic — so when the selected deck moved under an
-   * open pane, the arriving deck's namesake matched and was promoted into it.
-   * Same role, same display text, no deck identity in the dialog, and
-   * `sendTerminalInput(agentId, …)` resolving the bare-id session that now
-   * belonged to the other machine. `DeckShell` closes the view when that
-   * happens; this is the render-synchronous half, so no such commit exists even
-   * before the effect runs.
-   *
-   * Every agent here carries the selected deck's `daemonId`, so this is exactly
-   * the comparison `DeckShell` makes — expressed per tile, at the seam that
-   * decides what the user sees, rather than trusted from the caller.
-   */
-  const paneAgentId = openAgent && snapshot.agents.some((agent) => agent.daemonId === openAgent.deckId && viewAgent([agent], { kind: "agent", from: "deck", ...openAgent }) !== undefined)
-    ? openAgent.agentId
-    : undefined;
-  /*
-    PR #1451 round 3, change 3 — the tiles, numbered in grid order while voice
-    is on: the same order the 1–4 keys focus, so a tile's number and its key
-    agree. Declared whenever the grid is on screen and no pane covers it.
-  */
-  const tilesShown = !allDecks && snapshot.agents.length > 0;
-  /*
-    PR #1451 round 3, change 4 — while voice is on and no pane is open, more
-    tiles than one page are shown a page at a time: the 2 × 2 grid the 1–4
-    keys reach ({@link TILE_PAGE}), so a tile's number, its key and what voice
-    can act on are the same four. The tiles on other pages stay mounted and
-    hidden, so their terminals keep their state.
-  */
-  const voiceOn = useVoiceOn();
-  const tilesPageable = tilesShown && paneAgentId === undefined;
-  // voice-registry-exempt: which page of tiles is showing — turned by `nextPage` / `previousPage` through the shell's pager registry
-  const [tilePage, setTilePage] = useState(1);
-  const tileSlice = pageSlice(snapshot.agents.length, TILE_PAGE, tilePage);
-  const tilesPaged = voiceOn && tilesPageable && tileSlice.pages > 1;
-  const shownTiles = useMemo(() => (tilesPaged ? snapshot.agents.slice(tileSlice.start, tileSlice.end) : snapshot.agents), [snapshot.agents, tileSlice.end, tileSlice.start, tilesPaged]);
-  const tilePager = useMemo<VoicePager | undefined>(() => (tilesPaged
-    ? {
-      page: tileSlice.page,
-      pages: tileSlice.pages,
-      turn: (delta) => setTilePage(tileSlice.page + delta),
-      elsewhere: snapshot.agents.flatMap((agent, index): VoiceOffPageItem[] => (index >= tileSlice.start && index < tileSlice.end
-        ? []
-        : [{ kind: "agent", value: agent.id, deckId: agent.daemonId, label: tileVoiceName(agent), page: Math.floor(index / TILE_PAGE) + 1 }])),
-    }
-    : undefined), [snapshot.agents, tileSlice, tilesPaged]);
-  usePager("screen", tilePager);
-  const numberedTiles = useMemo(() => (
-    tilesPageable
-      ? shownTiles.map((agent): VoiceNumberedEntryDto => {
-        const label = tileVoiceName(agent);
-        return {
-          kind: "agent",
-          value: agent.id,
-          deckId: agent.daemonId,
-          label,
-          names: [...new Set([agent.role, agent.displayName, agent.cli])].filter((name): name is string => Boolean(name) && name !== label),
-        };
-      })
-      : undefined
-  ), [shownTiles, tilesPageable]);
-  const numberedTileSections = useMemo<VoiceNumberedSectionDto[] | undefined>(() => numberedTiles && [{ kind: "agent", entries: numberedTiles }], [numberedTiles]);
-  useNumberedList("screen", numberedTileSections);
-  const tileNumbers = useNumbersShown("screen") && numberedTiles !== undefined;
-  const [selectedAgentId, setSelectedAgentId] = useState("");
-  /* Each tile's panel tab, keyed like its frame: by agent id AND daemon
-     process (Qodo on PR #1817, finding 21), so an unrelated agent a restarted
-     deck lists under the same id opens on its terminal, not on the tab chosen
-     for its predecessor. */
-  const [tabs, setTabs] = useState<Record<string, PanelTab>>({});
-  const tabOf = (agent: { daemonId: string; id: string; incarnation?: string } | undefined) => (agent ? tabs[tileKey(agent)] : undefined) ?? "terminal";
-  // A connected listing names the current process even when it lists nobody.
-  // Forget that deck's retired choices; a disconnect or an unnamed listing
-  // does not establish a successor, so keep its choices until one is known.
-  useEffect(() => {
-    const processes = new Map(runtime.fleet.flatMap((deck) => deck.connection.status === "connected" && deck.connection.deckId !== undefined && deck.connection.incarnation !== undefined
-      ? [[deck.connection.deckId, deck.connection.incarnation] as const]
-      : []));
-    // voice-registry-exempt: a lifecycle invariant that forgets retired processes, not a tab-selection control
-    setTabs((current) => {
-      const entries = Object.entries(current);
-      const kept = entries.filter(([key]) => {
-        const [deckId, , incarnation] = key.split("\u0000");
-        const process = processes.get(deckId);
-        return process === undefined || process === incarnation;
-      });
-      return kept.length === entries.length ? current : Object.fromEntries(kept);
-    });
-  }, [runtime.fleet]);
-  const [selectedEvidenceId, setSelectedEvidenceId] = useState(""); // voice-registry-exempt: which evidence item the drawer shows — a selection within the drawer, which the drawer's rows and J/K set
-  const [evidenceOpen, setEvidenceOpen] = useState(evidenceOpenOnFirstLoad);
-  const projectsOpen = overlays.open.projects ?? false;
-  const profilesOpen = overlays.open.profiles ?? false;
-  const [terminalFocus, setTerminalFocus] = useState<{ agentId: string; token: number }>();
-  const orchestrationOpen = overlays.open.orchestration ?? false;
-  const [paletteOpen, setPaletteOpen] = useState(false); // voice-registry-exempt: the command palette is the registry's own surface: it lists entries and runs them, and opening it runs none
-  const helpOpen = overlays.open.shortcuts ?? false;
-  // voice-registry-exempt: the shortcut sheet is a `ShellOverlay` and not a `DeckOverlay` — no registry entry opens it; `?` and the rail's bottom button do
-  const setHelpOpen = (open: boolean) => setOverlay("shortcuts", open);
-  /* Issue #1234: a sentence, with a failure's technical detail beside it, and
-     nothing else. The roles a failed launch could not confirm
-     are stopped are the runtime's `cleanupWarnings`, which outlive any notice. */
-  const [noticeState, setNoticeState] = useState<{ message: string; detail?: string }>(); // voice-registry-exempt: the toast's sentence, reporting what an action did
-  /* PR #1623 review: a failure's technical detail rides beside its sentence
-     rather than inside it, so the sentence stays equal to the one `runAction`
-     recorded as `runtime.error` and `dismissToast` can match the two. */
-  const notice = noticeState?.message;
-  const setNotice = (message: string | undefined, detail?: string) => setNoticeState(message === undefined ? undefined : { message, ...(detail === undefined ? {} : { detail }) });
-  const [confirm, setConfirm] = useState<ConfirmState>(); // voice-registry-exempt: the confirmation an action that starts or stops agents asks first — opened by the action it guards, never on its own
-  /* PRD #1885 — the Runs screen's review of a project's commands before Activate. */
-  const trustReview = useProjectTrustReview(runtime);
-  const approveTrustReview = trustReview.approve;
-  const approveReviewed = useCallback((token: string) => { void approveTrustReview(token); }, [approveTrustReview]);
-  const [upgrade, setUpgrade] = useState<UpgradeTarget>(); // voice-registry-exempt: the Upgrade / Replace daemon dialog (PRD #1487) — opened only by those two buttons, and it asks before stopping anything
-  /* PRD #1260 review, round 5 — told whenever this screen's confirmation opens
-     or closes, exactly as the overview reports its own: the voice panel's gate
-     refuses a pane write while one is open, and an opening one ends the
-     dictation mode. The Upgrade / Replace daemon dialog counts as one: it
-     asks whether to stop agents (PRD #1487 review). */
-  const confirmationOpen = confirm !== undefined || upgrade !== undefined;
-  const confirmationChanged = useRef(onConfirmationChange);
-  confirmationChanged.current = onConfirmationChange;
-  useEffect(() => { confirmationChanged.current?.(confirmationOpen); }, [confirmationOpen]);
-  /* A deck unmounted with a confirmation up takes the confirmation with it. */
-  useEffect(() => () => { confirmationChanged.current?.(false); }, []);
-  /* PR #1451 — the open pane's tab, reported for the voice panel the same way
-     (see `paneTab` in `DeckShell`). */
-  const paneTabChanged = useRef(onPaneTabChange);
-  paneTabChanged.current = onPaneTabChange;
-  /* The tab the pane SHOWS, not the stored one: since issue #1400 a stored
-     tab naming a hidden panel falls back to Terminal through `shownPanelTab`,
-     and the voice gate must read what is on screen. */
-  const shownPaneTab = paneAgentId === undefined ? "terminal" : shownPanelTab(tabOf(snapshot.agents.find((agent) => agent.id === paneAgentId)), features.showAgentDetails);
-  useEffect(() => { paneTabChanged.current?.(shownPaneTab); }, [shownPaneTab]);
-  useEffect(() => () => { paneTabChanged.current?.("terminal"); }, []);
-  /*
-   * PRD #819 M6: the projects come from the daemon and nothing is remembered.
-   * `useProjects` used to seed a `localStorage` list from the desktop's own
-   * guess at a working directory and treat it as the source of truth for the
-   * launch cwd — which, against a remote daemon, named a directory on the wrong
-   * machine and did not error.
-   *
-   * The listing is re-fetched when the connection changes and when the agent
-   * set moves, because enumeration is derived from LIVE state: a project stops
-   * being known the moment its last agent exits.
-   *
-   * PRD #819 Greptile P2(c): the key used to be `status:agentCount`, and a count
-   * does not determine the answer. The daemon derives its project list from its
-   * startup cwd, every live agent's `cwd`, every orchestration role's
-   * `orchestration_cwd` and every registered schedule's working directory — so
-   * replacing an agent with one in another project keeps the count identical and
-   * changes the list. The key below carries the seeds this client can actually
-   * observe, deduplicated and sorted so it is a set rather than an ordering, and
-   * keeps the agent count as well: the key is then a strict superset of the old
-   * one, and cannot re-list less often than it did.
-   *
-   * Issue #887 closed the third seed: registered schedule directories. They
-   * still reach no desktop surface and none should — the app shows no schedule
-   * — so what travels is `scheduleRevision`, one monotonic integer the daemon
-   * bumps whenever its registered task set changes. Registering a schedule in a
-   * directory the daemon has nothing else running in adds a project, and the
-   * key can now move in response instead of leaving the picker a manual
-   * **Refresh** away from the truth. Absent from a daemon that does not report
-   * one, which reverts exactly to the previous behaviour rather than to a
-   * spurious re-list.
-   *
-   * The last seed stays deliberately absent and is not a gap: the daemon's own
-   * startup cwd is fixed for that daemon's life, so a change in it implies a
-   * different daemon, which `socketPath` below now carries.
-   *
-   * **`socketPath` leads, because the rest of the key is only meaningful
-   * WITHIN one deck** (issue #887, Greptile P1). Every other component is a
-   * fact about a particular daemon's world — and `scheduleRevision` most
-   * sharply so, since it counts from 0 on each daemon start and so is
-   * comparable only against earlier values from the same connection. Switching
-   * between two connected decks that happen to agree on status, agent count,
-   * working directories and revision left the key identical, so `useProjects`
-   * never re-listed and the picker kept offering the deck the user had just
-   * switched AWAY from. `connection.socketPath` is the per-daemon identity the
-   * bridge already uses as `daemonId`, and putting it first makes every
-   * comparison below it a within-deck one.
-   */
-  const projectsRevision = useMemo(() => {
-    const seeds = snapshot.agents.flatMap((agent) => [agent.cwd, agent.tab.kind === "orchestration" ? agent.tab.cwd : undefined]);
-    const distinct = [...new Set(seeds.filter((cwd): cwd is string => Boolean(cwd)))].sort();
-    // NUL as the separator: `is_valid_cwd` refuses it, so no directory can spell
-    // one and no two different seed sets can collapse onto the same key. The
-    // schedule revision is an integer and joins on the same separator; `""` for
-    // an unreporting daemon is a value no revision can spell, so it cannot be
-    // confused with revision 0.
-    return [
-      snapshot.connection.socketPath ?? "",
-      snapshot.connection.status,
-      String(snapshot.agents.length),
-      snapshot.scheduleRevision === undefined ? "" : String(snapshot.scheduleRevision),
-      ...distinct,
-    ].join("\u0000");
-  }, [snapshot.agents, snapshot.connection.socketPath, snapshot.connection.status, snapshot.scheduleRevision]);
-  const projectState = useDaemonProjects({
-    listProjects: runtime.listProjects,
-    resolveProject: runtime.resolveProject,
-    revision: projectsRevision,
-    enabled: mode === "live" && snapshot.connection.status === "connected" && !allDecks,
-    // Issue #824 (Qodo): the selection belongs to the deck that resolved it, so
-    // neither the role-commands editor nor the Runs launch is handed a path
-    // another deck resolved.
-    deckId: snapshot.connection.deckId,
-  });
-  const activeProject = allDecks ? undefined : projectState.selected;
-  // Issue #1044 — the selected deck's live orchestrations, which the Runs
-  // launch's Run name is suggested against and checked for collisions in, the
-  // way the New agent dialog reads the deck it targets.
-  const orchestrationDeckId = snapshot.connection.deckId;
-  const orchestrationLiveTitles = useMemo(() => (orchestrationDeckId ? liveOrchestrationTitles(runtime.fleet, orchestrationDeckId) : []), [runtime.fleet, orchestrationDeckId]);
-  const orchestrationLiveDirectories = useMemo(() => (orchestrationDeckId ? liveOrchestrationDirectories(runtime.fleet, orchestrationDeckId) : []), [runtime.fleet, orchestrationDeckId]);
-  // Read at CONFIRM time, not when the dialog was built: the confirmation can
-  // sit open while another run takes the title (PR #1333 review).
-  const orchestrationLiveTitlesRef = useRef(orchestrationLiveTitles);
-  orchestrationLiveTitlesRef.current = orchestrationLiveTitles;
-
-  useEffect(() => {
-    if (!selectedAgentId || !snapshot.agents.some((agent) => agent.id === selectedAgentId)) {
-      // voice-registry-exempt: an invariant, not a control — keeps the selection on a live agent when the snapshot moves under it
-      setSelectedAgentId(snapshot.agents[0]?.id ?? "");
-    }
-  }, [selectedAgentId, snapshot.agents]);
-
-  useEffect(() => {
-    if (!selectedEvidenceId || !snapshot.evidence.some((item) => item.id === selectedEvidenceId)) {
-      setSelectedEvidenceId(snapshot.evidence[0]?.id ?? "");
-    }
-  }, [selectedEvidenceId, snapshot.evidence]);
-
-  /* Issue #824: the role order earlier versions kept is retired, once, here. */
-  useEffect(() => { removeRetiredStorageKeys(); }, []);
-
-  /**
-   * Every tile currently rendering a terminal (PRD #745 M7). `AgentTile` mounts
-   * a terminal whenever its tab is `"terminal"`, which is also the default, so
-   * the derivation has to repeat that `?? "terminal"` fallback exactly — and,
-   * since issue #1400, the tile's own `shownPanelTab` fallback with it.
-   */
-  const shownTerminals = snapshot.agents
-    .filter((agent) => shownPanelTab(tabOf(agent), features.showAgentDetails) === "terminal")
-    /* The agent's OWN deck, which on this screen is always the selected one —
-       written as the agent's rather than read off the connection so the
-       declaration cannot drift from what the tile actually mounted. */
-    /* PRD #1666 part 2 (G-fix5): with the daemon process that listed the row,
-       so the terminal opened for it is bound to that process. */
-    .map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation }));
-
-  /**
-   * ONE call per render commit carrying ALL the shown ids, never one call per
-   * tile: `setShownTerminals` is declarative, so nine tiles declaring
-   * themselves one at a time would leave eight of the nine in the warm set and
-   * evict five of them. Deleting this line does not fail a bridge test — it
-   * silently leaves the deck with no attached terminals at all.
-   *
-   * PRD #1105 M4 moved the mechanism into {@link useShownTerminals} without
-   * changing what the deck declares, so the deck path's most useful property
-   * survives by construction: opening the agent pane over the grid changes
-   * neither `snapshot.agents` nor `tabs`, so the set is unchanged, so **no call
-   * is made at all** on open or on close.
-   *
-   * This is the deck tree's owner. The overview tree's is `DeckShell`, and the
-   * two screens are mutually exclusive, so exactly one is ever mounted.
-   */
-  useShownTerminals(setShownTerminals, shownTerminals);
-
-  const orderedStages = snapshot.stages;
-  const selectedAgent = snapshot.agents.find((agent) => agent.id === selectedAgentId);
-  const selectedEvidence = snapshot.evidence.find((item) => item.id === selectedEvidenceId);
-  /**
-   * PRD #741 M7. Stop and Replace act on a process on **this** machine, so they
-   * are unavailable for a remote deck — and this gate is rendering a refusal
-   * that already exists rather than inventing one: `Endpoint::require_local`
-   * makes the operation unreachable by type, and `connection.localOnlyReason`
-   * is its own sentence.
-   *
-   * Over a forwarded socket the consequence of not gating is not a no-op:
-   * `run_daemon_stop` resolves its target from the socket's peer credentials,
-   * which name the local `ssh` client, so Stop would tear the tunnel down and
-   * report that a daemon had stopped gracefully.
-   */
-  const remoteDeck = snapshot.connection.deckKind === "remote";
-  /* Issue #1073: Stop daemon reaches a remote deck too, over the wire stop, unless its daemon is too old for it. */
-  const stopOffer = stopDaemonOffer(snapshot.connection);
-  const canControlDaemon = stopOffer.offered && stopOffer.reason === undefined;
-  /*
-   * The connection banner's buttons, decided once so the buttons it renders and
-   * the sentence that explains them (`incompatibleRemedy`) cannot disagree. An
-   * incompatible daemon is `error` WITH `daemonDetected` — a daemon answered and
-   * was refused; `error` without it is the app's own bridge failing.
-   */
-  const incompatibleDaemon = snapshot.connection.status === "error" && snapshot.connection.daemonDetected === true;
-  /*
-   * PRD #1487 D10: Replace daemon runs the shared upgrade procedure, so it is
-   * no longer withheld while agents run — the daemon names every agent and
-   * role a restart would stop and the dialog asks first. The rest of its
-   * gating is unchanged: live mode, the local deck, an incompatible daemon.
-   */
-  const offersReplace = mode === "live" && !remoteDeck && incompatibleDaemon && Boolean(runtime.upgradeDaemon);
-  /*
-   * PRD #1487 D8/D9: Upgrade, on a remote deck the crate says runs an older
-   * release. In the banner beside Connect anyway when the daemon was refused
-   * or connected anyway; on the top bar otherwise.
-   */
-  const offersUpgrade = upgradeOffered(snapshot.connection) && Boolean(runtime.upgradeDaemon);
-  const upgradeInBanner = offersUpgrade && (incompatibleDaemon || snapshot.connection.buildStampMismatchOnly === true);
-  const offersConnectAnyway = mode === "live" && snapshot.connection.status === "error" && snapshot.connection.buildStampMismatchOnly === true;
-  /*
-    Issue #1490: a disconnected deck offers ONE remedy, the one its reason
-    names. A deck without a reason (fixture data, an older snapshot) keeps the
-    old pair: Start daemon on a local deck, beside Reconnect.
-  */
-  const disconnectedReason = snapshot.connection.status === "disconnected" ? snapshot.connection.disconnectedReason : undefined;
-  const offersStart = mode === "live" && snapshot.connection.status === "disconnected" && disconnectedRemedy(snapshot.connection, remoteDeck ? "reconnect" : "start-daemon") === "start-daemon";
-  const offersReconnect = !(offersStart && disconnectedReason !== undefined);
-  const bannerRemedy = incompatibleDaemon
-    ? incompatibleRemedy(snapshot.connection, { upgrade: upgradeInBanner, replaceDaemon: offersReplace, connectAnyway: offersConnectAnyway, reconnect: true })
-    : undefined;
-
-  const coordinator = snapshot.agents.find((agent) => agent.isStartRole);
-
-  const perform = async (action: DeckAction, success?: string) => {
-    try {
-      await runtime.runAction(action);
-      if (success) setNotice(success);
-    } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : String(cause));
-    }
-  };
-
-  const renameAgent = async (agentId: string, displayName: string, incarnation?: string) => {
-    await perform({ type: "rename_agent", agentId, displayName, incarnation }, displayName === "" ? "Agent name cleared." : `Agent renamed to ${displayName}.`);
-  };
-
-  /**
-   * Every deck overlay closed, the deck itself left alone. Only the deck's own
-   * panels: the shortcut sheet is not a {@link DeckOverlay} and has its own
-   * close. Each write is `setOverlay(…, false)`, a dismissal, which is why it
-   * may live outside the context below (PRD #1195's capability-state rule).
-   */
-  const closeOverlays = () => DECK_OVERLAYS.forEach((overlay) => setOverlay(overlay, false));
-  /**
-   * Issue #2148 — a spoken Retry or Cancel on an agent's deck messages: the
-   * confirmation listing them, which this screen draws as it draws its other
-   * confirmations, and whose button sends each one; the outcome is the toast's.
-   * The tile's own Retry and Cancel act on their one message directly.
-   *
-   * Defined here rather than inside the context below on purpose: `confirm`
-   * and the toast are not capabilities this member owns (every action that
-   * asks first opens `confirm`, and every outcome reports through the toast),
-   * so their setters must not become registry-owned by being named there.
-   */
-  const inboxScreenNow = useRef<InboxScreenNow>({ agents: snapshot.agents, allDecks, confirm });
-  inboxScreenNow.current = { agents: snapshot.agents, allDecks, confirm };
-  const confirmInboxAction: VoiceScreenContext["confirmInboxAction"] = (verb, target) => {
-    const question = confirmInboxActionFor(verb, target, { agents: snapshot.agents, allDecks, confirmationOpen, inboxAction: runtime.inboxAction }, (sentence) => setNotice(sentence), () => inboxScreenNow.current);
-    if (typeof question === "string") return question;
-    setConfirm(question);
-    return undefined;
-  };
-
-  /**
-   * PRD #802 M2 — the deck's half of the action registry's context, and the one
-   * place the rail buttons, the palette entries, the tile's open/close pair and
-   * (since PRD #1195 M1) the in-panel controls reach their state from.
-   *
-   * **The setters are named INSIDE this literal, and that is load-bearing**
-   * (PRD #1195 M2): `xtask/linkage-check`'s capability-state rule derives the
-   * registry-owned setters from what this literal names, and fails the build
-   * on a write to one of them anywhere else that is not a dismissal or does
-   * not carry a written exemption. A helper defined above and referenced here
-   * would hide its setters from that derivation, which is why
-   * `focusTerminal`'s body is written in place rather than beside it.
-   *
-   * Each setter is React's own or `useShellOverlays`' stable one, which is what
-   * makes it safe for the `window` keydown effect below to close over the
-   * first render's copy.
-   *
-   * **`onNavigate` and `onCloseAgent` stay optional here rather than in the
-   * registry.** Both have been optional props since PRD #1105, so a deck
-   * mounted without them renders and its Overview button does nothing — the
-   * behaviour this move must not change. Deciding what an absent prop means is
-   * the host's job; the registry's job is to be the dispatch seam.
-   */
-  const voiceContext: VoiceScreenContext = {
-    navigate: (view) => onNavigate?.(view),
-    closeAgentView: () => onCloseAgent?.(),
-    openOverlay: (overlay) => setOverlay(overlay, true),
-    closeOverlays,
-    toggleEvidence: (open) => setEvidenceOpen((current) => open ?? !current),
-    selectAgent: setSelectedAgentId,
-    /*
-     * Issue #1042: the terminal IS the input path now, so the palette's
-     * "Message coordinator…" entry puts the caret where the agent's own CLI
-     * grammar lives instead of in a composer that no longer exists. It still
-     * sends nothing — it selects the agent, shows its terminal, and asks that
-     * terminal to take focus.
-     */
-    focusTerminal: (agentId) => {
-      setSelectedAgentId(agentId);
-      const agent = snapshot.agents.find((candidate) => candidate.id === agentId);
-      if (agent) setTabs((current) => ({ ...current, [tileKey(agent)]: "terminal" }));
-      setTerminalFocus((current) => ({ agentId, token: (current?.token ?? 0) + 1 }));
-    },
-    advanceFixture: () => { void perform({ type: "advance_fixture" }); },
-    confirmInboxAction,
-  };
-
-  /**
-   * PRD #802 M7 — publish that context UP to {@link DeckShell}.
-   *
-   * The shell is the only component mounted for every screen, so it is where a
-   * voice dispatch has to be built; but five of the registry's entries reach
-   * state that lives here, in this component's `useState` booleans, and the
-   * shell cannot see it. Before this, a row naming one of them type-checked,
-   * passed linkage-check rule 14, and threw at the call — with `context.openOverlay is not a
-   * function` rendered at the user above the report sentence.
-   *
-   * **No dependency array, on purpose**, for `useInertBackground`'s reason:
-   * `voiceContext` is rebuilt on every render because it closes over this
-   * render's props and setters, so re-publishing on every commit is what keeps
-   * the shell dispatching through live closures rather than the first ones.
-   * Nothing dispatches between a commit and its effects, so the momentary
-   * `undefined` a cleanup leaves is unobservable.
-   *
-   * The cleanup is the load-bearing half: unmounted — which is the whole time
-   * the overview is up — the slot reads `undefined`, the shell offers its own
-   * two members alone, and `dispatchVoiceAction` refuses an entry needing more
-   * instead of calling into a deck that is not there.
-   */
-  useEffect(() => {
-    if (!voiceChannel) return;
-    voiceChannel.current = voiceContext;
-    return () => { voiceChannel.current = undefined; };
-  });
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen((open) => !open);
-        return;
-      }
-      if (event.key === "Escape") {
-        // Not a registry dispatch, and the distinction is worth keeping: this
-        // is a blanket DISMISSAL — palette, shortcut sheet, confirm dialog and
-        // every overlay at once — rather than the Deck control, which shows the
-        // deck. It shares `closeOverlays` so the deck overlays are listed once.
-        setPaletteOpen(false); setHelpOpen(false); closeOverlays(); setConfirm(undefined);
-        return;
-      }
-      // Asked here rather than at the top, because the two branches above do not
-      // need it: `event.target` is an `EventTarget`, which the DOM does not
-      // guarantee is an element — a keydown dispatched on `window` has no
-      // `matches` at all. Narrowed with `instanceof` rather than asserted into
-      // an `HTMLElement`, so the type system checks this call and whatever is
-      // added beside it (#826).
-      const target = event.target;
-      if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true'], .xterm-helper-textarea")) return;
-      if (event.key === "?") { event.preventDefault(); setHelpOpen(true); return; }
-      if (/^[1-4]$/.test(event.key)) {
-        /* The tiles showing: the page, while they page (change 4). */
-        const agent = shownTiles[Number(event.key) - 1];
-        // Through the registry, because this is the SAME capability the
-        // palette's `Focus <role>` entries dispatch and a second path to one
-        // capability is what PRD #802's first risk is about. Safe from the
-        // listener's stale `voiceContext` because `selectAgent` is React's own
-        // setter — every member this handler reaches has to stay that way.
-        if (agent) VOICE_ACTIONS.focusAgent.run(voiceContext, { agentId: agent.id });
-      }
-      if ((event.key === "j" || event.key === "k") && snapshot.evidence.length) {
-        const current = Math.max(0, snapshot.evidence.findIndex((item) => item.id === selectedEvidenceId));
-        const delta = event.key === "j" ? 1 : -1;
-        const next = (current + delta + snapshot.evidence.length) % snapshot.evidence.length;
-        setSelectedEvidenceId(snapshot.evidence[next].id);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedEvidenceId, shownTiles, snapshot.evidence]);
-
-  const requestStop = () => {
-    if (!selectedAgent) {
-      const deckId = snapshot.connection.deckId;
-      if (!canControlDaemon || deckId === undefined) return;
-      setConfirm({
-        ...stopDaemonConfirmCopy(snapshot.connection),
-        label: "Stop daemon",
-        busyLabel: "Stopping…",
-        action: async () => {
-          // The crate's own sentence: "stopped" only for a daemon it saw go, and
-          // "still shutting down" for one that accepted and had not gone yet.
-          try {
-            const result = await runtime.runAction({ type: "stop_daemon", deckId });
-            setNotice(result.message ?? "Daemon stopped.");
-          } catch (cause) {
-            // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's Stop shows it.
-            const refusal = stopRefusalFrom(cause);
-            if (refusal) return refusal;
-            setNotice(cause instanceof Error ? cause.message : String(cause));
-          }
-        },
-      });
-      return;
-    }
-    const deckId = snapshot.connection.deckId ?? "";
-    const overviewAgent = toOverviewAgent(selectedAgent);
-    const orchestration = orchestrationOf(overviewAgent, snapshot.agents.map(toOverviewAgent));
-    if (orchestration) {
-      // Issue #2436: a role of an orchestration gets the dashboard's and the pane's choices and words, with this screen's notice.
-      const requested = (action: DeckAction) => action.type === "stop_orchestration" ? `${orchestrationCloseOf(orchestration, snapshot.connection).title} close requested.` : `${selectedAgent.role} close requested.`;
-      const announced: DeckRuntimeState["runAction"] = async (action) => {
-        try {
-          const result = await runtime.runAction(action);
-          setNotice(requested(action));
-          return result;
-        } catch (cause) {
-          setNotice(cause instanceof Error ? cause.message : String(cause));
-          throw cause;
-        }
-      };
-      setConfirm(stopAgentConfirmation(overviewAgent, snapshot.connection, announced, undefined, runtime.previewWorktreeClose, orchestration));
-      return;
-    }
-    setConfirm({
-      title: `Close ${selectedAgent.role}?`,
-      body: `This sends a stop request to ${selectedAgent.displayName}. Unsaved terminal work may be interrupted.`,
-      label: "Close agent",
-      busyLabel: "Stopping…",
-      worktreePreview: worktreePreview(runtime, deckId, [selectedAgent]),
-      action: async ({ keepWorktree }) => { await perform({ type: "stop_agent", deckId, agentId: selectedAgent.id, incarnation: selectedAgent.incarnation, ...(keepWorktree ? { keepWorktree: true } : {}) }, `${selectedAgent.role} close requested.`); },
-      // Issue #1958: the box is shown only when the preview names a worktree the deck can keep.
-      keepWorktree: true,
-    });
-  };
-
-  /**
-   * PRD #1487 D10: Replace daemon is the shared upgrade procedure on the local
-   * deck — the daemon decides what a restart would stop, and the dialog asks
-   * before stopping any of it.
-   */
-  const requestRestartDaemon = () => {
-    const deckId = snapshot.connection.deckId;
-    if (!offersReplace || deckId === undefined) return;
-    setUpgrade({ deckId, deckName: deckName(snapshot.connection), kind: "replace" });
-  };
-
-  /**
-   * PRD #1487 D9: Upgrade on a deck whose daemon is older than this app — an
-   * install on a remote deck, a restart onto this app's build on the local
-   * one (issue #1636).
-   */
-  const requestUpgrade = () => {
-    const deckId = snapshot.connection.deckId;
-    if (!offersUpgrade || deckId === undefined) return;
-    setUpgrade({ deckId, deckName: deckName(snapshot.connection), kind: upgradeKindOf(snapshot.connection), offer: snapshot.connection.upgradeOffer });
-  };
-
-  /**
-   * Issue #801. Offered ONLY when the desktop crate says the mismatch is
-   * stamp-only — the wire protocol agreed on both sides and the git-describe
-   * stamps did not. A genuine protocol mismatch never sets that flag, so this
-   * button never appears for one, and the crate would refuse it anyway: the
-   * protocol check runs first and the allowance cannot reach it.
-   *
-   * Unlike Replace daemon this is offered whatever the live-agent count, which
-   * is the entire point — replacement is correctly refused while agents are
-   * live, and that left an upgraded app with nine running agents no way in at
-   * all.
-   */
-  const requestConnectAnyway = () => {
-    if (!snapshot.connection.buildStampMismatchOnly) return;
-    setConfirm({
-      title: "Connect to a daemon from a different version?",
-      body: CONNECT_ANYWAY_BODY,
-      label: "Connect anyway",
-      busyLabel: "Connecting…",
-      action: async () => {
-        const deckId = snapshot.connection.deckId;
-        try {
-          // The crate handshakes this deck again, emits its snapshot and
-          // rejects with the reason if it still did not connect (issue #1472),
-          // so the notice below is only reached once it has.
-          await runtime.runAction({ type: "allow_build_mismatch", ...(deckId === undefined ? {} : { deckId }) });
-          setNotice("Connected anyway. The warning stays at the top of this screen until you quit the app.");
-        } catch (cause) {
-          setNotice(cause instanceof Error ? cause.message : String(cause));
-        }
-      },
-    });
-  };
-
-  /** Issue #1490: the deck shown here, local or remote, on the host its reason names. */
-  const requestStartDaemon = () => {
-    const deckId = snapshot.connection.deckId;
-    const host = snapshot.connection.disconnectedReason?.host ?? "this machine";
-    setConfirm({
-      ...startDaemonConfirmCopy(host),
-      label: "Start daemon",
-      busyLabel: "Starting…",
-      action: async () => {
-        try {
-          await runtime.runAction({ type: "start_daemon", ...(deckId === undefined ? {} : { deckId }) });
-          setNotice(remoteDeck ? `Daemon started on ${host} and connected.` : "Local daemon started and control channel reconnected.");
-        } catch (cause) {
-          // PR #1623 review: a failed start's technical detail — the spawn
-          // error, what ssh printed — is said with its sentence, not dropped.
-          // It travels as the notice's detail rather than appended to its
-          // sentence, so the sentence still equals the one `runAction` recorded
-          // and `dismissToast` takes both. `runtime.error` is shared, so nothing
-          // here clears it: a newer failure recorded there before this catch
-          // ran says something else and must survive (PR #1623 review).
-          const message = cause instanceof Error ? cause.message : String(cause);
-          setNotice(message, cause instanceof StartDaemonError ? cause.detail : undefined);
-        }
-      },
-    });
-  };
-
-  /*
-   * PRD #1885 review (auditor 4, reviewer 5) — a Runs review is bound to the
-   * deck it was asked of. Its query, its approval and the activation all name
-   * that deck (below), and when the selected deck changes while it is open
-   * the review closes: the user is no longer looking at the deck they would be
-   * approving on. Identical project paths and config text on two decks do not
-   * carry consent from one deck's approvals to the other's.
-   */
-  const shownTrustReview = trustReview.shown;
-  const cancelTrustReview = trustReview.cancel;
-  useEffect(() => {
-    if (shownTrustReview === undefined || shownTrustReview.target.deckId === orchestrationDeckId) return;
-    cancelTrustReview();
-    /* Pressed Approve and start already? Then the approval may be recorded on
-       the deck it went to, and the notice says so and how to undo it. */
-    const said = reviewDeckChangedNotice(shownTrustReview);
-    setNotice(said.message, said.detail);
-  }, [shownTrustReview, orchestrationDeckId, cancelTrustReview]);
-
-  /*
-   * Issue #824 — after the role-commands editor saved, the review of the new
-   * text, through the same review the Runs launch uses. Approving records the
-   * approval and starts nothing.
-   */
-  const reapproveRoleCommands = (target: RoleCommandsTarget) => {
-    void trustReview.check(target, () => {
-      setNotice(`The new commands of ${displayText(target.orchestration, DISPLAY_LIMITS.name)} are approved.`);
-      refreshSavedProject(target);
-    }, { deckName: deckName(snapshot.connection), approveOnly: true }).then((checked) => {
-      if (checked.kind === "approved") setNotice("These commands are already approved.");
-      else if (checked.kind === "refused") setNotice(checked.reason);
-    });
-  };
-
-  /*
-   * Issue #824 review — a save moved the project's config revision, so the
-   * selected project is resolved again: the Runs launch sends the revision
-   * the project was resolved at, and the one from before the save is refused
-   * as stale. Only when the save was of the project still selected, on the
-   * deck still selected.
-   */
-  const refreshSavedProject = (target: RoleCommandsTarget) => {
-    if (activeProject?.path !== target.path || orchestrationDeckId !== target.deckId) return;
-    void projectState.select(target.path);
-  };
-
-  const requestLaunch = (config: OrchestrationLaunchConfig) => {
-    /* The deck this launch is for: the one selected when Activate is pressed. */
-    const deckId = orchestrationDeckId;
-    const launchDeckName = deckName(snapshot.connection);
-    setConfirm({
-      title: `Activate ${config.displayName}?`,
-      // The orchestrator is briefed — the daemon's context names its role and
-      // team — and then waits for the user to type the task into its pane.
-      body: `This starts ${config.roleCount} live CLI agents in ${config.displayPath} and briefs the orchestrator, which then waits for you to type the task into its pane.${config.displayTitle ? ` The run is named ${displayText(config.displayTitle, DISPLAY_LIMITS.name)}.` : ""} Each role runs the command the project's .dot-agent-deck.toml gives it, once you have approved those commands.`,
-      label: "Activate orchestration",
-      busyLabel: "Activating…",
-      action: async () => {
-        /*
-         * PRD #1885 — ask the deck first. An approved, unchanged orchestration
-         * activates exactly as before; otherwise the review dialog shows what
-         * it would run, and nothing starts until the user approves that text.
-         * The review, its approval and the activation name the deck selected
-         * when Activate was pressed, and the dialog says which deck that is.
-         */
-        const trustTarget = { ...(deckId === undefined ? {} : { deckId }), path: config.cwd, orchestration: config.name };
-        const checked = await trustReview.check(trustTarget, (approved) => activateLaunch(approvedConfig(config, approved), true, deckId), { deckName: launchDeckName });
-        /* Issue #824 re-review R1: the revision the deck found approved, not
-           the one the project was resolved at, which a role-command save may
-           have moved while its refresh is still on its way. */
-        if (checked.kind === "approved") await activateLaunch(approvedConfig(config, checked.view), false, deckId);
-        else if (checked.kind === "refused") setNotice(checked.reason);
-      },
-    });
-  };
-
-  /**
-   * PRD #1885 review — after the user approved the text the review showed,
-   * activate with the config revision of THAT text (the deck's read when it
-   * answered the approval), not the one the project was resolved at: after a
-   * `trust-text-changed` refresh the two differ and the old one is refused as
-   * stale. Issue #824 re-review R1: an orchestration the deck answered
-   * `approved` for activates with the revision of that answer too, so a save
-   * from the role-commands editor whose project refresh has not landed yet
-   * does not send the revision from before the save. A config that moves
-   * again afterwards is still refused.
-   */
-  const approvedConfig = (config: OrchestrationLaunchConfig, approved: ProjectTrustView): OrchestrationLaunchConfig => (
-    approved.configRevision === undefined ? config : { ...config, configRevision: approved.configRevision }
-  );
-
-  /**
-   * The Runs screen's activation itself, once the deck has said the
-   * orchestration is approved. `afterReview` is true when it runs from the
-   * review dialog's Approve and start: a `not-approved` refusal then (the
-   * config changed again in between) is said rather than reviewed a second
-   * time, so the two can never loop.
-   */
-  const activateLaunch = async (config: OrchestrationLaunchConfig, afterReview: boolean, deckId: string | undefined) => {
-    // `displayTitle` is NOT a display twin: it rides along as the run's
-    // title (issue #1044), absent when the Name was left empty. The
-    // sheet's collision check ran when Activate was pressed; it runs again
-    // here, against the titles live now — after a review too, which can take
-    // a while — with the same refusal.
-    if (orchestrationLiveTitlesRef.current.includes(config.displayTitle ?? config.name)) {
-      setNotice(`Nothing was started: ${ORCHESTRATION_TITLE_TAKEN}`);
-      return;
-    }
-    try {
-      // The display twins come off with the role count: they exist for the
-      // dialog and the notice, and the daemon gets the identities alone
-      // (PRD #819 audit fix).
-      const { roleCount: _roleCount, displayName: _displayName, displayPath: _displayPath, ...launch } = config;
-      await runtime.runAction({ type: "activate_orchestration", ...launch, ...(deckId === undefined ? {} : { deckId }) });
-      setOverlay("orchestration", false);
-      await runtime.reconnect();
-      setNotice(`${config.displayName} activated with ${config.roleCount} configured roles.`);
-    } catch (cause) {
-      /*
-       * PRD #1223 audit V2 — FIRST, ahead of every refusal-code translation
-       * below. Each of those says "Nothing was started", and a launch whose
-       * rollback could not confirm a role stopped can carry one of their
-       * codes too: a `stale-preparation` refusal of a later role after an
-       * earlier one had started is exactly that composite. The roles arrive
-       * as data (`LaunchCleanupError`) and the runtime has already queued
-       * them as a warning of their own (issue #1234), so this only has to
-       * keep the untranslated sentence — the sentence itself stays the
-       * runtime's error, which takes the toast's place once this is
-       * dismissed.
-       */
-      if (cause instanceof LaunchCleanupError) {
-        setNotice(cause.message);
-        return;
-      }
-      const message = cause instanceof Error ? cause.message : String(cause);
-      /*
-       * PRD #819 M6, state 2. The daemon re-resolves on launch, and
-       * enumeration is derived from live state — so a project can stop
-       * being known between the moment it was drawn and the moment Launch
-       * is pressed, when its last agent exits. That is an ORDINARY outcome,
-       * so it is presented the way the empty state is: the picker reopens
-       * saying the project is no longer known, rather than a red failure
-       * naming a refusal code.
-       */
-      if (message.includes(PROJECT_UNRESOLVED_CODE)) {
-        projectState.clearSelection();
-        void projectState.refresh();
-        setOverlay("orchestration", false);
-        VOICE_ACTIONS.openProjects.run(voiceContext);
-        setNotice("That project is no longer one this daemon knows — nothing is running there any more. Choose another, or paste its path again.");
-        return;
-      }
-      /*
-       * The other ordinary refusal: the project is fine and its config
-       * changed under the picker. The remedy the daemon's own sentence
-       * names is "resolve again", so do exactly that rather than leaving
-       * the user a dead end, and say what happened.
-       */
-      if (message.includes(PROJECT_STALE_REVISION_CODE) && activeProject) {
-        void projectState.select(activeProject.path);
-        setNotice("This project's .dot-agent-deck.toml changed since the orchestrations were listed, so nothing was started. It has been re-read — check the orchestration and activate it again.");
-        return;
-      }
-      /*
-       * The two token-time refusals. Both mean the daemon started nothing,
-       * and both have the same remedy — prepare again — so both re-resolve
-       * the project to pick up its current revision and say what happened
-       * in the words that are true of each. `stale-preparation` is the one
-       * an ordinary second launch in the same project produces, because the
-       * coordinator context lives at a path fixed per project and the later
-       * preparation is the one that survives.
-       */
-      if ((message.includes(PROJECT_STALE_PREPARATION_CODE) || message.includes(PROJECT_STALE_TOKEN_CODE)) && activeProject) {
-        void projectState.select(activeProject.path);
-        setNotice(message.includes(PROJECT_STALE_PREPARATION_CODE)
-          ? "This launch's prepared orchestrator context no longer matches what the daemon approved — another launch in this project replaced it, or the project moved. Nothing was started. The project has been re-read; activate again to prepare a fresh one."
-          : "The daemon no longer holds this launch's preparation — it expired, or the daemon was replaced. Nothing was started. The project has been re-read; activate again to prepare a fresh one.");
-        return;
-      }
-      /*
-       * Not retryable, and the only one of these that is not: the daemon's
-       * platform cannot give the published context an owner-only guarantee,
-       * so it withholds the verb rather than publishing without one. Its own
-       * sentence already names what to do instead, so pass it through.
-       */
-      if (message.includes(PROJECT_UNSUPPORTED_PLATFORM_CODE)) {
-        setOverlay("orchestration", false);
-        setNotice(message);
-        return;
-      }
-      /*
-       * PRD #1885 — the deck refused it as not approved: its config changed
-       * after the check above. Review the text it now has; nothing started.
-       */
-      if (!afterReview && isNotApproved(message)) {
-        const checked = await trustReview.check({ ...(deckId === undefined ? {} : { deckId }), path: config.cwd, orchestration: config.name }, (approved) => activateLaunch(approvedConfig(config, approved), true, deckId), { deckName: deckName(snapshot.connection) });
-        if (checked.kind === "review") {
-          runtime.clearError();
-          return;
-        }
-        if (checked.kind === "refused") {
-          setNotice(checked.reason);
-          return;
-        }
-      }
-      setNotice(message);
-    }
-  };
-
-  /*
-   * Issue #1046. The toast shows `notice ?? runtime.error`, so a click can only
-   * honestly dismiss what is on screen — and until this issue it could not even
-   * do that, since `runtime.error` had no clear and the X was inoperative for
-   * every error-sourced message.
-   *
-   * The error goes with the notice when it IS the notice: a handler that reports
-   * a failed action sets its notice from the same cause `runAction` recorded, so
-   * clearing only one would leave an identical toast behind and the click would
-   * look as dead as the bug this closes. An error saying something DIFFERENT is
-   * not what the user just dismissed — it survives and takes the toast's place,
-   * which is what happened before this change and is the half worth keeping.
-   * It reaches that state when a handler translates the failure it caught into
-   * friendlier words, and when an error arrives while an older notice is still
-   * up — nothing expires a notice.
-   */
-  const dismissToast = () => {
-    if (notice === undefined || notice === runtime.error) runtime.clearError();
-    setNotice(undefined);
-  };
-
-  /**
-   * PRD #802 M2: every entry dispatches through `VOICE_ACTIONS` rather than
-   * calling a setter of its own. The two generated groups register the KIND and
-   * not the instance — one `focusAgent` entry taking the agent as a parameter,
-   * however many agents the snapshot holds — because a guard cannot enumerate a
-   * registry key per live agent.
-   */
-  const commandItems = [
-    ...(coordinator ? [{ label: "Message orchestrator…", hint: `Focus ${coordinator.displayName}'s terminal`, icon: Send, run: () => VOICE_ACTIONS.messageCoordinator.run(voiceContext, { agentId: coordinator.id }) }] : []),
-    /* Issue #1198 — each experimental panel's entry follows its own field, as
-       its rail entry does. The palette itself is the deck's (it is bound here,
-       and the deck is unmounted while `showDeck` is off), so it needs no gate
-       of its own. NOT gated, and named so the residual is known: the panels'
-       in-deck doors — the run graph's Edit loop, the empty deck's Configure
-       agents, and the Projects ↔ Orchestrations cross-links inside those panels.
-       Each sits inside a surface that is itself hidden with the flag off, and
-       all five fields follow the one flag today; if they ever diverge, those
-       doors need gates of their own. */
-    ...(features.showProjects ? [{ label: "Manage projects", hint: "Choose projects & orchestrations", icon: FolderGit2, run: () => VOICE_ACTIONS.openProjects.run(voiceContext) }] : []),
-    ...(features.showAgentProfiles ? [{ label: "Open agent profiles", hint: "Edit the command each role runs", icon: Bot, run: () => VOICE_ACTIONS.openAgentProfiles.run(voiceContext) }] : []),
-    ...(features.showOrchestrations ? [{ label: "Activate an orchestration", hint: "Start a project's orchestration with its configured roles", icon: Network, run: () => VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext) }] : []),
-    { label: "Open settings", hint: "Appearance and other app preferences", icon: Settings2, run: () => VOICE_ACTIONS.openSettings.run(voiceContext) },
-    { label: evidenceOpen ? "Hide events drawer" : "Show events drawer", hint: "Toggle transition events", icon: PanelRight, run: () => VOICE_ACTIONS.toggleEvidenceDrawer.run(voiceContext) },
-    ...snapshot.agents.map((agent, index) => ({ label: `Focus ${tileVoiceName(agent)}`, hint: `Shortcut ${index + 1}`, icon: SquareTerminal, run: () => VOICE_ACTIONS.focusAgent.run(voiceContext, { agentId: agent.id }) })),
-    ...(mode === "fixture" ? [{ label: "Advance fixture", hint: "Move the deterministic loop one node", icon: Zap, run: () => VOICE_ACTIONS.advanceFixture.run(voiceContext) }] : []),
-  ];
-
-  return (
-    <>
-    <div className={`control-deck ${evidenceOpen && !allDecks ? "with-evidence" : ""}`}>
-      <main className="deck-main">
-        <header className="topbar">
-          <div className="repo-context">
-            <div className="repo-line"><FolderGit2 size={15} /><strong>{activeProject?.displayName || snapshot.repo}</strong><ChevronRight size={13} /><span>{snapshot.runId}</span></div>
-            {/*
-              PRD #745 M8: the branch chip appears only when there IS a branch.
-              Nothing daemon-side tracks one, so live mode reports none and the
-              line carries the working directory alone rather than printing the
-              literal "Unavailable" where a branch name belongs.
-            */}
-            {/*
-              `activeProject.displayPath` is the escaped twin of the DAEMON's
-              canonical spelling of the project chosen for the next launch;
-              `snapshot.worktree` is the daemon-reported cwd of a running agent.
-              Both come from the daemon — the third tier this line used to fall
-              back to was the desktop's own guess, and it is gone (PRD #819 M6).
-
-              The DISPLAY half, not `path`. This line is a text node and a
-              `title` attribute, so it gets the escaped copy; `path` is reserved
-              for what goes back to the daemon (PRD #819 audit fix).
-            */}
-            <div className="branch-line">{snapshot.branch && <><GitBranch size={12} /><span>{snapshot.branch}</span><i /> </>}<span title={activeProject?.displayPath || snapshot.worktree}>{activeProject?.displayPath || snapshot.worktree}</span></div>
-            {/*
-              PRD #741 M9: the Deck selector, here rather than in a corner
-              because this block is what the instruments beside it are about —
-              and in the same place on the overview, so it reads as one control
-              across both screens.
-            */}
-            <DeckSelector settings={settings} connection={snapshot.connection} />
-          </div>
-          {!allDecks && <div className="run-instruments deck-instruments">
-            <Instrument label="HEALTH" testId="run-health"><span className={`health-value health-${snapshot.health}`}><i />{snapshot.health}</span></Instrument>
-            <Instrument label="NODE"><strong>{String(snapshot.currentNode).padStart(2, "0")}<em>/{String(snapshot.totalNodes).padStart(2, "0")}</em></strong></Instrument>
-            <Instrument label="ELAPSED"><strong>{snapshot.elapsed}</strong></Instrument>
-            <Instrument label="SPEND"><strong>{mode === "fixture" ? `$${snapshot.spend.toFixed(2)}` : "—"}</strong></Instrument>
-          </div>}
-          <div className="top-actions">
-            {/* Issue #2387: who the deck holds the doorbell for, inline. */}
-            {/* A daemon that is not answering has no current hold to report, as on the overview. */}
-            <DeckAttention agents={snapshot.connection.status === "connected" ? snapshot.agents : []} from="deck" context={onNavigate ? voiceContext : undefined} />
-            <button className="command-trigger" onClick={() => setPaletteOpen(true)}><Search size={14} /><span>Command</span><kbd>⌘ K</kbd></button>
-            <button
-              className="button secondary compact"
-              data-testid="pause-run"
-              disabled={mode === "live" || snapshot.connection.status !== "connected"}
-              title={mode === "live" ? "Whole-run pause is not yet exposed by the daemon" : snapshot.paused ? "Resume fixture run" : "Pause fixture run"}
-              onClick={() => void perform({ type: snapshot.paused ? "resume_run" : "pause_run" }, snapshot.paused ? "Fixture resumed." : "Fixture paused.")}
-            >{snapshot.paused ? <Play size={14} /> : <Pause size={14} />}<span>{snapshot.paused ? "Resume" : "Pause"}</span></button>
-            {offersUpgrade && !upgradeInBanner && <button className="button primary compact" data-testid="upgrade-daemon" title={`Upgrade the daemon on ${remoteDeck ? deckName(snapshot.connection) : "this machine"} to this app's version`} onClick={requestUpgrade}><ArrowUpCircleIcon size={14} /><span>Upgrade</span></button>}
-            <button
-              className="button danger compact"
-              data-testid="stop-run"
-              aria-label={selectedAgent ? `Close ${selectedAgent.role}` : "Stop daemon"}
-              title={selectedAgent ? `Close ${selectedAgent.role}` : canControlDaemon ? (remoteDeck ? `Stop the daemon on ${deckName(snapshot.connection)}` : "Stop the daemon on this machine") : stopOffer.offered ? stopOffer.reason : "Daemon is not connected"}
-              disabled={!selectedAgent && !canControlDaemon}
-              onClick={requestStop}
-            ><CircleStop size={14} /><span>{selectedAgent ? "Close" : "Stop"}</span></button>
-          </div>
-        </header>
-
-        {mode === "fixture" && (
-          <div className="fixture-bar">
-            <span><Sparkles size={13} /> DEMO DATA</span>
-            <p>Deterministic run fixture · no external agents or files are being changed.</p>
-            <button data-testid="fixture-advance" onClick={() => void perform({ type: "advance_fixture" })}>Advance fixture <ArrowRight size={13} /></button>
-          </div>
-        )}
-
-        {/*
-          The banner also stays up while CONNECTED with a build-stamp caveat
-          (issue #801). Accepting the mismatch is not the same as it going away:
-          the desktop crate deliberately keeps it in the connection message on
-          the bypass path, and a banner keyed on `status` alone threw that away
-          at the exact moment it started to matter — the session where the two
-          builds actually differ.
-        */}
-        {(snapshot.connection.status !== "connected" || snapshot.connection.buildStampMismatchOnly || snapshot.connection.selectionFallback) && (
-          <div className={`connection-banner connection-${snapshot.connection.status}`} role="alert">
-            {snapshot.connection.status === "loading" ? <RefreshCw className="spin" size={16} /> : <ShieldAlert size={16} />}
-            <div><strong>{snapshot.connection.status === "loading" ? "Establishing control channel" : snapshot.connection.status === "connected" ? (snapshot.connection.selectionFallback ? "Using the daemon on this machine" : "Connected to a daemon from a different version") : incompatibleDaemon ? "Incompatible daemon" : snapshot.connection.status === "error" ? "Desktop bridge error" : "Daemon disconnected"}</strong><span data-testid="connection-banner-message">{disconnectedReason ? displayText(disconnectedReason.message, DISPLAY_LIMITS.message) : snapshot.connection.message && displayText(snapshot.connection.message, DISPLAY_LIMITS.message)}</span>{bannerRemedy && <span data-testid="connection-banner-remedy">{bannerRemedy}</span>}<ConnectionDetail detail={disconnectedReason ? disconnectedDetails(snapshot.connection, { message: true }) : snapshot.connection.detail} />{/*
-              PRD #741 M7. The stored selection could not be honoured, so the
-              app is on the local deck — and it says which of the two reasons it
-              was. This is why the banner's condition now includes it: a
-              `NoRemoteSocket` fallback leaves the app CONNECTED, so without this
-              the substitution would be silent, and acting on the wrong machine's
-              agents is the outcome that makes it worth a row.
-            */}{snapshot.connection.selectionFallback && <span data-testid="selection-fallback">{displayText(snapshot.connection.selectionFallback, DISPLAY_LIMITS.message)}</span>}{/* PRD #741 M7: why Replace is absent on a remote deck, said once. */}{remoteDeck && snapshot.connection.localOnlyReason && <span data-testid="remote-deck-notice">{displayText(snapshot.connection.localOnlyReason, DISPLAY_LIMITS.message)}</span>}</div>
-            {snapshot.connection.status !== "loading" && <div className="connection-actions">{offersStart && <button className="button primary compact" data-testid="start-daemon" onClick={requestStartDaemon}><Play size={13} /> Start daemon</button>}{upgradeInBanner && <button className="button primary compact" data-testid="upgrade-daemon-banner" onClick={requestUpgrade}><ArrowUpCircleIcon size={13} /> Upgrade</button>}{offersReplace && <button className="button primary compact" data-testid="replace-daemon" onClick={requestRestartDaemon}><RefreshCw size={13} /> Replace daemon</button>}{offersConnectAnyway && <button className="button primary compact" data-testid="connect-anyway" onClick={requestConnectAnyway}><ShieldAlert size={13} /> Connect anyway</button>}{offersReconnect && <button className="button secondary compact" onClick={() => void runtime.reconnect(snapshot.connection.deckId)}><RefreshCw size={13} /> Reconnect</button>}</div>}
-          </div>
-        )}
-
-        {/* Issue #1637: this deck's agents' hooks run an older dot-agent-deck. Not the banner above — the connection is fine. */}
-        {!allDecks && <HookBinaryNotices notices={snapshot.connection.hookBinaryNotices} />}
-
-        {allDecks && (
-          <section className="workspace-section" aria-label="Select a daemon">
-            <SelectDeckNote testId="deck-select-deck" title="Select a daemon to see its runs">
-              <p>All daemons is every daemon at once, and this screen works on one: each tile here is a live terminal into that daemon&apos;s agents.</p>
-              <p className="overview-note-hint">Choose a daemon in the Daemon selector above. The dashboard shows every daemon together.</p>
-              <div><button className="button secondary" data-testid="deck-select-deck-overview" onClick={() => VOICE_ACTIONS.openOverview.run(voiceContext)}><LayoutList size={14} /> Open dashboard</button></div>
-            </SelectDeckNote>
-          </section>
-        )}
-
-        {!allDecks && <section className="workflow-strip" aria-labelledby="workflow-title">
-          <header><div><span className="section-kicker">RUN GRAPH</span><h1 id="workflow-title">Visible deterministic loop</h1></div><button onClick={() => VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext)}><SlidersHorizontal size={13} /> Edit loop</button></header>
-          <div className="workflow-track">
-            {orderedStages.length ? orderedStages.map((stage, index) => (
-              <div className={`workflow-node node-${stage.status} ${stage.enabled ? "" : "is-disabled"}`} key={stage.id} data-testid={`workflow-node-${stage.id}`}>
-                <div className="node-glyph">{stage.status === "passed" ? <Check size={14} /> : stage.status === "failed" ? <X size={14} /> : <span>{String(index + 1).padStart(2, "0")}</span>}</div>
-                <div><strong>{stage.label}</strong><small>{stage.enabled ? (stage.attempt === undefined ? stage.status : `${stage.status} · att ${stage.attempt}`) : "skipped"}</small></div>
-                {index < orderedStages.length - 1 && <i className="workflow-link" aria-hidden="true" />}
-              </div>
-            )) : <div className="workflow-empty">No workflow nodes reported. Open <button onClick={() => VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext)}>Edit loop</button> to inspect configuration.</div>}
-          </div>
-        </section>}
-
-        {!allDecks && <HandoffRail handoffs={snapshot.handoffs} />}
-
-        {!allDecks && <section className="workspace-section" aria-label="Agent terminals">
-          <header className="workspace-header">
-            <div><span className="section-kicker">DOT DECK</span><h2>Live work surfaces</h2></div>
-            <div className="workspace-tools">{tilesPaged && <span className="workspace-page" data-testid="deck-tiles-page">{pageMarker(tileSlice)}</span>}<span>{snapshot.agents.length} agents</span><span>{snapshot.agents.filter((agent) => isWorkUnderWay(agent.status)).length} active</span><button className={evidenceOpen ? "is-active" : ""} onClick={() => VOICE_ACTIONS.toggleEvidenceDrawer.run(voiceContext)}><PanelRight size={14} /> Events</button></div>
-          </header>
-          {snapshot.connection.status === "loading" && !snapshot.agents.length ? <LoadingDeck /> : snapshot.agents.length ? (
-            <div className="agent-grid">
-              {/*
-                PRD #1105 M3. Every tile goes through {@link AgentPaneFrame},
-                including every one that is NOT open, so opening a pane is a
-                change of attributes on an element that is already there rather
-                than a different element in its place. That is what keeps the
-                xterm instance — and with it the one-viewport-per-agent rule,
-                which the module-level `terminalRegistry` needs rather than
-                merely prefers: it is keyed by bare agent id, so a second live
-                viewport would overwrite the first's registration and the
-                first's unmount would then clean up nothing.
-              */}
-              {snapshot.agents.map((agent, index) => (
-                <AgentPaneFrame
-                  /* With the daemon process (PRD #1666 part 2, G-fix7): a
-                     restarted deck's agent under the same id is a different
-                     agent, so it gets a fresh frame and terminal rather than
-                     inheriting the previous process's. */
-                  key={tileKey(agent)}
-                  open={agent.id === paneAgentId}
-                  panePresent={paneAgentId !== undefined}
-                  agent={agent}
-                  showDetails={features.showAgentDetails}
-                  mode={mode}
-                  selected={agent.id === selectedAgentId}
-                  tab={tabOf(agent)}
-                  terminalFeed={runtime.terminalFeed}
-                  evidence={snapshot.evidence}
-                  terminalFocusToken={terminalFocus?.agentId === agent.id ? terminalFocus.token : 0}
-                  voiceNumber={tileNumbers && index >= (tilesPaged ? tileSlice.start : 0) && index < (tilesPaged ? tileSlice.end : snapshot.agents.length) ? index - (tilesPaged ? tileSlice.start : 0) + 1 : undefined}
-                  offPage={tilesPaged && (index < tileSlice.start || index >= tileSlice.end)}
-                  onSelect={() => VOICE_ACTIONS.focusAgent.run(voiceContext, { agentId: agent.id })}
-                  // voice-registry-exempt: a tile's own tab strip, a control inside one tile; `focusTerminal` writes the same map only to show the terminal it focuses
-                  onTabChange={(tab) => setTabs((current) => ({ ...current, [tileKey(agent)]: tab }))}
-                  onTerminalInput={keyboardInput}
-                  onTerminalResize={runtime.resizeTerminal}
-                  appliedGeometry={runtime.appliedGeometry?.[boundAgentKey({ deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation })]}
-                  onEvidenceSelect={(id) => { setSelectedEvidenceId(id); VOICE_ACTIONS.toggleEvidenceDrawer.run(voiceContext, { open: true }); }}
-                  onRename={mode === "live" ? renameAgent : undefined}
-                  onInboxAction={runtime.inboxAction}
-                  /*
-                    Opening SELECTS as well, which is the difference between the
-                    overlay's `selected` being harmlessly degenerate and being
-                    true: one pane is on screen, so it is the selected one. It
-                    also settles `@media (max-width: 680px)`'s
-                    `.agent-tile:not(.is-selected) { display: none }` for the
-                    promoted tile without relying on a specificity race.
-                  */
-                  onOpen={onNavigate && (() => VOICE_ACTIONS.openAgent.run(voiceContext, { deckId: agent.daemonId, agentId: agent.id, from: "deck", incarnation: agent.incarnation }))}
-                  onClose={onCloseAgent && (() => VOICE_ACTIONS.closeAgentView.run(voiceContext))}
-                  stopContext={stopContext}
-                  generateConfig={generateConfig}
-                />
-              ))}
-            </div>
-          ) : <EmptyDeck onReconnect={() => void runtime.reconnect(snapshot.connection.deckId)} onProfiles={() => VOICE_ACTIONS.openAgentProfiles.run(voiceContext)} />}
-        </section>}
-      </main>
-
-      {evidenceOpen && !allDecks && <EvidenceDrawer evidence={snapshot.evidence} selected={selectedEvidence} onSelect={setSelectedEvidenceId} onClose={() => setEvidenceOpen(false)} />}
-
-      <ProjectsPanel
-        open={projectsOpen}
-        state={projectState}
-        onClose={() => setOverlay("projects", false)}
-        onConfigureOrchestration={() => { setOverlay("projects", false); VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext); }}
-        allDecks={allDecks}
-      />
-      <RoleCommandsPanel open={profilesOpen} onClose={() => setOverlay("profiles", false)} runtime={runtime} deckId={orchestrationDeckId} allDecks={allDecks} project={activeProject} onChooseProject={() => { setOverlay("profiles", false); VOICE_ACTIONS.openProjects.run(voiceContext); }} liveDirectories={orchestrationLiveDirectories} onReapprove={reapproveRoleCommands} onSaved={refreshSavedProject} />
-      <OrchestrationPanel key={activeProject?.path ?? "runtime-orchestration"} open={orchestrationOpen} mode={mode} project={activeProject} onChooseProject={() => { setOverlay("orchestration", false); VOICE_ACTIONS.openProjects.run(voiceContext); }} onClose={() => setOverlay("orchestration", false)} onLaunch={requestLaunch} capabilityIssue={snapshot.connection.projectActionsReason} allDecks={allDecks} liveTitles={orchestrationLiveTitles} liveDirectories={orchestrationLiveDirectories} deckId={orchestrationDeckId} />
-      {paletteOpen && <CommandPalette commands={commandItems} onClose={() => setPaletteOpen(false)} />}
-      {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
-      {confirm && <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />}
-      {trustReview.shown && <ProjectTrustDialog review={trustReview.shown} onApprove={approveReviewed} onCancel={trustReview.cancel} />}
-      {upgrade && <UpgradeDialog target={upgrade} runtime={runtime} onClose={() => setUpgrade(undefined)} />}
-    </div>
-      {/* PRD #1223 audit V7: the roles a rollback could not confirm are shown
-          above the sentence — since issue #1234 from the runtime's own queue,
-          whether the sentence is a notice or the runtime's error. The overview
-          mounts its own copy of this over `runtime.error` alone (audit W2) —
-          it has no notice of its own, and it is not mounted at the same time
-          as this one. */}
-      {/* Issue #2555: a sibling of the deck rather than inside it, as the
-          overview's is, so the notices are a modal peer of every overlay: one
-          mounted by the shell (the pull request browser, Settings) inerts the
-          whole deck, which would take the notices with it if they were in it. */}
-      <Toast message={notice || runtime.error} detail={notice ? noticeState?.detail : undefined} onDismiss={dismissToast} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotice} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={onDismissStarNotice} antigravity={antigravityNotice} onDismissAntigravity={onDismissAntigravityNotice} trust={trustNotice} onDismissTrust={onDismissTrustNotice} />
-    </>
-  );
 }
 
 /**
@@ -3739,60 +2243,4 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} requestedAgent={addDeckAgent} voiceRequests={addDeckVoiceRequests} onClose={onCloseAddDaemon} onStarted={onAddDeckStarted} />}
     </SettingsBridgeProvider>
   );
-}
-
-function Instrument({ label, children, testId }: { label: string; children: ReactNode; testId?: string }) {
-  return <div className="instrument" data-testid={testId}><span>{label}</span>{children}</div>;
-}
-
-function EvidenceDrawer({ evidence, selected, onSelect, onClose }: { evidence: EvidenceItem[]; selected?: EvidenceItem; onSelect: (id: string) => void; onClose: () => void }) {
-  return (
-    <aside className="evidence-drawer" data-testid="evidence-drawer" aria-label="Transition events">
-      <header><div><span className="section-kicker">EVENTS</span><h2>Transition events</h2></div><button aria-label="Close events drawer" onClick={onClose}><X size={16} /></button></header>
-      <div className="evidence-filter"><button className="is-active">All <span>{evidence.length}</span></button><button>Failures <span>{evidence.filter((item) => item.verdict === "FIX" || item.verdict === "ERROR").length}</span></button></div>
-      <div className="evidence-list" role="listbox" aria-label="Events">
-        {evidence.length ? evidence.map((item) => (
-          <button key={item.id} role="option" aria-selected={item.id === selected?.id} className={item.id === selected?.id ? "is-active" : ""} onClick={() => onSelect(item.id)}>
-            <span className={`verdict verdict-${item.verdict.toLowerCase()}`}>{item.verdict}</span>
-            <div><strong>{item.title}</strong><small>{item.to ? <>{item.from} <ArrowRight size={10} /> {item.to}</> : item.from}</small></div>
-            <time>{item.at}</time>
-          </button>
-        )) : <div className="evidence-empty"><History size={20} /><strong>No events yet</strong><span>Live hook and delegation events appear here as agents work — delegations, deliveries, failures, and work-done reports included.</span></div>}
-      </div>
-      {selected && (
-        <div className="evidence-detail">
-          <div className="evidence-detail-head"><span className={`verdict verdict-${selected.verdict.toLowerCase()}`}>{selected.verdict}</span><span>{selected.acknowledged ? <><CheckCircle2 size={13} /> acknowledged</> : "unread"}</span></div>
-          <h3>{selected.title}</h3>
-          <p>{selected.summary}</p>
-          <dl><div><dt>SENDER</dt><dd>{selected.from}</dd></div><div><dt>RECEIVER</dt><dd>{selected.to || "—"}</dd></div>{selected.command && <div className="wide"><dt>COMMAND</dt><dd><code>{selected.command}</code></dd></div>}{selected.exitCode !== undefined && <div><dt>EXIT</dt><dd>{selected.exitCode}</dd></div>}</dl>
-          <div className="why-edge"><Gauge size={14} /><div><strong>{selected.to ? "Why this edge opened" : "Where this came from"}</strong><p>{selected.reason}</p></div></div>
-        </div>
-      )}
-      <footer><span><i className="status-running" /> append-only run ledger</span><kbd>J</kbd><kbd>K</kbd></footer>
-    </aside>
-  );
-}
-
-function LoadingDeck() {
-  return <div className="loading-grid" aria-label="Loading agents">{[0, 1, 2, 3].map((item) => <div key={item}><span /><i /><i /><b /></div>)}</div>;
-}
-
-function EmptyDeck({ onReconnect, onProfiles }: { onReconnect: () => void; onProfiles: () => void }) {
-  return <div className="empty-deck"><Blocks size={28} /><h3>No active agent surfaces</h3><p>Connect to a running daemon, or check the commands your orchestration's roles run, before activating it.</p><div><button className="button secondary" onClick={onProfiles}><Bot size={14} /> Configure agents</button><button className="button primary" onClick={onReconnect}><RefreshCw size={14} /> Reconnect</button></div></div>;
-}
-
-function CommandPalette({ commands, onClose }: { commands: { label: string; hint: string; icon: typeof Bot; run: () => void }[]; onClose: () => void }) {
-  const [query, setQuery] = useState(""); // voice-registry-exempt: the palette's search text
-  const filtered = commands.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(query.toLowerCase()));
-  /* It can open over the pull request browser, which fences the deck it is
-     mounted in, so it fences too: the topmost fence is the one that holds. */
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, onClose);
-  return <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}><section ref={ref} tabIndex={-1} className="command-palette" role="dialog" aria-modal="true" aria-label="Command menu" onMouseDown={(event) => event.stopPropagation()}><label><Search size={17} /><input autoFocus placeholder="Search controls, agents, and views…" value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>ESC</kbd></label><div>{filtered.map(({ label, hint, icon: Icon, run }) => <button key={label} onClick={() => { run(); onClose(); }}><Icon size={16} /><span><strong>{label}</strong><small>{hint}</small></span><ChevronRight size={14} /></button>)}{!filtered.length && <p>No matching controls.</p>}</div><footer><span><Command size={12} /> local control surface</span><span><kbd>↵</kbd> select</span></footer></section></div>;
-}
-
-function ShortcutHelp({ onClose }: { onClose: () => void }) {
-  const shortcuts = [["⌘ K", "Command menu"], ["⌘/Ctrl + / − / 0", "Zoom in, out, reset"], ["1 — 4", "Focus agent"], ["J / K", "Move through events"], ["?", "Shortcut guide"], ["Ctrl D", "Leave or return to the agent's terminal"], ["ESC", "Close overlay"]];
-  /* Fenced for the command palette's reason (above). */
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, onClose);
-  return <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}><section ref={ref} tabIndex={-1} className="shortcut-dialog" role="dialog" aria-modal="true" aria-labelledby="shortcut-title" onMouseDown={(event) => event.stopPropagation()}><header><div><HelpCircle size={18} /><h2 id="shortcut-title">Control keys</h2></div><button aria-label="Close shortcut guide" onClick={onClose}><X size={16} /></button></header>{shortcuts.map(([keys, label]) => <div key={keys}><span>{label}</span><kbd>{keys}</kbd></div>)}</section></div>;
 }

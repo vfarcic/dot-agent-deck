@@ -452,9 +452,8 @@ export function sameSelection(left: DeckSelection, right: DeckSelection): boolea
 /**
  * Whether the stored selection is **All Decks** (#1083).
  *
- * The screens that cannot merge across decks — the deck screen, whose tiles
- * own terminals, and the Projects and Workflows sheets that launch there — read
- * this to show "Select a deck" instead of rendering one deck. Under All Decks
+ * A screen that cannot merge across decks reads this to show "Select a deck"
+ * instead of rendering one deck. Under All Decks
  * the crate still resolves "the selected deck" to the local one, because its
  * plumbing needs an endpoint, so a screen that took that answer would be
  * showing, and launching on, this machine's deck without saying so.

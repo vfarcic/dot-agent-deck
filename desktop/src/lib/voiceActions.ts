@@ -1,4 +1,4 @@
-import type { CardTabSection, DeckView, InboxActionVerb, SavedTaskTarget } from "../types";
+import type { CardTabSection, DeckView, SavedTaskTarget } from "../types";
 import type { VoiceDeckIdentityDto } from "./bridge";
 import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "./dashboardFilter";
 import type { CardStep, OverviewMode } from "./agentCards";
@@ -28,40 +28,19 @@ import type { InterruptedDialogControls } from "./interruptedWork";
  * `VOICE_ACTIONS[id].run(...)`. That is the
  * property that earns the capability definition M3's guard checks — an entry
  * cannot be deleted without breaking a control, and a control reachable from the
- * rail or the palette cannot exist without an entry. A registry beside the app
+ * rail cannot exist without an entry. A registry beside the app
  * rather than inside it would be a checked-in list under a better name.
  *
- * # The seam is the RAIL, the PALETTE, the VOICE SURFACE and the voice-reachable entries
+ * # The seam is the RAIL, the VOICE SURFACE and the voice-reachable entries
  *
- * (It said *four* voice-reachable entries, and was already wrong by one before
- * this PR added more. The heading no longer counts them for the reason the
- * paragraph above gives about numbers in comments.)
- *
- * **It used to say "one capability, one dispatch path" while that was false**,
- * and then carried a list of the `no_voice` capabilities with a second,
- * in-panel `setState` path in `App.tsx` (PRD #802's deferred D10): the agent
- * tile's own selection (`focusAgent`), the workspace header's Events button
- * and an evidence row's select-and-open (`toggleEvidenceDrawer`), the run
- * graph's Edit loop controls and Projects' Configure orchestration
- * (`openOrchestrationOrder`), the orchestration editor's Choose one (`openProjects`), and
- * the empty deck's Configure agents (`openAgentProfiles`).
- *
- * **PRD #1195 M1 closed that residual**: every one of those controls now
- * dispatches through `VOICE_ACTIONS[id].run(...)`, and `voiceActions.test.ts`
- * proves each one crosses the registry and still has its visible effect. It
- * was done not to make any of them voice-reachable — each keeps its `no_voice`
- * reason — but because "a user-facing control dispatches through the registry"
- * is only a rule a build can check once it has no sanctioned exceptions.
- *
- * Where a call site needed more than an entry offered, the entry was widened
- * rather than the control narrowed: an evidence row SHOWS the drawer on the
- * item it selects and never hides it, so `toggleEvidenceDrawer` takes an
- * optional direction instead of the row becoming a flip.
+ * **PRD #1195 M1** made every control dispatch through
+ * `VOICE_ACTIONS[id].run(...)`, including those kept off voice with a
+ * `no_voice` reason, because "a user-facing control dispatches through the
+ * registry" is only a rule a build can check once it has no sanctioned
+ * exceptions.
  *
  * **What still writes that state directly is a dismissal or an invariant, not
- * a control opening a capability**: a panel's own close, the launch flow
- * closing the editor it launched from, the deck keeping its selection on a
- * live agent. That line is drawn by `xtask/linkage-check` rule 18
+ * a control opening a capability**: a panel's own close. That line is drawn by `xtask/linkage-check` rule 18
  * (`voice_capability_state.rs`, PRD #1195 M2): a setter named in an action
  * context may be written elsewhere in the app shell only as a dismissal or
  * under a written `voice-registry-exempt:` reason, and every `useState` there
@@ -105,15 +84,15 @@ import type { InterruptedDialogControls } from "./interruptedWork";
  */
 
 /**
- * The overlays the deck can put over itself.
+ * The overlays a registry entry can open over the screen.
  *
  * Deliberately not part of {@link DeckView}: these are `useState` booleans
- * inside `ControlDeck`, so *"an overlay is open"* is not a screen and a
- * command's `screens` column cannot depend on it. PRD #802 says so, and a row
- * that needed it would be a change to where the state lives rather than a
- * change to the table.
+ * held by the shell, so *"an overlay is open"* is not a screen and a command's
+ * `screens` column cannot depend on it. PRD #802 says so, and a row that
+ * needed it would be a change to where the state lives rather than a change to
+ * the table.
  */
-export type DeckOverlay = "projects" | "profiles" | "orchestration" | "settings";
+export type DeckOverlay = "settings";
 
 /** Issue #1492 — where a spoken scroll moves the agent dashboard: a screen down or up, or to either end. */
 export type DashboardScroll = "down" | "up" | "top" | "bottom";
@@ -122,7 +101,7 @@ export type DashboardScroll = "down" | "up" | "top" | "bottom";
 export type AgentViewTarget = {
   deckId: string;
   agentId: string;
-  from: "deck" | "overview";
+  from: "overview";
   /**
    * PRD #1666 part 2 (G-fix6): the daemon process that listed the agent, from
    * an opener that holds its record. Absent where only the ids are known (a
@@ -144,15 +123,8 @@ export type AgentTarget = { agentId: string };
  *
  * No entry takes the whole of it. Each `run` takes a `Pick` of exactly the
  * members it uses, so the type says what a control needs and a host that cannot
- * serve a member cannot dispatch the action that wants it. `DeckShell`'s
- * overview branch builds two members; `DeckSurface` builds all of them.
- *
- * **Optionality is the HOST's, not the registry's.** `DeckSurface` takes
- * `onNavigate` and `onCloseAgent` as optional props and has done since PRD
- * #1105, so its context forwards to them optionally. That keeps today's
- * behaviour exactly — a deck mounted without a navigator still renders, and its
- * Overview button still does nothing — instead of making the registry the place
- * that decides what an absent prop means.
+ * serve a member cannot dispatch the action that wants it. `DeckShell` builds
+ * the two it always serves, and the surfaces it hosts publish the rest.
  */
 
 /**
@@ -182,23 +154,15 @@ export type VoiceActionContext = {
   navigate: (view: DeckView) => void;
   /** Close an open agent view, back to the screen it was opened from. */
   closeAgentView: () => void;
-  /** Put one overlay over the deck. Leaves the others exactly as they were. */
+  /** Put one overlay over the screen. Leaves the others exactly as they were. */
   openOverlay: (overlay: DeckOverlay) => void;
-  /** Close every overlay, leaving the deck itself. */
+  /** Close every overlay, leaving the screen itself. */
   closeOverlays: () => void;
-  /**
-   * Flip the evidence drawer — or, given `open`, put it that way round. The
-   * direction is what an evidence row's select-and-open needs: it shows the
-   * drawer whichever way it was pointing, which a bare flip cannot promise.
-   */
-  toggleEvidence: (open?: boolean) => void;
-  /** Make one agent the deck's selected tile. */
-  selectAgent: (agentId: string) => void;
   /**
    * Issue #1492 — scroll the agent dashboard so one agent's row is on screen,
    * before its pane opens over it: saying the number of a row scrolled out of
    * view acts on that row and leaves it in view behind the pane. Served by the
-   * overview; the deck has no rows to reveal.
+   * overview.
    */
   revealAgent: (deckId: string, agentId: string) => void;
   /**
@@ -211,10 +175,6 @@ export type VoiceActionContext = {
    * shell's `turnPage`), since the dashboard is not split into pages.
    */
   scrollDashboard: (move: DashboardScroll) => string | undefined;
-  /** Select an agent, show its terminal, and ask that terminal for the caret. */
-  focusTerminal: (agentId: string) => void;
-  /** Move the deterministic fixture loop one node. Fixture mode only. */
-  advanceFixture: () => void;
   /**
    * Turn voice control off: release the microphone and stop listening.
    *
@@ -384,7 +344,7 @@ export type VoiceActionContext = {
   /**
    * PR #1451 round 3, change 4 — turn the page of the list on screen that is
    * split into pages while voice is on: the New agent dialog's while it has
-   * one, else the Daemons screen's. On the agent dashboard, which scrolls
+   * one. On the agent dashboard, which scrolls
    * instead of paging (issue #1492), it scrolls by about a screen. Answers `undefined`
    * when it turned, or the sentence saying why not (nothing pages, or this is
    * the last or the first page).
@@ -577,7 +537,7 @@ export type VoiceActionContext = {
    *
    * **Served by the SHELL**, from the one review the app can show at a time
    * (`approveShownReview` in `lib/projectTrust.ts`): the dialog opens over the
-   * New agent dialog on the overview and over the Runs screen on the deck.
+   * New agent dialog.
    */
   approveProjectCommands: () => string | undefined;
   /**
@@ -666,17 +626,6 @@ export type VoiceActionContext = {
    * saying why it did not.
    */
   confirmGenerateConfig: (target: VoiceDispatchTarget) => string | undefined;
-  /**
-   * Issue #2148 — Retry or Cancel the deck messages waiting on the user for
-   * the agent an `agent_ref` resolved to, as the Daemons screen's tile lists
-   * them: OPEN a confirmation listing every message the verb covers, by
-   * sender and subject. Like the stops it only asks; the confirmation's
-   * button sends each Retry or Cancel, bound to the message revisions shown.
-   * Served by the deck screen, whose tiles draw the messages. Answers
-   * `undefined` when it opened the confirmation, or the sentence saying why
-   * it did not.
-   */
-  confirmInboxAction: (verb: InboxActionVerb, target: VoiceDispatchTarget) => string | undefined;
   /**
    * PRD #1401 — open GitHub's page for one agent's pull request in the app's
    * own browser, over the screen. Answers `undefined` when it opened, or the
@@ -1013,7 +962,7 @@ export type VoiceActionEntry = {
    * function* above the report sentence.
    *
    * An OPTIONAL member is deliberately not listed: `openAgent` reads
-   * `selectAgent` through `?.` and works without it, so listing it would refuse
+   * `revealAgent` through `?.` and works without it, so listing it would refuse
    * a dispatch the entry is happy to serve. {@link NeedsCoversRun} below is the
    * compile-time proof that what IS listed covers what `run` requires, so the
    * dangerous direction — a `run` reading a member nobody declared — is a type
@@ -1084,21 +1033,11 @@ export const VOICE_ACTIONS = {
   openAgent: {
     label: "Open one agent's pane over the current screen",
     voice: true,
-    /* `selectAgent` is deliberately not in `needs`: it is read through `?.`, so
-       a host without it (the overview, which has no tile to select) serves this
-       entry perfectly well and must not be refused for lacking it. */
     needs: ["navigate"],
-    /**
-     * Opening SELECTS as well, on the deck. That is not decoration: one pane is
-     * on screen, so it is the selected one, and it settles the narrow-viewport
-     * rule that hides every unselected tile. The overview has no tile to select
-     * and passes no `selectAgent`, which is why the member is optional here and
-     * required nowhere else.
-     */
-    run: (context: Pick<VoiceActionContext, "navigate"> & Partial<Pick<VoiceActionContext, "selectAgent" | "revealAgent">>, target: AgentViewTarget) => {
-      context.selectAgent?.(target.agentId);
-      /* The dashboard's row, scrolled on screen (issue #1492); optional for
-         `selectAgent`'s reason — only the overview has rows to reveal. */
+    run: (context: Pick<VoiceActionContext, "navigate"> & Partial<Pick<VoiceActionContext, "revealAgent">>, target: AgentViewTarget) => {
+      /* The dashboard's row, scrolled on screen (issue #1492). Read through
+         `?.` and not in `needs`: a host without rows to reveal serves this
+         entry perfectly well and must not be refused for lacking it. */
       context.revealAgent?.(target.deckId, target.agentId);
       /* The three view members named rather than spread. `VoiceDispatchTarget`
          carries `agentLabel` as well, which belongs to the dictation row and
@@ -1330,19 +1269,6 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /**
-   * Voice-reachable, and the one row whose screen issue #1198 hides by
-   * default: while the flag is off the crate offers it `callable: false`
-   * (`voice::schema::hidden_by_flag`) and `DeckShell` refuses it at dispatch,
-   * so the row stays in the table and the door stays shut.
-   */
-  openDeck: {
-    label: "Go back to the Daemons screen",
-    voice: true,
-    needs: ["navigate"],
-    run: (context: Pick<VoiceActionContext, "navigate">) => context.navigate({ kind: "deck" }),
-  },
-
   closeAgentView: {
     label: "Close the open agent view",
     no_voice: "the agent tile's own X, and what `closeTopmost` calls once it has decided nothing is on top of the pane — a row naming this one DIRECTLY would close the view out from under an open overlay, which is the precedence `close` exists to get right. It is voice-reachable, through that entry and only through it",
@@ -1384,7 +1310,7 @@ export const VOICE_ACTIONS = {
    * and not an error.
    *
    * `reportRefused` is read through `?.` rather than declared, for
-   * `openAgent`'s reason about `selectAgent`: the menu serves no voice surface
+   * `openAgent`'s reason about `revealAgent`: the menu serves no voice surface
    * and never produces a refusal, since it offers only listed decks.
    */
   switchDeck: {
@@ -1493,76 +1419,11 @@ export const VOICE_ACTIONS = {
 
   // -- the rest of the rail and the palette -------------------------------
 
-  openProjects: {
-    label: "Manage projects",
-    no_voice: "hidden unless the experimental flag is on (issue #1198), so by default a row would be a spoken door to a panel the app does not show; and with the flag on, it opens a picker over project paths the daemon supplies, and no resolver kind in the table can name one of them — a row could open the panel and then leave the user inside a list voice cannot choose from, which is a worse dead end than having no command. It becomes a candidate once a `project_ref` kind exists (PRD #1195 M4)",
-    needs: ["openOverlay"],
-    run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("projects"),
-  },
-
-  openAgentProfiles: {
-    label: "Open agent profiles",
-    no_voice: "hidden unless the experimental flag is on (issue #1198), and voice has no per-panel flag gate — `schema::hidden_by_flag` and `DeckShell`'s dispatch gate know only `open_deck`'s — so a row today would be a spoken door to a panel the flag is meant to hide. That gate is the whole reason: opening the editor changes nothing until the user edits and saves a role's command, so this gets a row when the panel graduates from the flag or the gate is generalised to a per-row feature (PRD #1195 M4, deferred D3)",
-    needs: ["openOverlay"],
-    run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("profiles"),
-  },
-
-  openOrchestrationOrder: {
-    label: "Activate an orchestration",
-    no_voice: "hidden unless the experimental flag is on (issue #1198), and voice has no per-panel flag gate — `schema::hidden_by_flag` and `DeckShell`'s dispatch gate know only `open_deck`'s — so a row today would be a spoken door to a panel the flag is meant to hide. That gate is the whole reason: opening the editor launches nothing, since only its own Activate orchestration starts one, so this gets a row on the same terms as `openAgentProfiles`; activating by voice would be a separate row, weighed against PRD #802 D5 (PRD #1195 M4, deferred D3)",
-    needs: ["openOverlay"],
-    run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("orchestration"),
-  },
-
   openSettings: {
     label: "Open settings",
     voice: true,
     needs: ["openOverlay"],
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("settings"),
-  },
-
-  showRuns: {
-    label: "Show the running agents",
-    no_voice: "clears whichever overlays happen to be open and reveals the Daemons screen underneath, so with nothing open it does nothing at all and no honest report sentence can be written for it; `open_deck` is the row that means \"show me the terminals\"",
-    needs: ["closeOverlays"],
-    run: (context: Pick<VoiceActionContext, "closeOverlays">) => context.closeOverlays(),
-  },
-
-  toggleEvidenceDrawer: {
-    label: "Show or hide the events drawer",
-    no_voice: "a toggle, and the table cannot see which way it is pointing — the drawer is a `ControlDeck` boolean rather than a screen — so \"show the events\" and \"hide the events\" would both flip it and one of the two would be wrong every time",
-    needs: ["toggleEvidence"],
-    /** No target flips it: the header's Events button and the palette entry.
-        `{ open: true }` is an evidence row, which shows the drawer on the item
-        it has just selected and never hides it. */
-    run: (context: Pick<VoiceActionContext, "toggleEvidence">, target?: { open?: boolean }) => context.toggleEvidence(target?.open),
-  },
-
-  focusAgent: {
-    label: "Select one agent's tile",
-    no_voice: "selects a tile without enlarging it, which is a pointer and keyboard affordance rather than something a supervisor says out loud; `open_agent` is the spoken form of \"show me that one\", and offering both would make every such utterance ambiguous for the model",
-    needs: ["selectAgent"],
-    /**
-     * ONE entry taking the agent as a parameter, exactly as `openAgent` does,
-     * rather than one entry per live agent. The palette renders N items and all
-     * of them dispatch through here — which is what leaves the guard a fixed
-     * key to check, since per-agent entries do not exist at compile time.
-     */
-    run: (context: Pick<VoiceActionContext, "selectAgent">, target: AgentTarget) => context.selectAgent(target.agentId),
-  },
-
-  messageCoordinator: {
-    label: "Put the caret in the orchestrator's terminal",
-    no_voice: "moves the caret so the operator can type to the orchestration's start role; dictating INTO an agent is PRD #802 D6, and a command that only moved the caret would promise an input path voice cannot finish",
-    needs: ["focusTerminal"],
-    run: (context: Pick<VoiceActionContext, "focusTerminal">, target: AgentTarget) => context.focusTerminal(target.agentId),
-  },
-
-  advanceFixture: {
-    label: "Advance the fixture loop one node",
-    no_voice: "a fixture-mode debug affordance: it exists only while the app is driven by `FixtureDeckBridge` and moves a deterministic demo loop, so it is not a capability of a shipped build and has no user to speak to",
-    needs: ["advanceFixture"],
-    run: (context: Pick<VoiceActionContext, "advanceFixture">) => context.advanceFixture(),
   },
 
   // -- the overview's own -------------------------------------------------
@@ -2798,29 +2659,6 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* Issue #2148 — Retry and Cancel on an agent's deck messages that wait on
-     the user, by voice. Each only OPENS the confirmation listing them; a
-     row's own Retry or Cancel button acts on its one message directly. */
-  confirmRetryInboxMessage: {
-    label: "Ask to retry the deck messages waiting on one agent",
-    voice: true,
-    needs: ["confirmInboxAction", "reportRefused"],
-    run: (context: Pick<VoiceActionContext, "confirmInboxAction" | "reportRefused">, target: VoiceDispatchTarget) => {
-      const refused = context.confirmInboxAction("retry", target);
-      if (refused !== undefined) context.reportRefused(refused);
-    },
-  },
-
-  confirmCancelInboxMessage: {
-    label: "Ask to cancel the deck messages waiting on one agent",
-    voice: true,
-    needs: ["confirmInboxAction", "reportRefused"],
-    run: (context: Pick<VoiceActionContext, "confirmInboxAction" | "reportRefused">, target: VoiceDispatchTarget) => {
-      const refused = context.confirmInboxAction("cancel", target);
-      if (refused !== undefined) context.reportRefused(refused);
-    },
-  },
-
   confirmCloseOrchestration: {
     label: "Ask to close an orchestration on the dashboard",
     voice: true,
@@ -3120,12 +2958,8 @@ export type VoiceDispatchTarget = AgentViewTarget & {
  * gets a refusal it can report, rather than a `TypeError` whose message reaches
  * the user as prose the app never wrote.
  *
- * **`DeckShell` merges the deck's own context in while the deck is mounted**, so
- * the answer is "yes" for every member on the deck and "the shell's two" on the
- * overview — `DeckSurface` publishes upward through a ref, and the shell reads it
- * at dispatch time. That is what makes `open_settings` a table row rather than a
- * plumbing project; it does not make the check redundant, because the overview
- * genuinely cannot open a deck overlay and has to say so.
+ * `DeckShell` serves its two members always, and merges in what the surfaces
+ * it hosts publish upward through refs, read at dispatch time.
  */
 export type VoiceDispatchContext = Pick<VoiceActionContext, "navigate" | "closeAgentView"> & Partial<VoiceActionContext>;
 
@@ -3193,8 +3027,8 @@ export type VoiceScreenContext = Omit<VoiceActionContext, keyof VoicePanelContex
  * ({@link VoiceActionContext.closeOverlay}), and switching deck (PRD #1195),
  * whose selector sits on both screens and writes the shell's settings, as
  * Add a deck, which the selector opens, does (issue #2663). PRD
- * #1885's review dialog is the shell's too: it opens over the New agent dialog
- * on the overview and over the Runs screen on the deck. Its Cancel is reached
+ * #1885's review dialog is the shell's too: it opens over the New agent dialog.
+ * Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
 type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;

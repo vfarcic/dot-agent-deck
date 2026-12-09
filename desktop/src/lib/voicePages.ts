@@ -4,7 +4,7 @@
  *
  * While voice is on, a list voice selects from that does not fit where it is
  * shown is split into pages instead of scrolling: the New agent dialog's
- * directories and Mode chips and the Daemons screen's tiles. The agent
+ * directories and Mode chips. The agent
  * dashboard is not paged: it scrolls, voice on or off, so nothing on it is
  * hidden (issue #1492). Each page fills the space the list has (directories and
  * modes in as many columns as fit), "Page N of M" is shown beside it, and

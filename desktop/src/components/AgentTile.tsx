@@ -4,21 +4,12 @@ import {
   AlertTriangle,
   BellRing,
   BookOpenText,
-  Box,
-  Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  CircleDot,
   CircleStop,
-  FileCode2,
   FileCog,
-  GitCompareArrows,
-  Handshake,
   IdCard,
   Maximize2,
-  Pencil,
-  ShieldCheck,
   SquareTerminal,
   Unplug,
   X,
@@ -29,9 +20,6 @@ import type {
   AgentPanePresentation,
   AgentSession,
   AgentTarget,
-  EvidenceItem,
-  InboxActionResult,
-  InboxActionVerb,
   InboxAttentionItem,
   PanelTab,
   RuntimeMode,
@@ -40,7 +28,7 @@ import type {
 import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } from "../lib/terminalInput";
 import { blockedReasonText } from "../lib/blockedReason";
 import { restoreWarningText } from "../lib/restoreWarning";
-import { attentionReason, inboxActionText, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_WORDS } from "../lib/inboxWords";
+import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_WORDS } from "../lib/inboxWords";
 import { displayBackgroundWork, displayUptime } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
@@ -56,25 +44,16 @@ const tabs: { id: PanelTab; label: string; icon: typeof SquareTerminal }[] = [
   /* PR #2491 decision 2026-11-26 — offered wherever the pane has the agent's
      card (`cardTab`), with or without the experimental flag. */
   { id: "card", label: "Card", icon: IdCard },
-  { id: "diff", label: "Diff", icon: GitCompareArrows },
-  { id: "checks", label: "Checks", icon: ShieldCheck },
-  { id: "handoffs", label: "Delegations", icon: Handshake },
-  { id: "artifacts", label: "Artifacts", icon: Box },
 ];
 
 /**
- * Issue #1400 — the tab this agent's pane actually shows. With the agent
- * details hidden (`DesktopFeatures.showAgentDetails` off) only Terminal and,
- * where the pane has the agent's card (`hasCard`, PR #2491 decision
- * 2026-11-26), Card are on offer, so a stored tab naming one of the other four
- * falls back to Terminal rather than rendering a panel no tab selects; so does
- * Card on a pane with no card. Derived, never written back, so the stored
- * choice survives the flag being turned on. `App`'s list of shown terminals
- * reads this too, so the two cannot disagree about which tiles mounted one.
+ * The tab this agent's pane actually shows: Card only where the pane has the
+ * agent's card (`hasCard`, PR #2491 decision 2026-11-26), Terminal otherwise.
+ * Derived, never written back. `App`'s list of shown terminals reads this too,
+ * so the two cannot disagree about which panes mounted one.
  */
-export function shownPanelTab(tab: PanelTab, showDetails: boolean, hasCard = false): PanelTab {
-  if (tab === "card") return hasCard ? "card" : "terminal";
-  return showDetails ? tab : "terminal";
+export function shownPanelTab(tab: PanelTab, hasCard = false): PanelTab {
+  return tab === "card" && hasCard ? "card" : "terminal";
 }
 
 /**
@@ -177,9 +156,8 @@ export interface AgentTileProps {
    * The four differences M1 established, recorded here because this prop is
    * where a later implementer will look for them:
    *
-   * 1. **Panel tabs — the same set at BOTH sizes** (all five with
-   *    `showDetails`, Terminal alone without it, and Card beside Terminal
-   *    wherever `cardTab` is given). The tab set is a property of
+   * 1. **Panel tabs — the same set at BOTH sizes** (Terminal, and Card
+   *    beside it wherever `cardTab` is given). The tab set is a property of
    *    the agent, not of the box. `tab` is controlled by `App` and keyed by
    *    agent id, so the overlay inherits the tile's tab and hands it back on
    *    close; a presentation that dropped tabs would have to coerce that
@@ -194,7 +172,7 @@ export interface AgentTileProps {
    *    relaxed because it exists for a half-width tile. The close control is
    *    NOT derived from this prop — closing acts on the view, not on the
    *    agent, so it arrives as an optional `onClose` callback gating an
-   *    affordance, the pattern `onRename` already uses here.
+   *    affordance.
    * 3. **The terminal's box — CSS only, no measurement change.**
    *    `TerminalViewport` measures its host with `FitAddon` under a
    *    `ResizeObserver`, so a bigger box reports a bigger geometry through the
@@ -226,19 +204,10 @@ export interface AgentTileProps {
    * promote the tile's element in place rather than re-parent it.
    */
   presentation: AgentPanePresentation;
-  /**
-   * Issue #1400 — `DesktopFeatures.showAgentDetails`: whether to offer the
-   * Diff, Checks, Delegations and Artifacts tabs, which a live daemon supplies
-   * nothing for. Required, so each render
-   * site says which rather than inheriting a default. PRD #1399 decides what
-   * becomes of each.
-   */
-  showDetails: boolean;
   mode: RuntimeMode;
   selected: boolean;
   tab: PanelTab;
   terminalFeed?: TerminalFeed;
-  evidence: EvidenceItem[];
   /**
    * PRD #1105 — set when this pane has no terminal at all, and why.
    *
@@ -283,15 +252,11 @@ export interface AgentTileProps {
   onTerminalResize: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /** PRD #882 — the geometry the daemon has applied for this agent, if known. */
   appliedGeometry?: { rows: number; cols: number };
-  onEvidenceSelect: (id: string) => void;
-  /** Rename the agent; an empty `displayName` clears its name. */
-  onRename?: (agentId: string, displayName: string, incarnation?: string) => Promise<void>;
   /**
    * PRD #1105 M5 — enlarge this agent, supplied only by a parent that owns the
-   * view. A capability rather than a `presentation` branch, for the reason
-   * `onRename` is one: the affordance exists exactly when somebody can honour
-   * it, and a tile rendered by a caller with no navigation (every standalone
-   * `ControlDeck` in the tests) must not offer a control that does nothing.
+   * view. A capability rather than a `presentation` branch, so the affordance exists exactly when somebody can honour
+   * it, and a tile rendered by a caller with no navigation must not offer a
+   * control that does nothing.
    */
   onOpen?: () => void;
   /**
@@ -327,58 +292,19 @@ export interface AgentTileProps {
    * not hidden behind it.
    */
   generateConfig?: { context?: Pick<VoiceActionContext, "confirmGenerateConfig" | "reportRefused">; notice?: string };
-  /**
-   * PRD #1666 §6.4 — Retry or Cancel one deck message the tile lists, at the
-   * revision it shows. Supplied only where a daemon can answer: without it the
-   * rows show no buttons, as a control that does nothing must not exist.
-   */
-  onInboxAction?: (target: AgentTarget, item: { paneId: string; messageId: string; revision: number }, verb: InboxActionVerb) => Promise<InboxActionResult>;
 }
 
 /**
  * PRD #1666 §6.4: one listed deck message — who sent it, its subject, what it
- * means — with its own Retry and Cancel, and the deck's answer once one was
- * pressed. Retry is not offered once the message is out of attempts.
+ * means.
  */
-function InboxAttentionRow({ agent, item, onInboxAction }: {
-  agent: AgentSession;
-  item: InboxAttentionItem;
-  onInboxAction?: AgentTileProps["onInboxAction"];
-}) {
-  const [answer, setAnswer] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const paneId = agent.paneId;
-  const act = async (verb: InboxActionVerb) => {
-    if (!onInboxAction || busy || !paneId) return;
-    setBusy(true);
-    try {
-      const result = await onInboxAction(
-        { deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation },
-        { paneId, messageId: item.messageId, revision: item.revision },
-        verb,
-      );
-      setAnswer(inboxActionText(verb, result.outcome));
-    } catch (cause) {
-      setAnswer(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
+function InboxAttentionRow({ item }: { item: InboxAttentionItem }) {
   return (
-    <li className="agent-inbox-attention-row" data-testid={`inbox-attention-${item.messageId}`} onMouseDown={(event) => event.stopPropagation()}>
+    <li className="agent-inbox-attention-row" data-testid={`inbox-attention-${item.messageId}`}>
       <span className="agent-inbox-attention-who">{item.fromLabel}</span>
       <span aria-hidden="true"> · </span>
       <span className="agent-inbox-attention-subject">{item.subject}</span>
       <span className="agent-inbox-attention-reason">{attentionReason(item.kind)}</span>
-      {onInboxAction && paneId && (
-        <span className="agent-inbox-attention-actions">
-          {item.kind !== "out_of_attempts" && (
-            <button type="button" disabled={busy} onClick={() => void act("retry")}>{INBOX_WORDS.retry}</button>
-          )}
-          <button type="button" disabled={busy} onClick={() => void act("cancel")}>{INBOX_WORDS.cancel}</button>
-        </span>
-      )}
-      {answer && <span className="agent-inbox-attention-answer" role="status">{answer}</span>}
     </li>
   );
 }
@@ -393,12 +319,10 @@ export function AgentTile({
   cardTab,
   voiceNumber,
   presentation,
-  showDetails,
   mode,
   selected,
   tab: storedTab,
   terminalFeed,
-  evidence,
   noTerminal,
   recordFreshness = "live",
   terminalFocusToken,
@@ -407,14 +331,11 @@ export function AgentTile({
   onTerminalInput,
   onTerminalResize,
   appliedGeometry,
-  onEvidenceSelect,
-  onRename,
   onOpen,
   panePresent,
   onClose,
   stopContext,
   generateConfig,
-  onInboxAction,
 }: AgentTileProps) {
   const generateContext = generateConfig?.context;
   /* PRD #1401 — the badge opens the in-app browser where the shell offers one. */
@@ -429,16 +350,15 @@ export function AgentTile({
   const handleResize = useCallback((cols: number, rows: number) => {
     void onTerminalResize({ deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation }, cols, rows);
   }, [agent.daemonId, agent.id, agent.incarnation, onTerminalResize]);
-  const agentEvidence = evidence.filter((item) => agent.handoffIds.includes(item.id) || item.agentId === agent.id);
   // Issue #1042: one derivation for the terminal's state, its read-only gate
   // and the sentence beside it, so the three cannot disagree the way the tile's
   // inline status condition and the composer's own copy of it could.
   const input = terminalInputState(agent);
   const fixture = mode === "fixture";
-  const tab = shownPanelTab(storedTab, showDetails, cardTab !== undefined);
+  const tab = shownPanelTab(storedTab, cardTab !== undefined);
   /* The tabs on offer: Terminal; Card where the pane has the agent's card;
      the other four with the agent details shown. */
-  const offeredTabs = tabs.filter(({ id }) => id === "terminal" || (id === "card" ? cardTab !== undefined : showDetails));
+  const offeredTabs = tabs.filter(({ id }) => id === "terminal" || cardTab !== undefined);
   /**
    * PRD #1105 M1 difference 4. The Reader launcher is `"tile"`-only, and
    * hiding the BUTTON is not enough: `readerOpen` is reset only when
@@ -488,24 +408,14 @@ export function AgentTile({
    * commit both listeners would still be bound without this.
    */
   const readerSuppressed = overlay || Boolean(panePresent);
-  const [renameDraft, setRenameDraft] = useState<string>();
   const [readerOpen, setReaderOpen] = useState(false);
   /* A deck restart can hand this tile another agent under the same id (PRD
      #1666 part 2): the draft goes with the agent it was opened on. */
-  useEffect(() => { setRenameDraft(undefined); setReaderOpen(false); }, [agent.id, agent.incarnation]);
+  useEffect(() => { setReaderOpen(false); }, [agent.id, agent.incarnation]);
   // Dismissed, not merely hidden: a Reader that came back when the pane closed
   // would answer the NEXT `Escape` instead of the deck, which is the same
   // surprise one step later.
   useEffect(() => { if (readerSuppressed) setReaderOpen(false); }, [readerSuppressed]);
-
-  /* An empty name clears the agent's name, so its title goes back to its
-     default, as an empty Rename does in the TUI (CLAUDE.md rule 22). */
-  const commitRename = () => {
-    const next = renameDraft?.trim();
-    setRenameDraft(undefined);
-    if (!onRename || next === undefined || next === agent.displayName) return;
-    void onRename(agent.id, next, agent.incarnation);
-  };
 
   // Issue #2411: the daemon's word, the one the TUI's card uses (CLAUDE.md
   // rule 22), never the column the deck merges it into.
@@ -694,28 +604,10 @@ export function AgentTile({
           <div>
             {/*
               Issue #1798 — one line: the agent's name, the muted facts that
-              say what it is, its badges and status, and the rename pencil.
-              Renaming swaps the name and its facts for the field, in place.
+              say what it is, and its badges and status.
             */}
             <div className="agent-title-line">
               <VoiceNumber number={voiceNumber} hidden />
-              {renameDraft !== undefined ? (
-                <div className="agent-rename" onMouseDown={(event) => event.stopPropagation()}>
-                  <input
-                    autoFocus
-                    aria-label={`Rename ${title.shown}`}
-                    value={renameDraft}
-                    onChange={(event) => setRenameDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") { event.preventDefault(); commitRename(); }
-                      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setRenameDraft(undefined); }
-                    }}
-                  />
-                  <button aria-label={`Save ${title.shown} name`} onClick={commitRename}><Check size={12} /></button>
-                  <button aria-label={`Cancel renaming ${title.shown}`} onClick={() => setRenameDraft(undefined)}><X size={12} /></button>
-                </div>
-              ) : (
-                <>
                   <h2 title={title.full}>{title.shown}</h2>
                   {/* Issue #856: the binary the daemon named, dropped entirely
                       when it named none — each separator goes with the part it
@@ -727,8 +619,6 @@ export function AgentTile({
                       ))}
                     </span>
                   )}
-                </>
-              )}
               {agent.isStartRole && <span className="coordinator-badge" title="Orchestration start role">ORCHESTRATOR</span>}
               {/* Issue #2075 — the TUI card's badge, in the same words. */}
               {question && <span className="question-badge" data-testid={`question-badge-${agent.id}`} title="A question is waiting for an answer">{questionBadgeText(question, now)}</span>}
@@ -762,15 +652,6 @@ export function AgentTile({
               )}
               {/* PRD #1666: the inbox line the TUI's card prints too. */}
               {badge && !held && <span className="agent-inbox-badge" data-testid={`inbox-badge-${agent.id}`}>{badge}</span>}
-              {onRename && renameDraft === undefined && (
-                <button
-                  className="agent-rename-trigger"
-                  aria-label={`Rename ${title.shown}`}
-                  title={`Rename ${title.shown}`}
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onClick={() => setRenameDraft(agent.displayName)}
-                ><Pencil size={11} /></button>
-              )}
             </div>
             {/* Issue #714: say WHY the agent is blocked, beside the status it
                 explains. Not on a held record: that status is a past reading. */}
@@ -805,7 +686,7 @@ export function AgentTile({
             {attention.length > 0 && !held && (
               <ul className="agent-inbox-attention" data-testid={`inbox-attention-list-${agent.id}`}>
                 {attention.map((item) => (
-                  <InboxAttentionRow key={item.messageId} agent={agent} item={item} onInboxAction={onInboxAction} />
+                  <InboxAttentionRow key={item.messageId} item={item} />
                 ))}
               </ul>
             )}
@@ -929,7 +810,7 @@ export function AgentTile({
 
       <div className="agent-tabs" role="tablist" aria-label={`${title.shown} details`}>
         {offeredTabs.map(({ id, label, icon: Icon }) => {
-          /* PR #2491 decision 2026-11-26 — the Card tab's bell while the agent needs you, drawn as the Checks tab draws its count, and said in its name. */
+          /* PR #2491 decision 2026-11-26 — the Card tab's bell while the agent needs you and said in its name. */
           const named = id === "card" && cardTab?.needsYou ? "Card, needs you" : label;
           return (
             <button
@@ -945,7 +826,6 @@ export function AgentTile({
             >
               <Icon size={13} aria-hidden="true" />
               <span>{label}</span>
-              {id === "checks" && agent.checks.length > 0 && <em>{agent.checks.length}</em>}
               {id === "card" && cardTab?.needsYou && <em className="agent-tab-bell" data-testid="card-tab-bell"><BellRing size={10} aria-hidden="true" /></em>}
             </button>
           );
@@ -1044,40 +924,6 @@ export function AgentTile({
           </div>
         )}
         {tab === "card" && cardTab && <div className="agent-card-tab">{cardTab.panel}</div>}
-        {tab === "diff" && (
-          <div className="text-panel diff-panel">
-            <div className="panel-caption"><FileCode2 size={14} /> Changed files</div>
-            {agent.diff.length ? agent.diff.map((line) => <code key={line}>{line}</code>) : <EmptyPanel label={fixture ? "No changes in this agent's lease" : "Diff data is not exposed by the daemon"} />}
-          </div>
-        )}
-        {tab === "checks" && (
-          <div className="text-panel checks-panel">
-            {agent.checks.length ? agent.checks.map((check) => (
-              <div className="check-row" key={check.id}>
-                {check.status === "passed" ? <CheckCircle2 size={15} /> : <CircleDot size={15} />}
-                <div><strong>{check.name}</strong><span>{check.command ?? "Pending command"}</span></div>
-                <small>{check.duration ?? check.status}</small>
-              </div>
-            )) : <EmptyPanel label={fixture ? "No checks attached" : "Check results are not exposed by the daemon"} />}
-          </div>
-        )}
-        {tab === "handoffs" && (
-          <div className="text-panel handoff-panel">
-            {agentEvidence.length ? agentEvidence.map((item) => (
-              <button key={item.id} onClick={() => onEvidenceSelect(item.id)}>
-                <span className={`verdict verdict-${item.verdict.toLowerCase()}`}>{item.verdict}</span>
-                <div><strong>{item.title}</strong><small>{item.from} → {item.to}</small></div>
-              </button>
-            )) : <EmptyPanel label={fixture ? "No delegation events yet" : "Structured delegations are not exposed by the daemon"} />}
-          </div>
-        )}
-        {tab === "artifacts" && (
-          <div className="text-panel artifact-panel">
-            {agent.artifacts.length ? agent.artifacts.map((artifact) => (
-              <div key={artifact.id}><Box size={14} /><span><strong>{artifact.name}</strong><code>{artifact.path}</code></span></div>
-            )) : <EmptyPanel label={fixture ? "No artifacts produced" : "Artifacts are not exposed by the daemon"} />}
-          </div>
-        )}
       </div>
 
       <footer className="agent-footer">
@@ -1100,8 +946,4 @@ export function AgentTile({
       </footer>
     </article>
   );
-}
-
-function EmptyPanel({ label }: { label: string }) {
-  return <div className="panel-empty"><CircleDot size={15} /><span>{label}</span></div>;
 }

@@ -29,11 +29,10 @@ function snapshot(inbox: Record<string, unknown>): DesktopSnapshotDto {
 }
 
 function tile(agent: AgentSession) {
-  render(<AgentTile agent={agent} presentation="tile" showDetails={false} mode="live"
-    selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+  render(<AgentTile agent={agent} presentation="tile" mode="live"
+    selected={false} tab="terminal" onSelect={vi.fn()}
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-    onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()}
-    onInboxAction={vi.fn(async () => ({ outcome: "applied" }))} />);
+    onTerminalResize={vi.fn(async () => {})} />);
   return within(screen.getByRole("article", { name: "test / Auditor" }));
 }
 

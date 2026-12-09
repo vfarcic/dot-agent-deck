@@ -40,8 +40,7 @@
 //!      finding,
 //!    - a **dismissal**: a call whose last argument is the literal `false`. A
 //!      close turns a capability off; the registry deliberately holds the
-//!      opening half, and `DeckSurface`'s `Escape` handler already argues that
-//!      a blanket dismissal is not a registry dispatch,
+//!      opening half, and a blanket dismissal is not a registry dispatch,
 //!    - or **marked**: a `voice-registry-exempt: <reason>` comment trailing
 //!      the same line, or standing alone on the line above. The reason is read
 //!      by a person, exactly as a `no_voice` reason is, so it must say
@@ -56,20 +55,18 @@
 //! A trailing marker covers only its own line — otherwise the reason written
 //! for one `useState` would classify whatever was added on the line after it,
 //! which is exactly what the first version of this rule did, measured by
-//! adding an overlay boolean under the palette's. A marker that exempts nothing
+//! adding an overlay boolean under another. A marker that exempts nothing
 //! is itself a finding, so the written reasons cannot outlive the code they
 //! describe.
 //!
 //! # The scanned set, and why it is these files
 //!
-//! [`SHELL_FILES`]: `desktop/src/App.tsx`, which holds `DeckShell` (the view),
-//! `ControlDeck` and `DeckSurface` (the deck's selection, drawer, tabs and
-//! terminal focus, and every construction site the rail, the palette and the
-//! in-panel controls dispatch through); and `desktop/src/hooks/useShellOverlays.ts`,
-//! where the overlay booleans actually live since issue #1197 moved them out of
-//! the deck. Its one `useState` hands its setter out only as `setOverlay`,
-//! `closeOverlays` and `deck.set`, which are owned in `App.tsx`, so its
-//! classification says exactly that.
+//! [`SHELL_FILES`]: `desktop/src/App.tsx`, which holds `DeckShell` (the view,
+//! and the construction sites the rail and the in-panel controls dispatch
+//! through); and `desktop/src/hooks/useShellOverlays.ts`, where the overlay
+//! booleans live since issue #1197. Its one `useState` hands its setter out
+//! only as `setOverlay` and `closeOverlays`, which are owned in `App.tsx`, so
+//! its classification says exactly that.
 //!
 //! # What it does NOT see, and the rule sentence says so at every failure
 //!
@@ -82,8 +79,7 @@
 //! - **A capability reached through something that is not a `set*`
 //!   identifier.** A callback prop (`onNavigate`) or a helper named in a
 //!   construction site is not traced into, and calling one from a new control
-//!   is not flagged. That is why `DeckSurface` writes `focusTerminal`'s body
-//!   inside its literal rather than beside it.
+//!   is not flagged.
 //! - **A setter under a different name.** Ownership is by identifier within the
 //!   file that declares it — sound by scoping, since a binding only leaves its
 //!   file by being referenced (and that reference is what this rule checks) —
@@ -1125,12 +1121,7 @@ export function Shell() {
         let sites = construction_sites(&lexed.masked, &types);
         assert!(sites.len() >= 3, "only {} construction sites", sites.len());
         let owned = owned_setters(&lexed.masked, &sites);
-        for expected in [
-            "setView",
-            "setOverlay",
-            "setSelectedAgentId",
-            "setEvidenceOpen",
-        ] {
+        for expected in ["setView", "setOverlay", "setPrBrowser"] {
             assert!(owned.contains(expected), "{expected} not owned: {owned:?}");
         }
         assert!(

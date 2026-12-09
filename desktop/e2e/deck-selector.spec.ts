@@ -1,5 +1,4 @@
 import { expect, test, type Page } from "@playwright/test";
-import { enterDeck } from "./support/overview";
 
 /**
  * The Deck selector, driven the way a person drives it, in both engines
@@ -72,20 +71,13 @@ async function storedSelection(page: Page): Promise<string | undefined> {
   }, SETTINGS_KEY);
 }
 
-/** The deck screen, with the selector on screen. */
-async function openDeck(page: Page, endpoints: unknown = TWO_DECKS, scenario = "crowded") {
+/** The overview, with the selector on screen. */
+async function openOverviewScreen(page: Page, endpoints: unknown = TWO_DECKS, scenario = "crowded") {
   await seed(page, endpoints);
   await page.goto(`/?fixture=1&state=${scenario}`);
-  await enterDeck(page);
-  await expect(page.getByTestId("deck-selector-toggle")).toBeVisible();
-}
-
-/** The overview, with the selector on screen. */
-async function openOverviewScreen(page: Page, endpoints: unknown = TWO_DECKS) {
-  await seed(page, endpoints);
-  await page.goto("/?fixture=1&state=crowded");
   await page.getByTestId("open-overview").click();
-  await expect(page.getByTestId("overview-table-region")).toBeVisible();
+  // A refused deck (the `error` scenario) has no agent table to wait for.
+  if (scenario !== "error") await expect(page.getByTestId("overview-table-region")).toBeVisible();
   await expect(page.getByTestId("deck-selector-toggle")).toBeVisible();
 }
 
@@ -114,208 +106,200 @@ function expectNoPageOverflow(metrics: Awaited<ReturnType<typeof pageMetrics>>) 
   expect(metrics.rootClient, "the root is wider than the viewport").toBeLessThanOrEqual(metrics.viewport);
 }
 
-/** The two shells the selector appears on, driven identically. */
-const SCREENS = [
-  { name: "the daemon", open: openDeck },
-  { name: "the dashboard", open: openOverviewScreen },
-] as const;
+test.describe("the Deck selector on the dashboard", () => {
+  test("lists every configured deck and defaults to the local one", async ({ page }) => {
+    await openOverviewScreen(page);
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
 
-for (const screen of SCREENS) {
-  test.describe(`the Deck selector on ${screen.name}`, () => {
-    test("lists every configured deck and defaults to the local one", async ({ page }) => {
-      await screen.open(page);
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
+    const menu = await openMenu(page);
+    // All daemons leads (PRD #742 M1) and is rendered in the house vocabulary —
+    // **Daemons**, never "daemons" — while the testid keeps the stored token.
+    await expect(menu.getByRole("radio")).toHaveText([
+      "All daemons",
+      "This machine",
+      "vf@build-box.example.com",
+      "relay.example.com:2222",
+    ]);
+    await expect(page.getByTestId("deck-selector-option-local")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("deck-selector-option-all")).toBeVisible();
+    await expect(page.getByTestId("deck-selector-option-all")).toHaveAttribute("aria-checked", "false");
+  });
 
-      const menu = await openMenu(page);
-      // All daemons leads (PRD #742 M1) and is rendered in the house vocabulary —
-      // **Daemons**, never "daemons" — while the testid keeps the stored token.
-      await expect(menu.getByRole("radio")).toHaveText([
-        "All daemons",
-        "This machine",
-        "vf@build-box.example.com",
-        "relay.example.com:2222",
-      ]);
-      await expect(page.getByTestId("deck-selector-option-local")).toHaveAttribute("aria-checked", "true");
-      await expect(page.getByTestId("deck-selector-option-all")).toBeVisible();
-      await expect(page.getByTestId("deck-selector-option-all")).toHaveAttribute("aria-checked", "false");
-    });
+  /** Scenario: All daemons is selectable and stores the reserved fleet token. */
+  test("All daemons is selectable and stores the reserved fleet token", async ({ page }) => {
+    await openOverviewScreen(page);
+    const menu = await openMenu(page);
 
-    /** Scenario: All daemons is selectable and stores the reserved fleet token. */
-    test("All daemons is selectable and stores the reserved fleet token", async ({ page }) => {
-      await screen.open(page);
-      const menu = await openMenu(page);
+    await menu.getByTestId("deck-selector-option-all").click();
 
-      await menu.getByTestId("deck-selector-option-all").click();
-
-      await expect(menu).toBeHidden();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("All daemons");
-
-      /*
-        The built bundle, in both engines, is where this is worth asserting: M1
-        ships the stored VALUE and the option, and the merged view is M4 — so the
-        only thing a browser can check now is that the option is genuinely
-        reachable by a click and that the document comes back holding `all`
-        rather than a daemon id or the `local` default.
-      */
-      await expect.poll(() => storedSelection(page)).toBe("all");
-      await page.reload();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("All daemons");
-      await openMenu(page);
-      await expect(page.getByTestId("deck-selector-option-all")).toHaveAttribute("aria-checked", "true");
-    });
-
-    test("switching names the chosen deck and survives a reload", async ({ page }) => {
-      await screen.open(page);
-      const menu = await openMenu(page);
-
-      await menu.getByTestId(`deck-selector-option-${BUILD_BOX}`).click();
-
-      await expect(menu).toBeHidden();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("vf@build-box.example.com");
-
-      /*
-        The whole of "switching re-renders the fleet" that a browser can see: the
-        choice goes through `saveSettings`, which in the preview is the
-        `localStorage` document and in the app is `desktop_set_settings` →
-        `apply_selection` — the one path that drops the links, releases the other
-        tunnels, restarts the watcher's subscription and emits the new deck's
-        snapshot. What can be checked here is that the document was WRITTEN with
-        the chosen token rather than the choice being held in React state, and
-        that a reload comes back on the chosen deck.
-      */
-      await expect.poll(() => storedSelection(page)).toBe(BUILD_BOX);
-      await page.reload();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("vf@build-box.example.com");
-    });
+    await expect(menu).toBeHidden();
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("All daemons");
 
     /*
-      Issue #2663 — the menu's last entry is Add a deck, which starts the
-      agent that installs the deck on another machine. With no default command
-      on this machine's daemon and two agents installed, it asks which; the
-      start goes to this machine's daemon, opens the started agent's pane and
-      stores no setting.
+      The built bundle, in both engines, is where this is worth asserting: M1
+      ships the stored VALUE and the option, and the merged view is M4 — so the
+      only thing a browser can check now is that the option is genuinely
+      reachable by a click and that the document comes back holding `all`
+      rather than a daemon id or the `local` default.
     */
-    test("Add a deck… starts the briefed agent from the menu", async ({ page }) => {
-      await screen.open(page);
-      const menu = await openMenu(page);
-      await expect(menu.getByRole("button").last()).toHaveText("Add a deck…");
-
-      await menu.getByTestId("deck-selector-add").click();
-
-      await expect(menu).toBeHidden();
-      const dialog = page.getByRole("dialog", { name: "Add a deck" });
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByTestId("add-deck-start")).toBeDisabled();
-      await dialog.getByTestId("add-deck-agent-codex").click();
-      await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");
-      await dialog.getByTestId("add-deck-start").click();
-
-      /* Reported 2026-12-07 — the dialog stays until the started agent has
-         stayed up (`ADD_DECK_SETTLE_MS`, seven seconds), then hands over to
-         that agent's pane, which opens as `add a deck`. */
-      await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
-      const overlay = page.getByTestId("agent-pane-overlay");
-      await expect(overlay).toBeVisible({ timeout: 20_000 });
-      await expect(overlay).toContainText("add a deck");
-      await expect(dialog).toBeHidden();
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
-      await expect.poll(() => storedSelection(page)).toBe("local");
-    });
-
-    /* Issue #2663 — Cancel and Escape close Add a deck, start nothing, and leave the screen as it was. */
-    test("cancelling Add a deck changes nothing", async ({ page }) => {
-      await screen.open(page);
-      for (const dismiss of ["cancel", "escape"] as const) {
-        await (await openMenu(page)).getByTestId("deck-selector-add").click();
-        const dialog = page.getByRole("dialog", { name: "Add a deck" });
-        await expect(dialog.getByTestId("add-deck-picker")).toBeVisible();
-        if (dismiss === "cancel") await dialog.getByTestId("add-deck-cancel").click();
-        else await page.keyboard.press("Escape");
-        await expect(dialog).toBeHidden();
-      }
-      await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
-      await expect.poll(() => storedSelection(page)).toBe("local");
-      // The two seeded daemons, All daemons and This machine: nothing was added.
-      await expect((await openMenu(page)).getByRole("radio")).toHaveCount(4);
-    });
-
-    test("opens under its trigger, floats over the screen, and toggles rather than reopening", async ({ page }) => {
-      await screen.open(page);
-      const toggle = page.getByTestId("deck-selector-toggle");
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-
-      await openMenu(page);
-      await expect(toggle).toHaveAttribute("aria-expanded", "true");
-
-      // Everything in one `evaluate`: both screens re-render on their own clock,
-      // and two round trips can straddle one.
-      const geometry = await page.evaluate(() => {
-        const menu = document.querySelector('[data-testid="deck-selector-menu"]')!;
-        const trigger = document.querySelector('[data-testid="deck-selector-toggle"]')!;
-        const topbar = document.querySelector(".topbar")!;
-        const box = menu.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-        return {
-          box: { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height },
-          triggerBottom: trigger.getBoundingClientRect().bottom,
-          topbarBottom: topbar.getBoundingClientRect().bottom,
-          viewportWidth: window.innerWidth,
-          hitIsInsideMenu: hit !== null && menu.contains(hit),
-          hitTag: hit?.tagName ?? "nothing",
-        };
-      });
-
-      expect(geometry.box.width, "the menu laid out with no width").toBeGreaterThan(0);
-      expect(geometry.box.height, "the menu laid out with no height").toBeGreaterThan(0);
-      expect(geometry.box.top).toBeGreaterThanOrEqual(geometry.triggerBottom);
-      expect(geometry.box.left).toBeGreaterThanOrEqual(0);
-      expect(geometry.box.right).toBeLessThanOrEqual(geometry.viewportWidth);
-      // Below the top bar, over the content — only possible out of flow. In flow
-      // it would be clipped inside a 72px bar with most options unreachable.
-      expect(geometry.box.bottom, "the menu did not extend past the top bar, so it is not floating").toBeGreaterThan(geometry.topbarBottom);
-      // A real hit test at the menu's own centre: `z-index: 30` is what puts it
-      // in front of the content it covers.
-      expect(geometry.hitIsInsideMenu, `a click at the menu's centre would land on <${geometry.hitTag}>`).toBe(true);
-
-      /*
-        The close-then-reopen trap. The dismiss listener fires on `pointerdown`
-        and the trigger on `click`, so ONE press produces both in that order —
-        and were the trigger outside the picker's root, the press would close the
-        menu on the way down and the release would reopen it, leaving a button
-        that looks dead. Playwright dispatches the real sequence.
-      */
-      await toggle.click();
-      await expect(page.getByTestId("deck-selector-menu"), "a second press left the menu open").toBeHidden();
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-
-      await toggle.click();
-      await expect(page.getByTestId("deck-selector-menu")).toBeVisible();
-    });
-
-    /** Scenario: Groups its options with a span rather than a legend (issue 1032). */
-    test("groups its options with a span rather than a legend (issue 1032)", async ({ page }) => {
-      await screen.open(page);
-      const menu = await openMenu(page);
-
-      /*
-        The engine's own answer, not the markup's. `#1032` is about a rendered
-        `<legend>` whose `float` WebKit forces to `none` — so the check that
-        matters is that the group's accessible name comes from an element this
-        control positions itself, and that there is no fieldset in the subtree
-        for an engine to have an opinion about.
-      */
-      await expect(menu.getByRole("radiogroup")).toHaveAccessibleName("Daemon");
-      expect(await menu.locator("legend").count()).toBe(0);
-      expect(await menu.locator("fieldset").count()).toBe(0);
-    });
+    await expect.poll(() => storedSelection(page)).toBe("all");
+    await page.reload();
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("All daemons");
+    await openMenu(page);
+    await expect(page.getByTestId("deck-selector-option-all")).toHaveAttribute("aria-checked", "true");
   });
-}
+
+  test("switching names the chosen deck and survives a reload", async ({ page }) => {
+    await openOverviewScreen(page);
+    const menu = await openMenu(page);
+
+    await menu.getByTestId(`deck-selector-option-${BUILD_BOX}`).click();
+
+    await expect(menu).toBeHidden();
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("vf@build-box.example.com");
+
+    /*
+      The whole of "switching re-renders the fleet" that a browser can see: the
+      choice goes through `saveSettings`, which in the preview is the
+      `localStorage` document and in the app is `desktop_set_settings` →
+      `apply_selection` — the one path that drops the links, releases the other
+      tunnels, restarts the watcher's subscription and emits the new deck's
+      snapshot. What can be checked here is that the document was WRITTEN with
+      the chosen token rather than the choice being held in React state, and
+      that a reload comes back on the chosen deck.
+    */
+    await expect.poll(() => storedSelection(page)).toBe(BUILD_BOX);
+    await page.reload();
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("vf@build-box.example.com");
+  });
+
+  /*
+    Issue #2663 — the menu's last entry is Add a deck, which starts the
+    agent that installs the deck on another machine. With no default command
+    on this machine's daemon and two agents installed, it asks which; the
+    start goes to this machine's daemon, opens the started agent's pane and
+    stores no setting.
+  */
+  test("Add a deck… starts the briefed agent from the menu", async ({ page }) => {
+    await openOverviewScreen(page);
+    const menu = await openMenu(page);
+    await expect(menu.getByRole("button").last()).toHaveText("Add a deck…");
+
+    await menu.getByTestId("deck-selector-add").click();
+
+    await expect(menu).toBeHidden();
+    const dialog = page.getByRole("dialog", { name: "Add a deck" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("add-deck-start")).toBeDisabled();
+    await dialog.getByTestId("add-deck-agent-codex").click();
+    await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");
+    await dialog.getByTestId("add-deck-start").click();
+
+    /* Reported 2026-12-07 — the dialog stays until the started agent has
+       stayed up (`ADD_DECK_SETTLE_MS`, seven seconds), then hands over to
+       that agent's pane, which opens as `add a deck`. */
+    await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
+    const overlay = page.getByTestId("agent-pane-overlay");
+    await expect(overlay).toBeVisible({ timeout: 20_000 });
+    await expect(overlay).toContainText("add a deck");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
+    await expect.poll(() => storedSelection(page)).toBe("local");
+  });
+
+  /* Issue #2663 — Cancel and Escape close Add a deck, start nothing, and leave the screen as it was. */
+  test("cancelling Add a deck changes nothing", async ({ page }) => {
+    await openOverviewScreen(page);
+    for (const dismiss of ["cancel", "escape"] as const) {
+      await (await openMenu(page)).getByTestId("deck-selector-add").click();
+      const dialog = page.getByRole("dialog", { name: "Add a deck" });
+      await expect(dialog.getByTestId("add-deck-picker")).toBeVisible();
+      if (dismiss === "cancel") await dialog.getByTestId("add-deck-cancel").click();
+      else await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    }
+    await expect(page.getByTestId("deck-selector-current")).toHaveText("This machine");
+    await expect.poll(() => storedSelection(page)).toBe("local");
+    // The two seeded daemons, All daemons and This machine: nothing was added.
+    await expect((await openMenu(page)).getByRole("radio")).toHaveCount(4);
+  });
+
+  test("opens under its trigger, floats over the screen, and toggles rather than reopening", async ({ page }) => {
+    await openOverviewScreen(page);
+    const toggle = page.getByTestId("deck-selector-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await openMenu(page);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    // Everything in one `evaluate`: both screens re-render on their own clock,
+    // and two round trips can straddle one.
+    const geometry = await page.evaluate(() => {
+      const menu = document.querySelector('[data-testid="deck-selector-menu"]')!;
+      const trigger = document.querySelector('[data-testid="deck-selector-toggle"]')!;
+      const topbar = document.querySelector(".topbar")!;
+      const box = menu.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return {
+        box: { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height },
+        triggerBottom: trigger.getBoundingClientRect().bottom,
+        topbarBottom: topbar.getBoundingClientRect().bottom,
+        viewportWidth: window.innerWidth,
+        hitIsInsideMenu: hit !== null && menu.contains(hit),
+        hitTag: hit?.tagName ?? "nothing",
+      };
+    });
+
+    expect(geometry.box.width, "the menu laid out with no width").toBeGreaterThan(0);
+    expect(geometry.box.height, "the menu laid out with no height").toBeGreaterThan(0);
+    expect(geometry.box.top).toBeGreaterThanOrEqual(geometry.triggerBottom);
+    expect(geometry.box.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.box.right).toBeLessThanOrEqual(geometry.viewportWidth);
+    // Below the top bar, over the content — only possible out of flow. In flow
+    // it would be clipped inside a 72px bar with most options unreachable.
+    expect(geometry.box.bottom, "the menu did not extend past the top bar, so it is not floating").toBeGreaterThan(geometry.topbarBottom);
+    // A real hit test at the menu's own centre: `z-index: 30` is what puts it
+    // in front of the content it covers.
+    expect(geometry.hitIsInsideMenu, `a click at the menu's centre would land on <${geometry.hitTag}>`).toBe(true);
+
+    /*
+      The close-then-reopen trap. The dismiss listener fires on `pointerdown`
+      and the trigger on `click`, so ONE press produces both in that order —
+      and were the trigger outside the picker's root, the press would close the
+      menu on the way down and the release would reopen it, leaving a button
+      that looks dead. Playwright dispatches the real sequence.
+    */
+    await toggle.click();
+    await expect(page.getByTestId("deck-selector-menu"), "a second press left the menu open").toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await toggle.click();
+    await expect(page.getByTestId("deck-selector-menu")).toBeVisible();
+  });
+
+  /** Scenario: Groups its options with a span rather than a legend (issue 1032). */
+  test("groups its options with a span rather than a legend (issue 1032)", async ({ page }) => {
+    await openOverviewScreen(page);
+    const menu = await openMenu(page);
+
+    /*
+      The engine's own answer, not the markup's. `#1032` is about a rendered
+      `<legend>` whose `float` WebKit forces to `none` — so the check that
+      matters is that the group's accessible name comes from an element this
+      control positions itself, and that there is no fieldset in the subtree
+      for an engine to have an opinion about.
+    */
+    await expect(menu.getByRole("radiogroup")).toHaveAccessibleName("Daemon");
+    expect(await menu.locator("legend").count()).toBe(0);
+    expect(await menu.locator("fieldset").count()).toBe(0);
+  });
+});
 
 test.describe("the Deck selector's state line", () => {
   test("names an unreachable deck's problem without blanking the screen", async ({ page }) => {
     // The `error` fixture is a daemon that answered and was refused, which is
     // the state a wrong or an incompatible deck arrives in.
-    await openDeck(page, { ...TWO_DECKS, selection: BUILD_BOX }, "error");
+    await openOverviewScreen(page, { ...TWO_DECKS, selection: BUILD_BOX }, "error");
 
     const state = page.getByTestId("deck-selector-state");
     await expect(state).toBeVisible();
@@ -341,32 +325,11 @@ test.describe("the Deck selector's state line", () => {
   });
 });
 
-/**
- * Scenario (#1083): on the Daemons screen with the crowded fixture, choose All
- * daemons. The body says "Select a daemon to see its runs" and no agent tile
- * is on screen. Then choose build-box in the same selector, and the tiles are
- * back. (The Orchestrations sheet's note is live-mode only — the fixture preview has no
- * launch form — so it is covered in `App.test.tsx`, not here.)
- */
-test("the Daemons screen asks for a daemon under All daemons, and the selector brings it back", async ({ page }) => {
-  await openDeck(page);
-  await expect(page.locator(".agent-tile").first()).toBeVisible();
-
-  await (await openMenu(page)).getByTestId("deck-selector-option-all").click();
-
-  await expect(page.getByTestId("deck-select-deck")).toContainText("Select a daemon to see its runs");
-  await expect(page.locator(".agent-tile")).toHaveCount(0);
-
-  await (await openMenu(page)).getByTestId(`deck-selector-option-${BUILD_BOX}`).click();
-  await expect(page.getByTestId("deck-select-deck")).toHaveCount(0);
-  await expect(page.locator(".agent-tile").first()).toBeVisible();
-});
-
 test.describe("at 900x800 narrow", () => {
   test.use({ viewport: { width: 900, height: 800 } });
 
   test("the selector does not push the page sideways, open or closed", async ({ page }) => {
-    await openDeck(page, { ...TWO_DECKS, selection: BUILD_BOX });
+    await openOverviewScreen(page, { ...TWO_DECKS, selection: BUILD_BOX });
 
     expectNoPageOverflow(await pageMetrics(page));
 
@@ -378,12 +341,5 @@ test.describe("at 900x800 narrow", () => {
     const box = (await menu.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(900);
-  });
-
-  test("the overview keeps the same guarantee", async ({ page }) => {
-    await openOverviewScreen(page);
-    expectNoPageOverflow(await pageMetrics(page));
-    await openMenu(page);
-    expectNoPageOverflow(await pageMetrics(page));
   });
 });

@@ -151,7 +151,6 @@ A daemon section shows one of these instead of its agents:
 
 - **Upgrade** (a remote daemon older than the app) installs the app's version there and restarts the daemon, asking before it stops an agent ([Daemons → Upgrade a remote daemon](daemons.md#upgrade-a-remote-daemon)).
 - **Replace daemon** (this machine) starts the daemon that came with the app, asking before it stops an agent.
-- **Open daemons** goes to the Daemons screen.
 - **Connect anyway**, only when the app could misread the daemon, uses it until you quit the app, along with any other daemon refused for the same reason; some of what it shows may be wrong.
 - **Reconnect** tries again.
 

@@ -692,7 +692,7 @@ mod tests {
             "show me the tester",
             IntentAnswer::new("open_agent").with_param("agent", "tester"),
         );
-        let commands = annotate(table(), Screen::Deck);
+        let commands = annotate(table(), Screen::Overview);
         let transcript = Transcript::new("Show me the tester");
         let answer = resolver
             .resolve(request(&transcript, &commands))
@@ -705,7 +705,7 @@ mod tests {
     #[tokio::test]
     async fn voice_resolver_stub_falls_back_to_none_of_these() {
         let resolver = StubResolver::new();
-        let commands = annotate(table(), Screen::Deck);
+        let commands = annotate(table(), Screen::Overview);
         let transcript = Transcript::new("what time is it");
         let answer = resolver
             .resolve(request(&transcript, &commands))
@@ -720,7 +720,7 @@ mod tests {
         let resolver = StubResolver::failing(IntentError::NotConfigured(
             "no backend is configured".into(),
         ));
-        let commands = annotate(table(), Screen::Deck);
+        let commands = annotate(table(), Screen::Overview);
         let transcript = Transcript::new("show me the tester");
         let error = resolver
             .resolve(request(&transcript, &commands))
@@ -736,7 +736,7 @@ mod tests {
         let resolver: Box<dyn IntentResolver> = Box::new(
             StubResolver::new().answering("go to the overview", IntentAnswer::new("open_overview")),
         );
-        let commands = annotate(table(), Screen::Deck);
+        let commands = annotate(table(), Screen::Overview);
         let transcript = Transcript::new("go to the overview");
         let answer = resolver
             .resolve(request(&transcript, &commands))
@@ -877,9 +877,9 @@ mod tests {
         // How a strict schema that lists every param spells one the user did
         // not refer to. See `IntentAnswer`'s own docs.
         let answer: IntentAnswer =
-            serde_json::from_str(r#"{"action":"open_deck","params":{"agent":null}}"#)
+            serde_json::from_str(r#"{"action":"open_overview","params":{"agent":null}}"#)
                 .expect("parses");
-        assert_eq!(answer.action, "open_deck");
+        assert_eq!(answer.action, "open_overview");
         assert!(answer.params.is_empty(), "{:?}", answer.params);
 
         // A mixed object keeps what is there and drops only the nulls.

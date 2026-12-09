@@ -8,7 +8,6 @@ import { voiceDeckStep } from "../lib/newAgent";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
-import type { RoleCommandEdit, RoleCommandsTarget } from "../lib/roleCommands";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
@@ -22,7 +21,7 @@ import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } f
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -384,7 +383,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     [bridge],
   );
   // PRD #741 M10. Not wrapped in the `setError` bookkeeping `runAction` uses,
-  // for the same reason `listProjects` is not: every outcome here is a
+  // for the same reason `listDirectories` is not: every outcome here is a
   // classified report the panel renders in place, and routing an unreachable
   // deck into the deck's global error toast would present a settings answer as
   // a fault of the screen behind it.
@@ -449,16 +448,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   // shown set from an effect: an identity that changed every render would fire
   // that effect every render (PRD #745 M7).
   const setShownTerminals = useCallback((targets: AgentTarget[]) => bridge.setShownTerminals(targets), [bridge]);
-  // PRD #819 M6. Deliberately NOT wrapped in the `setError` bookkeeping
-  // `runAction` uses: an empty listing and an unresolvable path are ordinary
-  // outcomes of choosing a project, and routing them into the deck's global
-  // error toast would present the first-run state as a fault. The picker owns
-  // its own state and says what it means.
-  const listProjects = useCallback(() => bridge.listProjects(), [bridge]);
-  const resolveProject = useCallback((path: string) => bridge.resolveProject(path), [bridge]);
-  // PRD #1223 M4, and for the same reason: a deck that cannot list, a path it
-  // refuses and a deck that left the fleet are all things the New agent dialog
-  // says in place, not faults of the screen behind it.
+  // PRD #1223 M4. Deliberately NOT wrapped in the `setError` bookkeeping
+  // `runAction` uses: a deck that cannot list, a path it refuses and a deck
+  // that left the fleet are all things the New agent dialog says in place,
+  // not faults of the screen behind it.
   const listDirectories = useCallback((deckId: string, path?: string, options?: DeckListingOptions) => (options ? bridge.listDirectories(deckId, path, options) : bridge.listDirectories(deckId, path)), [bridge]);
   const newAgentOptions = useCallback((deckId: string) => bridge.newAgentOptions(deckId), [bridge]);
   const newAgentOrchestrations = useCallback((deckId: string, path: string) => bridge.newAgentOrchestrations(deckId, path), [bridge]);
@@ -468,10 +461,6 @@ export function useDeckRuntime(): DeckRuntimeState {
   const approveProjectTrust = useCallback((target: ProjectTrustTarget, digest: string) => bridge.approveProjectTrust(target, digest), [bridge]);
   // Issue #2330: declining a request the deck raised. A bridge without it
   // leaves it absent, and the app shows no request.
-  // Issue #824: the role-commands editor's support check and write. A bridge
-  // without them leaves them absent, and the editor stays read-only.
-  const projectRoleCommandsSupport = useMemo(() => (typeof bridge.projectRoleCommandsSupport === "function" ? (deckId: string) => bridge.projectRoleCommandsSupport!(deckId) : undefined), [bridge]);
-  const setProjectRoleCommands = useMemo(() => (typeof bridge.setProjectRoleCommands === "function" ? (target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]) => bridge.setProjectRoleCommands!(target, expectedRevision, roles) : undefined), [bridge]);
   const denyTrustRequest = useMemo(() => (typeof bridge.denyTrustRequest === "function" ? (deckId: string, id: number, digest: string) => bridge.denyTrustRequest!(deckId, id, digest) : undefined), [bridge]);
   /* PRD #1886 part B. */
   const answerAgentPermission = useMemo(() => (typeof bridge.answerAgentPermission === "function" ? (deckId: string, requestId: string, allow: boolean) => bridge.answerAgentPermission!(deckId, requestId, allow) : undefined), [bridge]);
@@ -493,12 +482,6 @@ export function useDeckRuntime(): DeckRuntimeState {
   // test doubles) leaves both absent, and the screens then offer no button.
   const upgradeDaemon = useMemo(() => (typeof bridge.upgradeDaemon === "function"
     ? (deckId: string, onEvent: (event: UpgradeEvent) => void) => bridge.upgradeDaemon(deckId, onEvent)
-    : undefined), [bridge]);
-  // PRD #1666 §6.4: Retry and Cancel on a listed deck message. The answer is
-  // the row's to show, so this bypasses `runAction` too.
-  const inboxAction = useMemo(() => (typeof bridge.inboxAction === "function"
-    ? (target: AgentTarget, item: { paneId: string; messageId: string; revision: number }, verb: InboxActionVerb) =>
-      bridge.inboxAction!(target, item, verb)
     : undefined), [bridge]);
   // PRD #2119: Generate config. Its answer is the screen's to show, so this
   // bypasses `runAction` too.
@@ -877,7 +860,6 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(upgradeDaemon ? { upgradeDaemon } : {}),
     ...(decideUpgrade ? { decideUpgrade } : {}),
     ...(upgradeAll ? { upgradeAll } : {}),
-    ...(inboxAction ? { inboxAction } : {}),
     ...(generateConfig ? { generateConfig } : {}),
     ...(agentOpened ? { agentOpened } : {}),
     ...(cardsOffered ? { agentCards, consumeAgentCards } : {}),
@@ -903,15 +885,11 @@ export function useDeckRuntime(): DeckRuntimeState {
     dismissWorktreeKept,
     setShownTerminals,
     reconnect,
-    listProjects,
-    resolveProject,
     listDirectories,
     newAgentOptions,
     newAgentOrchestrations,
     projectTrustState,
     approveProjectTrust,
-    ...(projectRoleCommandsSupport ? { projectRoleCommandsSupport } : {}),
-    ...(setProjectRoleCommands ? { setProjectRoleCommands } : {}),
     ...(denyTrustRequest ? { denyTrustRequest } : {}),
     ...(answerAgentPermission ? { answerAgentPermission } : {}),
     ...(declareAgentPermissionDialog ? { declareAgentPermissionDialog } : {}),

@@ -1,4 +1,5 @@
 import { test as setup } from "@playwright/test";
+import { ROW_EDGE } from "./support/overview";
 
 /**
  * Pays WebKit's first-launch cost once, before any spec's 30-second budget is
@@ -18,8 +19,8 @@ import { test as setup } from "@playwright/test";
  * WebKit rather than to one browser process, and a separate warm-up browser
  * can pay it. Which first-use state holds that cost was not measured.
  *
- * **What it does.** It drives the flow the slow test drives: load the fixture,
- * enter the deck and open an agent's pane. That way the first page creation
+ * **What it does.** It drives the flow the slow test drives: load the fixture
+ * and open an agent's pane from its row on the dashboard. That way the first page creation
  * and the first full-window WebGL terminal both happen here, under a
  * deliberately generous budget, and are logged. It asserts nothing about the
  * app. A run where this fails has a real problem, because three minutes is
@@ -34,9 +35,7 @@ setup.setTimeout(180_000);
 setup("warm WebKit before the first spec", async ({ page }) => {
   const started = Date.now();
   await page.goto("/?fixture=1&state=fleet&experimental=1");
-  await page.getByTestId("open-deck").click({ timeout: 120_000 });
-  await page.locator(".agent-grid").waitFor({ timeout: 120_000 });
-  await page.getByRole("button", { name: "Open Plan / architecture agent" }).click({ timeout: 120_000 });
+  await page.getByRole("row", { name: "Open Plan / architecture agent", exact: true }).click({ position: ROW_EDGE, timeout: 120_000 });
   await page.getByTestId("agent-pane-overlay").waitFor({ timeout: 120_000 });
   console.log(`webkit warm-up: ${Date.now() - started}ms from first navigation to an open agent pane`);
 });

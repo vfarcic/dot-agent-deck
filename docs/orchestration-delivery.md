@@ -38,7 +38,7 @@ A message the deck cannot deliver shows the recipient as **Error** (desktop **er
 
 When the deck cannot tell whether an agent got a message, it sends it again, at most twice, then shows `✉ delivery uncertain`. A Pi agent idle for a few minutes without starting on a message shows `✉ may not have reached the agent`, usually because Pi cannot reach its model provider; fix that in its pane first. A message held for an hour shows a one-time reminder. Each offers two choices:
 
-- **Desktop:** the tile lists the messages with **Retry** and **Cancel** buttons. With voice on, say "retry the message to the coder" or "cancel the message to the coder" ([Voice Control](desktop/voice-commands.md#retrying-or-cancelling-a-deck-message)).
+- **Desktop:** the agent's pane lists the messages and why each is waiting. Retry or cancel them from the TUI.
 - **TUI:** select the card and press `i` to open **Deck messages**; `j`/`k` move, `r` retries, `c` cancels, `Escape` closes. If the window is too small to show what Retry does, `r` asks you to make it taller or wider.
 
 Retry sends the message again, marked as a possible repeat, so the agent may get it twice. Cancel stops delivery but cannot take back a copy the agent already has. An orchestrator whose task is uncertain or cancelled is told the task may have reached the worker and to check the worker's pane before delegating it again.

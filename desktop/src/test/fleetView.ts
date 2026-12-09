@@ -88,7 +88,7 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
     mode: "fixture", snapshot, fleet, terminalData: {},
     desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES, showFleetView: enabled },
     clearError: vi.fn(), runAction: vi.fn(), sendTerminalInput: vi.fn(), resizeTerminal: vi.fn(), setShownTerminals: vi.fn(), reconnect: vi.fn(),
-    listProjects: vi.fn(async () => ({ projects: [] })), resolveProject: vi.fn(), getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(), setZoom: vi.fn(),
+    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(), setZoom: vi.fn(),
     agentCards: {},
     fleetViews: { [DECK]: views },
     /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */

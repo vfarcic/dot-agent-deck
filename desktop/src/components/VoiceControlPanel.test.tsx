@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFixtureSnapshot, FIXTURE_PROMPT_KEYS } from "../data/fixture";
+import { createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PROMPT_KEYS } from "../data/fixture";
 import {
   DEFAULT_DESKTOP_SETTINGS,
   DEFAULT_VOICE_SETTINGS,
@@ -37,15 +37,11 @@ vi.mock("./TerminalViewport", () => ({
   ),
 }));
 
-import { DeckShell as AppDeckShell } from "../App";
+import { DeckShell } from "../App";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { useProjectTrustReview, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import { AGENT_PERMISSION_CHANGED, AGENT_PERMISSION_KEYS_ARM_MS } from "../lib/agentPermissions";
 
-/** Existing deck-specific voice cases enter the deck explicitly. */
-function DeckShell(props: Parameters<typeof AppDeckShell>[0]) {
-  return <AppDeckShell initialView={{ kind: "deck" }} {...props} />;
-}
 import { useInterruptedWork } from "../hooks/useInterruptedWork";
 import type { DismissOutcome, InterruptedItem, InterruptedList, InterruptedTarget, ReclaimOutcome } from "../lib/interruptedWork";
 import {
@@ -150,8 +146,6 @@ function runtime(resolveVoice: ResolveVoice, voice: VoiceControls = voiceControl
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     testEndpoint: vi.fn(async (_settings, selection: string) => ({
       endpointId: selection,
@@ -291,6 +285,9 @@ const DISPATCH = {
   params: [],
   sentence: "Opening the agent dashboard.",
 };
+
+/** The Planner's pane, open over the dashboard: the view a navigation command leaves. */
+const PLANNER_PANE = { kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" } as const;
 
 const OPEN_SETTINGS_DISPATCH = {
   kind: "dispatch" as const,
@@ -433,7 +430,7 @@ describe("voice control panel", () => {
       deck.snapshot = snapshot;
       deck.fleet = [snapshot];
       const view = render(<DeckShell runtime={deck} />);
-      fireEvent.click(screen.getByRole("button", { name: "Open Planner agent" }));
+      fireEvent.click(screen.getByRole("row", { name: /Open Planner agent$/ }));
       await turnVoiceOn(voice);
       await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
       await flush();
@@ -566,7 +563,7 @@ describe("voice control panel", () => {
       let release!: (answer: VoiceResultDto) => void;
       resolveVoice.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
       await say(command.said);
-      fireEvent.click(screen.getByTestId("stop-run"));
+      fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent", hidden: true }));
       expect(screen.getByRole("alertdialog")).toBeVisible();
       await act(async () => { release(dispatchPrompt(command.said)); });
       await flush();
@@ -589,8 +586,8 @@ describe("voice control panel", () => {
       expect(report()).toHaveTextContent(/nothing (ran|was sent)|say it again/i);
     });
 
-    /** Scenario: the pane becomes unwritable, hides its terminal, changes deck, or leaves typing mode while resolving a prompt command. The stale command writes nothing and reports why it was dropped. */
-    it.each(commands.flatMap((command) => ["input blocked", "terminal hidden", "deck changed", "typing stopped"].map((change) => ({ ...command, change }))))(
+    /** Scenario: the pane becomes unwritable, changes deck, or leaves typing mode while resolving a prompt command. The stale command writes nothing and reports why it was dropped. */
+    it.each(commands.flatMap((command) => ["input blocked", "deck changed", "typing stopped"].map((change) => ({ ...command, change }))))(
       "refuses $invoke after $change during resolution",
       async ({ said, change }) => {
         const { say, write, resolveVoice, updatePlanner, changeDeck } = await startPrompt();
@@ -598,7 +595,6 @@ describe("voice control panel", () => {
         resolveVoice.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
         await say(said);
         if (change === "input blocked") updatePlanner({ writeLease: "read" });
-        if (change === "terminal hidden") fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("tab", { name: "Diff" }));
         if (change === "deck changed") changeDeck();
         if (change === "typing stopped") fireEvent.click(screen.getByRole("button", { name: /stop typing/i }));
         await act(async () => { release(dispatchPrompt(said)); });
@@ -917,10 +913,10 @@ describe("voice control panel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
       setAgents(agents.filter((agent) => agent.id !== "planner"));
       await flush();
-      expect(screen.queryByRole("button", { name: "Open Planner agent" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("row", { name: /Open Planner agent$/ })).not.toBeInTheDocument();
       setAgents(agents);
       await flush();
-      fireEvent.click(screen.getByRole("button", { name: "Open Planner agent" }));
+      fireEvent.click(screen.getByRole("row", { name: /Open Planner agent$/ }));
       await say("typing on");
       expect(screen.getByRole("button", { name: /stop typing/i })).toBeVisible();
       await say("interrupt");
@@ -1017,7 +1013,7 @@ describe("voice control panel", () => {
         const pane = { ...planner, id: `retired-${index}`, paneId: `pane-retired-${index}`, spawnedAtMs: 200 + index };
         setAgents([...others, pane]);
         await flush();
-        fireEvent.click(screen.getByRole("button", { name: "Open Planner agent" }));
+        fireEvent.click(screen.getByRole("row", { name: /Open Planner agent$/ }));
         await say("typing on");
         const input = within(screen.getByTestId("agent-pane-overlay")).getByRole("textbox", { name: "Planner terminal input" });
         fireEvent.input(input, { target: { value: "a".repeat(1_000) } });
@@ -1030,7 +1026,7 @@ describe("voice control panel", () => {
       const fresh = { ...planner, id: "retired-11", paneId: "pane-retired-11", spawnedAtMs: 1_000 };
       setAgents([...others, fresh]);
       await flush();
-      fireEvent.click(screen.getByRole("button", { name: "Open Planner agent" }));
+      fireEvent.click(screen.getByRole("row", { name: /Open Planner agent$/ }));
       await say("typing on");
       await say("fresh words");
       expect(write).toHaveBeenLastCalledWith({ ...target, agentId: fresh.id }, "fresh words ");
@@ -1979,7 +1975,7 @@ describe("voice control panel", () => {
     const voice = voiceControls({ voiceStatus: vi.fn(async () => voiceStatus({ available: true, backend: "remote" })) });
     render(<DeckShell runtime={runtime(resolver(result(DISPATCH)), voice)} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(screen.getByRole("row", { name: /Open Plan \/ architecture agent$/ }));
     expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     expect(voiceButton().closest("[inert]")).toBeNull();
     await turnVoiceOn(voice);
@@ -2071,20 +2067,20 @@ describe("voice control panel", () => {
     if (outcome.kind !== "heard") expect(resolveVoice).not.toHaveBeenCalled();
   });
 
-  /** Scenario: a spoken utterance resolves to each closed Rust outcome kind. Its sentence is rendered verbatim. */
+  /** Scenario: a spoken utterance resolves to each closed Rust outcome kind in the Planner's pane. Its sentence is rendered verbatim, and only the dispatch closes the pane onto the dashboard. */
   it.each(OUTCOMES)("displays the $name outcome's rendered sentence", async ({ utterance, outcome }) => {
     vi.useFakeTimers();
     const voice = automaticVoice(heard(utterance));
     const resolveVoice = resolver(result(outcome));
-    render(<DeckShell runtime={runtime(resolveVoice, voice)} />);
+    render(<DeckShell runtime={runtime(resolveVoice, voice)} initialView={PLANNER_PANE} />);
 
     await turnVoiceOn(voice);
     await completeAutomaticUtterance(voice);
     await settleHeldAnswer();
 
     expect(screen.getByText(outcome.sentence)).toBeVisible();
-    if (outcome.kind === "dispatch") expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    else expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
+    if (outcome.kind === "dispatch") expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
+    else expect(screen.getByTestId("agent-pane-overlay")).toBeInTheDocument();
   });
 
   /** Scenario: speech contains odd casing, punctuation and an inner quote. A no-match report preserves it byte for byte. */
@@ -2318,8 +2314,8 @@ describe("voice control panel", () => {
     expect(screen.queryByText(NOTHING_DISPATCHED)).not.toBeInTheDocument();
   });
 
-  /** Scenario: a stale resolver names a deck-only drawer action on the overview. The app reports that it cannot dispatch it without throwing or opening a drawer. */
-  it("reports an unavailable deck-only dispatch from the overview without throwing", async () => {
+  /** Scenario: a stale resolver names an action this build no longer has on the overview. The app reports that it cannot dispatch it without throwing. */
+  it("reports a dispatch of an action this build lacks without throwing", async () => {
     vi.useFakeTimers();
     const voice = automaticVoice(heard("show evidence drawer"));
     const resolveVoice = resolver(result({
@@ -2336,21 +2332,20 @@ describe("voice control panel", () => {
     await completeAutomaticUtterance(voice);
 
     expect(screen.getByText(NOTHING_DISPATCHED)).toBeVisible();
-    expect(screen.queryByTestId("evidence-drawer")).not.toBeInTheDocument();
   });
 
-  /** Scenario: a voice command navigates to the overview, then its transient Undo returns to the prior daemon view. */
+  /** Scenario: a voice command in the Planner's pane navigates to the overview, then its transient Undo returns to the Planner's pane. */
   it("undoes a dispatched navigation back to the previous view", async () => {
     vi.useFakeTimers();
     const voice = automaticVoice(heard("show me every agent"));
-    render(<DeckShell runtime={runtime(resolver(result(DISPATCH)), voice)} />);
+    render(<DeckShell runtime={runtime(resolver(result(DISPATCH)), voice)} initialView={PLANNER_PANE} />);
 
     await turnVoiceOn(voice);
     await completeAutomaticUtterance(voice);
-    expect(screen.getByTestId("overview-table-region")).toBeVisible();
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
 
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
+    expect(within(screen.getByTestId("agent-pane-overlay")).getByTestId("terminal-planner")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
   });
 
@@ -2358,7 +2353,7 @@ describe("voice control panel", () => {
   it("expires the navigation undo window", async () => {
     vi.useFakeTimers();
     const voice = automaticVoice(heard("show me every agent"));
-    render(<DeckShell runtime={runtime(resolver(result(DISPATCH)), voice)} />);
+    render(<DeckShell runtime={runtime(resolver(result(DISPATCH)), voice)} initialView={PLANNER_PANE} />);
 
     await turnVoiceOn(voice);
     await completeAutomaticUtterance(voice);
@@ -2401,12 +2396,12 @@ describe("voice control panel", () => {
     };
   }
 
-  /** Scenario: VAD submits a command, then Voice turns off before resolution. The abandoned answer runs nothing. */
+  /** Scenario: in the Planner's pane, VAD submits a command, then Voice turns off before resolution. The abandoned answer runs nothing, and the pane stays open. */
   it("does not dispatch a request after Voice is turned off", async () => {
     vi.useFakeTimers();
     const voice = automaticVoice(heard("show me every agent"));
     const { resolveVoice, settle } = deferredResolver();
-    render(<DeckShell runtime={runtime(resolveVoice, voice)} />);
+    render(<DeckShell runtime={runtime(resolveVoice, voice)} initialView={PLANNER_PANE} />);
 
     await turnVoiceOn(voice);
     await completeAutomaticUtterance(voice);
@@ -2419,11 +2414,10 @@ describe("voice control panel", () => {
     expect(voiceButton()).toHaveAttribute("aria-pressed", "false");
     await settle(result(DISPATCH));
 
-    expect(screen.queryByTestId("overview-table-region")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
+    expect(screen.getByTestId("agent-pane-overlay")).toBeInTheDocument();
   });
 
-  /** Scenario: a spoken command starts on the overview, then the user moves. Nothing runs and the report explains why. */
+  /** Scenario: a spoken command starts on the overview, then the user opens the Planner's pane. Nothing runs and the report explains why. */
   it("does not dispatch a request resolved against the screen the user has left", async () => {
     vi.useFakeTimers();
     const voice = automaticVoice(heard("open settings"));
@@ -2432,8 +2426,8 @@ describe("voice control panel", () => {
 
     await turnVoiceOn(voice);
     await completeAutomaticUtterance(voice);
-    fireEvent.click(screen.getByTestId("open-deck"));
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
+    fireEvent.click(screen.getByRole("row", { name: /Open Plan \/ architecture agent$/ }));
+    expect(screen.getByTestId("agent-pane-overlay")).toBeInTheDocument();
     await settle(result(OPEN_SETTINGS_DISPATCH));
 
     expect(screen.queryByTestId("settings-panel")).not.toBeInTheDocument();
@@ -2855,7 +2849,8 @@ describe("voice control panel", () => {
 
   /**
    * PR #2733 review R1. Scenario: with deck A's stop question on screen, the
-   * user says "open the overview and let agents stop the deck"; the first
+   * user says "open the overview and let agents stop the deck" in an agent's
+   * pane; the first
    * step runs, and deck B's question replaces A's before the second step.
    * The second step answers neither deck, and the row says it was refused
    * and that the first step ran.
@@ -2866,17 +2861,18 @@ describe("voice control panel", () => {
     const voice = automaticVoice(heard(said));
     type ChainStep = Extract<VoiceResultDto["outcome"], { kind: "chain" }>["steps"][number];
     const steps: ChainStep[] = [
-      { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "deck" },
+      { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "agent" },
       { said: "let agents stop the deck", action: "let_agents_stop_deck", invoke: "letAgentsStopDeck", params: [], sentence: "Letting agents stop the deck.", screen: "overview" },
     ];
     const answerAgentPermission = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
     const base = { ...runtime(resolver(result({ kind: "chain", transcript: said, steps, sentence: "Opening the agent dashboard, then letting agents stop the deck." })), voice), answerAgentPermission } as VoiceRuntime;
-    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} />);
+    /* Said in the Planner's pane, which the first step closes. */
+    const view = render(<DeckShell runtime={{ ...base, fleet: askingFleet(base, true) }} initialView={PLANNER_PANE} />);
 
     await turnVoiceOn(voice);
     await completeAutomaticUtterance(voice);
     await flush();
-    expect(screen.getAllByTestId("overview-table-region").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
     view.rerender(<DeckShell runtime={{ ...base, fleet: askingFleet(base, false, 2) }} />);
     expect(screen.getByTestId("agent-permission-pane")).toHaveTextContent("coder on B");
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CHAIN_SETTLE_MS * 2); });
@@ -3681,7 +3677,7 @@ describe("voice reading (PRD #1497, decisions 1–7 of 2026-10-09)", () => {
     });
     const view = render(<DeckShell runtime={deck} />);
     await flush();
-    if (openPane) fireEvent.click(screen.getByRole("button", { name: /^Open (prd-1401 \/ )?(Planner|Plan \/ architecture) agent$/ }));
+    if (openPane) fireEvent.click(screen.getByRole("row", { name: /^(\d+\. )?Open (prd-1401 \/ )?(Planner|Plan \/ architecture) agent$/ }));
     await turnVoiceOn(voice);
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_STATUS_POLL_MS); });
     await flush();
@@ -3781,7 +3777,7 @@ describe("voice reading (PRD #1497, decisions 1–7 of 2026-10-09)", () => {
   /** Scenario (decision 3): with Reading on, opening an agent's pane and then Settings neither ends reading nor says "Reading off."; the indicator stays on every screen. */
   it("keeps reading through panes and Settings", async () => {
     const h = await mount({ reading: "on", notice: "shown" });
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(screen.getByRole("row", { name: /Open Plan \/ architecture agent$/ }));
     await flush();
     expect(screen.getByTestId("voice-reading-indicator")).toBeInTheDocument();
     await h.say("open settings");
@@ -4394,7 +4390,7 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
 
   function Shell({ base, fleet, bridge }: { base: VoiceRuntime; fleet: DeckSnapshot[]; bridge: DeckBridge }) {
     const interruptedWork = useInterruptedWork(bridge, fleet);
-    return <AppDeckShell runtime={{ ...base, snapshot: fleet[0], fleet, ...(interruptedWork ? { interruptedWork } : {}) }} initialView={{ kind: "overview" }} />;
+    return <DeckShell runtime={{ ...base, snapshot: fleet[0], fleet, ...(interruptedWork ? { interruptedWork } : {}) }} initialView={{ kind: "overview" }} />;
   }
 
   const groupOf = (deckId: string) => screen.getAllByTestId("daemon-group").find((group) => group.getAttribute("data-daemon-id") === deckId)!;

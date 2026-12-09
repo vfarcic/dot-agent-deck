@@ -1,9 +1,8 @@
 //! PR #1451 round 3, change 3 (PRD #1261) — a bare number said against the
 //! numbered list on screen.
 //!
-//! While voice is on, the lists voice selects from — the dashboard's agents,
-//! the Daemons screen's tiles, and the New agent dialog's daemons, directories
-//! and modes — show a number beside each item. The webview DECLARES that list
+//! While voice is on, the lists voice selects from — the dashboard's agents
+//! and the New agent dialog's daemons, directories and modes — show a number beside each item. The webview DECLARES that list
 //! with the utterance ([`VoiceNumberedList`]): its sections in on-screen order,
 //! entry `i` of a section showing number `i + 1`, and a generation that changes
 //! whenever the list does. A number ("three", "number three", "the third one",

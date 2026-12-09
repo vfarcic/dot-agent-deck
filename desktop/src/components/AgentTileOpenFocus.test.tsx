@@ -30,19 +30,16 @@ function tile(props: { presentation: "tile" | "overlay"; agent?: AgentSession; t
     <AgentTile
       agent={props.agent ?? agent}
       presentation={props.presentation}
-      showDetails={false}
       mode="live"
       selected={false}
       tab={props.tab ?? "terminal"}
       cardTab={props.tab === "card" ? { needsYou: false, panel: <p>card</p> } : undefined}
       terminalFocusToken={props.terminalFocusToken}
       noTerminal={props.noTerminal}
-      evidence={[]}
       onSelect={vi.fn()}
       onTabChange={vi.fn()}
       onTerminalInput={vi.fn(async () => {})}
       onTerminalResize={vi.fn(async () => {})}
-      onEvidenceSelect={vi.fn()}
     />
   );
 }

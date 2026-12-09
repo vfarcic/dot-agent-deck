@@ -2,7 +2,7 @@
  * PR #1451 round 3, change 3 (PRD #1261) — numbers on lists while voice is on.
  *
  * While voice is on, each list voice selects from shows a number beside every
- * item: the dashboard's agents, the Daemons screen's tiles, and the New agent
+ * item: the dashboard's agents and the New agent
  * dialog's daemons, directories and modes. Each SECTION — one kind of list —
  * is numbered from 1 (round 4, D7). A number said aloud, bare ("three",
  * "number three", "the third one") or with its section ("directory 13",
@@ -18,7 +18,7 @@
  * reading order, entry `i` of a section showing number `i + 1`, and a
  * `generation` that changes whenever the items do. One screen at a time
  * declares it — the New agent dialog while it is open (daemons, directories
- * and modes, each from 1), else the dashboard or the Daemons screen — and
+ * and modes, each from 1), else the dashboard — and
  * nothing behind an open pane or dialog is numbered. A listing that pages
  * declares its CURRENT page only, so its numbers restart at 1 on every page
  * and a page turn is a new generation.
