@@ -818,6 +818,16 @@ struct RunFiles {
     run_id: String,
 }
 
+/// Where a run's agent runs, as far as its usage record goes (PRD #2662).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentHost {
+    /// On the daemon's machine, where its usage record, if any, is read.
+    Daemon,
+    /// On an agent host the daemon reaches over the agent link: no usage
+    /// record on the daemon's machine is read for it.
+    Remote,
+}
+
 /// A run minted for a spawn that has not started its agent yet — see
 /// [`Telemetry::prepare_run`]. Dropping it without [`Self::commit`] forgets the
 /// run: its agent never started.
@@ -1090,9 +1100,22 @@ impl Telemetry {
     /// spawn's own, else the daemon's. `None` when telemetry is off.
     pub fn prepare_run(
         self: &Arc<Self>,
+        start: RunStart,
+        spawn_env: &[(String, String)],
+        cwd: Option<PathBuf>,
+    ) -> Option<PreparedRun> {
+        self.prepare_run_on(start, spawn_env, cwd, AgentHost::Daemon)
+    }
+
+    /// [`Self::prepare_run`] for an agent running on `host`. A run on an
+    /// agent host ([`AgentHost::Remote`]) is given no usage source on this
+    /// machine ([`Self::usage_dirs`]), so its usage is reported unavailable.
+    pub fn prepare_run_on(
+        self: &Arc<Self>,
         mut start: RunStart,
         spawn_env: &[(String, String)],
         cwd: Option<PathBuf>,
+        host: AgentHost,
     ) -> Option<PreparedRun> {
         let config = self.config.as_ref()?;
         if start.run_id.is_empty() {
@@ -1114,7 +1137,14 @@ impl Telemetry {
             self.host.as_deref(),
         );
         env.extend(super::launch::extra_env(&start.agent, &base));
-        let usage_dirs = self.usage_dirs(&start, spawn_env);
+        let usage_dirs = match host {
+            AgentHost::Daemon => self.usage_dirs(&start, spawn_env),
+            // PRD #2662: the agent's usage record, if it keeps one, is on its
+            // agent host, and the session id and working directory its events
+            // relay are the agent's to choose, so nothing here is looked up
+            // from them. Reporting usage from the agent host is later work.
+            AgentHost::Remote => UsageDirs::default(),
+        };
         // This run's own usage file, else none: over any value the spawn
         // inherited, which names another run's file (a run started from
         // inside another agent's pane, or by a daemon started in one).
@@ -1163,7 +1193,8 @@ impl Telemetry {
         Some(prepared)
     }
 
-    /// Where `start`'s agent keeps its usage record (PRD #1858), from the
+    /// Where `start`'s agent, running on the daemon's machine, keeps its
+    /// usage record (PRD #1858), from the
     /// spawn's own environment, else the daemon's. A Pi or OpenCode run gets
     /// a usage file of its own, under the per-run configuration directory,
     /// when the deck exports traces and the directory can be made; nothing
