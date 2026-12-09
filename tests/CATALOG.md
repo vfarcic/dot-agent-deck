@@ -20262,7 +20262,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
 - **Agent:** none.
-- **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three.
+- **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
 - **Does not assert:** desktop rendering or a real agent designing a page.
 - **Platform coverage:** mac+linux.
 
@@ -20764,7 +20764,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/036 — The stored agent-designed HTML page sits inside the deck's frame.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
 - **Agent:** stored catalog-three HtmlPage fixture.
-- **Asserts:** an iframe renders the supplied page and CSS with allow-scripts and without allow-same-origin; the deck header and enabled message field remain outside the page; a new revision changes the page while preserving the message draft; the frame prepares exact prompt hover text in srcdoc.
+- **Asserts:** an iframe renders the supplied page and CSS with allow-scripts and without allow-same-origin; the deck header and enabled message field remain outside the page; a publish with a new viewId, including the first page, replaces the surface while keeping the message textarea, dock, focus, selection and draft; replacing or removing a page clears its Sends to preview, including on restoration with the same component id; the frame prepares exact prompt hover text in srcdoc.
 - **Does not assert:** browser isolation enforcement, page layout or script execution in jsdom.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -20785,9 +20785,37 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/039 — The page frame's document carries the page, the theme, exact hover text and the CSP-hashed bridge.
 - **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`).
 - **Agent:** none; HTML fixtures.
-- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; only well-formed prompt, open and height messages are acted on; a link opens only an absolute http(s) address with no credentials.
+- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials.
 - **Does not assert:** a real webview enforcing the policy or running the bridge.
 - **Platform coverage:** browser-independent.
+
+##### desktop/fleet-view/040 — Leaving the page clears its button preview.
+- **Layer:** desktop jsdom (`desktop/src/lib/fleetPage.test.ts`), exported bridge evaluated unchanged against an iframe document.
+- **Agent:** none; parent postMessage recorder and document focus stand-in.
+- **Asserts:** pointer leave without button focus, focusout to outside, and window blur post hover kind none; an old clicked button cannot revive the preview after its iframe loses focus and the pointer leaves.
+- **Does not assert:** operating-system focus transitions or browser CSP enforcement.
+- **Platform coverage:** browser-independent bridge event behavior.
+
+##### desktop/fleet-view/041 — Every waiting page action keeps its cancellation and early refusals are visible.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Agent:** none; iframe bridge messages, pending send and typed-delivery listings.
+- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; a still-sending or uncertain early refusal sends nothing further and appears in the dock.
+- **Does not assert:** real dispatcher typing or browser script execution.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/042 — The page's own policy permits the bridge and blocks agent scripts and app resources.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`), real production web bundle with no app CSP.
+- **Agent:** none; fixture listing, benign script markers and intercepted app-origin resources.
+- **Asserts:** the real bridge reports a non-minimum height and sends a button's exact prompt; agent inline and app-origin scripts and nested-frame scripts set no markers; app-origin script, iframe, image, stylesheet and fetch resources are not requested.
+- **Does not assert:** native Tauri IPC isolation or real agent delivery.
+- **Platform coverage:** Chromium and WebKit.
+
+##### desktop/fleet-view/043 — Oversized HTML is refused before parsing and the exact byte cap still renders.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`), listing normalization and real renderer.
+- **Agent:** none; multibyte HTML peer payload and DOMParser spy.
+- **Asserts:** HTML over 131072 UTF-8 bytes never reaches DOMParser, displays a frame-owned size explanation and keeps the message field usable; HTML exactly at the byte cap still parses and renders as an iframe.
+- **Does not assert:** daemon-side validation or browser allocation budgets.
+- **Platform coverage:** browser-independent React behavior.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

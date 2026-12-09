@@ -9,7 +9,7 @@ import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
-import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, type FleetViews } from "../test/fleetView";
+import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
 /*
  * Issue #2620 — the Fleet view once the deck types a press into the
@@ -46,7 +46,69 @@ function draw(views: FleetViews) {
 
 const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
 
+function twoButtonPage(a: string, b: string) {
+  const views = htmlPageViews();
+  views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: `<button id="a" data-fleet-prompt="${a}">A</button><button id="b" data-fleet-prompt="${b}">B</button>` }]);
+  return views;
+}
+
 describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
+  /// Scenario: press page button A while the dispatcher is busy, then button B. A's waiting text and its own working Cancel stay beside B's sending or delivered progress in the frame's dock.
+  it.each(["sending", "delivered"] as const)("desktop/fleet-view/041: an earlier page press keeps its waiting receipt and Cancel while B is %s", async (stage) => {
+    const views = twoButtonPage("Button A waits for the dispatcher", "Button B has separate progress");
+    const { runtime, update } = draw(views);
+    const pressPage = async (text: string, actionId: string) => {
+      const iframe = dispatcher().querySelector("iframe")!;
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId, text } })); });
+    };
+    await pressPage("Button A waits for the dispatcher", "a");
+    const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
+    const waiting = structuredClone(views);
+    const delivery: Delivery = { requestId, sourceComponentId: "page", text: "Button A waits for the dispatcher", sentAt: SENT_AT, state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", messageId: "t-page-a", revision: 7 };
+    waiting.dispatchers[0].deliveries = [delivery];
+    update(waiting);
+    expect(within(dispatcher()).getByRole("button", { name: "Cancel" })).toBeVisible();
+    let finish!: (value: { messageId: string }) => void;
+    runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await pressPage("Button B has separate progress", "b");
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    if (stage === "delivered") {
+      await act(async () => { finish({ messageId: "t-page-b" }); });
+      const next = structuredClone(waiting);
+      next.dispatchers[0].deliveries.push({ ...delivery, requestId: runtime.sendFleetControl.mock.calls[1][0].requestId, text: "Button B has separate progress", messageId: "t-page-b", state: "delivered", typedState: "delivered" } as Delivery);
+      update(next);
+    }
+    const dock = dispatcher().querySelector(".fleet-dock")! as HTMLElement;
+    expect(dock).toHaveTextContent("Button B has separate progress");
+    expect(dock, "pressing B must not hide A's waiting receipt").toHaveTextContent("Button A waits for the dispatcher");
+    expect(dock).toHaveTextContent(/waiting: the dispatcher is busy/i);
+    const cancel = within(dock).getByRole("button", { name: "Cancel" });
+    await act(async () => { fireEvent.click(cancel); });
+    expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-page-a", DECK);
+    if (stage === "sending") await act(async () => { finish({ messageId: "t-page-b" }); });
+  });
+
+  /// Scenario: press page button A and then B before A's send answers, or after its answer was lost. B sends nothing, and the frame's dock explains the early refusal instead of swallowing it.
+  it.each(["sending", "uncertain"])("desktop/fleet-view/041: an early page press refusal is visible (%s)", async (stage) => {
+    const { runtime } = draw(twoButtonPage("Button A", "Button B"));
+    let finish!: (value: { messageId: string }) => void;
+    if (stage === "sending") runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    else runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer was lost", true));
+    const press = async (text: string) => {
+      const iframe = dispatcher().querySelector("iframe")!;
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: text === "Button A" ? "a" : "b", kind: "prompt", text } })); });
+    };
+    await press("Button A");
+    await press("Button B");
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    const dock = dispatcher().querySelector(".fleet-dock")! as HTMLElement;
+    const refusal = within(dock).queryByRole("alert");
+    expect(refusal, "the early press refusal must appear in the dock").not.toBeNull();
+    expect(refusal).toBeVisible();
+    expect(refusal).toHaveTextContent(stage === "sending" ? /nothing was sent.*still waiting/i : /nothing was sent|not confirmed|check/i);
+    if (stage === "sending") await act(async () => { finish({ messageId: "t-a" }); });
+  });
+
   /// Scenario: press the page's declared prompt through the injected iframe bridge while the deck's answer is pending. The frame immediately shows Sending and the exact text, then the real waiting reason or delivered receipt; a lost answer offers Check again, and an unknown press offers an explicit new press or dismissal without automatically sending twice.
   it.each(["waiting", "delivered", "no-answer"] as const)("desktop/fleet-view/038: an HTML page press shows sending then %s in the frame", async (outcome) => {
     const views = htmlPageViews();

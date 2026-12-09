@@ -9,22 +9,76 @@ interface FleetHook {
 }
 
 declare global {
-  interface Window { __dadFixtureFleetView: FleetHook }
+  interface Window {
+    __dadFixtureFleetView: FleetHook;
+    __fleetPolicyMessages: { type?: string }[];
+  }
 }
 
 async function dashboard(page: Page, experimental: boolean) {
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
   });
-  await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
+  const response = await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
   await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toBeVisible();
+  return response;
 }
 
 async function calls(page: Page) {
   return page.evaluate(() => (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.calls());
 }
+
+/// Scenario: publish an HTML page containing benign script markers and requests to fixture app-origin resources, under a fixture server with no app CSP. In Chromium and WebKit the page's own policy blocks those scripts and resource loads while the deck's real bridge still sizes the iframe and delivers a button press.
+test("desktop/fleet-view/042 — the page policy allows the bridge and blocks agent scripts and app resources", async ({ page }) => {
+  const app = await dashboard(page, true);
+  expect(app!.headers()["content-security-policy"], "the fixture must not supply a parent CSP that masks a missing page policy").toBeUndefined();
+  await expect(page.locator('head meta[http-equiv="Content-Security-Policy" i]')).toHaveCount(0);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const resources: string[] = [];
+  await page.route("**/__fleet_page_policy__/**", async (route) => {
+    const url = route.request().url();
+    resources.push(url);
+    if (url.endsWith("script.js")) await route.fulfill({ contentType: "application/javascript", body: 'document.body.dataset.agentScript = "ran"; parent.postMessage({type:"fleet-policy-marker", source:"external"}, "*");' });
+    else if (url.endsWith("frame.html")) await route.fulfill({ contentType: "text/html", body: '<script>parent.parent.postMessage({type:"fleet-policy-marker",source:"nested-frame"}, "*");</script>' });
+    else if (url.endsWith("style.css")) await route.fulfill({ contentType: "text/css", body: "body { --agent-resource-loaded: yes; }" });
+    else await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' });
+  });
+  await page.evaluate(() => {
+    const messages: { type?: string }[] = [];
+    window.__fleetPolicyMessages = messages;
+    window.addEventListener("message", (event) => { messages.push(event.data); });
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    const resource = `${location.origin}/__fleet_page_policy__`;
+    Object.assign(row.view!, { catalogVersion: 3, viewId: "fleet-policy-page", revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<!doctype html><html><head><link rel="stylesheet" href="${resource}/style.css"></head><body><h1>Policy regression page</h1><div style="height:432px">A page taller than the frame minimum</div><button id="policy-press" data-fleet-prompt="Hold this policy regression">Hold policy</button><script>document.body.dataset.agentScript = "ran"; parent.postMessage({type:"fleet-policy-marker",source:"inline"}, "*"); fetch("${resource}/fetch").catch(function () {});</script><script src="${resource}/script.js"></script><iframe src="${resource}/frame.html"></iframe><img src="${resource}/image.svg" alt="resource probe"></body></html>` },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Policy regression page" })).toBeVisible();
+  // A non-minimum height proves the bridge's real measurement reached React.
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBeGreaterThan(432);
+  await frame.getByRole("button", { name: "Hold policy", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Hold this policy regression"]);
+  // Load completion and a round trip through the bridge precede the negative
+  // assertions; this is not a timer-based absence check before resources start.
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.waitForLoadState("load");
+  expect.soft(await child!.locator("body").getAttribute("data-agent-script"), "agent scripts must not execute").toBeNull();
+  const markers = await page.evaluate(() => window.__fleetPolicyMessages.filter((message) => message?.type === "fleet-policy-marker"));
+  expect.soft(markers, "no inline, external or nested-frame script may run").toEqual([]);
+  expect(resources, "the page must not fetch app-origin scripts, frames, images, styles or fetch endpoints").toEqual([]);
+});
 
 /// Scenario: load the Fleet-capable fixture without experimental enabled and switch between Table and Cards. Fleet is absent and no agent is asked to compose a view.
 test("desktop/fleet-view/014 — Fleet is hidden without the flag and Table/Cards ask no agent", async ({ page }) => {

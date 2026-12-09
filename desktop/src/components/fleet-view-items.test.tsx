@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -79,38 +79,102 @@ function itemViews() {
 }
 
 describe("desktop/fleet-view — checked references, Items and message (issue #2616)", () => {
-  /// Scenario: reopen Fleet with a stored version-three agent-designed page. Its HTML is in a scripted sandbox without same-origin access, while the deck's header and usable message field remain outside the page and a refresh preserves the field's draft.
-  it("desktop/fleet-view/036: the agent page is sandboxed inside the deck's frame", () => {
+  /// Scenario: reopen Fleet with a stored version-three agent-designed page, or before its first page arrives. Publishing a new view id replaces the page while preserving the message field's DOM node, focus, selection and half-written draft.
+  it.each(["revision", "first page"])("desktop/fleet-view/036: the agent page is sandboxed inside the deck's frame (%s)", (kind) => {
     const views = htmlPageViews();
-    const runtime = fleetRuntime(views);
+    const initial = structuredClone(views);
+    if (kind === "first page") initial.dispatchers[0].view = null;
+    const runtime = fleetRuntime(initial);
     const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
-    const drawn = render(tree(views));
+    const drawn = render(tree(initial));
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     const iframe = article.querySelector("iframe");
-    expect(iframe, "HtmlPage draws an iframe inside the deck frame").not.toBeNull();
-    const sandbox = iframe!.getAttribute("sandbox")!.split(/\s+/);
-    expect(sandbox).toContain("allow-scripts");
-    expect(sandbox).not.toContain("allow-same-origin");
-    expect(iframe!.getAttribute("srcdoc")).toContain("Release train");
-    expect(iframe!.getAttribute("srcdoc")).toContain("rebeccapurple");
+    if (kind === "revision") {
+      expect(iframe, "HtmlPage draws an iframe inside the deck frame").not.toBeNull();
+      const sandbox = iframe!.getAttribute("sandbox")!.split(/\s+/);
+      expect(sandbox).toContain("allow-scripts");
+      expect(sandbox).not.toContain("allow-same-origin");
+      expect(iframe!.getAttribute("srcdoc")).toContain("Release train");
+      expect(iframe!.getAttribute("srcdoc")).toContain("rebeccapurple");
+    }
     const header = within(article).getByTestId("fleet-view-header");
     const message = within(article).getByRole("textbox", { name: MESSAGE_LABEL });
     expect(header).toBeVisible();
     expect(message).toBeEnabled();
     expect(header.closest("iframe")).toBeNull();
     expect(message.closest(".fleet-surface")).toBeNull();
-    expect(iframe!.getAttribute("srcdoc")).not.toContain(MESSAGE_LABEL);
+    expect(iframe?.getAttribute("srcdoc") ?? "").not.toContain(MESSAGE_LABEL);
     fireEvent.change(message, { target: { value: "A half-written instruction" } });
+    const textarea = message as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(2, 12, "backward");
+    const surface = article.querySelector(".fleet-surface");
+    const dock = article.querySelector(".fleet-dock");
     const newer = structuredClone(views);
     newer.dispatchers[0].view!.revision += 1;
+    newer.dispatchers[0].view!.viewId = "fleet-dispatcher-8-new-publication";
     newer.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: HTML_PAGE.replace("Release train", "Release train updated") }]);
     drawn.rerender(tree(newer));
-    expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toHaveValue("A half-written instruction");
-    expect(article.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    const updated = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = within(updated).getByRole("textbox", { name: MESSAGE_LABEL });
+    expect(field, "publishing a view must keep the same textarea DOM node").toBe(message);
+    expect(field).toHaveFocus();
+    expect([textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection]).toEqual([2, 12, "backward"]);
+    expect(field).toHaveValue("A half-written instruction");
+    expect(updated).toBe(article);
+    expect(updated.querySelector(".fleet-dock")).toBe(dock);
+    expect(updated.querySelector(".fleet-surface")).not.toBe(surface);
+    expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
     // The frame prepares exact hover text even though jsdom does not execute srcdoc scripts.
-    const page = new DOMParser().parseFromString(article.querySelector("iframe")!.getAttribute("srcdoc")!, "text/html");
+    const page = new DOMParser().parseFromString(updated.querySelector("iframe")!.getAttribute("srcdoc")!, "text/html");
     expect(page.querySelector("#hold")!.getAttribute("title")).toBe(HTML_PROMPT);
+  });
+
+  /// Scenario: a page posts the button under the pointer, then its surface is replaced or removed and later restored. The dock clears the old Sends to preview, including when a later page reuses the same component id.
+  it.each(["replace", "remove"])("desktop/fleet-view/036: replacing a page clears its hover preview (%s)", (kind) => {
+    const views = htmlPageViews();
+    const runtime = fleetRuntime(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const iframe = screen.getByTestId(`fleet-view-dispatcher-${PANE}`).querySelector("iframe")!;
+    act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-hover", componentId: "page", kind: "prompt", text: HTML_PROMPT } })); });
+    expect(screen.getByTestId("fleet-view-page-hover-page")).toHaveTextContent("Sends to");
+    const newer = structuredClone(views);
+    newer.dispatchers[0].view!.revision++;
+    newer.dispatchers[0].view!.messages = messagesWith(kind === "remove" ? [{ id: "notice", component: "Text", text: "No page for now" }] : [{ id: "page", component: "HtmlPage", html: HTML_PAGE.replace("Release train", "New page") }]);
+    drawn.rerender(tree(newer));
+    expect(screen.queryByTestId("fleet-view-page-hover-page"), "an old page's preview must disappear on replacement/removal").toBeNull();
+    const restored = structuredClone(views);
+    restored.dispatchers[0].view!.revision += 2;
+    drawn.rerender(tree(restored));
+    expect(screen.queryByTestId("fleet-view-page-hover-page"), "a restored page must not inherit the removed page's hover").toBeNull();
+  });
+
+  /// Scenario: an untrusted listing supplies an HtmlPage at or over the 128 KiB UTF-8 limit. An oversized page is explained by the frame before HTML parsing, while a page exactly at the byte cap still renders.
+  it.each(["exact cap", "over cap"])("desktop/fleet-view/043: HTML byte bounds apply before parsing (%s)", (kind) => {
+    const cap = 131072;
+    const wrapper = "<p></p>";
+    const html = `<p>${"é".repeat(Math.floor((cap - wrapper.length) / 2))}${kind === "exact cap" ? "x" : "é"}</p>`;
+    expect(new TextEncoder().encode(html).length).toBe(kind === "exact cap" ? cap : cap + 1);
+    const views = htmlPageViews();
+    views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html }]);
+    const normalized = normalizeFleetViews(views);
+    expect(normalized).not.toBeNull();
+    const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
+    render(<AgentOverview runtime={fleetRuntime(normalized as unknown as FleetViews)} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    if (kind === "over cap") {
+      expect(parse.mock.calls.length, "an oversized UTF-8 page must be refused before DOMParser").toBe(0);
+      expect(article.querySelector("iframe")).toBeNull();
+      expect(article).toHaveTextContent(/too large|too big|128\s*ki?b|131.?072|size limit/i);
+      expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toBeEnabled();
+    } else {
+      expect(parse).toHaveBeenCalledWith(html, "text/html");
+      expect(article.querySelector("iframe")).not.toBeNull();
+    }
   });
 
   /// Scenario: type a Fleet message and press Enter, Shift+Enter, Enter during IME composition, or Enter with a blank draft. Plain Enter sends once through the shared voice action; Shift+Enter leaves the browser's newline behavior intact, and composition or blank input sends nothing.

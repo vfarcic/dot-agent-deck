@@ -1,13 +1,58 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
 describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
+  /// Scenario: hover or focus a page button, then leave the document, tab outside it, or move focus to another window. The actual bridge posts kind none, and a clicked but unfocused iframe cannot revive an old preview on mouse leave.
+  it.each(["mouseleave", "focusout", "blur", "clicked then exit"])("desktop/fleet-view/040: the bridge clears hover when leaving the page (%s)", (kind) => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const win = iframe.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<button data-fleet-prompt="Hold this release">Hold</button>';
+    const button = doc.querySelector("button")!;
+    const postMessage = vi.fn();
+    const focused = vi.spyOn(doc, "hasFocus").mockReturnValue(true);
+    try {
+      // Run the exported bridge unchanged, in this iframe's DOM, with only
+      // its parent transport recorded. jsdom does not execute srcdoc itself.
+      new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, { postMessage }, win.Element, win.getComputedStyle.bind(win), undefined);
+      button.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Hold this release" }), "*");
+      if (kind !== "mouseleave") {
+        button.focus();
+        button.dispatchEvent(new win.FocusEvent("focusin", { bubbles: true }));
+      }
+      if (kind === "focusout") {
+        button.dispatchEvent(new win.FocusEvent("focusout", { bubbles: true, relatedTarget: document.body }));
+      } else if (kind === "blur") {
+        focused.mockReturnValue(false);
+        win.dispatchEvent(new win.Event("blur"));
+      } else if (kind === "clicked then exit") {
+        button.click();
+        doc.body.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+        expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "none" }), "*");
+        focused.mockReturnValue(false);
+        win.dispatchEvent(new win.Event("blur"));
+        doc.dispatchEvent(new win.MouseEvent("mouseleave"));
+      } else {
+        focused.mockReturnValue(false);
+        doc.dispatchEvent(new win.MouseEvent("mouseleave"));
+      }
+      const previews = postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_HOVER);
+      expect(previews.at(-1), "leaving the page must clear rather than retain or revive the Sends to preview").toMatchObject({ kind: "none" });
+    } finally {
+      focused.mockRestore();
+      iframe.remove();
+    }
+  });
+
   /// Scenario: build the document a page's frame shows from a dispatcher's HTML. The page's own CSS and markup stay, the deck adds its theme class and variables, each button's exact text becomes its hover title, and the bridge script is added once.
   it("desktop/fleet-view/039: the srcdoc keeps the page and adds theme, hover text and bridge", () => {
     const html = `<!doctype html><html class="mine"><head><style>h1 { color: rebeccapurple; }</style></head><body><h1>Train</h1><button id="go" data-fleet-prompt="Merge #41&#10;then watch CI">Go</button><a id="pr" href="https://example.com/pr" data-fleet-open="https://example.com/pr">PR</a></body></html>`;

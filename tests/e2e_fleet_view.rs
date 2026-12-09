@@ -440,7 +440,7 @@ fn fleet_view_cli_002_catalog_versions_and_repository_guidance() {
     );
 }
 
-/// Scenario: Print each of the three Fleet catalogs with no daemon running. Version three offers an HtmlPage with an html field alongside Item and PromptButton, while the older catalogs remain available and omit HtmlPage.
+/// Scenario: Print each of the three Fleet catalogs with no daemon running. Version three offers HtmlPage alongside structured controls, and both its text and JSON guidance explain that agent scripts do not run and viewport-relative root heights must be avoided; older catalogs remain available without HtmlPage.
 #[test]
 #[spec("fleet-view/cli/003")]
 fn fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon() {
@@ -483,6 +483,66 @@ fn fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon() {
             for field in ["`html`", "`Item`", "data-fleet-prompt", "data-fleet-open"] {
                 assert!(text.contains(field), "v3 catalog lacks {field}: {text}");
             }
+            let machine = Command::new(common::contained_deck_binary())
+                .args(["fleet", "catalog", "--catalog-version", "3", "--json"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.path())
+                .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+                .env("DOT_AGENT_DECK_SOCKET", &hook)
+                .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                machine.status.success(),
+                "JSON catalog: {}",
+                describe(&machine)
+            );
+            let catalog: Value = serde_json::from_slice(&machine.stdout).unwrap();
+            let page = catalog["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|component| component["name"] == "HtmlPage")
+                .unwrap();
+            let html = page["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|property| property["name"] == "html")
+                .unwrap();
+            let doc = html["doc"].as_str().unwrap();
+            let mut violations = Vec::new();
+            if doc.to_lowercase().contains("scripts") {
+                violations.push(format!(
+                    "HtmlPage.html must not advertise scripts in text or JSON: {doc}"
+                ));
+            }
+            assert!(
+                text.contains(doc),
+                "the text and JSON catalogs describe the same html prop"
+            );
+            for (format, guidance) in [
+                ("text", text.as_ref()),
+                ("JSON", catalog["guidance"].as_str().unwrap()),
+            ] {
+                if !guidance.contains("Scripts of your own do not run") {
+                    violations.push(format!(
+                        "{format} must explain that agent scripts do not run"
+                    ));
+                }
+                if !guidance.contains("100vh")
+                    || !guidance.contains("height: 100%")
+                    || !guidance.contains("html")
+                    || !guidance.contains("body")
+                {
+                    violations.push(format!(
+                        "{format} must warn against 100vh and height: 100% on html/body"
+                    ));
+                }
+            }
+            assert!(violations.is_empty(), "{}", violations.join("\n"));
         }
     }
     assert!(
