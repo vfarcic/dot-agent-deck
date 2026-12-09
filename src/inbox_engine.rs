@@ -2143,9 +2143,15 @@ fn uncertain_notice(st: &mut HubState, key: &AgentKey, id: &str) {
     };
     let role = watch.role.clone();
     // Issue #1784 (PR #2761 review): an addendum's own wording.
-    let body = match watch.addendum_of.as_deref() {
-        Some(task_id) => super::compose_addendum_uncertain_notice(id, task_id, &role),
-        None => super::compose_uncertain_notice(id, &role),
+    let (subject, body) = match watch.addendum_of.as_deref() {
+        Some(task_id) => (
+            super::ADDENDUM_UNCERTAIN_SUBJECT,
+            super::compose_addendum_uncertain_notice(id, task_id, &role),
+        ),
+        None => (
+            super::UNCERTAIN_SUBJECT,
+            super::compose_uncertain_notice(id, &role),
+        ),
     };
     let Some(generation) = st.receipts.gens.get_mut(key) else {
         return;
@@ -2153,7 +2159,7 @@ fn uncertain_notice(st: &mut HubState, key: &AgentKey, id: &str) {
     if !generation.uncertain_told.insert(id.to_string()) {
         return;
     }
-    st.owed_notices.push((to, super::UNCERTAIN_SUBJECT, body));
+    st.owed_notices.push((to, subject, body));
 }
 
 /// The delegate watch on `id` has ended, so no commit can correct its
@@ -2360,9 +2366,12 @@ pub(super) fn action(
     } else {
         generation.model.cancel(now, id, 1, revision)
     };
+    // An addendum is not remembered for the task correction (PR #2761
+    // review): its cancel notice already says whether it may have arrived.
     if !retry
         && matches!(outcome, ActionOutcome::Applied { .. })
         && let Some(watch) = st.delegates.get(id)
+        && watch.addendum_of.is_none()
         && let Some(to) = watch.orchestrator.clone()
     {
         let role = watch.role.clone();

@@ -13821,16 +13821,21 @@ async fn post_addendum_to(
     // task minted for the pane to be posted, then queues behind any dispatch
     // still holding the locks.
     let ordered = tokio::time::timeout_at(deadline, async {
-        registry
+        // PR #2761 review: a task still unposted at the deadline is a
+        // timeout, whatever the locks would say.
+        if !registry
             .inbox()
             .wait_for_pane_posts(pane_id, deadline)
-            .await;
+            .await
+        {
+            return None;
+        }
         let order = order.lock().await;
         let dispatch = dispatch.lock().await;
-        (order, dispatch)
+        Some((order, dispatch))
     })
     .await;
-    let Ok(_ordered) = ordered else {
+    let Ok(Some(_ordered)) = ordered else {
         return Err(format!(
             "an earlier delegate to this worker was still being dispatched after {}s, so the \
              addendum was not sent. Wait for the worker to start on that task, then send the \
