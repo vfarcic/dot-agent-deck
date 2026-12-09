@@ -4692,6 +4692,26 @@ async fn desktop_voice_cancel(
     Ok(voice_status(&voice_state.hold))
 }
 
+/// Issue #2740 — a fresh capture boundary: start the next utterance on the
+/// open device, dropping what it holds so far, only when not one frame of it
+/// has risen out of the room. Answers whether it did. The voice panel asks
+/// when a dialog a spoken answer is bound to changes because of the panel's
+/// own operation, so the next words are recorded against the dialog on screen
+/// and words already said are never moved to it.
+#[tauri::command]
+async fn desktop_voice_boundary(
+    webview: Webview,
+    voice_state: State<'_, VoiceState>,
+) -> Result<bool, String> {
+    ensure_main_webview(&webview)?;
+    // Blocking for `desktop_voice_stop`'s reason: it takes the session lock and
+    // the sink's, which the device thread holds while it fills the buffer.
+    let hold = voice_state.hold.clone();
+    tauri::async_runtime::spawn_blocking(move || hold.boundary())
+        .await
+        .map_err(|error| safe_message(format!("the microphone call failed: {error}")))
+}
+
 /// The longest utterance this build will resolve, in bytes.
 ///
 /// The panel's own transcripts are bounded — `voice::MAX_UTTERANCE` caps the
@@ -8954,6 +8974,7 @@ pub fn run() {
             desktop_voice_stop,
             desktop_voice_status,
             desktop_voice_cancel,
+            desktop_voice_boundary,
             desktop_voice_resolve,
             desktop_voice_reading_start,
             desktop_voice_reading_stop,
