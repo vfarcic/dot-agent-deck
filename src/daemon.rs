@@ -10948,9 +10948,7 @@ mod hook_ingestion_tests {
         registry.shutdown_all();
     }
 
-    /// Issue #714: the Codex rollout tailer is armed only for an event whose
-    /// pane and agent name the pane's live owner, and only by a genuine Codex
-    /// hook — not by the wrapper's output classifier.
+    /// Scenario: A local Codex pane receives hooks from its live owner, a different owner and a wrapper classifier; only the live owner's hooks arm and disarm its rollout reader. A Substrate pane's live owner sends the same metadata naming a real temporary rollout file, but no rollout command is queued on the daemon.
     #[test]
     fn codex_rollout_arm_needs_the_live_owner() {
         use crate::codex_rollout_tail::{
@@ -11007,6 +11005,61 @@ mod hook_ingestion_tests {
             "{queued:?}"
         );
         registry.shutdown_all();
+
+        // A remote pane waiting for its host is still live. The transport
+        // never opens a connection: placement alone decides this boundary.
+        #[derive(Debug)]
+        struct NoHost;
+        impl crate::agent_link::transport::LinkTransport for NoHost {
+            fn dial(
+                &self,
+            ) -> crate::agent_link::transport::BoxFuture<
+                '_,
+                std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+            > {
+                Box::pin(std::future::pending())
+            }
+
+            fn describe(&self) -> String {
+                "test host with no connection".into()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout-remote-owner.jsonl");
+        std::fs::write(&rollout, "{\"type\":\"session_meta\"}\n").unwrap();
+        let launch = crate::agent_link::remote_pty::RemoteLaunch::new(
+            Arc::new(NoHost),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .in_actor("test-atespace".into(), "test-actor".into());
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let remote_owner = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    "codex-arm".to_string(),
+                )]),
+                agent_type: Some(AgentType::Codex),
+                placement: crate::agent_pty::Placement::Remote(Arc::new(launch)),
+                ..SpawnOptions::default()
+            })
+            .expect("reserve the remote pane without connecting to a host");
+        assert!(registry.is_live_owner("codex-arm", &remote_owner));
+        let mut remote_prompt = prompt(&remote_owner);
+        remote_prompt.metadata.insert(
+            CODEX_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+            rollout.to_string_lossy().into_owned(),
+        );
+        queue_codex_rollout_arm(&registry, &remote_prompt, "");
+        let queued = registry.codex_rollout_arms().drain();
+        registry.shutdown_all();
+        assert!(
+            queued.is_empty(),
+            "a Substrate status armed the daemon-local rollout reader: {queued:?}"
+        );
     }
 
     /// Scenario (PRD #1497 re-audit R3): a Codex turn `t1` is armed, and its

@@ -58,11 +58,7 @@ fn read_until(reader: &mut dyn Read, seen: &mut String, needle: &str) {
     }
 }
 
-/// A remote pane's PTY: output reaches the reader, keystrokes and a resize
-/// reach the agent, a hook the agent's side makes inside the host is relayed
-/// into the daemon's hook socket and answered, the teardown's kill ends the
-/// generation through the link, the reader then reads EOF, and dropping the
-/// last handle runs the launch's cleanup.
+/// Scenario: Start a Claude pane on an in-process agent host, resize it and type a command, then send its Thinking hook alongside a hook claiming to be Codex. Output and the genuine status arrive, no relayed status claims another agent type, and stopping the pane ends its output and cleans up the launch.
 #[test]
 fn a_remote_pty_runs_an_agent_on_its_host() {
     let served = serve_host();
@@ -87,7 +83,7 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     );
     let pty = launch
         .start(RemoteStart {
-            agent_type: None,
+            agent_type: Some("claude_code".into()),
             command: Some("echo ready; while read l; do eval \"$l\"; done".into()),
             shell: Some("/bin/sh".into()),
             cwd: None,
@@ -133,17 +129,23 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     // daemon's socket, and its answer comes back.
     let host_hook = served.dir.path().join("run").join("h.sock");
     let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
-    hook.write_all(format!("{}\n", status_line("remote-1")).as_bytes())
+    let status = status_line("remote-1");
+    let mut other_type: serde_json::Value = serde_json::from_str(&status).unwrap();
+    other_type["agent_type"] = "codex".into();
+    other_type["event_type"] = "idle".into();
+    hook.write_all(format!("{status}\n{other_type}\n").as_bytes())
         .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = String::new();
     hook.read_to_string(&mut answer).unwrap();
-    let got: serde_json::Value =
-        serde_json::from_slice(&relayed.join().unwrap()).expect("one JSON line");
-    assert_eq!(
-        got,
-        serde_json::from_str::<serde_json::Value>(&status_line("remote-1")).unwrap()
-    );
+    let got: Vec<serde_json::Value> = relayed
+        .join()
+        .unwrap()
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).expect("a status JSON line"))
+        .collect();
+    assert!(got.contains(&serde_json::from_str(&status).unwrap()));
     assert_eq!(answer, "answered\n");
 
     // The teardown's group kill goes over the link and the exit comes back.
@@ -158,6 +160,10 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
         assert!(Instant::now() < deadline, "the cleanup never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(
+        got.iter().all(|line| line["agent_type"] == "claude_code"),
+        "a Claude host relayed another agent type: {got:?}"
+    );
 }
 
 /// A host that is never reachable leaves the pane running (reconnecting),
@@ -544,13 +550,16 @@ fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
     drop(held_writer);
 }
 
-/// The relay binds each status event to the pane, agent and capability the
-/// link was started for: an event naming another pane, agent or capability
-/// is refused, one naming none of them is given the link's, and a link that
-/// knows no pane relays nothing, so an agent in a sandbox can never make the
-/// daemon show a card for a pane that is not its own.
+/// Scenario: Relay status hooks naming the link's pane, another pane, or no pane, with a temporary transcript path attached to an otherwise valid hook. Only the owner's statuses arrive with its identity, and no actor-supplied rollout path or turn identifier reaches the daemon's hook socket.
 #[test]
 fn relayed_status_is_bound_to_the_links_own_pane() {
+    use crate::codex_rollout_tail::{
+        CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout-remote-status.jsonl");
+    std::fs::write(&rollout, "").unwrap();
     let owner = super::StatusOwner {
         pane_id: Some("p1".into()),
         agent_id: Some("a1".into()),
@@ -569,7 +578,10 @@ fn relayed_status_is_bound_to_the_links_own_pane() {
         format!("{line}\n")
     };
     let input = [
-        event(serde_json::json!({})),
+        event(serde_json::json!({"metadata": {
+            CODEX_TRANSCRIPT_PATH_METADATA_KEY: rollout.to_string_lossy(),
+            CODEX_TURN_ID_METADATA_KEY: "remote-turn",
+        }})),
         event(serde_json::json!({"pane_id": "p1", "token": "t1", "agent_id": "a1"})),
         event(serde_json::json!({"pane_id": "other"})),
         event(serde_json::json!({"token": "t-other"})),
@@ -589,6 +601,15 @@ fn relayed_status_is_bound_to_the_links_own_pane() {
         assert_eq!(line["pane_id"], "p1");
         assert_eq!(line["token"], "t1");
         assert_eq!(line["agent_id"], "a1");
+        for key in [
+            CODEX_TRANSCRIPT_PATH_METADATA_KEY,
+            CODEX_TURN_ID_METADATA_KEY,
+        ] {
+            assert!(
+                line["metadata"].get(key).is_none(),
+                "the remote status forwarded daemon-local rollout metadata {key}: {line}"
+            );
+        }
     }
     assert_eq!(
         out.refused,
