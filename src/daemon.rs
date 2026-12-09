@@ -3919,7 +3919,44 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent, line
         );
         return;
     }
+    // PRD #2662 (audit S1): an agent in a Substrate actor writes its rollout
+    // there, not on this machine, so a path or a turn it names is never
+    // tailed here. The relay strips both already; this holds whatever a
+    // relayed event carries.
+    if registry.live_owner_runs_remotely(pane_id) {
+        debug!(
+            pane_id = %escape_id_for_log(pane_id),
+            "codex rollout: ignored an arm from an agent that runs in an agent host"
+        );
+        return;
+    }
     registry.codex_rollout_arms().push(command);
+}
+
+/// PRD #2662 (audit S1): drop the Codex rollout path and turn from an event
+/// naming a pane whose live agent runs in an agent host (a Substrate actor).
+/// They name a file and a turn in the actor, and this daemon would otherwise
+/// read them as its own: the rollout tailer ([`queue_codex_rollout_arm`],
+/// which refuses such a pane as well) and the run's usage reader.
+fn strip_remote_pane_rollout_metadata(event: &mut AgentEvent, registry: &AgentPtyRegistry) {
+    use crate::codex_rollout_tail::{
+        CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
+    };
+    let keys = [
+        CODEX_TRANSCRIPT_PATH_METADATA_KEY,
+        CODEX_TURN_ID_METADATA_KEY,
+    ];
+    if !keys.iter().any(|k| event.metadata.contains_key(*k)) {
+        return;
+    }
+    let Some(pane_id) = event.pane_id.as_deref() else {
+        return;
+    };
+    if registry.live_owner_runs_remotely(pane_id) {
+        for key in keys {
+            event.metadata.remove(key);
+        }
+    }
 }
 
 /// Issues #714 and #1359: the daemon half of Codex failed-turn detection
@@ -9866,6 +9903,10 @@ async fn run_hook_loop_with_limits(
                                 );
                                 continue;
                             }
+                            // PRD #2662 (audit S1): a rollout path or turn an
+                            // agent in a Substrate actor names is the actor's,
+                            // so neither the tailer nor run usage reads it here.
+                            strip_remote_pane_rollout_metadata(&mut event, &pty_registry);
                             // An outside agent's rollout is not this daemon's to
                             // tail; the arm is for panes it spawned.
                             if !unproven {

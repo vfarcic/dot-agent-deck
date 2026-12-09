@@ -20589,6 +20589,18 @@ impl AgentPtyRegistry {
             .is_some()
     }
 
+    /// PRD #2662 (audit S1): whether the live agent of `pane_id` runs on an
+    /// agent host (a Substrate actor) rather than on this machine. A path or
+    /// a turn an event from such a pane names is the actor's, not this
+    /// machine's, so the daemon acts on none of them here.
+    pub fn live_owner_runs_remotely(&self, pane_id: &str) -> bool {
+        self.inner.lock().agents.values().any(|a| {
+            a.pane_id_env.as_deref() == Some(pane_id)
+                && !a.exited.load(Ordering::SeqCst)
+                && a.placement.is_some()
+        })
+    }
+
     /// Issue #714: whether the block reported as `epoch` still stands —
     /// `agent_id` still owns `pane_id` and no work event has lifted the latch
     /// (and no newer block replaced it) since. The blocked-worker notice is

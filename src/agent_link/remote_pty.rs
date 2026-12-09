@@ -430,6 +430,10 @@ struct Core {
     /// Whom the relayed status events are from: the pane, the agent and the
     /// hook capability the daemon started the generation with.
     owner: Mutex<StatusOwner>,
+    /// The agent type the daemon started the generation as, as the hook
+    /// socket spells it (`claude_code`, `codex`): a relayed status event
+    /// naming another is refused. `None` when the daemon named none.
+    agent_type: Mutex<Option<String>>,
     /// Whether the host reports the keystrokes it is done with, so the
     /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
     /// otherwise (a link-version-1 host), it does.
@@ -501,6 +505,7 @@ impl LinkSession {
             cleanup: Mutex::new(Some(cleanup)),
             watcher,
             owner: Mutex::new(StatusOwner::default()),
+            agent_type: Mutex::new(None),
             input_window: AtomicBool::new(true),
             in_sent: Mutex::new(0),
         });
@@ -573,6 +578,11 @@ impl LinkSession {
 
     fn start_generation(&self, spec: StartSpec) -> Result<RemoteReader, AgentPtyError> {
         *self.core.owner.lock().unwrap_or_else(|e| e.into_inner()) = StatusOwner::of(&spec.env);
+        *self
+            .core
+            .agent_type
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = spec.agent_type.clone();
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
         self.core.lock_gens().insert(
             spec.generation,
@@ -1073,7 +1083,13 @@ impl Core {
                     // relay never reaches the daemon's socket, so it holds
                     // no relay slot either.
                     let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let Relayable { lines, refused } = relayable(&bytes, &owner);
+                    let agent_type = self
+                        .agent_type
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    let Relayable { lines, refused } =
+                        relayable_as(&bytes, &owner, agent_type.as_deref());
                     for why in &refused {
                         tracing::warn!(
                             conn,
@@ -1178,6 +1194,12 @@ pub(crate) struct Relayable {
     pub refused: Vec<String>,
 }
 
+/// [`relayable_as`] with no agent type to bind to.
+#[cfg(test)]
+pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
+    relayable_as(bytes, owner, None)
+}
+
 /// Sort a relayed hook connection's lines into what goes to the daemon and
 /// what does not. A line goes only when it is one bare status event: a JSON
 /// object with no `message_type`, which the daemon's hook socket reads as an
@@ -1194,7 +1216,19 @@ pub(crate) struct Relayable {
 /// capability is refused, and one that names none of them is given the
 /// link's. So an agent in a sandbox reports only its own card's status, and
 /// cannot make the daemon show a card for a pane that is not its own.
-pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
+///
+/// Each event is also bound to `agent_type`, the type the daemon started the
+/// agent as (spelled as the hook socket reads it): one naming another type is
+/// refused, and one naming none is given it. And whatever its type, an event
+/// loses the metadata the daemon would read as a path or a turn on its own
+/// machine ([`DAEMON_LOCAL_METADATA_KEYS`]): the agent runs in its actor, so a
+/// rollout it names is not on the daemon's disk, and the daemon must not open
+/// whatever file of its own the name happens to match.
+pub(crate) fn relayable_as(
+    bytes: &[u8],
+    owner: &StatusOwner,
+    agent_type: Option<&str>,
+) -> Relayable {
     let mut out = Relayable::default();
     for raw in bytes.split(|b| *b == b'\n') {
         if raw.iter().all(u8::is_ascii_whitespace) {
@@ -1233,6 +1267,11 @@ pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
             out.refused.push(why.to_string());
             continue;
         }
+        if let Err(why) = bind_to_agent_type(&mut event, agent_type) {
+            out.refused.push(why.to_string());
+            continue;
+        }
+        strip_daemon_local_metadata(&mut event);
         let event = serde_json::Value::Object(event);
         if serde_json::from_value::<crate::event::AgentEvent>(event.clone()).is_err() {
             out.refused.push("not a status event".into());
@@ -1288,6 +1327,48 @@ fn bind_to_owner(
         }
     }
     Ok(())
+}
+
+/// The status-event metadata the daemon reads as naming something on its own
+/// machine: the Codex rollout it would tail for the turn's reply, and the
+/// turn it would watch there. An agent in an actor has neither on the
+/// daemon's disk; reading a Codex reply from inside the actor is for a later
+/// milestone of PRD #2662 (M7), not for this relay.
+const DAEMON_LOCAL_METADATA_KEYS: [&str; 2] = [
+    crate::codex_rollout_tail::CODEX_TRANSCRIPT_PATH_METADATA_KEY,
+    crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY,
+];
+
+/// Remove [`DAEMON_LOCAL_METADATA_KEYS`] from `event`'s metadata.
+fn strip_daemon_local_metadata(event: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(serde_json::Value::Object(metadata)) = event.get_mut("metadata") {
+        for key in DAEMON_LOCAL_METADATA_KEYS {
+            metadata.remove(key);
+        }
+    }
+}
+
+/// Bind `event` to `agent_type`, the type the daemon started the agent as:
+/// one naming another type is refused, one naming none is given it. With no
+/// type to bind to, the event's own stands.
+fn bind_to_agent_type(
+    event: &mut serde_json::Map<String, serde_json::Value>,
+    agent_type: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some(want) = agent_type else {
+        return Ok(());
+    };
+    match event.get("agent_type") {
+        None | Some(serde_json::Value::Null) => {
+            event.insert(
+                "agent_type".to_string(),
+                serde_json::Value::String(want.to_string()),
+            );
+            Ok(())
+        }
+        Some(serde_json::Value::String(have)) if have == want => Ok(()),
+        Some(_) => Err("a status event for another agent type"),
+    }
 }
 
 /// A reason for the pane's last line: printable, and short.
