@@ -18,7 +18,10 @@ name = "real-team"
 
 [[orchestrations.roles]]
 name = "orchestrator"
-command = "claude --model claude-haiku-4-5-20251001 --allowedTools Bash"
+# The startup prompt points at the orchestrator context. Claude may choose its
+# Read tool rather than Bash to open it; pre-approve both so this unattended
+# scenario cannot stop at an unrelated tool-permission question.
+command = "claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read"
 start = true
 
 # `clear = true` on the WORKER is load-bearing, not incidental (issue #584).

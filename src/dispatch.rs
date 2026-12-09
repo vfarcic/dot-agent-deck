@@ -4317,6 +4317,7 @@ mod tests {
                     false,
                     false,
                     false,
+                    false,
                     &registry,
                     &state,
                     &event_tx,
@@ -4580,7 +4581,8 @@ mod tests {
             let worktrees = worktrees.clone();
             async move {
                 crate::close_agents::handle_close_agents(
-                    selector, None, false, false, keep, &registry, &state, &event_tx, &worktrees,
+                    selector, None, false, false, false, keep, &registry, &state, &event_tx,
+                    &worktrees,
                 )
                 .await
             }

@@ -619,6 +619,17 @@ export type VoiceActionContext = {
   remindStarLater: () => string | undefined;
   dismissStarPrompt: () => string | undefined;
   /**
+   * PRD #1886 part B — the two answers of the deck's one-time "Let agents
+   * stop the deck?" question: Keep it to me, and Let agents stop the deck.
+   * Each answers `undefined` when it answered, or the sentence saying why
+   * not: no question is showing, or something is drawn over it.
+   *
+   * **Served by the SHELL**, which shows the question over whatever screen is
+   * up (`answerShownAgentPermission` in `lib/agentPermissions.ts`).
+   */
+  keepDeckStopToMe: () => string | undefined;
+  letAgentsStopDeck: () => string | undefined;
+  /**
    * PRD #211 — the Antigravity experimental notice's three buttons: Open
    * issues (open the repository's new-issue page), Later (show it again at
    * the next interval) and Don't show again. Each answers `undefined` when it
@@ -2751,6 +2762,31 @@ export const VOICE_ACTIONS = {
     },
   },
 
+  /* PRD #1886 part B — the stop-deck question's two answers, which voice may
+     give for the reason it may press any button of a dialog the user is
+     looking at: each answers only while the question is showing, and the
+     dialog IS the question. `reportRefused` is read through `?.`, as
+     `approveProjectCommands` does: a click serves no voice surface. */
+  keepDeckStopToMe: {
+    label: "Keep stopping the deck to yourself, answering the deck's question",
+    voice: true,
+    needs: ["keepDeckStopToMe"],
+    run: (context: Pick<VoiceActionContext, "keepDeckStopToMe"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.keepDeckStopToMe();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  letAgentsStopDeck: {
+    label: "Let agents running inside the deck stop it, answering the deck's question",
+    voice: true,
+    needs: ["letAgentsStopDeck"],
+    run: (context: Pick<VoiceActionContext, "letAgentsStopDeck"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.letAgentsStopDeck();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
   remindStarLater: {
     label: "Ask about starring the repository again later",
     voice: true,
@@ -3234,7 +3270,7 @@ export type VoiceScreenContext = Omit<VoiceActionContext, keyof VoicePanelContex
  * on the overview and over the Runs screen on the deck. Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

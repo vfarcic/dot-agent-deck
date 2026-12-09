@@ -1034,3 +1034,21 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'test(live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui)'
 slow-timeout = { period = "60s", terminate-after = 15 }
+
+# PRD #1886: `tests/e2e_antigravity_live.rs` drives real interactive `agy` on
+# `gemini-4-hydrogen-low`, and its wall time is the model's, not the deck's.
+# `antigravity/live/002` runs two decks in turn (direct and launcher cases),
+# each needing three sequential model calls (write the sentinel, run
+# `work-done`, end the turn). It passed in 36 s on 2026-12-08 06:05, when each
+# call took about 3 s; by 08:30 the same day each call took 23-61 s (a bare
+# `agy -p "Reply with exactly the word PONG."` on that model, outside any
+# deck, took 25-39 s). `agy` showed "Generating..." through each gap, the
+# deck logged each hook event when `agy` showed that step, and it logged the
+# `work-done` 15 ms after its command started. The test was killed twice at
+# the default 3 x 60 s, its first case alone taking about 128 s, then passed
+# in 164 s and 184 s. 8 x 60 s = 480 s sits above six calls at the slowest
+# measured 61 s plus startup and teardown. Each deck's 300 s daemon cap still
+# bounds one case. Scoped to this binary; still bounded.
+[[profile.default.overrides]]
+filter = 'binary(e2e_antigravity_live)'
+slow-timeout = { period = "60s", terminate-after = 8 }

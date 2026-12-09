@@ -109,13 +109,26 @@ pub enum AttachEndpoint {
     /// daemon registry's children are left to resolve the default.
     NotConfigured,
     /// The daemon serves its attach protocol here. Children are handed exactly
-    /// this path, never a default recomputed in the child or a path derived
-    /// from the hook socket's name.
-    Listening(PathBuf),
+    /// these paths, never a default recomputed in the child or a path derived
+    /// from the hook socket's name: a person's shell pane the client endpoint,
+    /// an agent's pane the agent endpoint (PRD #1886, design 4.4), as the
+    /// daemon resolved it at startup.
+    Listening(ListeningEndpoints),
     /// The daemon serves no attach protocol (a hook-only daemon). Children are
     /// handed an unreachable endpoint rather than the operator's default, which
     /// would be some other daemon.
     NoListener,
+}
+
+/// The two attach endpoints a daemon listens on (PRD #1886, design 4.3): the
+/// client endpoint, and the agent endpoint
+/// [`crate::control_plane::resolve_agent_endpoint`] resolved for it once, at
+/// the daemon's startup. Carried as resolved, so a pane is handed the exact
+/// path the daemon bound and its recovery rebinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListeningEndpoints {
+    pub client: PathBuf,
+    pub agent: PathBuf,
 }
 
 /// PRD #1589 D4: how many finished-close instance tokens a registry remembers
@@ -1031,6 +1044,15 @@ pub struct SpawnOptions<'a> {
     /// PRD #2662 M2: where the agent runs ([`Placement`]). Set by the
     /// daemon's own launch paths, never taken from the wire as such.
     pub placement: Placement,
+    /// PRD #1886 (design 2.3): the pane's kind, decided by the daemon's spawn
+    /// path and never taken from the wire. `Some` is the path's decision (a
+    /// client's start computes it with
+    /// [`crate::control_plane::PaneKind::for_client_start`]; a respawn, a
+    /// re-creation and a restore replay the stored one). `None` is an agent's
+    /// pane: every daemon-side path (a dispatch, an orchestration role, a
+    /// `pane restart` / `pane spawn`, an authoring seed, a schedule fire)
+    /// starts agents, so a path that says nothing fails closed.
+    pub pane_kind: Option<crate::control_plane::PaneKind>,
 }
 
 impl Default for SpawnOptions<'_> {
@@ -1047,6 +1069,7 @@ impl Default for SpawnOptions<'_> {
             origin: None,
             work_id: None,
             placement: Placement::Local,
+            pane_kind: None,
         }
     }
 }
@@ -1781,11 +1804,19 @@ struct PaneFork {
     /// above it that also finds it empty retires the entry; one that finds a
     /// member clears it.
     empty_since: Option<u64>,
+    /// PRD #1886 (design 2.1): the kind of pane this leader was forked for,
+    /// kept as long as the leader's session is matched.
+    kind: crate::control_plane::PaneKind,
 }
 
 impl PaneForks {
     /// The fork returned this child, before anything can reap it.
-    fn record(forks: &Mutex<PaneForks>, pid: Option<u32>, started: Option<u64>) {
+    fn record(
+        forks: &Mutex<PaneForks>,
+        pid: Option<u32>,
+        started: Option<u64>,
+        kind: crate::control_plane::PaneKind,
+    ) {
         if let Some(pid) = pid {
             let mut forks = forks
                 .lock()
@@ -1798,6 +1829,7 @@ impl PaneForks {
                     started,
                     fork,
                     empty_since: None,
+                    kind,
                 },
             );
         }
@@ -2668,6 +2700,8 @@ fn spawn_with_dir(
             forks,
             pid,
             pid.and_then(crate::platform::proc::process_start_of),
+            opts.pane_kind
+                .unwrap_or(crate::control_plane::PaneKind::Agent),
         );
     }
     ForkWatch::note(child.process_id());
@@ -4766,6 +4800,10 @@ pub struct RunningAgent {
     /// without this capture the respawn ran with a leaner env than the
     /// original and silently dropped role-supplied vars.
     pub spawn_env: Vec<(String, String)>,
+    /// PRD #1886 (design 2.3): the kind the spawn path fixed for this pane,
+    /// replayed by every later spawn of it and never inferred from
+    /// [`Self::agent_type`].
+    pub pane_kind: crate::control_plane::PaneKind,
     /// Issue #1077 — the per-spawn hook capability token injected into this
     /// child's environment as
     /// [`crate::hook_provenance::DOT_AGENT_DECK_PANE_CAPABILITY`], and the only thing
@@ -10024,6 +10062,9 @@ pub struct AgentPtyRegistry {
     inbox: std::sync::OnceLock<Arc<crate::inbox_hub::InboxHub>>,
     /// PRD #1889: see [`AgentPtyRegistry::work`].
     work: crate::work_tracking::WorkTracker,
+    /// PRD #1886 part B: the one-time "Let agents stop the deck?" question
+    /// and its answer, this daemon's own.
+    permissions: crate::agent_permissions::AgentPermissions,
     /// PRD #1790: see [`AgentPtyRegistry::auto_restore`].
     auto_restore: crate::auto_restore::AutoRestore,
     /// PRD #1790 (audit B1): see [`PaneForks`].
@@ -12620,6 +12661,7 @@ impl AgentPtyRegistry {
             turn_replies: crate::turn_reply::TurnReplyHub::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
+            permissions: crate::agent_permissions::AgentPermissions::default(),
             auto_restore: crate::auto_restore::AutoRestore::default(),
             pane_forks: Mutex::new(PaneForks::default()),
             #[cfg(test)]
@@ -12912,6 +12954,11 @@ impl AgentPtyRegistry {
         &self.work
     }
 
+    /// PRD #1886 part B: this daemon's agent permissions (design 7).
+    pub fn permissions(&self) -> &crate::agent_permissions::AgentPermissions {
+        &self.permissions
+    }
+
     /// PRD #1790: the automatic restore after this daemon's start
     /// ([`crate::auto_restore`]): its status, the targets it guards against
     /// a client's duplicate start, and the saved tasks it holds.
@@ -12999,6 +13046,15 @@ impl AgentPtyRegistry {
         self.inner.lock().pending_spawns.keys().cloned().collect()
     }
 
+    /// TEST: the pane kind generation `agent_id` was spawned with.
+    #[cfg(test)]
+    pub(crate) fn pane_kind_of_for_test(
+        &self,
+        agent_id: &str,
+    ) -> Option<crate::control_plane::PaneKind> {
+        self.inner.lock().agents.get(agent_id).map(|a| a.pane_kind)
+    }
+
     /// TEST: the environment generation `agent_id` was spawned with.
     #[cfg(test)]
     pub(crate) fn spawn_env_of_for_test(&self, agent_id: &str) -> Option<Vec<(String, String)>> {
@@ -13076,15 +13132,16 @@ impl AgentPtyRegistry {
         self.pane_input.lock().unwrap().telemetry.clone()
     }
 
-    /// PRD #1589 D8: record the attach endpoint this registry's daemon serves —
-    /// `Some(path)` when it bound one, `None` when it serves no attach protocol
-    /// — so [`Self::spawn_agent`] pins it into every child as
+    /// PRD #1589 D8: record the attach endpoints this registry's daemon
+    /// serves — `Some` when it listens, `None` when it serves no attach
+    /// protocol — so [`Self::spawn_agent`] pins one into every child as
     /// `DOT_AGENT_DECK_ATTACH_SOCKET`. Called from
     /// [`crate::daemon::run_daemon_with`] with the daemon's own configured
-    /// primary path, never one derived from the hook socket.
-    pub fn set_attach_socket(&self, path: Option<PathBuf>) {
-        *self.attach_endpoint.lock().unwrap() = match path {
-            Some(path) => AttachEndpoint::Listening(path),
+    /// client path and the agent path it resolved for it at startup, never
+    /// one derived from the hook socket.
+    pub fn set_attach_endpoints(&self, endpoints: Option<ListeningEndpoints>) {
+        *self.attach_endpoint.lock().unwrap() = match endpoints {
+            Some(endpoints) => AttachEndpoint::Listening(endpoints),
             None => AttachEndpoint::NoListener,
         };
     }
@@ -16593,23 +16650,58 @@ impl AgentPtyRegistry {
         // one that serves no attach protocol hands an unreachable path, never
         // the operator's default, which would be some other daemon. A path that
         // cannot travel as UTF-8 is pinned unreachable for the same reason.
+        //
+        // PRD #1886 (design 4.4): an agent's pane is handed the AGENT endpoint,
+        // and the daemon OVERWRITES any value the request or a replayed
+        // `spawn_env` supplies, so a respawn replaying an environment captured
+        // before an upgrade, or a request naming the client endpoint, cannot
+        // hand the client endpoint back. A person's shell pane keeps the client
+        // endpoint under the "only fill the gap" rule above.
+        //
+        // PRD #2662 with PRD #1886: an agent on an agent host (a Substrate
+        // actor) is an agent's pane whatever its command or its spawn path
+        // said, as a dispatch or a schedule fire is: the kind is forced here,
+        // before anything is started, for every path that places one. Its
+        // actor is handed neither endpoint (`remote_pane_env` strips the pin
+        // below, and the host sets `UNREACHABLE_ATTACH_SOCKET`).
+        if remote {
+            opts.pane_kind = Some(crate::control_plane::PaneKind::Agent);
+        }
+        let pane_kind = *opts
+            .pane_kind
+            .get_or_insert(crate::control_plane::PaneKind::Agent);
+        let agent_pane = pane_kind == crate::control_plane::PaneKind::Agent;
         let attach_pin = match &*self.attach_endpoint.lock().unwrap() {
-            AttachEndpoint::Listening(path) => Some(
-                path.to_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| UNREACHABLE_ATTACH_SOCKET.to_string()),
-            ),
+            AttachEndpoint::Listening(endpoints) => {
+                // The agent path the daemon resolved at startup, never one
+                // derived again here (PR #2733 review, Qodo).
+                let path = if agent_pane {
+                    &endpoints.agent
+                } else {
+                    &endpoints.client
+                };
+                Some(
+                    path.to_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| UNREACHABLE_ATTACH_SOCKET.to_string()),
+                )
+            }
             AttachEndpoint::NoListener => Some(UNREACHABLE_ATTACH_SOCKET.to_string()),
             AttachEndpoint::NotConfigured => None,
         };
-        if let Some(pin) = attach_pin
-            && !opts
+        if let Some(pin) = attach_pin {
+            let supplied = opts
                 .env
                 .iter()
-                .any(|(k, _)| k == "DOT_AGENT_DECK_ATTACH_SOCKET")
-        {
-            opts.env
-                .push(("DOT_AGENT_DECK_ATTACH_SOCKET".to_string(), pin));
+                .any(|(k, _)| k == "DOT_AGENT_DECK_ATTACH_SOCKET");
+            if agent_pane {
+                opts.env
+                    .retain(|(k, _)| k != "DOT_AGENT_DECK_ATTACH_SOCKET");
+            }
+            if agent_pane || !supplied {
+                opts.env
+                    .push(("DOT_AGENT_DECK_ATTACH_SOCKET".to_string(), pin));
+            }
         }
         // A registry with no socket of its own is not part of any running deck
         // — only tests build one — so its children get endpoints that lead
@@ -17615,6 +17707,7 @@ impl AgentPtyRegistry {
                 // tell whether this agent is gone.
                 child.process_id().map(|pid| (pid, child_started)),
                 launch_nonce.clone(),
+                pane_kind,
             )
         });
         let agent = RunningAgent {
@@ -17648,6 +17741,7 @@ impl AgentPtyRegistry {
             opencode_spawn_version,
             opencode_private_server: None,
             spawn_env: captured_env,
+            pane_kind,
             hook_token: hook_token_for_record,
             pty_rows: captured_rows,
             pty_cols: captured_cols,
@@ -17774,6 +17868,7 @@ impl AgentPtyRegistry {
                 membership,
                 identity,
                 launch_nonce,
+                launched_kind,
             )),
         ) = (&work, &launch_record)
         {
@@ -17792,6 +17887,7 @@ impl AgentPtyRegistry {
                     pid: identity.map(|(pid, _)| pid),
                     pid_start: identity.and_then(|(_, started)| started),
                     launch_nonce: launch_nonce.as_deref(),
+                    pane_kind: Some(*launched_kind),
                 },
             );
         }
@@ -18799,6 +18895,9 @@ impl AgentPtyRegistry {
             opencode_private_server: _,
             badge_command: previous_badge_command,
             spawn_env,
+            // PRD #1886 (design 2.3): the pane keeps the kind it was spawned
+            // with, never one recomputed from the command or the badge.
+            pane_kind: previous_pane_kind,
             // Issue #1077: the OLD generation's hook capability token is
             // deliberately dropped, not carried over. A token names one spawn,
             // and `spawn_agent` mints the fresh child its own — which is what
@@ -19040,6 +19139,7 @@ impl AgentPtyRegistry {
             // attempt of the same work.
             work_id: previous_facts.work.clone(),
             placement: Placement::Local,
+            pane_kind: Some(previous_pane_kind),
         };
         // PRD #1666 part 3, round 5 (plan D7): from here to the end of the
         // replacement's `publish` there is no `.await`, so the window runs as
@@ -19583,6 +19683,9 @@ impl AgentPtyRegistry {
             // served, so it is a new attempt of the same work.
             work_id: self.work.work_of_pane(pane_id_env),
             placement: Placement::Local,
+            // PRD #1886 (design 2.3): nothing records what the pane was, so it
+            // is an agent's, the kind that is refused rather than served.
+            pane_kind: Some(crate::control_plane::PaneKind::Agent),
         })
     }
 
@@ -20817,6 +20920,7 @@ impl AgentPtyRegistry {
     /// [`PaneProcesses::daemon`]: crate::request_origin::PaneProcesses::daemon
     pub fn pane_process_ids(&self) -> crate::request_origin::PaneProcesses {
         // (pid, started as spawned, whether the record says it exited)
+        let mut kinds: Vec<(u32, crate::control_plane::PaneKind, Option<String>)> = Vec::new();
         let (records, forked) = {
             let inner = self.inner.lock();
             let records: Vec<(u32, Option<u64>, bool)> = inner
@@ -20824,6 +20928,9 @@ impl AgentPtyRegistry {
                 .values()
                 .filter_map(|a| {
                     let pid = a.child.process_id()?;
+                    // PRD #1886 (design 2.1): which kind of pane each leader
+                    // is, and its pane id for the refusal log.
+                    kinds.push((pid, a.pane_kind, a.pane_id_env.clone()));
                     Some((pid, a.child_started, a.exited.load(Ordering::SeqCst)))
                 })
                 .chain(inner.unconfirmed_agents.values().filter_map(|agent| {
@@ -20845,6 +20952,8 @@ impl AgentPtyRegistry {
             (records, (scan, forked))
         };
         let (scan, forked) = forked;
+        let forked_kinds: Vec<(u32, crate::control_plane::PaneKind)> =
+            forked.iter().map(|(pid, fork)| (*pid, fork.kind)).collect();
         #[cfg(test)]
         if let Some(hook) = AFTER_ORIGIN_SNAPSHOT.with(|hook| hook.borrow_mut().take()) {
             hook(&forked.iter().map(|(pid, _)| *pid).collect::<Vec<_>>());
@@ -20971,6 +21080,27 @@ impl AgentPtyRegistry {
         }
         // A pid both running and ended is running.
         panes.ended.retain(|pid| !panes.live.contains(pid));
+        // PRD #1886 (design 2.1): a leader is a person's shell only when what
+        // the registry recorded at its fork, or its record, says so; anything
+        // else matched is an agent's pane.
+        for (pid, fork) in &forked_kinds {
+            if *fork == crate::control_plane::PaneKind::PersonShell {
+                panes.person_shells.insert(*pid);
+            }
+        }
+        for (pid, kind, pane) in kinds {
+            match kind {
+                crate::control_plane::PaneKind::PersonShell => {
+                    panes.person_shells.insert(pid);
+                }
+                crate::control_plane::PaneKind::Agent => {
+                    panes.person_shells.remove(&pid);
+                }
+            }
+            if let Some(pane) = pane {
+                panes.pane_ids.insert(pid, pane);
+            }
+        }
         panes
     }
 
@@ -22210,6 +22340,7 @@ impl AgentPtyRegistry {
                 opencode_spawn_version: None,
                 opencode_private_server: None,
                 spawn_env: Vec::new(),
+                pane_kind: crate::control_plane::PaneKind::Agent,
                 // A synthetic agent holds no pane (`pane_id_env: None`), so its
                 // token can never attest a pane claim — but it still gets a real
                 // one rather than a placeholder, so that "every record carries a
@@ -27697,42 +27828,40 @@ mod spawn_tests {
 
         // Poll for the idle baseline — right after spawn the shell may not
         // have claimed the foreground pgid yet.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut idle_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         while idle_pgid != Some(shell_pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             idle_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         }
-        assert_eq!(
-            idle_pgid,
-            Some(shell_pid),
-            "an idle shell should be its own foreground process group"
-        );
+        // Every assertion waits until after the force-kill at the end: a
+        // panic before it would leave `/bin/sh` and its 60 s job running.
 
         // Start a foreground job that keeps running, so it becomes the new
         // foreground pgid until it exits.
         let mut writer = pair.master.take_writer().expect("take_writer");
-        writer.write_all(b"sleep 5\n").expect("write sleep command");
-        writer.flush().expect("flush");
+        let wrote = writer
+            .write_all(b"sleep 60\n")
+            .and_then(|()| writer.flush());
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // Ten seconds, not two: on a loaded macOS runner `/bin/sh` once took
+        // longer than two seconds to fork the job (main run 48152229111). The
+        // poll returns as soon as the pgid moves, so the bound costs a passing
+        // run nothing, and `sleep 60` outlasts it so the job is still in the
+        // foreground when it does; the force-kill below ends it either way.
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut busy_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         while busy_pgid == Some(shell_pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             busy_pgid = crate::platform::proc::foreground_pgid(pair.master.as_ref());
         }
-        assert_ne!(
-            busy_pgid,
-            Some(shell_pid),
-            "a running foreground child must not report the shell's own pgid"
-        );
 
         // A single-pid `child.kill()` (SIGHUP) only reaches `/bin/sh` itself,
-        // not the still-running `sleep 5` foreground job it forked into its
+        // not the still-running `sleep 60` foreground job it forked into its
         // own process group — `sh` then blocks in its own `wait()` for that
         // child, so a plain `child.wait()` here would hang for the rest of
-        // the 5 s sleep. `force_kill_child_and_wait` reaches the whole group
-        // (`killpg(SIGKILL)`, same as production teardown), so `sleep 5`
+        // the 60 s sleep. `force_kill_child_and_wait` reaches the whole group
+        // (`killpg(SIGKILL)`, same as production teardown), so `sleep 60`
         // dies too and this returns promptly. Drop the writer/master first
         // per that function's own doc, so any PTY I/O they're blocked on
         // unblocks before the kill.
@@ -27740,6 +27869,18 @@ mod spawn_tests {
         drop(pair.master);
         let group = crate::platform::proc::AgentProcessGroup::adopt(Some(shell_pid as u32));
         crate::platform::proc::force_kill_child_and_wait(&mut child, &group);
+
+        assert_eq!(
+            idle_pgid,
+            Some(shell_pid),
+            "an idle shell should be its own foreground process group"
+        );
+        wrote.expect("write sleep command");
+        assert_ne!(
+            busy_pgid,
+            Some(shell_pid),
+            "a running foreground child must not report the shell's own pgid"
+        );
     }
 
     /// PRD #370 M1, **superseded by PRD #386 M3 — kept as a documented boundary
@@ -30076,21 +30217,29 @@ mod spawn_tests {
     fn spawn_agent_pins_the_owning_daemons_attach_endpoint() {
         let first = Arc::new(AgentPtyRegistry::new());
         first.set_hook_socket(PathBuf::from("/tmp/dad-test-a.sock"));
-        first.set_attach_socket(Some(PathBuf::from("/tmp/dad-test-a-attach.sock")));
+        first.set_attach_endpoints(Some(ListeningEndpoints {
+            client: PathBuf::from("/tmp/dad-test-a-attach.sock"),
+            agent: PathBuf::from("/tmp/dad-test-a-attach-agent.sock"),
+        }));
         let second = Arc::new(AgentPtyRegistry::new());
         second.set_hook_socket(PathBuf::from("/tmp/dad-test-b.sock"));
-        second.set_attach_socket(Some(PathBuf::from("/tmp/dad-test-b-attach.sock")));
+        second.set_attach_endpoints(Some(ListeningEndpoints {
+            client: PathBuf::from("/tmp/dad-test-b-attach.sock"),
+            agent: PathBuf::from("/tmp/dad-test-b-attach-agent.sock"),
+        }));
         let seen_first = child_observed_endpoints(&first, "pane-a");
         let seen_second = child_observed_endpoints(&second, "pane-b");
         first.shutdown_all();
         second.shutdown_all();
+        // PRD #1886 (design 4.4): an agent's pane is handed its daemon's
+        // AGENT endpoint, as the daemon resolved it.
         assert_eq!(
             seen_first,
-            "/tmp/dad-test-a.sock|/tmp/dad-test-a-attach.sock"
+            "/tmp/dad-test-a.sock|/tmp/dad-test-a-attach-agent.sock"
         );
         assert_eq!(
             seen_second,
-            "/tmp/dad-test-b.sock|/tmp/dad-test-b-attach.sock"
+            "/tmp/dad-test-b.sock|/tmp/dad-test-b-attach-agent.sock"
         );
     }
 
@@ -30101,7 +30250,7 @@ mod spawn_tests {
     fn spawn_agent_from_a_daemon_with_no_attach_listener_points_attach_nowhere() {
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.set_hook_socket(PathBuf::from("/tmp/dad-test-daemon.sock"));
-        registry.set_attach_socket(None);
+        registry.set_attach_endpoints(None);
         let observed = child_observed_endpoints(&registry, "pane-hook-only");
         registry.shutdown_all();
         assert_eq!(
@@ -30110,14 +30259,19 @@ mod spawn_tests {
         );
     }
 
-    /// Scenario: PRD #1589 D8 — a caller-supplied attach endpoint (a test
-    /// pinning its own) wins over the daemon's, and a respawn, which replays
-    /// the spawn environment, keeps the endpoint its first generation got.
+    /// Scenario: PRD #1589 D8, as PRD #1886 (design 4.4) narrowed it — a
+    /// caller-supplied attach endpoint wins over the daemon's in a person's
+    /// shell pane only; an agent's pane is handed the daemon's agent endpoint
+    /// whatever the request supplied, and a respawn, which replays the spawn
+    /// environment, keeps handing it that.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_attach_pin_only_fills_the_gap_and_survives_a_respawn() {
+    async fn the_attach_pin_fills_a_shells_gap_and_overwrites_an_agents() {
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.set_hook_socket(PathBuf::from("/tmp/dad-test-daemon.sock"));
-        registry.set_attach_socket(Some(PathBuf::from("/tmp/dad-test-own-attach.sock")));
+        registry.set_attach_endpoints(Some(ListeningEndpoints {
+            client: PathBuf::from("/tmp/dad-test-own-attach.sock"),
+            agent: PathBuf::from("/tmp/dad-test-own-attach-agent.sock"),
+        }));
         let dir = tempfile::tempdir().expect("create tempdir");
         let out = dir.path().join("attach.txt");
         let command = format!(
@@ -30148,6 +30302,7 @@ mod spawn_tests {
                         "/tmp/dad-test-caller-attach.sock".to_string(),
                     ),
                 ],
+                pane_kind: Some(crate::control_plane::PaneKind::PersonShell),
                 ..SpawnOptions::default()
             })
             .expect("spawn");
@@ -30157,11 +30312,17 @@ mod spawn_tests {
         registry
             .spawn_agent(SpawnOptions {
                 command: Some(&command),
-                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), "pane-own".to_string())],
+                env: vec![
+                    (DOT_AGENT_DECK_PANE_ID.to_string(), "pane-own".to_string()),
+                    (
+                        "DOT_AGENT_DECK_ATTACH_SOCKET".to_string(),
+                        "/tmp/dad-test-own-attach.sock".to_string(),
+                    ),
+                ],
                 ..SpawnOptions::default()
             })
             .expect("spawn");
-        assert_eq!(read(), "/tmp/dad-test-own-attach.sock");
+        assert_eq!(read(), "/tmp/dad-test-own-attach-agent.sock");
         std::fs::remove_file(&out).unwrap();
         registry
             .respawn_agent_for_pane("pane-own", &command)
@@ -30169,8 +30330,8 @@ mod spawn_tests {
             .expect("respawn the pane");
         assert_eq!(
             read(),
-            "/tmp/dad-test-own-attach.sock",
-            "a respawned generation keeps reaching its own daemon"
+            "/tmp/dad-test-own-attach-agent.sock",
+            "a respawned agent keeps reaching its own daemon's agent endpoint"
         );
         registry.shutdown_all();
     }
@@ -40256,7 +40417,12 @@ while time.monotonic() < deadline:
         const SID: u32 = 600;
         const PERSON: u32 = 701;
         let registry = AgentPtyRegistry::new();
-        PaneForks::record(&registry.pane_forks, Some(SID), started);
+        PaneForks::record(
+            &registry.pane_forks,
+            Some(SID),
+            started,
+            crate::control_plane::PaneKind::Agent,
+        );
         origin_test_table::HELD.with(|table| {
             table.set(Some(if replacement_leader_alive {
                 |pid| {

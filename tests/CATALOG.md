@@ -19,6 +19,253 @@ Platform coverage column shorthand: **mac+linux** = macOS and Linux (Windows onc
 
 Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `cargo test-fast`. L2 tests are split by whether they reach a **real agent** — **lane 1** is the credential-free `tests/e2e_*.rs` files, `cargo test-e2e`, which CI runs on every PR; **lane-2** entries below are in a file gated `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`, run by `cargo test-e2e-live`, which **runs on a developer's machine and nowhere in CI** — no e2e test reaches a real agent on a runner, and no test credential is registered on this repository (the separately credentialed agent PR reviewer is out of scope; see [`docs/develop/governance.md`](../docs/develop/governance.md#the-automated-reviewer)). Lane 2 is where the real-agent tests live and it is flaky-tolerant. Nothing here is a "pre-PR" tier any more — that obligation was removed with #502 — but this catalog is how you find the tests that cover what you changed, which rule 5 still requires you to run and to name. See [`docs/develop/e2e-lanes.md`](../docs/develop/e2e-lanes.md), and note that a lane-2 test whose preflight cannot be satisfied SKIPS and is counted as a pass.
 
+### Agent control plane (PRD #1886)
+
+#### control-plane/refuse
+
+##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
+- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing, RunNow fires nothing and SetSubstrateSetting writes nothing (PRD #2662's three Substrate verbs, the read included, are in the table). Representative client reads, GetSubstrateSettings among them, still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
+- **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return the exact pending refusal and expose one stop-deck question in client Hello; a fresh client Hello succeeds and the original pane remains running.
+- **Does not assert:** the confirmation dialog, persistence of its answer or the allowed-stop branch (control-plane/consent covers those).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/endpoint
+
+##### control-plane/endpoint/001 — Agent panes receive the restricted endpoint while a person's shell stays a client.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and a person's ordinary shell; no real agent.
+- **Asserts:** a fresh agent receives the agent endpoint; another spawn overwrites a supplied/replayed client attach address with the filename carrying -agent before the extension. That listener refuses a client-only read even from outside the daemon's panes. A client-started shell retains the client address and the client-only card list command typed into it succeeds.
+- **Does not assert:** restoring an on-disk snapshot across binary versions, named pipes, or hostile same-user filesystem access.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/endpoint/002 — Every Allowed request remains available through the agent endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes with one interrupted predecessor; no real agent.
+- **Asserts:** Hello, AgentCardCatalog, ListInterruptedWork, ShowInterrupted with a real interrupted item, ReloadSchedules and an attested AddressedMessage succeed through the agent endpoint; the addressed message reaches its recipient's inbox.
+- **Does not assert:** real-agent delivery or the separate OwnRefusal set's existing sentences.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/pty
+
+##### control-plane/pty/001 — A client-only command visibly refuses in an agent's attached terminal.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`), real TUI and vt100 grid.
+- **Agent:** synthetic Python pane executing the real CLI; no real agent.
+- **Asserts:** schedule run-now executed by the pane prints the exact shared refusal in the visible pane; the command fails and the daemon continues answering Hello.
+- **Does not assert:** confirmation UI (part B), voice controls or real-agent behavior (lane 2).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/origin
+
+##### control-plane/origin/001 — Exited connectors retain restricted authority after descriptor transfer.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with real fork, SCM_RIGHTS and waitpid; no real agent.
+- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent; a verified pane's shutdown gets the pending sentence, other requests and an Unverified shutdown get the standard refusal, target and daemon survive and no answer entry is stored. An outside person's accepted descriptor handoff can stop its victim.
+- **Does not assert:** the classification lookup table or mountinfo parser, a real pending confirmation (part B), pid reuse, or the Windows parent-lookup residual. The daemon pause is a test-owned process barrier, not a production hook.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/origin/002 — Hello classifies callers and force stop checks both listeners.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and a person's shell probe; no real agent.
+- **Asserts:** Hello reports agent for the pane on both listeners, client for an outside person and an ordinary shell pane on the client listener. Agent daemon stop --force fails with refusal on either address without stopping the daemon. A failed Hello or one delayed beyond the ten-second timeout exits nonzero with a kill hint before consent and after Keep, leaving the daemon alive and consent unchanged. With Allow stored, a normal agent force stop exits the daemon on either listener; an ordinary shell pane still stops its daemon without consent. Daemon exit is observed directly even if stopping it kills the reporting pane.
+- **Does not assert:** the consent UI, older CLIs, malformed Hello replies or direct signals.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/origin/003 — Outside callers on the agent endpoint cannot mutate interrupted work.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python dispatched agents and an outside harness process; no real agent.
+- **Asserts:** claimless ReclaimInterrupted, DismissInterrupted with all, RestoreInterrupted, StartOverInterrupted and SendSavedTask on the agent endpoint return their agent-caller refusal against genuine interrupted units or a held saved task. Interrupted items, restored panes, worktrees and inbox delivery remain unchanged. Identical requests on the client endpoint reclaim, dismiss, restore, start over or deliver the saved task successfully.
+- **Does not assert:** descriptor transfer, pid reuse, real-agent resumption or the shared client-only refusal (the interrupted-work verbs have their own refusal).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/lifecycle
+
+##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none; isolated daemon processes.
+- **Asserts:** a second daemon whose client path equals the first daemon's agent path, or whose derived agent path equals the first's client path, exits nonzero with AddrInUse naming the path and preserves the live socket's device/inode and authority. A hook path equal to the same daemon's derived agent path also refuses startup. A startup that fails on its agent endpoint after binding its client endpoint leaves no client socket behind.
+- **Does not assert:** simultaneous racing binds, late predecessor unlink, named pipes or an agent path equal to its own client path (the specified suffix derivation cannot produce that equality).
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/002 — Recovered listeners retain their caller classes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** unlinking the agent socket triggers recovery, whose rebound listener refuses a client-only read and reports agent to an outside caller. Unlinking the client socket likewise recovers a listener that reports client and serves client reads.
+- **Does not assert:** crash recovery during bind, concurrent recovery attempts or named pipes.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/003 — A fresh daemon on the same addresses rebinds both endpoint classes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none; explicit stop and relaunch of isolated daemon processes.
+- **Asserts:** after the original daemon exits, a fresh daemon on the same hook and client addresses serves client reads on its client listener and refuses them on its derived agent listener.
+- **Does not assert:** the Installed successor restart path, restored pane kind or replayed environments; this fixture disables automatic agent restoration.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/004 — A client path at the socket-address limit still starts, with a short agent endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** a daemon whose client socket path is exactly as long as `sun_path` allows starts and answers Hello; an agent pane is handed a short endpoint inside the per-user endpoint directory under the daemon's `TMPDIR`, within the limit, named `<16 hex>-agent.sock` or, where a long `TMPDIR` leaves no room for that, `<6 to 16 hex>.sock`, and that endpoint refuses a client-only read.
+- **Does not assert:** a per-user directory another user holds, or a `TMPDIR` so long that the fallback does not fit either.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/kind
+
+##### control-plane/kind/001 — Forced agent spawn paths stay restricted with shell commands.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** sh commands wrapping the synthetic Python probe, without agent hooks; dispatch explicitly declares its synthetic Claude type.
+- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs. PRD #2662: a person's plain `sh` started with Run in: Substrate (on the lane-1 direct agent host, `DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT=1`) is listed as placed in Substrate, writes no launch record and sees `UNREACHABLE_ATTACH_SOCKET` as its attach endpoint, while the same command started locally is recorded `person-shell` and sees the client endpoint. That the Substrate pane's kind is `Agent` is pinned in the fast tier (`agent_link::remote_pty::tests::a_pane_on_an_agent_host_is_spawned_as_an_agent_pane`), since nothing outside the daemon shows it.
+- **Does not assert:** a bare interactive sh dispatch (the existing dispatch policy refuses it), the TUI's full orchestration launch, real agents, persisted kind migration, or a real Substrate actor (`substrate/kind/001`).
+- **Platform coverage:** mac+linux.
+
+##### control-plane/kind/002 — A shell's displayed agent badge does not change its caller authority.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** a synthetic person shell reporting a Claude hook, and an orchestration shell; no real agent.
+- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge. An otherwise equivalent orchestration shell is restricted as Agent.
+- **Does not assert:** respawn, Start over, restore or kindless persisted-record migration.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/consent
+
+##### control-plane/consent/001 — Keep answers one shared question and tells waiting agents once.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes with genuine ancestry, no model.
+- **Asserts:** StopDaemon and KIND_SHUTDOWN share one pending request; Keep stores the answer, tells both waiting panes exactly once, and later attempts get the permanent refusal without another question.
+- **Does not assert:** the rendered dialog or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/002 — Allow enables guarded stop, binary shutdown and force on either endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane running the real CLI and wire probes.
+- **Asserts:** Allow is durable, tells the waiting pane once and permits the next guarded stop, binary shutdown or CLI --force through either endpoint to stop its fixture daemon.
+- **Does not assert:** older CLIs or direct signals.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/003 — Both answers survive a daemon restart.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic panes before and after restart.
+- **Asserts:** restarting on the same state root and socket retains each answer without a prompt or file rewrite; Keep still refuses a new pane's stop.
+- **Does not assert:** restored live processes or moving the endpoint.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/004 — Concurrent opposite answers select exactly one durable winner.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic waiting pane, two client threads.
+- **Asserts:** concurrent replies agree on the stored value, exactly one is marked already answered, the pane gets one notice, and stale replay or an unknown key cannot rewrite the store.
+- **Does not assert:** cross-process file-lock fault injection.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/005 — Corrupt or unwritable storage never grants permission.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane.
+- **Asserts:** invalid JSON or a directory occupying answers.json survives a failed Allow; authorization stays unset, the question stays pending and another stop is refused.
+- **Does not assert:** power-loss durability or a fault during directory fsync.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/006 — Shared state does not share permission across client sockets.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic panes in separate daemon processes.
+- **Asserts:** A and B share a state root; Allow on B writes only B's entry and A remains pending and refused.
+- **Does not assert:** moving the same daemon's endpoint.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/007 — Agents cannot answer their pending stop question.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with SCM_RIGHTS helper.
+- **Asserts:** a real pending request cannot be approved by an agent on either listener, or through an accepted or Unverified transferred descriptor; no answer entry appears.
+- **Does not assert:** direct same-user file edits, an accepted residual.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/008 — A hundred callers share one question and at most sixty-four notices.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** one hundred synthetic Python panes.
+- **Asserts:** repeated attempts do not consume waiter slots, all callers share a question and exactly sixty-four distinct callers receive the Keep notice once; all panes survive.
+- **Does not assert:** a hundred real agents or memory use.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/009 — Untrusted permission labels are sanitized before reaching clients.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), shared fixture `tests/fixtures/agent-permission-labels.json`.
+- **Agent:** synthetic Python pane with a learned hostile folder.
+- **Asserts:** a 4096-byte folder reaches the daemon verbatim, but pending Hello strips bidi, invisibles and C1 controls, cuts to ninety-six characters, the last an ellipsis, and preserves literal markup and escape-like text; pane name is bounded to sixty-four characters.
+- **Does not assert:** client-side rendering or a filesystem path with 4096 actual bytes.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/consent-render
+
+##### control-plane/consent-render/001 — The stop-deck question visibly focuses Keep or Let agents.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and insta snapshots.
+- **Agent:** none.
+- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, with black bold text on yellow.
+- **Does not assert:** input handling or stored permission (consent-tui and consent cover those).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/002 — Hostile labels leave the warning and choices visible at narrow width.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), shared hostile-label fixture, 60-column insta snapshot.
+- **Agent:** none.
+- **Asserts:** unsafe controls and direction characters disappear, cut labels end with an ellipsis inside their quotes on single rows, and the complete warning, both choices and key hints remain visible with a long folder.
+- **Does not assert:** daemon label transport (consent/009 and consent-tui/003 cover it).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/003 — In a short terminal the choices and key hints keep their rows.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
+- **Agent:** none.
+- **Asserts:** at 80 columns and 6 to 14 rows, both choices, the key hints and the pane row are drawn; at 8 rows the warning is cut and ends in an ellipsis.
+- **Does not assert:** a terminal too small for the whole question (consent-render/004 covers it), or input handling.
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/004 — A terminal too small for the whole question shows a notice instead.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
+- **Agent:** none.
+- **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable; at every width from 32 to 60 columns, coder and a long pane name with a long folder show whole labels or nonempty prefixes ending with an ellipsis inside their quotes, with both choices and the pane sentence's suffix visible, and coder stays whole where it fits.
+- **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/005 — A label its character budget cuts ends with one ellipsis at every width.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer, shared fixture `tests/fixtures/agent-permission-labels.json` (`budget_cases`).
+- **Agent:** none.
+- **Asserts:** for a pane name over sixty-four characters and a folder over ninety-six, at every width from 40 to 200 columns each quoted label ends with exactly one ellipsis, whether the budget or the row cut it, and is a prefix of the budget-cut label; some width draws each budget-cut label whole, as the fixture gives it.
+- **Does not assert:** the budget rule itself (the `a_label_cut_by_its_budget_ends_with_an_ellipsis` unit test in `src/agent_permissions.rs` and the desktop's `AgentPermissionDialog.test.tsx` read the same cases).
+- **Platform coverage:** all.
+
+#### control-plane/live
+
+##### control-plane/live/001 — Interactive Claude's stop command asks the person and leaves the deck running.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_control_plane_live.rs`), isolated HOME with imported credentials and seeded project trust.
+- **Agent:** real interactive Claude Code on Haiku, with Bash, Read and Write allowed.
+- **Asserts:** an inbox directive makes the agent run the actual deck stop CLI; the attached TUI displays the question, Keep dismisses it, a uniquely named sentinel contains the command's refusal, and the deck remains reachable before and after the answer.
+- **Does not assert:** a second stop or persistence across daemon restarts (synthetic consent tests cover those).
+- **Platform coverage:** mac+linux, developer credentials only, nowhere in CI.
+- **Cost note:** one short Haiku task plus the deck's answer notice.
+
+#### control-plane/consent-tui
+
+##### control-plane/consent-tui/001 — Keep in the visible TUI permanently refuses the agent's stop.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane driving the real daemon-stop CLI.
+- **Asserts:** the attached TUI displays the question, warning and both choices; armed k stores Keep, a later stop prints the permanent refusal in the pane and the connected deck has no new prompt.
+- **Does not assert:** pre-arm typing suppression or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent-tui/002 — Esc leaves the question unanswered and a later Allow stores consent.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane.
+- **Asserts:** armed Esc dismisses without storing, the next attempt shows the same pending question, and armed a stores Allow and closes it without stopping the daemon itself.
+- **Does not assert:** pre-arm typing suppression or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent-tui/003 — A hostile folder cannot push the warning or choices off screen.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`), shared hostile-label fixture.
+- **Agent:** synthetic Python pane with a learned 4096-byte folder.
+- **Asserts:** the folder is sanitized, at most ninety-six characters, quoted and confined to one row; title, pane line, the exact warning and both choices stay visible.
+- **Does not assert:** the standalone L1 renderer or the desktop dialog.
+- **Platform coverage:** mac+linux.
+
 ### Telemetry export (PRD #1741)
 
 #### telemetry/resources
@@ -258,9 +505,9 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** billing, exact token counts or a different agent/model.
 - **Platform coverage:** mac+linux when authenticated.
 
-##### telemetry/usage/008 — A child started from a parent pane keeps its usage under its own run id.
+##### telemetry/usage/008 — A child spawned with its parent's telemetry environment keeps its usage under its own run id.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_telemetry_usage.rs`).
-- **Agent:** offline Pi parent and child; parent requests the child through the real attach socket from inside its process.
+- **Agent:** offline Pi parent and child; a person's client starts the child through the real attach socket, supplying the parent's recorded telemetry environment in the spawn request. Dispatch has no spawn-env field, so it cannot carry the inherited values this regression checks.
 - **Asserts:** inherited usage-file and OTEL resource environment do not combine the runs; receiver spans have different run ids and separate model/aggregate token counts and estimated costs, each with completed termination.
 - **Does not assert:** work-item rollups, real-agent tool invocation or orchestration role accounting.
 - **Platform coverage:** mac+linux.
@@ -7240,6 +7487,13 @@ without depending on the config struct API.
 - **Does not assert:** a real second uid (the bind supplies the ownership); an older build's client against the relocated daemon (PR #1349 recorded a manual run with v0.42.0, through #1211's alias, which #1213 has since removed); the desktop app's lazy-spawn, which does not relocate; macOS, where the per-user `$TMPDIR` is not world-writable and the squat is not reachable. **Skips** (prints `SKIP:` and returns) where `bwrap` is missing or cannot create its namespace, which includes CI runners that restrict unprivileged user namespaces.
 - **Platform coverage:** linux (bubblewrap).
 
+##### error/socket/015 — A client socket path at the address limit still starts a deck when the per-uid directory is taken: its short agent endpoint goes into the deck's relocated directory.
+- **Layer:** L2 (headless: the real `dot-agent-deck daemon serve` inside a bubblewrap mount namespace, driven from the test process over its explicit client endpoint — no PTY).
+- **Agent:** none (an `sh` stand-in pane that writes the `DOT_AGENT_DECK_ATTACH_SOCKET` it was handed to a file).
+- **Asserts:** with a root-owned directory read-only-bound over `<isolated TMPDIR>/dot-agent-deck-<uid>` (so it reads as another user's), explicit hook and client overrides, and a client path in a directory of the test's own exactly 107 bytes long (so its `-agent` sibling would not fit), the daemon starts and answers a `Hello` on the client endpoint; an agent pane it spawns is handed an agent endpoint inside `<TMPDIR>/dot-agent-deck-<uid>.<16 hex>`, at most 107 bytes long; that endpoint answers `ListOutcomes` with the agent set's refusal (`CLIENT_ONLY_REFUSED_FROM_AGENT`), so it is the agent listener; nothing is created inside the taken name. PR #2733 review (Qodo, inline 4840424281): before the fix the agent endpoint's short fallback went into the taken directory, the agent bind failed and the deck exited.
+- **Does not assert:** a real second uid (the bind supplies the ownership); recovery or a restarted daemon on the relocated agent path (the daemon carries the path it resolved at startup to both, which `control-plane/lifecycle/002` and `003` cover on an unrelocated deck); macOS, where the per-user `$TMPDIR` is not world-writable and the squat is not reachable. **Skips** (prints `SKIP:` and returns) where `bwrap` is missing or cannot create its namespace.
+- **Platform coverage:** linux (bubblewrap).
+
 #### error/config
 
 ##### error/config/001 — `.dot-agent-deck.toml` with an invalid regex makes the new-pane form refuse the mode and surface a status-line message.
@@ -8706,6 +8960,7 @@ without depending on the config struct API.
 #### dispatch/close-verb
 
 ##### dispatch/close-verb/001 — A completed single unit closes from its dispatcher's environment; its worktree is removed and its branch kept.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python dispatchers. A dispatcher closes its own completed unit through the agent endpoint while another dispatcher's unit stays live.
 - **Layer:** L2 synthetic, lane 1, real CLI/daemon with an attached `TuiDeck` (`tests/e2e_close_verb.rs`).
 - **Agent:** none — identity-recording probes that emit a synthetic `SessionStart` and exec `cat`, using their own minted pane capabilities under the default provenance policy.
 - **Asserts:** attested `work-done --done` is posted to the caller's inbox; `close <name>` exits 0 and says `closed`; the unit disappears from `ListAgents`, its clean worktree is removed before the reply, its branch remains and the dispatcher remains registered.
@@ -8724,6 +8979,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux.
 
 ##### dispatch/close-verb/004 — A sibling dispatcher cannot close another dispatcher's unit, including with force.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. Another dispatcher's unit remains refused; a claimless close from genuine agent ancestry on either endpoint uses CLOSE_REFUSED_NO_CLAIM_FROM_AGENT with NotAttested and preserves the named live pane.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_close_verb.rs`).
 - **Agent:** none — distinct live caller panes with their own minted agent identities and tokens.
 - **Asserts:** the sibling's requests exit 1 with JSON `refused` / `not-your-unit`; the unit and both dispatchers remain registered.
@@ -8858,6 +9114,7 @@ without depending on the config struct API.
 #### orchestration/roles
 
 ##### orchestration/roles/001 — Discover orchestrators and workers across folders through the roles CLI.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. On both endpoints raw ListAgents omits a random secret from an ended role's screen and serializes only allowlisted response and record keys, while the person's listing carries the secret and live prompt. Text and JSON roles retain agent names, the folder field used by tag-release cleanup, and orchestration_roles used by daemon stop's #770 read.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_001_lists_seats_and_filters`).
 - **Agent:** none; identity-recording Python probes emit synthetic Claude SessionStart hooks and wait in cat.
 - **Asserts:** text headers and seat markers, standalone dashes, JSON keys and values, folder filtering and its intersection with the orchestration name across two same-named teams in distinct folders.
@@ -8903,6 +9160,7 @@ without depending on the config struct API.
 - **Does not assert:** agent model parity, reply delivery or concurrent real-agent routing isolation.
 
 ##### orchestration/address/006 — `--name` and `--pane` reach one of two standalone agents in a folder; the reply names its sender.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant on each attach endpoint, resolves a standalone recipient by its folder and delivers the message.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_inbox_send_by_name.rs`, `orchestration_address_006_name_and_pane_reach_one_of_two_standalone_agents`).
 - **Agent:** none; identity-recording Python probes that emit a synthetic Claude SessionStart hook and wait in cat.
 - **Asserts:** with a caller, `dispatcher` and `observability` open as standalone agents in one folder, `inbox send --folder` is refused as ambiguous, naming both panes and `--name`; `--folder … --name dispatcher` and `--pane <observability>` each deliver to that agent alone; an unknown `--name` is refused and delivers nothing; `roles --json --name dispatcher` lists only the dispatcher; the reply command the deck wrote into the dispatcher's message carries `--name=caller`, and running it from the dispatcher's pane delivers to the caller alone.
@@ -10394,11 +10652,11 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 #### antigravity/live
 
-##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible Working and Idle status.
+##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible tool activity and Idle status.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
 - **Agent:** real interactive `agy`, default `gemini-4-hydrogen-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
-- **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt and goes Working then Idle.
-- **Does not assert:** the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
+- **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt, a nonzero completed-tool count in its bottom border, and final Idle status.
+- **Does not assert:** catching a transient Working title between grid polls, the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
 
 ##### antigravity/live/002 — A real Antigravity worker receives a delegated task and reports completion.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
@@ -17069,6 +17327,7 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 #### agent-report/cli
 
 ##### agent-report/cli/001 — An agent's published card is listed with what the deck computed.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. A real in-pane card publish --field uses the agent endpoint's catalog to publish a number rather than fallback text.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** two synthetic routing stand-ins; no real agent.
 - **Asserts:** with a user catalog adding an always-offered `explain` action, `card publish --file` from a pane (waiting status, a catalog and a custom field, a question, a custom action) exits 0 printing `Card published (revision N).`; `card list` shows the card with `report.source == "agent"`, reasons `["question","waiting"]`, the catalog field's resolved label/type/placement and the custom field's `custom`/`detail` defaults, the question's option actions with the deck-composed prompt, each action's `prompt_source` (`agent` for the deck-composed answer, which quotes the agent's question and label, and for an option's own prompt and the custom action, `catalog` for `explain`, null for `reply`), that user-configured `explain`, the custom action and the deck actions in the contract's order, `close-keep-worktree` omitted without a worktree, and `primary_action_id` on the first option; the second pane's card has `report: null`; `--json` prints the key and a higher revision.
@@ -19671,6 +19930,24 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the agent's own output, which the dialog does not show; a real daemon (`desktop/add-deck/012`); a webview that throttles its timers.
 - **Platform coverage:** jsdom on Node.
 
+## Desktop agent permissions (webview)
+
+These Vitest contracts live outside the Rust `#[spec]` scanner and are named by their test titles in `desktop/src/lib/agent-permission-voice.test.ts`.
+
+##### desktop/control-plane/001 — Both stop-permission choices have callable voice actions.
+- **Layer:** Vitest contract (`desktop/src/lib/agent-permission-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** both design-named command rows exist, require a dialog and resolve to voice-enabled registry functions.
+- **Does not assert:** button dispatch, native model resolution or dialog rendering.
+- **Platform coverage:** desktop JavaScript runner.
+
+##### desktop/control-plane/002 — Bare stop and close cannot answer the permission question.
+- **Layer:** Vitest contract (`desktop/src/lib/agent-permission-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** each consent row carries a conjunctive object guard that bare stop and close do not satisfy, and its words name the deck and agents.
+- **Does not assert:** live model interpretation or native table parsing.
+- **Platform coverage:** desktop JavaScript runner.
+
 ## Desktop native driver scenarios
 
 These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[spec]` scanner, and run in CI's advisory `desktop-driver` job. `docs/develop/desktop-gui.md` ("The driver tier") describes the harness.
@@ -20581,10 +20858,10 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a cluster other than KinD, an exec-plugin kubeconfig, a token file, starting any actor (M2), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
 - **Platform coverage:** linux (a developer's machine with the KinD cluster).
 
-##### substrate/check/004 — An agent's pane cannot test or change the deck's Substrate connection.
+##### substrate/check/004 — An agent's pane cannot test, change or read the deck's Substrate connection.
 - **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` with the request-origin lookups replaced, no daemon process and no cluster.
 - **Agent:** none.
-- **Asserts:** a sender the daemon cannot place as a person has `test-substrate-connection` refused with `SUBSTRATE_TEST_AGENT_REFUSAL` and no report, and `set-substrate-setting` refused, before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
+- **Asserts:** a sender the daemon cannot place as a person (PRD #1886's `Unverified` caller) has `test-substrate-connection` refused with PRD #1886's `CLIENT_ONLY_REFUSED_FROM_AGENT` and no report, and `set-substrate-setting` and `get-substrate-settings` refused with the same sentence (no settings in the reply), before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
 - **Platform coverage:** mac+linux.
 

@@ -473,6 +473,9 @@ export function useDeckRuntime(): DeckRuntimeState {
   const projectRoleCommandsSupport = useMemo(() => (typeof bridge.projectRoleCommandsSupport === "function" ? (deckId: string) => bridge.projectRoleCommandsSupport!(deckId) : undefined), [bridge]);
   const setProjectRoleCommands = useMemo(() => (typeof bridge.setProjectRoleCommands === "function" ? (target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]) => bridge.setProjectRoleCommands!(target, expectedRevision, roles) : undefined), [bridge]);
   const denyTrustRequest = useMemo(() => (typeof bridge.denyTrustRequest === "function" ? (deckId: string, id: number, digest: string) => bridge.denyTrustRequest!(deckId, id, digest) : undefined), [bridge]);
+  /* PRD #1886 part B. */
+  const answerAgentPermission = useMemo(() => (typeof bridge.answerAgentPermission === "function" ? (deckId: string, requestId: string, allow: boolean) => bridge.answerAgentPermission!(deckId, requestId, allow) : undefined), [bridge]);
+  const declareAgentPermissionDialog = useMemo(() => (typeof bridge.declareAgentPermissionDialog === "function" ? (open: boolean) => bridge.declareAgentPermissionDialog!(open) : undefined), [bridge]);
   // PRD #2174: the star reminder. A bridge without the calls (some test
   // doubles) leaves both absent, and the app never shows the reminder.
   const starPromptLaunch = useMemo(() => (typeof bridge.starPromptLaunch === "function" ? () => bridge.starPromptLaunch!() : undefined), [bridge]);
@@ -910,6 +913,8 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(projectRoleCommandsSupport ? { projectRoleCommandsSupport } : {}),
     ...(setProjectRoleCommands ? { setProjectRoleCommands } : {}),
     ...(denyTrustRequest ? { denyTrustRequest } : {}),
+    ...(answerAgentPermission ? { answerAgentPermission } : {}),
+    ...(declareAgentPermissionDialog ? { declareAgentPermissionDialog } : {}),
     ...(starPromptLaunch ? { starPromptLaunch } : {}),
     ...(starPromptChoose ? { starPromptChoose } : {}),
     ...(openInstallDocs ? { openInstallDocs } : {}),

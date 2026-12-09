@@ -610,6 +610,8 @@ mod tests {
                 "run_new_agent_in_substrate".to_string(),
                 "run_new_agent_locally".to_string(),
                 "approve_project_commands".to_string(),
+                "keep_deck_stop_to_me".to_string(),
+                "let_agents_stop_deck".to_string(),
                 "show_approval_request".to_string(),
                 "star_repo".to_string(),
                 "remind_star_later".to_string(),
@@ -778,6 +780,8 @@ mod tests {
                 "run_new_agent_in_substrate",
                 "run_new_agent_locally",
                 "approve_project_commands",
+                "keep_deck_stop_to_me",
+                "let_agents_stop_deck",
                 "show_approval_request",
                 "star_repo",
                 "remind_star_later",
@@ -1065,6 +1069,10 @@ mod tests {
                 // PRD #1885: callable where its dialog opens; the app answers
                 // that nothing is waiting when no review is open.
                 ("approve_project_commands".to_string(), true),
+                // PRD #1886: the stop-deck question's answers `require` the
+                // question on screen, and none is declared here.
+                ("keep_deck_stop_to_me".to_string(), false),
+                ("let_agents_stop_deck".to_string(), false),
                 // Issue #2511: the "approval waiting" marker's click; the app
                 // answers that none is waiting when none is.
                 ("show_approval_request".to_string(), true),
@@ -1202,6 +1210,8 @@ mod tests {
                 ("run_new_agent_in_substrate".to_string(), false),
                 ("run_new_agent_locally".to_string(), false),
                 ("approve_project_commands".to_string(), true),
+                ("keep_deck_stop_to_me".to_string(), false),
+                ("let_agents_stop_deck".to_string(), false),
                 // Issue #2511: the "approval waiting" marker's click; the app
                 // answers that none is waiting when none is.
                 ("show_approval_request".to_string(), true),
@@ -1342,6 +1352,8 @@ mod tests {
                 // PRD #1885 / issue #2511: a review the deck asked for opens
                 // over the pane once the user asks for it from the marker.
                 ("approve_project_commands".to_string(), true),
+                ("keep_deck_stop_to_me".to_string(), false),
+                ("let_agents_stop_deck".to_string(), false),
                 ("show_approval_request".to_string(), true),
                 ("star_repo".to_string(), true),
                 ("remind_star_later".to_string(), true),

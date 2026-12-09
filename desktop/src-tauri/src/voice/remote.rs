@@ -893,6 +893,8 @@ mod tests {
                 "run_new_agent_in_substrate",
                 "run_new_agent_locally",
                 "approve_project_commands",
+                "keep_deck_stop_to_me",
+                "let_agents_stop_deck",
                 "show_approval_request",
                 "star_repo",
                 "remind_star_later",

@@ -712,6 +712,41 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "agent-permission-prompt",
+        description: "The one-time Let agents stop the deck? question an agent's daemon stop raised, in both clients: the pane and folder that asked, the warning, and Keep it to me (focused) beside Let agents stop the deck (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-too-small",
+        description: "The TUI's Let agents stop the deck? question in a terminal shrunk to 40 columns by 6 rows, too small for its labels, both choices and the key hints: the Enlarge the terminal to answer. notice and Esc decide later instead of a partial question (PR #2733 audit P2).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "agent-permission-long-labels",
+        description: "The desktop's Let agents stop the deck? question from a pane whose name and folder are as long as it shows, in wide characters: the deck line, each label cut on its own line, and the warning and both choices in place (PRD #1886).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-small-window",
+        description: "The desktop's Let agents stop the deck? question in the smallest window the app allows, 1024 by 680, at zoom 3.0 (341 by 226 CSS pixels): the compact layout shows the deck, pane and folder lines and both choices whole, the choices after the lines rather than over them, with Keep it to me focused (PR #2733 audit P2).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-kept",
+        description: "Right after Keep it to me (`k`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying stopping the deck stays with the user (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-allow-focused",
+        description: "The Let agents stop the deck? question after `Tab`, in both clients: Let agents stop the deck has the focus, not yet chosen (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-allowed",
+        description: "Right after Let agents stop the deck (`a`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying agents may now stop the deck (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "live-rename-entry",
         description: "A sandbox agent named Checkout review on the TUI dashboard, with the footer's [Rename r] before any rename (PR #2660).",
         clients: &[Client::Tui],

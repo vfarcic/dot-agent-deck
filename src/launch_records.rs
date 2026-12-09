@@ -199,6 +199,13 @@ pub struct LaunchRecord {
     /// older reader ignores it, and a team without it is not brought back).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<RoleSeat>,
+    /// PRD #1886 (design 2.3): the kind of pane the spawn path fixed, so a
+    /// restore brings the pane back as the same kind. Absent from every record
+    /// written before it existed (still schema v1: an older reader ignores
+    /// it); such a record is classified once from its frozen spawn-time fields
+    /// ([`crate::control_plane::PaneKind::migrate`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_kind: Option<crate::control_plane::PaneKind>,
 }
 
 /// PR #2660 fix20: a directory's device and inode numbers, as
@@ -1023,6 +1030,7 @@ mod tests {
 
     fn record(work: &WorkId, agent: u64, ts_ms: u64) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
             v: SCHEMA_VERSION,
             work: work.clone(),
             attempt: AttemptId::new("0123abcd", agent).unwrap(),

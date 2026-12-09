@@ -350,6 +350,14 @@ fn host_env(host: &Host) -> Vec<(String, String)> {
             crate::platform::paths::DOT_AGENT_DECK_EXE.to_string(),
             lossy(&host.options.exe),
         ),
+        // PRD #1886 decided that an agent's pane gets the daemon's AGENT
+        // endpoint rather than the client one. An agent in an actor gets
+        // neither, deliberately: it reaches the deck only through the hook
+        // relay, which carries its status events and refuses every other
+        // message, and the deck's verbs from an actor (`close`, `inbox send`,
+        // `roles`, `daemon stop`) are orchestration from actors, PRD #2662
+        // M3's ground. Until M3 carries the agent endpoint across the link,
+        // this stays unreachable.
         (
             "DOT_AGENT_DECK_ATTACH_SOCKET".to_string(),
             crate::agent_pty::UNREACHABLE_ATTACH_SOCKET.to_string(),

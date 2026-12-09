@@ -187,7 +187,26 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
             // Reset backoff on a successful subscribe (and resync).
             delay = config.initial_delay;
             seed_hook_binary_notices(&client, &state).await;
-            seed_trust_requests(&client, &state).await;
+            // PRD #1886 part B: the "Let agents stop the deck?" question is
+            // seeded with the trust requests, from the same `Hello`, and a
+            // daemon that asks it is held a watch telling it this TUI can ask
+            // it, for as long as this stream is open.
+            //
+            // Review (Qodo 9): a seed that failed (timed out, or errored) is
+            // not a daemon that does not ask: the watch is held anyway (it
+            // checks the daemon's capability itself), and the seed is retried
+            // until one is answered, so a question already pending reaches
+            // this TUI without waiting for another broadcast.
+            let seeded = seed_trust_requests(&client, &state).await;
+            let _permission_watch = (seeded != PermissionSeed::Unsupported)
+                .then(|| AbortOnDrop(tokio::spawn(hold_agent_permission_watch(client.clone()))));
+            let _permission_reseed = (seeded == PermissionSeed::Failed).then(|| {
+                AbortOnDrop(tokio::spawn(reseed_agent_permissions(
+                    client.clone(),
+                    Arc::clone(&state),
+                    PERMISSION_RESEED_EVERY,
+                )))
+            });
             // PRD #2119: keep the Generate / Update labels current while
             // this stream is open; dropped (and so stopped) with it.
             let _refresh = config.project_config_refresh.map(|every| {
@@ -251,6 +270,11 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     // changed. The render loop shows the review for one.
                     Ok(Some(BroadcastMsg::TrustRequests(list))) => {
                         state.write().await.apply_trust_requests(list);
+                    }
+                    // PRD #1886 part B: the one-time stop question was raised
+                    // or answered. The render loop shows or closes it.
+                    Ok(Some(BroadcastMsg::AgentPermissions(permissions))) => {
+                        state.write().await.apply_agent_permissions(permissions);
                     }
                     // Issue #1965: an orchestration role's agent exited. The
                     // render loop puts why on the role's card.
@@ -431,12 +455,78 @@ const HOOK_NOTICE_SEED_TIMEOUT: Duration = Duration::from_secs(2);
 /// its revision: after a reconnect it may be a restarted daemon counting from
 /// zero. A daemon that does not answer in time, or does not raise requests,
 /// leaves none shown.
-async fn seed_trust_requests(client: &DaemonClient, state: &SharedState) {
-    let list = match tokio::time::timeout(HOOK_NOTICE_SEED_TIMEOUT, client.trust_requests()).await {
-        Ok(Ok(list)) => list,
-        Ok(Err(_)) | Err(_) => None,
-    };
-    state.write().await.trust_requests = list;
+async fn seed_trust_requests(client: &DaemonClient, state: &SharedState) -> PermissionSeed {
+    let (list, permissions, seeded) =
+        match tokio::time::timeout(HOOK_NOTICE_SEED_TIMEOUT, client.request_seeds()).await {
+            Ok(Ok((list, permissions))) => {
+                let seeded = if permissions.is_some() {
+                    PermissionSeed::Supported
+                } else {
+                    PermissionSeed::Unsupported
+                };
+                (list, permissions, seeded)
+            }
+            Ok(Err(_)) | Err(_) => (None, None, PermissionSeed::Failed),
+        };
+    // PRD #1886 part B: the stop question's state rides the same `Hello` and
+    // is replaced the same way.
+    let mut state = state.write().await;
+    state.trust_requests = list;
+    state.agent_permissions = permissions;
+    seeded
+}
+
+/// What [`seed_trust_requests`] learned about the daemon's stop question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PermissionSeed {
+    /// The daemon answered and asks the question; its state is held.
+    Supported,
+    /// The daemon answered without the capability: it never asks.
+    Unsupported,
+    /// No answer (a timeout or an error): nothing is known yet.
+    Failed,
+}
+
+/// How often [`reseed_agent_permissions`] asks again.
+const PERMISSION_RESEED_EVERY: Duration = Duration::from_secs(2);
+
+/// PRD #1886 review (Qodo 9): after a failed seed, ask the daemon's `Hello`
+/// again every `every` until one is answered, and apply what it carries the
+/// way a broadcast is applied (the newer revision wins), so a broadcast that
+/// arrived on the open stream meanwhile is not overwritten by an older seed.
+/// Ends once answered; the stream's own end aborts it.
+async fn reseed_agent_permissions(client: DaemonClient, state: SharedState, every: Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let Ok(Ok((list, permissions))) =
+            tokio::time::timeout(HOOK_NOTICE_SEED_TIMEOUT, client.request_seeds()).await
+        else {
+            continue;
+        };
+        let mut state = state.write().await;
+        if let Some(list) = list {
+            state.apply_trust_requests(list);
+        }
+        if let Some(permissions) = permissions {
+            state.apply_agent_permissions(permissions);
+        }
+        return;
+    }
+}
+
+/// PRD #1886 part B: hold a watch on the daemon's agent permissions while the
+/// event stream that spawned this is open, so the daemon tells an agent that
+/// asks to stop it that the person has been asked. Opened again after the
+/// daemon closes it; ends when the daemon does not support it.
+async fn hold_agent_permission_watch(client: DaemonClient) {
+    loop {
+        match client.watch_agent_permissions().await {
+            Ok(crate::daemon_client::GatedQuery::Answered(mut watch)) => watch.closed().await,
+            Ok(crate::daemon_client::GatedQuery::Unsupported) => return,
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 async fn seed_hook_binary_notices(client: &DaemonClient, state: &SharedState) {
@@ -1368,6 +1458,119 @@ mod tests {
                 server.await.unwrap();
             }
         }
+    }
+
+    /// PRD #1886 review (Qodo 9): a stop question already pending when the
+    /// TUI subscribes reaches it even when the first seed times out. The seed
+    /// reads as failed (not as a daemon that never asks), the retry picks the
+    /// pending question up, and a newer broadcast that arrived meanwhile is not
+    /// overwritten by the older seed. A daemon that answers without the
+    /// capability reads as unsupported.
+    #[tokio::test]
+    async fn a_timed_out_permission_seed_is_retried_and_keeps_a_newer_broadcast() {
+        use crate::agent_permissions::{AgentPermissionRequest, AgentPermissionState};
+        use crate::control_plane::PermissionKey;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("seed.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let hellos = Arc::new(AtomicUsize::new(0));
+        let pending = AgentPermissionRequest {
+            request_id: "req-1".into(),
+            key: PermissionKey::StopDeck,
+            pane_id: "pane-1".into(),
+            pane_name: "worker".into(),
+            folder: "/work".into(),
+            asked_at: "2026-12-08T00:00:00Z".into(),
+        };
+        let server = tokio::spawn({
+            let (hellos, pending) = (Arc::clone(&hellos), pending.clone());
+            async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let n = hellos.fetch_add(1, Ordering::SeqCst);
+                    let pending = pending.clone();
+                    tokio::spawn(async move {
+                        let (mut rd, mut wr) = stream.into_split();
+                        let _ = read_frame(&mut rd).await;
+                        if n == 0 {
+                            // The first seed is never answered.
+                            let _ = read_frame(&mut rd).await;
+                            return;
+                        }
+                        let mut resp = AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                        resp.agent_permission_revision = Some(3);
+                        resp.agent_permission_requests = Some(vec![pending]);
+                        let resp = serde_json::to_vec(&resp).unwrap();
+                        write_frame(&mut wr, KIND_RESP, &resp).await.unwrap();
+                    });
+                }
+            }
+        });
+        let client = DaemonClient::new(socket.clone());
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        assert_eq!(
+            seed_trust_requests(&client, &state).await,
+            PermissionSeed::Failed,
+            "a seed that timed out is a failure, not a daemon that never asks"
+        );
+        assert!(state.read().await.agent_permissions.is_none());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            reseed_agent_permissions(
+                client.clone(),
+                Arc::clone(&state),
+                Duration::from_millis(20),
+            ),
+        )
+        .await
+        .expect("the retry is answered");
+        let held = state
+            .read()
+            .await
+            .agent_permissions
+            .clone()
+            .expect("seeded");
+        assert_eq!(held.revision, 3);
+        assert_eq!(
+            held.requests.len(),
+            1,
+            "the pending question reached the TUI"
+        );
+        assert_eq!(held.requests[0].request_id, "req-1");
+
+        // A broadcast newer than the retry's answer is kept.
+        let newer = AgentPermissionState {
+            revision: 7,
+            permissions: Vec::new(),
+            requests: Vec::new(),
+        };
+        state.write().await.agent_permissions = Some(newer.clone());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            reseed_agent_permissions(client, Arc::clone(&state), Duration::from_millis(20)),
+        )
+        .await
+        .expect("the retry is answered");
+        assert_eq!(state.read().await.agent_permissions, Some(newer));
+        server.abort();
+
+        // A daemon that answers without the capability does not ask.
+        let socket = dir.path().join("old.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let old = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut rd, mut wr) = stream.into_split();
+            let _ = read_frame(&mut rd).await;
+            let resp = serde_json::to_vec(&AttachResponse::hello(PROTOCOL_VERSION)).unwrap();
+            write_frame(&mut wr, KIND_RESP, &resp).await.unwrap();
+        });
+        assert_eq!(
+            seed_trust_requests(&DaemonClient::new(socket), &state).await,
+            PermissionSeed::Unsupported
+        );
+        old.await.unwrap();
     }
 
     /// Qodo on #1577: a daemon that is down while the subscriber retries fails

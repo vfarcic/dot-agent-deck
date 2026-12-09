@@ -40,6 +40,7 @@
 //! code. M7 gave part of it one — `lib.rs`'s four `desktop_voice_*` commands
 //! are what the panel will call.
 
+pub mod agent_permission_dialog;
 pub mod capture;
 pub mod chain;
 pub mod choice;

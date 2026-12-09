@@ -318,15 +318,23 @@ pub enum Requirement {
     /// anything in this build." Held to this, such a pick is not callable and
     /// `unavailable_redirects` hands it to the start the words asked for.
     NewAgentDialogClosed,
+    /// The "Let agents stop the deck?" question is on screen (PRD #1886), so
+    /// its two answers can be spoken. Declared by the dialog itself through
+    /// [`super::agent_permission_dialog`] rather than with each utterance: the
+    /// question can open between two utterances on any screen, and its answers
+    /// are the only rows that need it. The webview's action also refuses when
+    /// no question is showing, so a stale declaration answers nothing.
+    AgentPermissionDialog,
 }
 
 impl Requirement {
-    pub const ALL: [Requirement; 5] = [
+    pub const ALL: [Requirement; 6] = [
         Requirement::DirectoryListing,
         Requirement::ParentDirectory,
         Requirement::NewAgentForm,
         Requirement::NewAgentDialog,
         Requirement::NewAgentDialogClosed,
+        Requirement::AgentPermissionDialog,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -336,6 +344,7 @@ impl Requirement {
             Requirement::NewAgentForm => "new_agent_form",
             Requirement::NewAgentDialog => "new_agent_dialog",
             Requirement::NewAgentDialogClosed => "new_agent_dialog_closed",
+            Requirement::AgentPermissionDialog => "agent_permission_dialog",
         }
     }
 
@@ -353,6 +362,9 @@ impl Requirement {
             Requirement::NewAgentForm => "while the New agent form is open",
             Requirement::NewAgentDialog => "while the New agent dialog is open",
             Requirement::NewAgentDialogClosed => "while the New agent dialog is closed",
+            Requirement::AgentPermissionDialog => {
+                "while the deck is asking whether agents may stop it"
+            }
         }
     }
 
@@ -368,6 +380,7 @@ impl Requirement {
             Requirement::NewAgentForm => new_agent.is_some_and(|dialog| dialog.form.is_some()),
             Requirement::NewAgentDialog => new_agent.is_some(),
             Requirement::NewAgentDialogClosed => new_agent.is_none(),
+            Requirement::AgentPermissionDialog => super::agent_permission_dialog::shown(),
         }
     }
 
@@ -392,7 +405,9 @@ impl Requirement {
             Requirement::NewAgentForm
             | Requirement::NewAgentDialog
             | Requirement::NewAgentDialogClosed => true,
-            Requirement::DirectoryListing | Requirement::ParentDirectory => false,
+            Requirement::DirectoryListing
+            | Requirement::ParentDirectory
+            | Requirement::AgentPermissionDialog => false,
         }
     }
 }
@@ -1591,6 +1606,18 @@ mod tests {
                     "approveProjectCommands",
                     vec!["deck", "overview", "agent", "pull_request"],
                 ),
+                // PRD #1886: the stop-deck question's two answers, on every
+                // screen it opens over.
+                (
+                    "keep_deck_stop_to_me",
+                    "keepDeckStopToMe",
+                    vec!["deck", "overview", "agent", "pull_request"],
+                ),
+                (
+                    "let_agents_stop_deck",
+                    "letAgentsStopDeck",
+                    vec!["deck", "overview", "agent", "pull_request"],
+                ),
                 // Issue #2511: the "approval waiting" marker's click.
                 (
                     "show_approval_request",
@@ -2654,6 +2681,10 @@ mod tests {
                 // Issue #2511: the "approval waiting" marker shows over every
                 // screen, and the review it opens is answered where it opens.
                 "approve_project_commands",
+                // PRD #1886: the stop-deck question opens over every screen,
+                // and its answers run only while it shows.
+                "keep_deck_stop_to_me",
+                "let_agents_stop_deck",
                 "show_approval_request"
             ]
         );
@@ -3594,8 +3625,10 @@ mod tests {
     /// `close_orchestration`, the row that stops several agents at once, whose
     /// verbs are also the words a user closes a view with, and PRD #1885's
     /// `approve_project_commands`, which approves project commands only when
-    /// the user said "approve", and issue #2148's `cancel_inbox_message`,
-    /// which cancels a deck message only when the user said "message".
+    /// the user said "approve", PRD #1886's two answers to the stop-deck
+    /// question, which answer only when the answer was said, and issue #2148's
+    /// `cancel_inbox_message`, which cancels a deck message only when the user
+    /// said "message".
     #[test]
     fn voice_table_conjunctive_rows_are_the_deliberate_set() {
         let conjunctive: Vec<(&str, Vec<&str>)> = super::table()
@@ -3616,6 +3649,11 @@ mod tests {
                 // "go ahead") is `start_new_agent`'s and must not approve
                 // project commands.
                 ("approve_project_commands", vec!["approve"]),
+                // PRD #1886: the stop-deck question's answers. A bare "stop"
+                // is `stop_agent`'s and a bare "close" dismisses the question
+                // unanswered, so each answer must be said.
+                ("keep_deck_stop_to_me", vec!["keep", "only me", "myself"]),
+                ("let_agents_stop_deck", vec!["let", "allow"]),
                 (
                     "close_orchestration",
                     vec![

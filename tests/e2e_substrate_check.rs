@@ -364,16 +364,17 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
 
 /// Scenario: serve the attach protocol with a settings file whose kubeconfig
 /// runs an exec credential plugin that leaves a marker file, then ask for the
-/// connection check and a settings change as a process the daemon places in
-/// an agent's pane (or cannot place): both are refused with the daemon's
-/// reason, the plugin never runs and the file is unchanged. The same check
-/// asked as a person runs, and the plugin's marker appears.
+/// connection check, a settings change and a settings read as a process the
+/// daemon cannot place (as an agent's pane that hid itself would be): all
+/// three are refused with PRD #1886's client-only refusal, the plugin never
+/// runs and the file is unchanged. The same check asked as a person runs, and
+/// the plugin's marker appears.
 #[spec("substrate/check/004")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
     use dot_agent_deck::agent_pty::AgentPtyRegistry;
     use dot_agent_deck::daemon_protocol::{
-        KIND_REQ, KIND_RESP, SUBSTRATE_TEST_AGENT_REFUSAL, read_frame, serve_attach, write_frame,
+        CLIENT_ONLY_REFUSED_FROM_AGENT, KIND_REQ, KIND_RESP, read_frame, serve_attach, write_frame,
     };
     use dot_agent_deck::platform::ipc::{IpcListener, IpcStream};
     use dot_agent_deck::request_origin::{Lookups, test_lookups};
@@ -435,7 +436,8 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             }
         } else {
             // A sender whose ancestry cannot be read, as an agent's pane
-            // that hid itself would be: refused like a pane.
+            // that hid itself would be: PRD #1886 classes it `Unverified`,
+            // which its gate refuses like an agent's pane.
             Lookups {
                 session_of: |_| None,
                 parent_of: |_| None,
@@ -456,7 +458,7 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             assert!(marker.exists(), "a person's check ran the plugin: {tested}");
         } else {
             assert_eq!(tested["ok"], false, "{tested}");
-            assert_eq!(tested["error"], SUBSTRATE_TEST_AGENT_REFUSAL);
+            assert_eq!(tested["error"], CLIENT_ONLY_REFUSED_FROM_AGENT);
             assert!(tested.get("substrate_test").is_none(), "{tested}");
             let set = ask(
                 &endpoint,
@@ -464,13 +466,11 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             )
             .await;
             assert_eq!(set["ok"], false, "{set}");
-            assert!(
-                set["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("an agent cannot change"),
-                "{set}"
-            );
+            assert_eq!(set["error"], CLIENT_ONLY_REFUSED_FROM_AGENT, "{set}");
+            let read = ask(&endpoint, json!({"op": "get-substrate-settings"})).await;
+            assert_eq!(read["ok"], false, "{read}");
+            assert_eq!(read["error"], CLIENT_ONLY_REFUSED_FROM_AGENT, "{read}");
+            assert!(read.get("substrate_settings").is_none(), "{read}");
             assert!(!marker.exists(), "an agent's request ran the exec plugin");
             assert_eq!(std::fs::read_to_string(&settings).unwrap(), stored);
         }

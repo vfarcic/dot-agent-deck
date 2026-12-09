@@ -1812,6 +1812,9 @@ fn spawn_one(
         agent_type: agent_type.or_else(|| AgentType::from_command(command)),
         work_id,
         placement: crate::agent_pty::Placement::Local,
+        // PRD #1886 (design 2.3): a dispatched unit, an orchestration role and
+        // a schedule fire all run an agent, whatever their command looks like.
+        pane_kind: Some(crate::control_plane::PaneKind::Agent),
     };
     registry.spawn_agent(opts).map_err(|e| {
         if e.is_admission_frozen() {
@@ -3851,6 +3854,7 @@ mod tests {
                 pane_id: orchestrator.clone(),
             },
             None,
+            false,
             false,
             false,
             false,

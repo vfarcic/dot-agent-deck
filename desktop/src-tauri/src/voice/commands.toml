@@ -113,9 +113,12 @@
 #                    `close_orchestration` stops every role of a run, and
 #                    "close the billing agent" must never stop it. Words of the
 #                    row's own `id` or `description`, which `table.rs` checks.
-#                    Three rows use it: that one,
+#                    Five rows use it: that one,
 #                    `approve_project_commands` (PRD #1885), which needs the
-#                    word "approve" so that a bare start never approves, and
+#                    word "approve" so that a bare start never approves,
+#                    `keep_deck_stop_to_me` and `let_agents_stop_deck` (PRD
+#                    #1886), which need their answer said so that a bare
+#                    "stop" or "close" answers nothing, and
 #                    `cancel_inbox_message` (issue #2148), which needs the
 #                    message named so that a bare "cancel" stays `close`'s
 #                    (`voice_table_conjunctive_rows_are_the_deliberate_set`).
@@ -2594,6 +2597,37 @@ report      = "Approved the project commands."
 asks_to     = "approve the project commands on screen and start the orchestration"
 try_saying  = "approve and start"
 must_name   = ["approve"]
+
+# PRD #1886 — the two answers of the "Let agents stop the deck?" question. The
+# deck asks it once, the first time an agent running inside it tries to stop
+# it, and remembers the answer for good; the dialog opens over whatever screen
+# is showing, so both rows run on every screen, and only while the question is
+# on screen (`agent_permission_dialog`, which the dialog declares itself).
+# `must_name` keeps a bare "stop" (`stop_agent`'s) and a bare "close" (`close`'s,
+# which dismisses the question unanswered, like Esc) from answering it.
+[[commands]]
+id          = "keep_deck_stop_to_me"
+description = "Answer the deck's 'Let agents stop the deck?' question with Keep it to me, so the deck refuses agents' requests to stop it and the user stops it — the voice form of that dialog's Keep it to me button. Use for keep it to me, keep it to myself, keep stopping the deck to me, only me, keep that to myself. The deck remembers the answer. Runs only while the question is on screen. A bare close or never mind is `close`, which dismisses the question without answering it; letting agents stop the deck is `let_agents_stop_deck`."
+invoke      = "keepDeckStopToMe"
+screens     = ["deck", "overview", "agent", "pull_request"]
+requires    = ["agent_permission_dialog"]
+unavailable_hint = "answering works while the deck is asking whether agents may stop it"
+report      = "Kept stopping the deck to you."
+asks_to     = "keep stopping the deck to the user"
+try_saying  = "keep it to me"
+must_name   = ["keep", "only me", "myself"]
+
+[[commands]]
+id          = "let_agents_stop_deck"
+description = "Answer the deck's 'Let agents stop the deck?' question with Let agents, so agents running inside the deck may stop it from then on — the voice form of that dialog's Let agents button. Use for let agents, let the agents stop the deck, allow agents to stop the deck, allow it, yes let agents. The deck remembers the answer. Runs only while the question is on screen. A bare stop is `stop_agent` and a bare close or never mind is `close`, neither of which answers the question; keeping stopping the deck to the user is `keep_deck_stop_to_me`."
+invoke      = "letAgentsStopDeck"
+screens     = ["deck", "overview", "agent", "pull_request"]
+requires    = ["agent_permission_dialog"]
+unavailable_hint = "answering works while the deck is asking whether agents may stop it"
+report      = "Agents may now stop the deck."
+asks_to     = "let agents running inside the deck stop it"
+try_saying  = "let agents"
+must_name   = ["let", "allow"]
 
 # Issue #2511 — the marker saying an approval is waiting. When a deck refuses
 # to start an orchestration and asks for its approval while the user is in

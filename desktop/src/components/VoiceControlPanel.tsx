@@ -99,7 +99,9 @@ import { desktopFeaturesOf, type AgentTarget, type DeckFleet, type DeckRuntimeSt
 import { agentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { AGENT_GONE_AFTER_RESTART } from "../lib/agentIdentity";
 import { shownReviewToken } from "../lib/projectTrust";
+import { AGENT_PERMISSION_CHANGED, shownAgentPermissionChanges, shownAgentPermissionToken } from "../lib/agentPermissions";
 import { shownInterruptedToken } from "../lib/interruptedWork";
+import { onShownDialogChange } from "../lib/shownDialogs";
 
 /**
  * How long an Undo stays on offer, in milliseconds.
@@ -1167,12 +1169,116 @@ type VoiceContext = {
    */
   trustReview?: string;
   /**
+   * PRD #1886 review (Qodo 1 / Greptile P1): the "Let agents stop the deck?"
+   * question on screen, as its token (`shownAgentPermissionToken`: its deck
+   * and its id there), or `undefined` with none. The declared token rides to
+   * the dispatch, so a spoken answer answers the question it was spoken
+   * against, or nothing.
+   */
+  agentPermission?: string;
+  /**
+   * PR #2733 audit round 6: how many times that question had changed
+   * (`shownAgentPermissionChanges`) when the context was declared; for a
+   * spoken answer, when its words were taken. An answer to the question is
+   * refused once it moved, even if the same question is back on screen.
+   */
+  agentPermissionChanges?: number;
+  /**
    * PRD #1790 stage 2 (auditor 2): the "Interrupted work" dialog on screen,
    * as its token (`shownInterruptedToken`), or `undefined` with none. An
    * answer that acts on the dialog is refused when it moved.
    */
   interrupted?: string;
 };
+
+/**
+ * PR #2733 review (Qodo, inlines 4840424269 and 4841109693; rounds 4 and 5) —
+ * the "Let agents stop the deck?" question a spoken answer is bound to, as it
+ * stood while the words were SPOKEN, not when the transcript came back. Read
+ * when the recording segment starts, followed through every change the
+ * question publishes while the segment is open (`lib/shownDialogs.ts`: each is
+ * heard as it happens, so none falls between two of the microphone's status
+ * reads), and from the segment's end held to the question's change count as it
+ * stood then (`changes`), through the transcription, the resolve, every chain
+ * step and a choice pause, up to the dispatch. It is never refreshed from the
+ * microphone's status: `speech: false` is not proof that nobody has started
+ * speaking (the detector latches only once enough speech has been heard, and
+ * quiet speech may never latch).
+ *
+ * The rule:
+ * - the segment is bound to the question shown when it starts; with none
+ *   shown then, to the first one that appears during it (none → A): refusing
+ *   that would refuse the first answer to every question that pops up while
+ *   voice is listening, the question's whole path;
+ * - any later change of that question, for any reason, makes the segment
+ *   `uncertain` for good, joins and chains included: closed or replaced
+ *   (A → none, A → B, none → A → B), whether another client answered it, the
+ *   deck took it back, or the panel's own previous answer brought up the next
+ *   deck's. Nothing tells those causes apart, so none is trusted;
+ * - after the segment ends, any change of the question before its answer is
+ *   dispatched refuses that answer, even when the same question is back by
+ *   then (put away with Esc and asked again, or A → B → A): the question's
+ *   change count moved;
+ * - an uncertain segment, or one whose question changed after it ended,
+ *   refuses only an answer TO the question ({@link AGENT_PERMISSION_INVOKES});
+ *   every other command runs.
+ *
+ * The cost of the second point: with two decks asking at once, an answer to
+ * the second deck's question said as the next utterance after the spoken
+ * answer to the first (so in the segment during which the second appeared)
+ * is refused once; said again, in a segment that starts with it on screen,
+ * it answers.
+ *
+ * The project commands review and Interrupted work are not tracked here: they
+ * are declared when the transcript comes back, as before this PR.
+ */
+type SpokenToken = {
+  value: string | undefined;
+  uncertain: boolean;
+  /** Taken words only: the question's change count (`shownAgentPermissionChanges`) when the segment ended. */
+  changes?: number;
+};
+
+/** Stands in for an `uncertain` token: equal to no token a question shows, so the answer is refused as one about a question that changed. */
+const UNCERTAIN_DIALOG_TOKEN = "\u0000spoken against a question that changed";
+
+/** The stop question's token right now, as a segment that starts now is bound to it. */
+function shownSpokenToken(): SpokenToken {
+  return { value: shownAgentPermissionToken(), uncertain: false };
+}
+
+/**
+ * The token `before`, after `later` was seen (a change the question
+ * published, or a later segment's token): bound to the first token seen, so
+ * none → A binds to A; any move away from a bound token, to none or another,
+ * is `uncertain` for good. A `before` with no token yet has seen nothing it
+ * could have moved from. A bound `before` that was taken keeps its own change
+ * count, so a join is held to every change since its first half was taken.
+ */
+function followToken(before: SpokenToken, later: SpokenToken): SpokenToken {
+  if (before.value === undefined && !before.uncertain) return later;
+  return { value: before.value, uncertain: before.uncertain || later.uncertain || later.value !== before.value, changes: before.changes ?? later.changes };
+}
+
+/** `context` with the stop question as the words were spoken against it. */
+function spokenAgainst(context: VoiceContext, spoken: SpokenToken | undefined): VoiceContext {
+  if (!spoken) return context;
+  return {
+    ...context,
+    agentPermission: spoken.uncertain ? UNCERTAIN_DIALOG_TOKEN : spoken.value,
+    agentPermissionChanges: spoken.changes ?? context.agentPermissionChanges,
+  };
+}
+
+/**
+ * The stop question `declared` answers, as it may be dispatched now: its token
+ * while the question has not changed since, else one no question shows.
+ */
+function permissionToDispatch(declared: VoiceContext): string | undefined {
+  return declared.agentPermissionChanges === undefined || declared.agentPermissionChanges === shownAgentPermissionChanges()
+    ? declared.agentPermission
+    : UNCERTAIN_DIALOG_TOKEN;
+}
 
 /**
  * What one side effect acts on, which is what has to still hold for it:
@@ -1189,7 +1295,7 @@ type Touches = { answer?: true; pane?: AgentAddress; agent?: { deckId: string | 
  * daemon process listing the agent's id: the agent is gone with its deck's
  * restart, and its `why` is the TUI's sentence for it.
  */
-type Lost = { code: "screen" | "dialog" | "review" | "interrupted" | "mode" | "confirmation" | "pane" | "replaced" | "restarted" | "blocked" | "hidden" | "deck" | "agent" | "gone"; why: string };
+type Lost = { code: "screen" | "dialog" | "review" | "interrupted" | "permission" | "mode" | "confirmation" | "pane" | "replaced" | "restarted" | "blocked" | "hidden" | "deck" | "agent" | "gone"; why: string };
 
 /**
  * PRD #1260/#1261 review, rounds 4-5 — THE gate. Every side effect an
@@ -1299,6 +1405,13 @@ const IMPLICIT_PANE_INVOKES: ReadonlySet<string> = new Set(["confirmStopAgent", 
 const EDITOR_PANE_INVOKES: ReadonlySet<string> = new Set(["openCardActionsEditor", "addCardAction", "editCardAction", "removeCardAction"]);
 
 /**
+ * PR #2733 review R1 — the invokes that answer the "Let agents stop the
+ * deck?" question: every registry entry that needs one of its two answers.
+ * Read from the registry, so a new answer row is gated without being listed.
+ */
+const AGENT_PERMISSION_INVOKES: ReadonlySet<string> = new Set(Object.entries(VOICE_ACTIONS as Record<string, { needs: readonly string[] }>).filter(([, entry]) => entry.needs.includes("keepDeckStopToMe") || entry.needs.includes("letAgentsStopDeck")).map(([invoke]) => invoke));
+
+/**
  * The gate for dispatching a resolved outcome: {@link contextLost}'s `answer`
  * touch, then its `agent` touch for every agent the outcome's params name —
  * so a stop resolved before a same-id replacement, or before the selected deck
@@ -1330,6 +1443,13 @@ function dispatchLost(was: VoiceContext, now: VoiceContext, params: readonly Voi
      acts on the dialog it was said to, as its deck, process, opening, items,
      selection and view stood, or on nothing. */
   if (invoke !== undefined && INTERRUPTED_DIALOG_INVOKES.has(invoke) && now.interrupted !== was.interrupted) return { code: "interrupted", why: "the interrupted work list changed" };
+  /* PR #2733 review R1 — an answer to the "Let agents stop the deck?"
+     question answers the question it was spoken against, or nothing: refused
+     here as well as by the answer itself, so a chain step is held to it too. */
+  /* PR #2733 audit round 6 — and to the question staying put since: one put
+     away and asked again, or A → B → A, while the answer was worked out is
+     back with the same token but a moved change count. */
+  if (invoke !== undefined && AGENT_PERMISSION_INVOKES.has(invoke) && (now.agentPermission !== was.agentPermission || now.agentPermissionChanges !== was.agentPermissionChanges)) return { code: "permission", why: "the question on screen changed around the time you spoke" };
   /* PR #1451 (Qodo) — a deck named in the outcome is chosen relative to the
      deck selected when it was declared; once that moved, the choice is stale
      whatever it names, exactly as an agent target on the old deck is. */
@@ -1371,6 +1491,7 @@ function answerRefusal(lost: Lost): string {
   if (lost.code === "dialog") return DIALOG_MOVED_ON;
   if (lost.code === "review") return REVIEW_MOVED_ON;
   if (lost.code === "interrupted") return INTERRUPTED_MOVED_ON;
+  if (lost.code === "permission") return AGENT_PERMISSION_CHANGED;
   if (lost.code === "mode") return VOICE_MODE_MOVED_ON;
   if (lost.code === "replaced") return VOICE_PANE_REPLACED;
   return voiceNothingRan(lost.why);
@@ -1382,6 +1503,7 @@ function choiceRefusal(lost: Lost): string {
   if (lost.code === "dialog") return VOICE_CHOICE_DIALOG_MOVED_ON;
   if (lost.code === "review") return REVIEW_MOVED_ON;
   if (lost.code === "interrupted") return INTERRUPTED_MOVED_ON;
+  if (lost.code === "permission") return AGENT_PERMISSION_CHANGED;
   if (lost.code === "deck") return VOICE_CHOICE_DECK_MOVED_ON;
   if (lost.code === "agent") return VOICE_CHOICE_AGENT_REPLACED;
   if (lost.code === "gone") return VOICE_CHOICE_AGENT_GONE;
@@ -1625,7 +1747,7 @@ interface VoiceControlPanelProps {
    * cases stay distinguishable: one is a report the surface must correct, the
    * other is an ordinary command with no Undo beside it.
    */
-  onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>, declaredDirectories?: VoiceDirectoriesDto, declaredNewAgent?: VoiceNewAgentDto, declaredTrustReview?: string) => { undo?: () => void } | undefined;
+  onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>, declaredDirectories?: VoiceDirectoriesDto, declaredNewAgent?: VoiceNewAgentDto, declaredTrustReview?: string, declaredAgentPermission?: string) => { undo?: () => void } | undefined;
   /**
    * What the New agent dialog's directory browser is showing right now, or
    * `undefined` when it is showing nothing (PRD #1223).
@@ -2331,6 +2453,8 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       .filter(({ connection }) => connection.deckId !== undefined && connection.status === "connected")
       .map(({ connection }) => [connection.deckId as string, connection.incarnation])),
     trustReview: shownReviewToken(),
+    agentPermission: shownAgentPermissionToken(),
+    agentPermissionChanges: shownAgentPermissionChanges(),
     interrupted: shownInterruptedToken(),
   }), []);
   /** Take the numbered list on screen as the one heard, with the context it stands in. */
@@ -2355,7 +2479,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     try {
       /* G-fix7: every agent the outcome names, bound to the process that
          listed it at the declaration (the gate above held it there). */
-      return onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, declared.trustReview);
+      return onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, declared.trustReview, permissionToDispatch(declared));
     } finally {
       dispatching.current = outer;
       /* PR #1451 round 3, change 4 — what voice just did may have changed the
@@ -2947,7 +3071,32 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    * microphone hears speech inside the window; the held answer then waits for
    * that utterance instead of the clock.
    */
-  const held = useRef<{ answer: VoiceResultDto; transcript: string; continued: boolean }>(undefined);
+  const held = useRef<{ answer: VoiceResultDto; transcript: string; continued: boolean; spoken?: SpokenToken }>(undefined);
+  /**
+   * PR #2733 review (Qodo; rounds 4 and 5) — the stop question as the
+   * recording segment being spoken now is bound to ({@link SpokenToken}). Read
+   * when a segment starts ({@link startSpokenSegment}), then followed through
+   * each change the question publishes (the subscription below): with none on
+   * screen it binds to the first one that appears, and any change from the one
+   * it is bound to marks it uncertain, whatever caused it.
+   */
+  const spokenDialogs = useRef<SpokenToken>(shownSpokenToken());
+  useEffect(() => onShownDialogChange((_kind, token) => {
+    spokenDialogs.current = followToken(spokenDialogs.current, { value: token, uncertain: false });
+  }), []);
+  /**
+   * PR #2733 review (auditor P1, Qodo 4841109693) — which recording segment
+   * is being spoken now, counted up each time one starts. A status read is
+   * tied to the segment it was asked about, and an answer that comes back
+   * after another segment started is ignored, so a late status of an older
+   * segment cannot act on this one.
+   */
+  const segmentGeneration = useRef(0);
+  /** A recording segment starts: the question it is spoken against is the one on screen now. */
+  const startSpokenSegment = useCallback(() => {
+    segmentGeneration.current += 1;
+    spokenDialogs.current = shownSpokenToken();
+  }, []);
   const heldTimer = useRef<number>(undefined);
   const clearHeld = useCallback(() => {
     if (heldTimer.current !== undefined) window.clearTimeout(heldTimer.current);
@@ -3574,7 +3723,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
        opened, not after: capture can begin recording while `voiceStart` is
        still pending, so the app's speech that starts and ends during the
        open is in this recording and must stay marked. */
-    if (!carried) reader.startSegment(false);
+    if (!carried) {
+      reader.startSegment(false);
+      startSpokenSegment();
+    }
     try {
       await voiceStart();
       if (!ours()) return;
@@ -3590,7 +3742,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       setOn(false);
       setProblem(sentenceOf(cause));
     }
-  }, [hearNumbers, setOn, setPhase, voiceStart]);
+  }, [hearNumbers, setOn, setPhase, startSpokenSegment, voiceStart]);
 
   /**
    * One transcript, resolved and — if it is a command that runs here — run.
@@ -3650,7 +3802,11 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          agent, as it is for a single command, instead of compared with
          itself. */
       const switched = chain.steps.slice(0, index).some((earlier) => earlier.action === "switch_deck");
-      const judgedOn: VoiceContext = index === 0 ? declared : { ...now, screen: step.screen, deck: switched ? now.deck : declared.deck, newAgent: declared.newAgent, instance: declared.instance, generation: declared.generation, trustReview: declared.trustReview, incarnations: declared.incarnations };
+      /* PR #2733 review R1 — every step is held to the stop question the
+         utterance was spoken against, and dispatches with it, never with
+         whichever question shows when the step runs. */
+      const spokenOn = { agentPermission: declared.agentPermission, agentPermissionChanges: declared.agentPermissionChanges };
+      const judgedOn: VoiceContext = index === 0 ? declared : { ...now, screen: step.screen, deck: switched ? now.deck : declared.deck, newAgent: declared.newAgent, instance: declared.instance, generation: declared.generation, trustReview: declared.trustReview, ...spokenOn, incarnations: declared.incarnations };
       const lost = dispatchLost(judgedOn, now, step.params, step.invoke);
       if (lost) {
         stop(index, lost.why);
@@ -3672,7 +3828,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       refusalRef.current = undefined;
       choiceAsked.current = undefined;
       const outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }> = { kind: "dispatch", transcript: chain.transcript, action: step.action, invoke: step.invoke, params: step.params, sentence: step.sentence };
-      const dispatched = dispatchDeclaredRef.current(outcome, index === 0 ? declared : { ...now, deck: judgedOn.deck, incarnations: declared.incarnations });
+      const dispatched = dispatchDeclaredRef.current(outcome, index === 0 ? declared : { ...now, deck: judgedOn.deck, ...spokenOn, incarnations: declared.incarnations });
       const asked = choiceAsked.current as VoiceChoiceAsk | undefined;
       choiceAsked.current = undefined;
       /* Qodo 12 on PR #2491 — the step asked which one ("open card actions"
@@ -3702,7 +3858,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
   }, [current, offerAsked, offerChoice, setProblem]);
   useEffect(() => { runChainRef.current = runChain; }, [runChain]);
 
-  const resolveOne = useCallback(async (utterance: string, ours: () => boolean, alone?: string) => {
+  const resolveOne = useCallback(async (utterance: string, ours: () => boolean, alone?: string, spoken?: SpokenToken, aloneSpoken?: SpokenToken) => {
     if (!resolveVoice) return;
     /* PRD #1631 — the agent on screen waits on a question: the utterance is
        offered to it first, ahead of a numbered choice and of every command, so
@@ -3767,8 +3923,11 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     if (!ours()) return;
     /* The context this utterance is JUDGED against, declared once and held
        for the round trip: `unavailable` means "not on that screen", so an
-       outcome is only an answer about the context declared with it. */
-    const declared = current();
+       outcome is only an answer about the context declared with it. The
+       stop question a spoken answer is bound to is declared as it stood
+       while the words were spoken (PR #2733 review, Qodo), not as it stands
+       now that the transcription is back. */
+    let declared = spokenAgainst(current(), spoken);
     /* PRD #1260 — while the dictation mode is on, its target rides the
        declaration, and Rust answers the utterance with no Commands backend
        call at all. */
@@ -3827,7 +3986,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       if (declaredDictation === undefined && HOLDABLE_OUTCOMES.has(answer.outcome.kind)) {
         if (alone === undefined) {
           clearHeld();
-          held.current = { answer, transcript: utterance, continued: false };
+          held.current = { answer, transcript: utterance, continued: false, spoken };
           heldTimer.current = window.setTimeout(() => {
             heldTimer.current = undefined;
             if (held.current && !held.current.continued) reportHeld();
@@ -3838,11 +3997,16 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
         const own = await resolveVoice(alone);
         if (!ours()) return;
         if (!HOLDABLE_OUTCOMES.has(own.outcome.kind)) {
-          const ownLost = dispatchLost(declared, current(), own.outcome.kind === "dispatch" ? own.outcome.params : [], own.outcome.kind === "dispatch" ? own.outcome.invoke : undefined);
+          /* PR #2733 review R7 — the new words alone were spoken in their own
+             segment, so they answer against the stop question that segment
+             was spoken against, not the joined sentence's. */
+          const ownDeclared = aloneSpoken === undefined ? declared : spokenAgainst(declared, aloneSpoken);
+          const ownLost = dispatchLost(ownDeclared, current(), own.outcome.kind === "dispatch" ? own.outcome.params : [], own.outcome.kind === "dispatch" ? own.outcome.invoke : undefined);
           if (ownLost) {
             setProblem(answerRefusal(ownLost));
             return;
           }
+          declared = ownDeclared;
           final = own;
           setCapture({ sentence: heardSentence(alone), transcript: alone });
         }
@@ -3903,6 +4067,14 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     /* PRD #1631 (audit A3) — and an answer's countdown stops here too, before
        the transcription is awaited: whatever was just said may be "cancel". */
     stopAnswerForSpeech();
+    /* PR #2733 review (Qodo) — the stop question these words were spoken
+       against, taken with the segment before the transcription is awaited and
+       carried unchanged to the dispatch; the next segment starts from what
+       shows now. Audit round 6: with the question's change count as it stands
+       now, so a change while the words are transcribed or resolved, or a chain
+       or a choice waits, refuses the answer even if the same question returns. */
+    const spoken: SpokenToken = { ...spokenDialogs.current, changes: shownAgentPermissionChanges() };
+    startSpokenSegment();
     setPhase("transcribing");
     /* PRD #1497 D8 — the segment ends here, and the next one starts. */
     const segment = reader.takeSegment();
@@ -3941,7 +4113,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
         const joined = joinUtterances(waiting.transcript, transcription.outcome.transcript);
         forget();
         setCapture({ sentence: heardSentence(joined), transcript: joined });
-        await resolveOne(joined, ours, transcription.outcome.transcript);
+        /* Halves spoken against different questions answer neither; a
+           question that appeared only in the second half binds the whole
+           sentence. */
+        await resolveOne(joined, ours, transcription.outcome.transcript, followToken(waiting.spoken ?? spoken, spoken), spoken);
         if (!ours()) return;
         await listen(ours, true);
         return;
@@ -3965,7 +4140,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
          full stop. Whether it ends up typed into an agent is the resolver's
          answer — `dictate_to_agent` is a row like any other — rather than a
          mode this surface was holding. */
-      if (transcription.outcome.kind === "heard") await resolveOne(transcription.outcome.transcript, ours);
+      if (transcription.outcome.kind === "heard") await resolveOne(transcription.outcome.transcript, ours, undefined, spoken);
     } catch (cause) {
       if (!ours()) return;
       forget();
@@ -3973,7 +4148,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     }
     if (!ours()) return;
     await listen(ours, true);
-  }, [cancelPendingSend, claim, clearHeld, forget, listen, reportHeld, resolveOne, setPhase, stopAnswerForSpeech, voiceStop]);
+  }, [cancelPendingSend, claim, clearHeld, forget, listen, reportHeld, resolveOne, setPhase, startSpokenSegment, stopAnswerForSpeech, voiceStop]);
 
   /**
    * The capped utterance: thrown away unheard, and said so — see
@@ -4007,6 +4182,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    */
   const poll = useCallback(async () => {
     if (!voiceStatus || phaseRef.current !== "listening") return;
+    const generation = segmentGeneration.current;
     let status;
     try {
       status = await voiceStatus();
@@ -4015,6 +4191,10 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       // a quarter second away.
       return;
     }
+    /* The answer is about the segment it was asked in: one that comes back
+       after another segment started (overlapping ticks, a slow round trip)
+       says nothing about this one. */
+    if (generation !== segmentGeneration.current) return;
     // Re-read AFTER the await: voice may have been turned off, or a cycle may
     // already be running, in the round trip this answer took.
     if (!onRef.current || phaseRef.current !== "listening") return;

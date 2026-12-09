@@ -2784,6 +2784,17 @@ async fn start(
         // own, which every client shows through the ordinary events.
         work_id: None,
         placement: crate::agent_pty::Placement::Local,
+        // PRD #1886 (design 2.3): the kind the pane was spawned with, or, for
+        // a record an older daemon wrote without one, the kind its frozen
+        // spawn-time fields give; the new launch record keeps it.
+        pane_kind: Some(record.pane_kind.unwrap_or_else(|| {
+            migrated_pane_kind(
+                record,
+                tab_membership.as_ref(),
+                fresh_item.kind,
+                fresh_item.launcher.as_deref(),
+            )
+        })),
     };
     // Round 6 (B1): the fence goes on disk before the agent can exist, as
     // wide as this start could need: the conversations it is asked into or
@@ -4014,6 +4025,27 @@ fn now_secs() -> u64 {
 }
 
 /// The agent type the shim resumes as, for a test.
+/// PRD #1886 (design 2.3): the kind of a pane whose launch record an older
+/// daemon wrote with none, from the record's frozen spawn-time fields. A
+/// dispatched unit, an orchestration, and any agent something launched (a
+/// scheduled fire's pane carries its schedule as `launcher`) were started as
+/// agents; only a client's own plain start can be a person's shell, and only
+/// when neither its agent type nor its command names an agent (review
+/// finding R6).
+fn migrated_pane_kind(
+    record: &LaunchRecord,
+    tab_membership: Option<&crate::agent_pty::TabMembership>,
+    kind: crate::interrupted_work::ItemKind,
+    launcher: Option<&str>,
+) -> crate::control_plane::PaneKind {
+    crate::control_plane::PaneKind::migrate(
+        record.agent_type.as_ref(),
+        record.command.as_deref(),
+        tab_membership,
+        kind != crate::interrupted_work::ItemKind::Agent || launcher.is_some(),
+    )
+}
+
 #[cfg(test)]
 fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
     crate::agent_registry::spec(agent).resume.map(|r| r.program)
@@ -4022,6 +4054,43 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R6: a kindless record of a scheduled fire's pane (a plain agent item
+    /// with a launcher) comes back as an agent's pane, even when its command
+    /// is a shell; a client's own plain shell stays the person's; a record
+    /// naming its agent only by command is an agent's.
+    #[test]
+    fn a_kindless_record_of_a_launched_pane_migrates_to_an_agent() {
+        use crate::control_plane::PaneKind;
+        use crate::interrupted_work::ItemKind;
+        let record = |command: &str| -> LaunchRecord {
+            serde_json::from_value(serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": "w-abcdefgh-0000000000000001",
+                "attempt": "r-kind/1",
+                "command": command, "shell": null, "agent_type": null,
+                "cwd": "/w", "name": null, "role": null,
+                "orchestration": null, "orchestration_id": null, "ts_ms": 1,
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            migrated_pane_kind(&record("bash"), None, ItemKind::Agent, Some("nightly")),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            migrated_pane_kind(&record("bash"), None, ItemKind::Agent, None),
+            PaneKind::PersonShell
+        );
+        assert_eq!(
+            migrated_pane_kind(&record("claude"), None, ItemKind::Agent, None),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            migrated_pane_kind(&record("bash"), None, ItemKind::Unit, None),
+            PaneKind::Agent
+        );
+    }
 
     #[cfg(unix)]
     mod folder_recovery {
@@ -5112,6 +5181,7 @@ mod tests {
             ..JournalRead::default()
         };
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5252,6 +5322,7 @@ mod tests {
         };
         let sessions = Sessions::of(&read);
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5326,6 +5397,7 @@ mod tests {
         };
         let sessions = Sessions::of(&read);
         let record = |agent_type: Option<AgentType>| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5601,6 +5673,7 @@ mod tests {
         start: Option<u64>,
     ) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: AttemptId::parse(attempt).unwrap(),
@@ -6008,6 +6081,7 @@ mod tests {
     /// folder `team`, working in `cwd`.
     fn team_record(attempt: &AttemptId, cwd: &str, instance: &str, team: &str) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: attempt.clone(),
@@ -6410,6 +6484,7 @@ mod tests {
         let newer = AttemptId::parse("r-live/2").expect("an attempt id");
         let ended = AttemptId::parse("r-live/3").expect("an attempt id");
         let record = |attempt: &AttemptId, cwd: &str| LaunchRecord {
+            pane_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: attempt.clone(),

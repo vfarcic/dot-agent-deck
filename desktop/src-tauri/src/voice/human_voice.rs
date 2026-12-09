@@ -40,7 +40,7 @@
 //! voice-activity model is the tool that tells a voice from a sound, and
 //! `earshot` is the one that fits the rule `Cargo.toml` states for this crate's
 //! dependencies (no C/C++ toolchain, no inference runtime): pure Rust, no
-//! dependencies of its own, a 40 KiB network compiled into the binary, MIT OR
+//! dependencies of its own, a 19 KiB network compiled into the binary, MIT OR
 //! Apache-2.0. Scoring thirty seconds takes milliseconds.
 //!
 //! # What it was measured against
@@ -57,6 +57,16 @@
 //! container); a real speaker on a real microphone is what the maintainer's
 //! manual walk checks.
 //!
+//! 2026-12-08, `earshot` 2.0.0, which ships a different network: on the
+//! fixtures the tests use (`fixtures/speech/`, the seven commands in two voices
+//! at peaks of 3 000, 800 and 400, and the six non-speech sounds in
+//! `transcribe.rs`'s tests), 1.2.2's threshold of 0.5 no longer held — a breath
+//! scored 0.68 and kept eleven frames over it, a beep 0.82 and six, a burst
+//! 0.62 and seven, each past [`MIN_VOICE`]. At [`VOICE_SCORE`] 0.85 no
+//! non-speech frame is over it again (the highest scored 0.82), and the
+//! quietest command held fourteen frames, where 1.2.2 at 0.5 held thirteen on
+//! the same fixtures. `voice_transcribe_non_speech_holds_no_voice` pins that.
+//!
 //! # What it does not refuse
 //!
 //! A sound that IS voice-like: another person talking, a television, singing,
@@ -72,10 +82,13 @@ use super::capture::{Pcm16, TARGET_SAMPLE_RATE};
 /// The frame `earshot` scores: 256 samples, 16 ms at [`TARGET_SAMPLE_RATE`].
 const VOICE_FRAME: usize = 256;
 
-/// The score at and over which one frame counts as voice. `earshot`'s own
-/// recommended default; the measurement in the module doc found no non-speech
-/// frame over 0.45.
-pub const VOICE_SCORE: f32 = 0.5;
+/// The score at and over which one frame counts as voice.
+///
+/// Not `earshot`'s own default of 0.5 (`Score::is_voice`): with 2.0's network
+/// a breath, a beep and a burst each cleared that for longer than
+/// [`MIN_VOICE`]. The measurement in the module doc found no non-speech frame
+/// over 0.82 and every command well over this.
+pub const VOICE_SCORE: f32 = 0.85;
 
 /// How much voice a segment has to hold before any backend is asked about it:
 /// five [`VOICE_FRAME`]s, not necessarily consecutive.
@@ -273,7 +286,7 @@ pub fn measure(audio: &Pcm16) -> VoiceMeasure {
                 .round()
                 .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
         }
-        let score = detector.predict_i16(&frame);
+        let score = detector.predict(frame).as_f32();
         peak_score = peak_score.max(score);
         voiced.push(score >= VOICE_SCORE);
     }

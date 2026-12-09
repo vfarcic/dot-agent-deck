@@ -1235,6 +1235,30 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .confirm-dialog p.star-repo { margin-top: -8px; color: var(--ink); text-decoration: underline; }
 .star-dialog .button kbd,
 .antigravity-notice-dialog .button kbd { padding: 0 4px; border: 1px solid currentColor; border-radius: 3px; font: inherit; opacity: .7; }
+/* PRD #1886 audit A5 — the stop-deck question. The deck, pane and folder are
+   one line each, cut with an ellipsis (never wrapped), so labels of any
+   length leave the warning and both choices where they are. In a short
+   window the warning scrolls, keeping at least its first lines, and the
+   labels and the choices stay in view. */
+.confirm-dialog.agent-permission-dialog { position: relative; width: min(480px, 100%); display: flex; flex-direction: column; overflow: clip; }
+.confirm-dialog.agent-permission-dialog > * { flex-shrink: 0; }
+.agent-permission-dialog .agent-permission-labels { width: 100%; margin: 7px 0 10px; }
+.confirm-dialog.agent-permission-dialog p.agent-permission-label { margin: 0 auto 2px; max-width: 100%; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+/* Over the dialog's bottom edge, where the choices it cannot show would be, so it takes no room from what it is measuring. */
+.confirm-dialog.agent-permission-dialog p.agent-permission-too-small { position: absolute; left: 0; right: 0; bottom: 0; max-width: none; margin: 0; padding: 6px 12px; border-top: 1px solid var(--line-strong); background: var(--paper-strong); color: var(--ink); font-weight: 600; }
+.confirm-dialog.agent-permission-dialog > #agent-permission-body { min-height: 1.5em; flex-shrink: 1; overflow-y: auto; }
+.agent-permission-dialog .agent-permission-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; padding-top: 7px; }
+/* PR #2733 audit P2 — a short page (the smallest window at a large zoom: 341 by 226 at 3.0) still holds the title, the deck, pane and folder lines, a line of the warning and both choices, one under another: the icon goes and the spacing tightens. */
+@media (max-height: 420px) {
+  .dialog-backdrop.agent-permission-backdrop { padding-top: 6px; padding-bottom: 6px; }
+  .confirm-dialog.agent-permission-dialog { padding: 8px 12px; }
+  .agent-permission-dialog > .star-icon { display: none; }
+  .agent-permission-dialog .agent-permission-labels { margin: 2px 0 4px; }
+  .confirm-dialog.agent-permission-dialog > #agent-permission-body { margin: 0 auto 2px; }
+  .agent-permission-dialog .agent-permission-choices { gap: 5px; padding-top: 5px; }
+  .agent-permission-dialog .agent-permission-choices .button { min-height: 28px; }
+}
+.agent-permission-dialog .button kbd { padding: 0 4px; border: 1px solid currentColor; border-radius: 3px; font: inherit; opacity: .7; }
 /* PRD #1487 M5 — the Upgrade / Replace daemon dialog: the confirm card, plus its stages and stop lists. */
 .upgrade-dialog { width: min(440px, 100%); }
 .upgrade-icon { width: 38px; height: 38px; margin: 2px auto 10px; display: grid; place-items: center; border-radius: 50%; color: var(--green); background: var(--green-soft); }

@@ -156,6 +156,9 @@ pub(crate) enum FetchReason {
     /// Like the hook-binary notices they ride the `Hello` reply, so the refresh
     /// that answers this re-reads it ([`AgentView::take_handshake_due`]).
     TrustRequests,
+    /// The deck's one-time "Let agents stop the deck?" question changed (PRD
+    /// #1886 part B). It rides the `Hello` reply, so the refresh re-reads it.
+    AgentPermissions,
     /// A broadcast whose `kind` this build does not know (PRD #741 M8, issue
     /// #801 item 3).
     ///
@@ -408,6 +411,12 @@ impl AgentView {
             BroadcastMsg::TrustRequests(_) => {
                 self.handshake_due = true;
                 self.mark(FetchReason::TrustRequests);
+            }
+            // PRD #1886 part B: the one-time stop question rides the `Hello`
+            // reply as well, so it reaches the webview through the same re-read.
+            BroadcastMsg::AgentPermissions(_) => {
+                self.handshake_due = true;
+                self.mark(FetchReason::AgentPermissions);
             }
             // PRD #741 M8 (issue #801 item 3): a broadcast kind this build does
             // not know. It marks a fetch for the same reason the two above do —
