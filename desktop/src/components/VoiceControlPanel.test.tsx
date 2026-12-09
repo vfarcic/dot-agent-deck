@@ -4746,6 +4746,7 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
       "dismiss the first one": named("dismiss the first one", "dismissInterrupted", "the first one"),
       "dismiss the second one": named("dismiss the second one", "dismissInterrupted", "the second one"),
       "dismiss the ninth one": named("dismiss the ninth one", "dismissInterrupted", "the ninth one"),
+      "reclaim the first one": named("reclaim the first one", "reclaimInterrupted", "the first one"),
       "show interrupted work on alpha": { ...SHOW, outcome: { ...SHOW.outcome, params: [{ name: "deck", kind: "deck_ref", spoken: "alpha", value: "deck-a", label: "alpha" }] } as VoiceResultDto["outcome"] },
     };
     const resolveBy = vi.fn(async (said: string) => ANSWERS[said]);
@@ -4785,6 +4786,20 @@ describe("interrupted work by voice, against the dialog it was said to", () => {
       /* The panel's own change to the dialog started a fresh segment, with no transcription of the one it ended. */
       expect((voice as VoiceControls & { voiceBoundary: ReturnType<typeof vi.fn> }).voiceBoundary).toHaveBeenCalledTimes(2);
       expect(voice.voiceStop).toHaveBeenCalledTimes(1);
+      say("dismiss the second one");
+      await poll();
+      expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-two");
+      expect(screen.queryByText(INTERRUPTED_MOVED_ON)).toBeNull();
+    });
+
+    /** Scenario: deck A's dialog is open and the user says "reclaim the first one"; the reclaim check opens for alpha-one and reports its verdict. Said after that, "dismiss the second one" asks about alpha-two rather than being refused as said to a dialog that changed. */
+    it("runs a spoken action said after a spoken reclaim check opened", async () => {
+      const { say, sent } = await scripted();
+      await openOn("deck-a");
+      say("reclaim the first one");
+      await poll();
+      expect(screen.getByTestId("interrupted-reclaim-view")).toBeInTheDocument();
+      expect(sent).toContainEqual({ verb: "reclaim", deckId: "deck-a", args: ["w-a-1", true] });
       say("dismiss the second one");
       await poll();
       expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("alpha-two");

@@ -2187,6 +2187,9 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       surface knows the state it changed — leaving the dictation mode, whose
       target Rust never remembers (PRD #1260). */
   const refusedRef = useRef(false);
+  /* Issue #2740 (PR #2752 review, Qodo) — a dispatch reported pending: it
+     started, though its report goes through the refusal path. */
+  const startedPendingRef = useRef(false);
   /** PRD #1184 — the sentence the last `reportRefused` said, so a chain that
       stops at a refused step can quote it inside its own report. */
   const refusalRef = useRef<string | undefined>(undefined);
@@ -2619,10 +2622,11 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     try {
       /* G-fix7: every agent the outcome names, bound to the process that
          listed it at the declaration (the gate above held it there). */
+      startedPendingRef.current = false;
       const dispatched = onDispatch({ ...outcome, params: bindAgentParams(outcome.params, declared) }, declared.directories, declared.newAgent, reviewToDispatch(declared), permissionToDispatch(declared));
       /* Issue #2740 (PR #2752 review, Qodo) — an operation that was refused,
          or ran nothing, changes no dialog: a later change is not its own. */
-      if (!dispatched || refusedRef.current) retire();
+      if (!dispatched || (refusedRef.current && !startedPendingRef.current)) retire();
       return dispatched;
     } finally {
       dispatching.current = outer;
@@ -3262,15 +3266,19 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     }
     const asked = { generation: segmentGeneration.current, next: shownSpokenToken(), again: false };
     boundary.current = asked;
+    /* PR #2752 review (Qodo) — the app's speech while the boundary is pending
+       may be in the next segment, so it stays marked there. */
+    const startNext = readerRef.current.boundarySegment();
     void ask().catch(() => false).then((restarted) => {
       /* Voice was switched off or on meanwhile: that ended this boundary. */
-      if (boundary.current !== asked) return;
+      if (boundary.current !== asked) return startNext(false);
       boundary.current = undefined;
       /* A take started the next segment meanwhile, bound as it started. */
-      if (!restarted || asked.generation !== segmentGeneration.current) return;
+      const next = restarted && asked.generation === segmentGeneration.current;
+      startNext(next);
+      if (!next) return;
       segmentGeneration.current += 1;
       spokenDialogs.current = asked.next;
-      readerRef.current.startSegment(false);
       if (asked.again) askBoundary();
     });
   }, []);
@@ -4745,6 +4753,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
    */
   const reportPending = useCallback((pending: string, work: Promise<string | undefined>, done: string) => {
     reportRefused(pending);
+    startedPendingRef.current = true;
     const reported = reportGeneration.current;
     void work.then((failed) => {
       if (reportGeneration.current === reported) setProblem(failed ?? done);
