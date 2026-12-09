@@ -819,6 +819,7 @@ mod tests {
                 clear: false,
                 description: None,
                 prompt_template: None,
+                runs_in: None,
             }],
             verdict: TrustVerdict::NeverApproved,
         }

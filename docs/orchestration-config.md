@@ -49,6 +49,24 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `clear` | boolean | no | `true` | `true` starts a fresh agent for each task; `false` keeps the agent and its conversation ([What `clear` does to delivery](orchestration-delegation.md#what-clear-does-to-delivery)). |
 | `subscribe` | array of strings | no | `[]` | Additional announcement topics received by this role. |
 | `take_offers` | array of strings | no | `[]` | Job pools this role can take work from. |
+| `runs_in` | string | no | `"local"` | Where the role's agent runs: `"local"` on the deck's machine, or `"substrate"` in Agent Substrate. Any role can run in Substrate, the orchestrator included. See [Running a role in Substrate](#running-a-role-in-substrate). |
+
+### Running a role in Substrate
+
+`runs_in = "substrate"` starts that role's agent in [Agent Substrate](substrate.md) instead of on the deck's machine, so one team can mix local and Substrate roles:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude"
+runs_in = "substrate"
+```
+
+- Leaving `runs_in` out, or writing `runs_in = "local"`, runs the role on the deck's machine, as before. Any other value stops the file from loading, with an error that names the role and the two accepted values.
+- The role runs in Substrate however it starts: when you open the orchestration, when it is dispatched, and with `pane spawn` and `pane restart`. A `clear = true` worker's fresh agent for each task, and `pane restart`, start the new agent in the same Substrate sandbox, so the files it keeps there stay.
+- If the deck's Substrate settings are not complete, the role does not start, and you see why (for example `the role runs in Substrate (runs_in = "substrate"), but Substrate is not set up on this deck: set … in the Substrate settings`). It never starts on the deck's machine instead. Set up Substrate as [Run Agents in Agent Substrate](substrate.md) describes.
+- Changing a role's `runs_in` to `"substrate"` means the orchestration must be [approved](project-trust.md) again before it starts.
+- A role in Substrate has no copy of your project's files yet: its agent starts in an empty folder in its sandbox. [What does not work in Substrate yet](substrate.md#run-an-agent-in-substrate) lists the rest.
 
 ### Declaring the agent behind a launcher command
 

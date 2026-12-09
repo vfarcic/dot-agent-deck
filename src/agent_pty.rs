@@ -2222,8 +2222,8 @@ fn linux_fd_cwd(
 }
 
 /// PRD #2662 M2: why an agent in Substrate is not restarted in place.
-pub const REMOTE_RESPAWN_REFUSED: &str =
-    "an agent running in Substrate cannot be restarted in place yet; close it and start a new one";
+pub const REMOTE_RESPAWN_REFUSED: &str = "the agent host this agent ran on in Substrate has \
+     already stopped, so it cannot be restarted there; close it and start a new one";
 
 /// PRD #2662 M2: the agent host a spawn's [`Placement`] names, if any.
 #[cfg(unix)]
@@ -5251,12 +5251,22 @@ pub struct PlacementNotice {
 /// PRD #2662 M2: what a running agent's placement answers for its record.
 pub trait PlacementSource: Send + Sync {
     fn view(&self) -> PlacementView;
+    /// PRD #2662 M3: the agent host this placement runs on, for a restart
+    /// that starts the next generation on it.
+    #[cfg(unix)]
+    fn remote_launch(self: Arc<Self>) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
+        None
+    }
 }
 
 #[cfg(unix)]
 impl PlacementSource for crate::agent_link::remote_pty::RemoteLaunch {
     fn view(&self) -> PlacementView {
         crate::agent_link::remote_pty::RemoteLaunch::view(self)
+    }
+
+    fn remote_launch(self: Arc<Self>) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
+        Some(self)
     }
 }
 
@@ -11403,6 +11413,11 @@ pub struct PaneRecreateIdentity {
     /// registry's own hook socket and agent id itself — but a producer that
     /// starts supplying role env has to supply it here too.
     pub env: Vec<(String, String)>,
+    /// PRD #2662 M3: where the pane's next agent runs, read from the role's
+    /// `runs_in` in the same pass as `command`. A respawn of an agent in
+    /// Substrate that still says `Substrate` starts on the host its
+    /// predecessor ran on; any other answer places the agent afresh.
+    pub runs_in: crate::daemon_protocol::RunsIn,
 }
 
 /// What [`AgentPtyRegistry::respawn_or_recreate_agent_for_pane`] did.
@@ -18609,7 +18624,7 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
     ) -> Result<String, AgentPtyError> {
-        self.respawn_agent_for_pane_declared(pane_id_env, command, None)
+        self.respawn_agent_for_pane_declared(pane_id_env, command, None, None)
             .await
     }
 
@@ -18640,12 +18655,46 @@ impl AgentPtyRegistry {
     /// public [`Self::respawn_agent_for_pane`] — reproduces the pre-#308
     /// behavior exactly: derive from the command, fall back to the frozen
     /// identity.
+    ///
+    /// `runs_in` (PRD #2662 M3) is the role's place, read in the same pass as
+    /// `command`: an agent in Substrate restarts on the host it runs on unless
+    /// it now says `Local`, and a local agent restarts in Substrate when it now
+    /// says `Substrate`. `None` keeps the predecessor's place.
     async fn respawn_agent_for_pane_declared(
         self: &Arc<Self>,
         pane_id_env: &str,
         command: &str,
         declared: Option<&AgentType>,
+        runs_in: Option<crate::daemon_protocol::RunsIn>,
     ) -> Result<String, AgentPtyError> {
+        use crate::daemon_protocol::RunsIn;
+        // PRD #2662 M3: a role whose config now places it in Substrate while
+        // its agent runs here is placed there now, before anything is torn
+        // down, so a deck that cannot start it there refuses and leaves the
+        // running agent as it was. The environment the placement adds goes to
+        // the replacement's.
+        let fresh_remote =
+            if runs_in == Some(RunsIn::Substrate) && !self.pane_runs_in_substrate(pane_id_env) {
+                let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id_env.to_string())];
+                let agent_type = declared
+                    .cloned()
+                    .or_else(|| AgentType::from_command(Some(command)));
+                let placement = crate::daemon_protocol::role_placement(
+                    RunsIn::Substrate,
+                    &mut env,
+                    self,
+                    agent_type,
+                    Some(command),
+                )
+                .map_err(AgentPtyError::Spawn)?;
+                env.remove(0);
+                Some((placement, env))
+            } else {
+                None
+            };
+        // Whether the predecessor ran in Substrate and the role now says
+        // `Local`: its replacement starts here, without what placed it there.
+        let leaving_substrate: bool;
         // Step 1: atomically lift the existing entry out of the
         // registry. Holding the sync lock across the find+remove keeps
         // a concurrent pane-keyed write from racing in and
@@ -18692,6 +18741,16 @@ impl AgentPtyRegistry {
         // `respawn_or_recreate_agent_for_pane` answers by retrying the respawn.
         const OCCUPANT_CHECKS: usize = 3;
         let mut checks = 0;
+        // PRD #2662 M3: the agent host an agent in Substrate runs on, held
+        // across the old generation's teardown so the next generation starts
+        // on the same host (the same actor, keeping its volume). Dropped at
+        // the end of this function, after the replacement holds the session
+        // itself, or with it, when the replacement never started.
+        #[cfg(unix)]
+        let remote: Option<(
+            Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+            crate::agent_link::remote_pty::SessionHold,
+        )>;
         #[allow(unused_variables)]
         let (removed, verified_dir, agent_id) = loop {
             checks += 1;
@@ -18771,15 +18830,38 @@ impl AgentPtyRegistry {
             if self.is_admission_frozen() {
                 return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
             }
-            // PRD #2662 M2: an agent in Substrate is not restarted in place
-            // (that is per-role placement, M6); refused before its record is
-            // touched, so the running agent stays.
-            if inner
+            // PRD #2662 M3: an agent in Substrate restarts on the host it runs
+            // on, unless its role now says `Local`. One whose host has already
+            // gone is refused before its record is touched, so the pane is
+            // left as it was.
+            #[cfg(unix)]
+            let mut found_remote = None;
+            let mut found_leaving = false;
+            if let Some(placement) = inner
                 .agents
                 .values()
-                .any(|a| a.pane_id_env.as_deref() == Some(pane_id_env) && a.placement.is_some())
+                .find(|a| a.pane_id_env.as_deref() == Some(pane_id_env))
+                .and_then(|a| a.placement.clone())
             {
-                return Err(AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()));
+                if runs_in == Some(RunsIn::Local) {
+                    found_leaving = true;
+                } else {
+                    #[cfg(unix)]
+                    {
+                        let launch = placement
+                            .remote_launch()
+                            .ok_or_else(|| AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()))?;
+                        let hold = launch
+                            .hold()
+                            .ok_or_else(|| AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()))?;
+                        found_remote = Some((launch, hold));
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = placement;
+                        return Err(AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()));
+                    }
+                }
             }
             let agent_id = inner
                 .agents
@@ -18871,6 +18953,11 @@ impl AgentPtyRegistry {
             // this same lock, so an unwind with the guard still held would
             // deadlock on it.
             inner.respawns_in_flight += 1;
+            #[cfg(unix)]
+            {
+                remote = found_remote;
+            }
+            leaving_substrate = found_leaving;
             break (removed, verified_dir, agent_id);
         };
         // Counted in flight from the lock hold above until this function
@@ -18919,7 +19006,7 @@ impl AgentPtyRegistry {
             // And the watch identifies the fresh generation's server afresh.
             opencode_private_server: _,
             badge_command: previous_badge_command,
-            spawn_env,
+            mut spawn_env,
             // PRD #1886 (design 2.3): the pane keeps the kind it was spawned
             // with, never one recomputed from the command or the badge.
             pane_kind: previous_pane_kind,
@@ -18964,8 +19051,8 @@ impl AgentPtyRegistry {
             // PRD #1790 PR C: the replacement is a new launch, judged at its
             // own spawn.
             launch_check: _,
-            // PRD #2662 M2: checked before the teardown above; a respawn
-            // never reaches here for a remote agent.
+            // PRD #2662 M3: the host was taken above (`remote`); the
+            // replacement's record reads its placement from it again.
             placement: _,
             // Issue #454: the OLD record is being removed outright, so its
             // handover flag has nothing left to disown. The fresh generation
@@ -19146,6 +19233,24 @@ impl AgentPtyRegistry {
         // that can answer for a launcher command at all, and unlike
         // `spawn_agent_type` it was read in the same pass as `command`, so it
         // cannot contradict it. See `respawn_agent_for_pane_declared`.
+        // PRD #2662 M3: where the replacement runs (see `runs_in` above).
+        if leaving_substrate {
+            crate::daemon_protocol::strip_substrate_env(&mut spawn_env);
+        }
+        #[cfg(unix)]
+        let reused = remote
+            .as_ref()
+            .map(|(launch, _)| Placement::Remote(Arc::clone(launch)));
+        #[cfg(not(unix))]
+        let reused: Option<Placement> = None;
+        let placement = match (reused, fresh_remote) {
+            (Some(placement), _) => placement,
+            (None, Some((placement, added))) => {
+                spawn_env.extend(added);
+                placement
+            }
+            (None, None) => Placement::Local,
+        };
         let respawn_agent_type = declared
             .cloned()
             .or_else(|| AgentType::from_command(Some(command)))
@@ -19163,7 +19268,7 @@ impl AgentPtyRegistry {
             // PRD #1889: the pane's work, pinned on its predecessor: a new
             // attempt of the same work.
             work_id: previous_facts.work.clone(),
-            placement: Placement::Local,
+            placement,
             pane_kind: Some(previous_pane_kind),
         };
         // PRD #1666 part 3, round 5 (plan D7): from here to the end of the
@@ -19518,7 +19623,12 @@ impl AgentPtyRegistry {
         // pane's frozen `spawn_agent_type` and silently ignore an edited
         // `agent = "…"` line for the rest of the session.
         match self
-            .respawn_agent_for_pane_declared(pane_id_env, command, identity.agent_type.as_ref())
+            .respawn_agent_for_pane_declared(
+                pane_id_env,
+                command,
+                identity.agent_type.as_ref(),
+                Some(identity.runs_in),
+            )
             .await
         {
             Ok(agent_id) => {
@@ -19597,7 +19707,12 @@ impl AgentPtyRegistry {
             // `NotFound` does not distinguish "gone" from "not yours yet", and
             // this retry is what tells them apart once the hold is down.
             match self
-                .respawn_agent_for_pane_declared(pane_id_env, command, identity.agent_type.as_ref())
+                .respawn_agent_for_pane_declared(
+                    pane_id_env,
+                    command,
+                    identity.agent_type.as_ref(),
+                    Some(identity.runs_in),
+                )
                 .await
             {
                 Ok(agent_id) => {
@@ -19691,6 +19806,16 @@ impl AgentPtyRegistry {
         // record of the same instance; with none left, it has none.
         let origin = orchestration_instance_of(identity.tab_membership.as_ref())
             .and_then(|instance| self.origin_of_instance(instance));
+        // PRD #2662 M3: a role that runs in Substrate is re-created there, or
+        // refused, never started on this machine instead.
+        let placement = crate::daemon_protocol::role_placement(
+            identity.runs_in,
+            &mut env,
+            self,
+            agent_type.clone(),
+            Some(command),
+        )
+        .map_err(AgentPtyError::Spawn)?;
         self.spawn_agent(SpawnOptions {
             command: Some(command),
             cwd: identity.cwd.as_deref(),
@@ -19707,11 +19832,20 @@ impl AgentPtyRegistry {
             // PRD #1889: a re-created pane keeps the work its last generation
             // served, so it is a new attempt of the same work.
             work_id: self.work.work_of_pane(pane_id_env),
-            placement: Placement::Local,
+            placement,
             // PRD #1886 (design 2.3): nothing records what the pane was, so it
             // is an agent's, the kind that is refused rather than served.
             pane_kind: Some(crate::control_plane::PaneKind::Agent),
         })
+    }
+
+    /// PRD #2662 M3: whether the agent in `pane` runs on an agent host.
+    fn pane_runs_in_substrate(&self, pane: &str) -> bool {
+        self.inner
+            .lock()
+            .agents
+            .values()
+            .any(|a| a.pane_id_env.as_deref() == Some(pane) && a.placement.is_some())
     }
 
     /// PRD #1666 part 3, round 5 (plan D7): the origin the records of

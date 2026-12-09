@@ -7209,10 +7209,99 @@ async fn substrate_settings_refusal() -> Option<String> {
     }
 }
 
+/// PRD #2662 M3: the `runs_in` of the role `membership` names, read from the
+/// `.dot-agent-deck.toml` of its orchestration's directory. A role, an
+/// orchestration or a config that cannot be found reads as local: the start
+/// then runs as it did before the key existed. Blocking: it reads the file.
+fn configured_role_runs_in(membership: &TabMembership) -> RunsIn {
+    let TabMembership::Orchestration {
+        name,
+        role_name,
+        orchestration_cwd: Some(dir),
+        ..
+    } = membership
+    else {
+        return RunsIn::Local;
+    };
+    let dir = std::path::Path::new(dir);
+    let Some(config) = crate::spawn::load_config_for_dir(dir) else {
+        return RunsIn::Local;
+    };
+    config
+        .orchestrations
+        .iter()
+        .filter(|o| crate::project_config::resolve_orchestration_name(&o.name, dir) == *name)
+        .flat_map(|o| o.roles.iter())
+        .find(|r| r.name == *role_name)
+        .map(|r| r.runs_in)
+        .unwrap_or_default()
+}
+
 /// PRD #2662 M2: the placement of an agent started in Substrate. Under the
 /// e2e direct provisioner the agent's environment is tagged, and the spawn
 /// puts it on a direct host ([`crate::agent_link::direct::wants_direct`]).
+/// The settings are read on a blocking thread.
 async fn substrate_placement(
+    env: &mut Vec<(String, String)>,
+    registry: &Arc<AgentPtyRegistry>,
+    agent_type: Option<crate::event::AgentType>,
+    command: Option<&str>,
+) -> Result<crate::agent_pty::Placement, String> {
+    let mut moved = std::mem::take(env);
+    let registry = Arc::clone(registry);
+    let command = command.map(str::to_string);
+    let (back, placed) = tokio::task::spawn_blocking(move || {
+        let placed =
+            substrate_placement_blocking(&mut moved, &registry, agent_type, command.as_deref());
+        (moved, placed)
+    })
+    .await
+    .map_err(|_| "reading the Substrate settings did not finish".to_string())?;
+    *env = back;
+    placed
+}
+
+/// PRD #2662 M3: where an orchestration role's agent runs, from its
+/// `runs_in`. A local role is placed here; a Substrate role is placed in an
+/// actor ([`substrate_placement_blocking`]), or refused with the reason the
+/// deck's Substrate settings cannot start it, so it is never started on this
+/// machine instead. Blocking: it reads the Substrate settings.
+pub(crate) fn role_placement(
+    runs_in: RunsIn,
+    env: &mut Vec<(String, String)>,
+    registry: &Arc<AgentPtyRegistry>,
+    agent_type: Option<crate::event::AgentType>,
+    command: Option<&str>,
+) -> Result<crate::agent_pty::Placement, String> {
+    match runs_in {
+        RunsIn::Local => Ok(crate::agent_pty::Placement::Local),
+        RunsIn::Substrate => substrate_placement_blocking(env, registry, agent_type, command)
+            .map_err(|why| {
+                format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")
+            }),
+    }
+}
+
+/// PRD #2662 M3: take out of a replayed environment what placing an agent in
+/// Substrate added to it ([`substrate_placement_blocking`]), for a role whose
+/// next agent runs on this machine instead.
+pub(crate) fn strip_substrate_env(env: &mut Vec<(String, String)>) {
+    #[cfg(unix)]
+    {
+        use crate::substrate::actors;
+        let placeholder = actors::placeholder_key();
+        env.retain(|(k, v)| {
+            k != "DOT_AGENT_DECK_E2E_RUNS_IN"
+                && !(actors::TRUST_ENV.contains(&k.as_str()) && v == actors::TRUST_BUNDLE_FILE)
+                && !(k == "ANTHROPIC_API_KEY" && *v == placeholder)
+        });
+    }
+    #[cfg(not(unix))]
+    env.retain(|(k, _)| k != "DOT_AGENT_DECK_E2E_RUNS_IN");
+}
+
+/// [`substrate_placement`]'s body, reading the settings on this thread.
+fn substrate_placement_blocking(
     env: &mut Vec<(String, String)>,
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
@@ -7229,11 +7318,13 @@ async fn substrate_placement(
     #[cfg(unix)]
     {
         use crate::substrate::actors;
-        let path = crate::substrate::settings::settings_path();
         let settings =
-            tokio::task::spawn_blocking(move || crate::substrate::settings::load_from(&path))
-                .await
-                .map_err(|_| "reading the Substrate settings did not finish".to_string())??;
+            crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
+                .map_err(|reason| {
+                    format!(
+                        "the Substrate settings could not be read: {reason}. Nothing was started."
+                    )
+                })?;
         if let Some(why) = crate::substrate::placement::settings_refusal(&settings) {
             return Err(why);
         }
@@ -9341,16 +9432,42 @@ async fn handle_connection(
             // only: a mode, an orchestration role or a prepared start keeps
             // what Substrate cannot give it yet (delegation, mail, per-role
             // placement), so it is refused rather than started without them.
-            let in_substrate = runs_in == Some(RunsIn::Substrate);
+            //
+            // PRD #2662 M3: a role's place is its `runs_in` in the project's
+            // config, which the daemon reads here, so every client's start of
+            // a role lands where the config says. The wire's `runs_in` stays
+            // the New agent form's, for an agent with no role.
+            let configured = match (runs_in, tab_membership.as_ref()) {
+                (None, Some(membership @ TabMembership::Orchestration { .. })) => {
+                    let membership = membership.clone();
+                    tokio::task::spawn_blocking(move || configured_role_runs_in(&membership))
+                        .await
+                        .unwrap_or_default()
+                }
+                _ => RunsIn::Local,
+            };
+            let in_substrate =
+                runs_in == Some(RunsIn::Substrate) || configured == RunsIn::Substrate;
             if in_substrate {
                 let is_role = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
-                let refused = match crate::substrate::placement::refusal(
-                    authoring_kind.is_some() || client_seeded_kind.is_some(),
-                    is_role,
-                    prepared_token.is_some(),
-                ) {
-                    Some(why) => Some(why.to_string()),
-                    None => substrate_settings_refusal().await,
+                let has_mode = authoring_kind.is_some() || client_seeded_kind.is_some();
+                let refused = if configured == RunsIn::Substrate {
+                    match crate::substrate::placement::refusal(has_mode, false, false) {
+                        Some(why) => Some(why.to_string()),
+                        None => substrate_settings_refusal().await,
+                    }
+                    .map(|why| {
+                        format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")
+                    })
+                } else {
+                    match crate::substrate::placement::refusal(
+                        has_mode,
+                        is_role,
+                        prepared_token.is_some(),
+                    ) {
+                        Some(why) => Some(why.to_string()),
+                        None => substrate_settings_refusal().await,
+                    }
                 };
                 if let Some(why) = refused {
                     write_resp(
@@ -13882,6 +13999,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                runs_in: Default::default(),
             }],
         };
         let startup =

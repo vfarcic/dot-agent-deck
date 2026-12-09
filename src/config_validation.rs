@@ -590,6 +590,7 @@ mod tests {
             },
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         }
     }
 
@@ -774,6 +775,7 @@ description = "Does worker tasks"
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         )]);
@@ -799,6 +801,7 @@ description = "Does worker tasks"
                     description: Some("malicious".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         )]);
@@ -824,6 +827,7 @@ description = "Does worker tasks"
                     description: Some("slashy".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         )]);
@@ -849,6 +853,7 @@ description = "Does worker tasks"
                     description: Some("backslash".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         )]);

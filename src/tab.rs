@@ -1842,6 +1842,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -1851,6 +1852,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         }
@@ -1872,6 +1874,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
         };
         let cases = [
             // The goal's config: named `orchestrator`, no `start` anywhere.
@@ -1957,6 +1960,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
         };
         let config = OrchestrationConfig {
             default: false,
@@ -2008,6 +2012,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
         };
         let pc = Arc::new(MockPaneController::new());
         let mut tm = TabManager::new(pc.clone());
@@ -2687,6 +2692,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2696,6 +2702,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2705,6 +2712,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2714,6 +2722,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         }

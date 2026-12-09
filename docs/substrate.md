@@ -115,7 +115,22 @@ Once a deck's Substrate settings are complete (run the connection check to make 
 - **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
 - **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
 
-The **Run in** row shows only when the deck's settings are complete and its daemon is current and runs on Linux or macOS, and only with **Mode** at **No mode**: an orchestration or an authoring mode always runs on the deck's machine. A scheduled agent's form has no **Run in** row.
+The **Run in** row shows only when the deck's settings are complete and its daemon is current and runs on Linux or macOS, and only with **Mode** at **No mode**: an authoring mode always runs on the deck's machine, and an orchestration's roles run where its configuration says (next section). A scheduled agent's form has no **Run in** row.
+
+## Run an orchestration role in Substrate
+
+To run a role of an orchestration in Substrate, add `runs_in = "substrate"` to that role in the project's `.dot-agent-deck.toml`. Roles without it run on the deck's machine, so one team can mix local and Substrate roles, and any role can run in Substrate, the orchestrator included:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude"
+runs_in = "substrate"
+```
+
+The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. Its card carries the same badges as any agent in Substrate. When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there.
+
+If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it never starts on the deck's machine instead. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
 
 The agent's card and its pane's border carry a badge that says where it runs:
 
@@ -137,10 +152,9 @@ The agent's card and its pane's border carry a badge that says where it runs:
 **What does not work in Substrate yet:**
 
 - Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
-- Delegation, mail and the doorbell between agents, so an orchestration's roles run on the deck's machine.
 - `dispatch --dir`, `dispatch --list-targets --dir` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
+- The doorbell that tells an agent in Substrate that mail has arrived, and confirming that mail reached it, are not finished in this release.
 - Suspending an idle agent to free the cluster.
-- Choosing where each role of an orchestration runs.
 - Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.
 
 ## The control API token

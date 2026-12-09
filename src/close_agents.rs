@@ -4573,6 +4573,7 @@ mod tests {
             tab_membership: deck.registry.agent_record_any(&w).unwrap().tab_membership,
             agent_type: None,
             env: Vec::new(),
+            runs_in: Default::default(),
         };
         let started = tokio::time::Instant::now();
         deck.registry

@@ -23412,6 +23412,7 @@ mod deck_attention_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         };
         vec![
             Tab::Dashboard {
@@ -36510,6 +36511,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -36558,6 +36560,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -36667,6 +36670,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         };
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
@@ -37517,6 +37521,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37526,6 +37531,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -37584,6 +37590,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                runs_in: Default::default(),
             }],
         };
         let open = |orchestration_id: Option<&str>| {
@@ -37670,6 +37677,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37679,6 +37687,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -37894,6 +37903,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37903,6 +37913,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -38009,6 +38020,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38018,6 +38030,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -38561,6 +38574,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38570,6 +38584,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -41159,6 +41174,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                runs_in: Default::default(),
             }
         }
 
@@ -41756,6 +41772,7 @@ mod tests {
                     description: Some("Coordinates".into()),
                     prompt_template: Some("You coordinate.".into()),
                     clear: true,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -41765,6 +41782,7 @@ mod tests {
                     description: Some("Reviews code".into()),
                     prompt_template: Some("Run tests.".into()),
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -42225,6 +42243,7 @@ mod tests {
                     description: None,
                     prompt_template: Some("You coordinate the team.".to_string()),
                     clear: true,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42234,6 +42253,7 @@ mod tests {
                     description: Some("Implements code changes".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42243,6 +42263,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -42397,6 +42418,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42406,6 +42428,7 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -42432,6 +42455,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42441,6 +42465,7 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -42487,6 +42512,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                runs_in: Default::default(),
             }],
         };
         let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
@@ -45671,6 +45697,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -45680,6 +45707,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         }
@@ -46420,6 +46448,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46429,6 +46458,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46438,6 +46468,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -49756,6 +49787,7 @@ mod tests {
                     description: None,
                     prompt_template: Some("Code.".to_string()),
                     clear: true,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -49765,6 +49797,7 @@ mod tests {
                     description: Some("Reviews code".to_string()),
                     prompt_template: Some("Review.".to_string()),
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         }
@@ -51912,6 +51945,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -51921,6 +51955,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 },
             ],
         };
@@ -54666,6 +54701,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                runs_in: Default::default(),
             }],
         };
         let (index, _) = tab_manager
@@ -56789,6 +56825,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -56891,6 +56928,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -60913,6 +60951,7 @@ mod pane_closure_tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
         }
     }
 
@@ -61186,6 +61225,7 @@ mod config_drift_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         }
     }
 

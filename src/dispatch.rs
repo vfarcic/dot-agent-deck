@@ -3174,6 +3174,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
                 }],
             }),
         };
@@ -4226,6 +4227,7 @@ mod tests {
                 role_name: name.to_string(),
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
+                runs_in: Default::default(),
             };
             let req = SpawnRequest {
                 work_id: None,
@@ -4247,6 +4249,7 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            runs_in: Default::default(),
                         }],
                     }),
                 }),
@@ -4477,6 +4480,7 @@ mod tests {
                 role_name: name.to_string(),
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
+                runs_in: Default::default(),
             };
             let resolved_target = if orchestration {
                 SpawnTarget::Orchestration {
@@ -4493,6 +4497,7 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            runs_in: Default::default(),
                         }],
                     }),
                 }

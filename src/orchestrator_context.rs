@@ -4254,6 +4254,7 @@ mod tests {
             description: desc.map(str::to_string),
             prompt_template: tpl.map(str::to_string),
             clear: false,
+            runs_in: Default::default(),
         }
     }
 

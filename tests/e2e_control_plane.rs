@@ -1037,6 +1037,87 @@ fn placement_002_configured_mixed_team_reuses_the_worker_actor_after_clear() {
     }
 }
 
+/// Scenario: A client starts a role of a team whose project config says runs_in = "substrate" for it, with no test placement switch in its start. The daemon reads the config and starts that role in an actor, while the orchestrator the same client starts stays local.
+#[spec("substrate/placement/003")]
+#[test]
+fn placement_003_a_clients_start_of_a_configured_role_runs_in_substrate() {
+    let plane = direct_plane();
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=false\nruns_in='substrate'\ncommand={}\n",
+        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
+    )).unwrap();
+    for (index, role) in ["orchestrator", "worker"].into_iter().enumerate() {
+        let mut membership = team_role(role, index);
+        membership["orchestration_cwd"] = json!(plane.repo);
+        let reply = plane.person(json!({"op":"start-agent", "command":plane.command,
+            "cwd":plane.repo, "display_name":role, "agent_type":"claude_code",
+            "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID",role]],
+            "tab_membership":membership}));
+        assert_eq!(reply["ok"], true, "{role} start: {reply}");
+        plane.ready(role);
+    }
+    let records = plane.records();
+    let placement = |pane: &str| {
+        records
+            .iter()
+            .find(|r| r["pane_id_env"] == pane)
+            .map(|r| r["placement"].clone())
+            .expect("the role is listed")
+    };
+    assert_eq!(
+        placement("worker")["runs_in"],
+        "substrate",
+        "the config's runs_in places a client-started role: {records:?}"
+    );
+    let orchestrator = placement("orchestrator");
+    assert!(
+        orchestrator.is_null() || orchestrator["runs_in"] == "local",
+        "a role without runs_in stays local: {orchestrator}"
+    );
+}
+
+/// Scenario: On a deck with no Substrate settings, an orchestrator runs pane spawn for a role whose config says runs_in = "substrate", and a client starts the same role. Both fail with a message naming runs_in, and no worker pane starts on the deck's machine.
+#[spec("substrate/placement/003")]
+#[test]
+fn placement_003_a_configured_role_never_starts_locally_without_substrate() {
+    let plane = Plane::with_client(|_| "client.sock".into(), &[]);
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='substrate'\ncommand={}\n",
+        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
+    )).unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    let spawned = plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false);
+    assert_ne!(spawned["code"], 0, "pane spawn must fail: {spawned}");
+    assert!(
+        spawned.to_string().contains("runs_in"),
+        "the failure names runs_in: {spawned}"
+    );
+    let mut membership = team_role("worker", 1);
+    membership["orchestration_cwd"] = json!(plane.repo);
+    let started = plane.person(json!({"op":"start-agent", "command":plane.command,
+        "cwd":plane.repo, "display_name":"worker", "agent_type":"claude_code",
+        "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
+        "tab_membership":membership}));
+    assert_ne!(
+        started["ok"], true,
+        "a client start must be refused: {started}"
+    );
+    assert!(
+        started.to_string().contains("runs_in"),
+        "the refusal names runs_in: {started}"
+    );
+    let workers: Vec<_> = plane
+        .records()
+        .into_iter()
+        .filter(|r| r["tab_membership"]["role_name"] == "worker")
+        .collect();
+    assert!(
+        workers.is_empty(),
+        "no worker starts on the deck's machine: {workers:?}"
+    );
+}
+
 /// Scenario: An actor runs dispatch with no directory argument from an unrelated actor-local working directory. The daemon must cut the local unit from that pane's recorded project, and the unit's real work-done CLI must return its result to the actor's inbox.
 #[spec("substrate/commands/002")]
 #[test]

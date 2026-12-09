@@ -267,6 +267,8 @@ pub struct RoleSpawn {
     /// — the parity `orchestration/dispatch/003` pins for `clear = true`
     /// respawns, which read the spawn-time identity this value becomes.
     pub agent_type: Option<AgentType>,
+    /// PRD #2662 M3: where the role runs, from its `runs_in`.
+    pub runs_in: crate::daemon_protocol::RunsIn,
 }
 
 /// The branch decision: orchestration tab vs single-agent card. Pure data so it
@@ -494,6 +496,7 @@ fn roles_of(orch: &crate::project_config::OrchestrationConfig) -> Vec<RoleSpawn>
             command: r.command.clone(),
             is_start_role: i == orch_idx,
             agent_type: r.resolved_agent_type(),
+            runs_in: r.runs_in,
         })
         .collect()
 }
@@ -886,6 +889,8 @@ async fn spawn_with_unit(
                 shell,
                 unit_origin,
                 req.work_id.clone(),
+                // A single agent has no role, so nothing places it elsewhere.
+                crate::daemon_protocol::RunsIn::Local,
             )
             .inspect_err(|error| announce_spawn_failed(notifier, &req.task_name, error))?;
             // Issue #454: a single-agent spawn registers NOTHING in the
@@ -1205,6 +1210,7 @@ async fn spawn_with_unit(
                     None,
                     unit_origin,
                     req.work_id.clone(),
+                    role.runs_in,
                 );
                 // Issue #600: an orchestration spawn is ALL-OR-NOTHING. This used
                 // to be a bare `?`, which returned the error while every role
@@ -1783,11 +1789,24 @@ fn spawn_one(
     origin: crate::hook_provenance::InstanceOrigin,
     // PRD #1889: the work the spawn serves (`SpawnRequest::work_id`).
     work_id: Option<crate::work_journal::WorkId>,
+    // PRD #2662 M3: where the pane runs, from its role's `runs_in`.
+    runs_in: crate::daemon_protocol::RunsIn,
 ) -> Result<String, SpawnError> {
     let mut env = pane_env(pane_id, false);
     if let Some(shell) = shell {
         env.push(("SHELL".to_string(), shell));
     }
+    let agent_type = agent_type.or_else(|| AgentType::from_command(command));
+    // PRD #2662 M3: a role in Substrate the deck cannot start there is a
+    // failed spawn, never a pane started on this machine instead.
+    let placement = crate::daemon_protocol::role_placement(
+        runs_in,
+        &mut env,
+        registry,
+        agent_type.clone(),
+        command,
+    )
+    .map_err(SpawnError::Agent)?;
     let opts = SpawnOptions {
         command,
         cwd: Some(cwd),
@@ -1809,9 +1828,9 @@ fn spawn_one(
         // Issue #308: a caller-supplied type wins, so a role whose command is a
         // launcher (`devbox run -- codex`) is badged and WRAPPED from its first
         // dispatched spawn rather than reading "No agent" until its first task.
-        agent_type: agent_type.or_else(|| AgentType::from_command(command)),
+        agent_type,
         work_id,
-        placement: crate::agent_pty::Placement::Local,
+        placement,
         // PRD #1886 (design 2.3): a dispatched unit, an orchestration role and
         // a schedule fire all run an agent, whatever their command looks like.
         pane_kind: Some(crate::control_plane::PaneKind::Agent),
@@ -3187,6 +3206,7 @@ mod tests {
                 role_name: "worker".into(),
                 command: "sh".into(),
                 is_start_role: false,
+                runs_in: Default::default(),
             },
             RoleSpawn {
                 agent_type: None,
@@ -3194,6 +3214,7 @@ mod tests {
                 role_name: "orchestrator".into(),
                 command: "cat".into(),
                 is_start_role: false,
+                runs_in: Default::default(),
             },
         ];
         assert_eq!(orchestrator_role_index(&roles), 1);
@@ -3212,6 +3233,7 @@ mod tests {
                 role_name: "orchestrator".into(),
                 command: "sh".into(),
                 is_start_role: false,
+                runs_in: Default::default(),
             },
             RoleSpawn {
                 agent_type: None,
@@ -3219,6 +3241,7 @@ mod tests {
                 role_name: "lead".into(),
                 command: "cat".into(),
                 is_start_role: true,
+                runs_in: Default::default(),
             },
         ];
         assert_eq!(orchestrator_role_index(&roles), 1);
@@ -3233,6 +3256,7 @@ mod tests {
                 role_name: "lead".into(),
                 command: "sh".into(),
                 is_start_role: false,
+                runs_in: Default::default(),
             },
             RoleSpawn {
                 agent_type: None,
@@ -3240,6 +3264,7 @@ mod tests {
                 role_name: "boss".into(),
                 command: "cat".into(),
                 is_start_role: true,
+                runs_in: Default::default(),
             },
         ];
         assert_eq!(orchestrator_role_index(&start_role), 1);
@@ -3250,6 +3275,7 @@ mod tests {
             role_name: "solo".into(),
             command: "sh".into(),
             is_start_role: false,
+            runs_in: Default::default(),
         }];
         assert_eq!(orchestrator_role_index(&neither), 0);
     }
@@ -3314,6 +3340,7 @@ mod tests {
             role_name: name.to_string(),
             command: command.to_string(),
             is_start_role: idx == 0,
+            runs_in: Default::default(),
         };
         let req = SpawnRequest {
             work_id: None,
@@ -3338,6 +3365,7 @@ mod tests {
                         description: None,
                         prompt_template: None,
                         clear: true,
+                        runs_in: Default::default(),
                     }],
                 }),
             }),
@@ -3402,6 +3430,7 @@ mod tests {
             role_name: name.to_string(),
             command: "sleep 30".to_string(),
             is_start_role: idx == 0,
+            runs_in: Default::default(),
         };
         SpawnRequest {
             work_id: None,
@@ -3423,6 +3452,7 @@ mod tests {
                         description: None,
                         prompt_template: None,
                         clear: false,
+                        runs_in: Default::default(),
                     }],
                 }),
             }),
@@ -3611,6 +3641,7 @@ mod tests {
             role_name: name.to_string(),
             command: command.to_string(),
             is_start_role: idx == 0,
+            runs_in: Default::default(),
         };
         for n in 0..3 {
             let task = format!("partial-1889-{n}");
@@ -3637,6 +3668,7 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            runs_in: Default::default(),
                         }],
                     }),
                 }),
@@ -3946,6 +3978,7 @@ mod tests {
             description: Some("Does the work".to_string()),
             prompt_template: tpl,
             clear: false,
+            runs_in: Default::default(),
         };
         SpawnRequest {
             work_id: None,
@@ -3962,6 +3995,7 @@ mod tests {
                         role_name: "orchestrator".to_string(),
                         command: "/bin/sh".to_string(),
                         is_start_role: true,
+                        runs_in: Default::default(),
                     },
                     RoleSpawn {
                         agent_type: None,
@@ -3969,6 +4003,7 @@ mod tests {
                         role_name: "worker".to_string(),
                         command: "/bin/sh".to_string(),
                         is_start_role: false,
+                        runs_in: Default::default(),
                     },
                 ],
                 config: Box::new(OrchestrationConfig {

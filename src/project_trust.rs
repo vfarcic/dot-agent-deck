@@ -14,7 +14,8 @@
 //! One orchestration of one project. It records, for every resolved role (after
 //! `extends`), the exact text of each field that is executed or handed to an
 //! agent ([`ApprovedRole`]): `name`, `command`, `agent`, `start`, `clear`,
-//! `description` and `prompt_template`. One character of any of them changing
+//! `description`, `prompt_template` and, for a role placed in Substrate,
+//! `runs_in`. One character of any of them changing
 //! voids the approval; a comment, an unrelated key (`subscribe`,
 //! `take_offers`, `worker_response_timeout_minutes`, …) or a *different*
 //! orchestration changing does not, because none of those reach this record.
@@ -97,6 +98,14 @@ pub struct ApprovedRole {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_template: Option<String>,
+    /// PRD #2662 M3: `Some("substrate")` for a role that runs in Substrate,
+    /// `None` for a local one, whether its `runs_in` says `"local"` or is left
+    /// out. Recorded only when it differs from the default, so an approval
+    /// given before the key existed still matches every local role, and moving
+    /// a role into Substrate (its agent's machine, network and credentials)
+    /// asks for approval again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_in: Option<String>,
 }
 
 impl ApprovedRole {
@@ -109,6 +118,10 @@ impl ApprovedRole {
             clear: role.clear,
             description: role.description.clone(),
             prompt_template: role.prompt_template.clone(),
+            runs_in: match role.runs_in {
+                crate::daemon_protocol::RunsIn::Local => None,
+                crate::daemon_protocol::RunsIn::Substrate => Some("substrate".to_string()),
+            },
         }
     }
 }
@@ -1629,6 +1642,7 @@ prompt_template = "Be brief."
             clear: true,
             description: None,
             prompt_template: None,
+            runs_in: None,
         }];
         let base = digest(Path::new("/p"), "o", &roles);
         assert_eq!(base.len(), 64);

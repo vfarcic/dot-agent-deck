@@ -323,10 +323,37 @@ impl RemoteLaunch {
         self.transport.describe()
     }
 
+    /// Keep this launch's session (and so its host, or its actor) alive while
+    /// a restart replaces the agent on it: dropping the outgoing generation's
+    /// child would otherwise end the session ([`RemoteChild`]). `None` when
+    /// the session has already ended, or was never started.
+    pub fn hold(&self) -> Option<SessionHold> {
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        session.core.keep()?;
+        Some(SessionHold { session })
+    }
+
     /// Start the agent on the host: a session that connects in the
-    /// background, and the PTY over it. Generation 1; a respawn provisions a
-    /// new launch.
+    /// background, and the PTY over it, as generation 1. PRD #2662 M3: on a
+    /// launch whose session is still alive (a restart of the pane, which
+    /// holds it with [`Self::hold`] across the old generation's teardown),
+    /// the next generation starts on that same session instead, so the agent
+    /// restarts in the same host, or the same actor, keeping its volume.
     pub fn start(&self, start: RemoteStart) -> Result<AgentPty, AgentPtyError> {
+        let live = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .filter(|s| !s.core.stopping.load(Ordering::SeqCst));
+        if let Some(session) = live {
+            let generation = session.core.next_generation();
+            return self.start_on(session, generation, start);
+        }
         let cleanup = self
             .cleanup
             .lock()
@@ -347,7 +374,19 @@ impl RemoteLaunch {
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
-        let generation = 1;
+        self.start_on(session, 1, start)
+    }
+
+    /// Start `generation` of the agent on `session`, and the PTY over it.
+    fn start_on(
+        &self,
+        session: Arc<LinkSession>,
+        generation: u32,
+        start: RemoteStart,
+    ) -> Result<AgentPty, AgentPtyError> {
+        // Counted before anything can fail, so the child's drop (on any
+        // path below) is what lets the session go.
+        let child = RemoteChild::new(Arc::clone(&session), generation);
         let spec = StartSpec {
             generation,
             agent_type: start.agent_type,
@@ -365,10 +404,7 @@ impl RemoteLaunch {
             .map(|c| vec![std::ffi::OsString::from(c)])
             .unwrap_or_default();
         Ok(AgentPty {
-            child: Box::new(RemoteChild {
-                session: Arc::clone(&session),
-                generation,
-            }),
+            child: Box::new(child),
             master: Box::new(RemoteMaster {
                 session: Arc::clone(&session),
             }),
@@ -477,6 +513,10 @@ struct Core {
     /// Whether the agent needs the deck's commands (it holds a role): a host
     /// that cannot carry them is refused before the agent starts.
     needs_commands: AtomicBool,
+    /// What keeps the session alive: one for each generation's child the
+    /// deck still holds ([`RemoteChild`]) and each restart's
+    /// [`SessionHold`]. The last to let go ends the session.
+    keepers: Mutex<u32>,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -550,6 +590,7 @@ impl LinkSession {
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
             needs_commands: AtomicBool::new(false),
+            keepers: Mutex::new(0),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -737,6 +778,34 @@ impl Drop for LinkSession {
 }
 
 impl Core {
+    /// Count one more keeper, unless the session is already ending.
+    fn keep(&self) -> Option<()> {
+        let mut keepers = self.keepers.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        *keepers += 1;
+        Some(())
+    }
+
+    /// One keeper let go: whether it was the last.
+    fn let_go(&self) -> bool {
+        let mut keepers = self.keepers.lock().unwrap_or_else(|e| e.into_inner());
+        *keepers = keepers.saturating_sub(1);
+        // Marked under the same lock [`Self::keep`] reads, so a hold cannot
+        // be taken on a session its last keeper is ending.
+        let last = *keepers == 0;
+        if last {
+            self.stopping.store(true, Ordering::SeqCst);
+        }
+        last
+    }
+
+    /// The generation after every one this session has started.
+    fn next_generation(&self) -> u32 {
+        self.lock_gens().keys().copied().max().unwrap_or(0) + 1
+    }
+
     fn link_state(&self) -> LinkState {
         LinkState::from_u8(self.link.load(Ordering::SeqCst))
     }
@@ -1684,14 +1753,49 @@ struct RemoteChild {
     generation: u32,
 }
 
-/// A launch has one child: a respawn provisions a new launch. So the deck
-/// letting go of the child — once a close or a shutdown has stopped it, or a
-/// spawn that failed — ends the session. Its other handles do not keep it
-/// alive: an attached client holds the pane's writer for as long as it stays
-/// attached, and the actor must not wait for that client to leave.
+impl RemoteChild {
+    /// `generation`'s child, counted as one of the session's keepers.
+    fn new(session: Arc<LinkSession>, generation: u32) -> Self {
+        *session
+            .core
+            .keepers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
+        Self {
+            session,
+            generation,
+        }
+    }
+}
+
+/// The deck letting go of the last child — once a close or a shutdown has
+/// stopped it, or a spawn that failed — ends the session, unless a restart
+/// holds it ([`SessionHold`]) to start the next generation on it. Its other
+/// handles do not keep it alive: an attached client holds the pane's writer
+/// for as long as it stays attached, and the actor must not wait for that
+/// client to leave.
 impl Drop for RemoteChild {
     fn drop(&mut self) {
-        self.session.end();
+        if self.session.core.let_go() {
+            self.session.end();
+        }
+    }
+}
+
+/// PRD #2662 M3: a restart's claim on a launch's session
+/// ([`RemoteLaunch::hold`]). While it is held, the outgoing generation's
+/// child letting go does not end the session; dropping it ends the session
+/// when nothing else keeps it (the restart did not start a new generation).
+#[derive(Debug)]
+pub struct SessionHold {
+    session: Arc<LinkSession>,
+}
+
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        if self.session.core.let_go() {
+            self.session.end();
+        }
     }
 }
 

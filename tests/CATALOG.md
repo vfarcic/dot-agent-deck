@@ -20956,6 +20956,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** real Substrate routing, interactive agent work, remote mail attestation or either client's placement UI.
 - **Platform coverage:** mac+linux.
 
+##### substrate/placement/003 — A client's start of a configured Substrate role runs in Substrate, and never locally without Substrate.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python roles, on a direct host or refused; no model, credential or cluster.
+- **Asserts:** a client's start-agent of a role whose project config says runs_in = "substrate" places it in an actor with no test placement switch, while a role without runs_in stays local; on a deck with no Substrate settings, pane spawn and a client start of that role both fail naming runs_in, and no worker pane starts on the deck's machine.
+- **Does not assert:** real Substrate routing, the desktop's prepared start, or either client's rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
 #### substrate/pane
 
 ##### substrate/pane/001 — The TUI chooses Substrate, shows the running pane and its placement/status, and closes its agent.

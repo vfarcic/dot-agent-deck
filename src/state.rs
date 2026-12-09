@@ -7109,6 +7109,7 @@ async fn dispatch_one_owned(
                 crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
                 pane_id.clone(),
             )],
+            runs_in: role.runs_in,
         };
         // Issue #962: hold the title across the respawn, as before.
         let title_reservation = match (
@@ -14078,6 +14079,7 @@ pub async fn handle_restart_role_with_state(
             crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
             resolved.pane_id.clone(),
         )],
+        runs_in: resolved.role_config.runs_in,
     };
 
     // PRD #1666 S5: a restart is how an orchestrator cancels in-flight work
@@ -14375,15 +14377,62 @@ pub async fn handle_spawn_role_with_state(
     let pane_id = crate::spawn::next_pane_id(resolved.identity.name(), Some(resolved.role_index));
     let orchestration_id = Some(resolved.identity.id.clone());
 
+    // Same env shape `spawn::spawn`'s orchestration batch path gives every
+    // role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL` override when
+    // the command needs shell-wrapping, which orchestration role commands
+    // never do — `pin_sh: false` matches that path exactly).
+    let mut env = crate::spawn::pane_env(&pane_id, false);
+    // PRD #2662 M3: the role's `runs_in` decides where it runs. A Substrate
+    // role the deck cannot start there is refused, never started here.
+    let placement = {
+        let registry = Arc::clone(registry);
+        let (runs_in, agent_type, command) = (
+            resolved.role_config.runs_in,
+            resolved.role_config.resolved_agent_type(),
+            resolved.role_config.command.clone(),
+        );
+        let placed = tokio::task::spawn_blocking(move || {
+            let placed = crate::daemon_protocol::role_placement(
+                runs_in,
+                &mut env,
+                &registry,
+                agent_type,
+                Some(&command),
+            );
+            (env, placed)
+        })
+        .await;
+        match placed {
+            Ok((placed_env, Ok(placement))) => {
+                env = placed_env;
+                placement
+            }
+            Ok((_, Err(why))) => {
+                return SpawnRoleResponse {
+                    spawned: false,
+                    error: Some(format!("failed to spawn role `{}`: {why}", signal.role)),
+                    ..Default::default()
+                };
+            }
+            Err(_) => {
+                return SpawnRoleResponse {
+                    spawned: false,
+                    error: Some(format!(
+                        "failed to spawn role `{}`: deciding where it runs did not finish",
+                        signal.role
+                    )),
+                    ..Default::default()
+                };
+            }
+        }
+    };
+
     let spawn_result = registry.spawn_agent(crate::agent_pty::SpawnOptions {
         command: Some(resolved.role_config.command.as_str()),
         cwd: resolved.cwd.as_deref(),
         display_name: Some(&signal.role),
-        // Same env shape `spawn::spawn`'s orchestration batch path gives
-        // every role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL`
-        // override when the command needs shell-wrapping, which orchestration
-        // role commands never do — `pin_sh: false` matches that path exactly).
-        env: crate::spawn::pane_env(&pane_id, false),
+        env,
+        placement,
         tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
             name: resolved.identity.name().to_string(),
             role_index: resolved.role_index,
@@ -21013,6 +21062,7 @@ mod tests {
                 // No `start = true` anywhere — the shape that used to leave
                 // the orchestration with no registered orchestrator at all.
                 is_start_role: false,
+                runs_in: Default::default(),
             })
             .collect();
         let orch_idx = crate::spawn::orchestrator_role_index(&roles);

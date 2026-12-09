@@ -550,6 +550,71 @@ fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
     drop(held_writer);
 }
 
+/// Scenario: Start an agent on an in-process host, hold the launch's session, stop that generation and let go of it, then start the launch again. The second agent runs as generation 2 on the same session, and the host is stopped only once its last generation and the hold are gone (PRD #2662 M3).
+#[test]
+fn a_held_session_starts_the_next_generation_on_the_same_host() {
+    let served = serve_host();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let cleaned_flag = Arc::clone(&cleaned);
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(move || cleaned_flag.store(true, Ordering::SeqCst)),
+    );
+    let first = launch
+        .start(start_command("echo first-generation; exec cat"))
+        .expect("the first generation starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        master,
+        writer,
+        mut reader,
+        process_group,
+        ..
+    } = first;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "first-generation");
+
+    let hold = launch.hold().expect("a live session can be held");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    drop((child, master, writer, reader));
+    assert!(
+        !cleaned.load(Ordering::SeqCst),
+        "a held session outlives its first generation"
+    );
+
+    let second = launch
+        .start(start_command("echo second-generation; exec cat"))
+        .expect("the next generation starts on the held session");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        process_group,
+        ..
+    } = second;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "second-generation");
+    drop(hold);
+    assert!(
+        !cleaned.load(Ordering::SeqCst),
+        "the running generation keeps the session after the hold goes"
+    );
+
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    drop((child, reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(super::wait_for_cleanups(deadline), 0);
+    assert!(
+        cleaned.load(Ordering::SeqCst),
+        "the session ends with its last generation"
+    );
+    assert!(
+        launch.hold().is_none(),
+        "an ended session cannot be held again"
+    );
+}
+
 /// Scenario: Relay status hooks naming the link's pane, another pane, or no pane, with a temporary transcript path attached to an otherwise valid hook. Only the owner's statuses arrive with its identity, and no actor-supplied rollout path or turn identifier reaches the daemon's hook socket.
 #[test]
 fn relayed_status_is_bound_to_the_links_own_pane() {

@@ -410,6 +410,7 @@ impl OrchestrationConfig {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                runs_in: Default::default(),
             })
             .collect();
         // PRD #111 reviewer S2: first-wins on duplicate `role_index`,
@@ -476,6 +477,32 @@ pub struct OrchestrationRoleConfig {
     pub description: Option<String>,
     pub prompt_template: Option<String>,
     pub clear: bool,
+    /// PRD #2662 M3: where the role's agent runs, from `runs_in = "local"` or
+    /// `runs_in = "substrate"`. Omitted means local, so an omitted key and an
+    /// explicit `"local"` resolve to the same role. Inherited and overridden
+    /// through `extends` like every other role field.
+    pub runs_in: crate::daemon_protocol::RunsIn,
+}
+
+/// The words `runs_in` accepts, for its error.
+const RUNS_IN_WORDS: &str = "\"local\" or \"substrate\"";
+
+/// PRD #2662 M3: a role's `runs_in` as written, or a config error naming the
+/// role, the value and the accepted words.
+fn parse_runs_in(
+    orchestration: &str,
+    role: &str,
+    value: &str,
+) -> Result<crate::daemon_protocol::RunsIn, String> {
+    match value {
+        "local" => Ok(crate::daemon_protocol::RunsIn::Local),
+        "substrate" => Ok(crate::daemon_protocol::RunsIn::Substrate),
+        other => Err(format!(
+            "orchestration '{orchestration}' role '{role}' has runs_in = {other:?}, which is not \
+             a place a role can run: use {RUNS_IN_WORDS}, or leave runs_in out to run the role \
+             locally."
+        )),
+    }
 }
 
 fn default_clear() -> bool {
@@ -586,6 +613,10 @@ struct RawRole {
     /// PRD #1666: the offer pools this role takes jobs from.
     #[serde(default)]
     take_offers: Option<Vec<String>>,
+    /// PRD #2662 M3: `"local"` or `"substrate"`; checked when the role is
+    /// resolved, so an unknown word is an error that names the role.
+    #[serde(default)]
+    runs_in: Option<String>,
 }
 
 impl TryFrom<RawProjectConfig> for ProjectConfig {
@@ -789,6 +820,9 @@ fn apply_role_patches(
                 if let Some(clear) = patch.clear {
                     role.clear = clear;
                 }
+                if let Some(runs_in) = &patch.runs_in {
+                    role.runs_in = parse_runs_in(orchestration, &patch.name, runs_in)?;
+                }
             }
             None => {
                 // Nothing to inherit, so `command` is not optional here. Caught
@@ -812,6 +846,10 @@ fn apply_role_patches(
                     description: patch.description.clone(),
                     prompt_template: patch.prompt_template.clone(),
                     clear: patch.clear.unwrap_or_else(default_clear),
+                    runs_in: match &patch.runs_in {
+                        Some(runs_in) => parse_runs_in(orchestration, &patch.name, runs_in)?,
+                        None => crate::daemon_protocol::RunsIn::Local,
+                    },
                 });
             }
         }
@@ -1140,6 +1178,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
         };
         let config = OrchestrationConfig {
             name: "team".to_string(),
