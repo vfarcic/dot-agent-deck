@@ -341,12 +341,23 @@ impl Sandbox {
     }
 
     fn run_raw(&self, cwd: &Path, args: &[&str], proc_root: Option<&Path>) -> Output {
+        self.run_raw_env(cwd, args, proc_root, &[])
+    }
+
+    fn run_raw_env(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        proc_root: Option<&Path>,
+        envs: &[(&str, &str)],
+    ) -> Output {
         let mut cmd = Command::new("bash");
         cmd.arg(script()).args(args).current_dir(cwd);
         self.env(&mut cmd);
         if let Some(p) = proc_root {
             cmd.env("CLEANUP_PROC_ROOT", p);
         }
+        cmd.envs(envs.iter().copied());
         cmd.output().expect("run cleanup.sh")
     }
 
@@ -362,7 +373,11 @@ impl Sandbox {
     }
 
     fn run(&self, repo: &Path, proc_root: Option<&Path>) -> Report {
-        let out: Output = self.run_raw(repo, &[], proc_root);
+        self.run_env(repo, proc_root, &[])
+    }
+
+    fn run_env(&self, repo: &Path, proc_root: Option<&Path>, envs: &[(&str, &str)]) -> Report {
+        let out: Output = self.run_raw_env(repo, &[], proc_root, envs);
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(
             out.status.success(),
@@ -1456,4 +1471,111 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
             r.stdout
         );
     }
+}
+
+/// A tool on the sandbox's `PATH` that stalls on one argument and otherwise
+/// runs the real tool, found by dropping the sandbox's `bin` from `PATH`.
+fn stall_on(sb: &Sandbox, tool: &str, arg: &Path) {
+    let stub = sb.at("bin").join(tool);
+    fs::write(
+        &stub,
+        format!(
+            "#!/usr/bin/env bash\n\
+             for a in \"$@\"; do [ \"$a\" = '{arg}' ] && exec sleep 600; done\n\
+             PATH=\"${{PATH#*:}}\" exec {tool} \"$@\"\n",
+            arg = arg.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Scenario: give the sandbox a macOS-shaped `$HOME` (`Library`, `Movies`,
+/// `Applications`, a file in `Downloads`, and an unknown `dev` folder), run
+/// `cleanup.sh` once as it runs on Linux and once with `uname -s` answering
+/// Darwin, then once more with `du` and `find` stalling on one folder and a
+/// one-second bound; macOS's standard folders are never listed, on Darwin
+/// `~/Downloads` is reported as not checked instead of read, and the stalled
+/// folder is listed as not measured instead of holding the scan up (#2754).
+#[test]
+fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entry_stalls_it() {
+    if !tool_present("bash") || !tool_present("git") {
+        eprintln!("SKIP: cleanup.sh's sandbox test needs bash and git on PATH");
+        return;
+    }
+    let sb = Sandbox::new();
+    let repo = sb.build();
+    let home = sb.at("home");
+    for d in [
+        "Library/Caches",
+        "Movies",
+        "Applications",
+        "Downloads",
+        "dev",
+    ] {
+        fs::create_dir_all(home.join(d)).unwrap();
+    }
+    fs::write(home.join("Library/Caches/big"), "x").unwrap();
+    fs::write(home.join("Downloads/ci.log"), "log").unwrap();
+
+    let macos_standard = ["Library", "Movies", "Applications"].map(|d| home.join(d));
+    let check = |r: &Report| {
+        assert!(
+            r.entry("UNRECOGNISED", &home.join("dev")).is_some(),
+            "the control entry is missing:\n{}",
+            r.stdout
+        );
+        for p in &macos_standard {
+            assert!(
+                r.entry("UNRECOGNISED", p).is_none(),
+                "{} listed:\n{}",
+                p.display(),
+                r.stdout
+            );
+        }
+    };
+
+    // As on Linux: `~/Downloads` is read.
+    let r = sb.run(&repo, None);
+    check(&r);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "ok", "{}", r.stdout);
+    assert!(
+        r.entry("UNRECOGNISED", &home.join("Downloads/ci.log"))
+            .is_some(),
+        "{}",
+        r.stdout
+    );
+
+    // As on macOS: reading `~/Downloads` can wait forever on a privacy
+    // prompt, so it is not read, and the report says it was not checked.
+    let uname = sb.at("bin/uname");
+    fs::write(
+        &uname,
+        "#!/usr/bin/env bash\n[ \"$1\" = -s ] && { echo Darwin; exit 0; }\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&uname, fs::Permissions::from_mode(0o755)).unwrap();
+    let r = sb.run(&repo, None);
+    check(&r);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
+    assert!(!r.mentions("Downloads/ci.log"), "{}", r.stdout);
+    fs::remove_file(&uname).unwrap();
+
+    // One huge folder cannot hold the scan up: `du` and `find` stall on it,
+    // the bound stops each, and the entry says it was not measured.
+    let slow = home.join("dev");
+    stall_on(&sb, "du", &slow);
+    stall_on(&sb, "find", &slow);
+    let started = std::time::Instant::now();
+    let r = sb.run_env(&repo, None, &[("CLEANUP_DIR_TIMEOUT", "1")]);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(60),
+        "the scan waited on the stalled folder for {took:?}"
+    );
+    let e = r
+        .entry("UNRECOGNISED", &slow)
+        .unwrap_or_else(|| panic!("the stalled folder is missing:\n{}", r.stdout));
+    assert!(e.contains("|size=? (not measured within 1s)|"), "{e}");
+    assert!(e.contains("|modified=? (not measured within 1s)"), "{e}");
 }

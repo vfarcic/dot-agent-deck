@@ -18,7 +18,8 @@ export GIT_OPTIONAL_LOCKS=0
 #   registered worktree nor a known tool cache;
 # - processes owned by this user whose cwd was deleted or lies inside one of the
 #   directories above;
-# - unrecognised top-level entries in the sibling root, $HOME and ~/Downloads.
+# - unrecognised top-level entries in the sibling root, $HOME and ~/Downloads
+#   (~/Downloads only off macOS, where reading it can wait on a privacy prompt).
 #
 # Nothing a live deck unit works in (`dot-agent-deck roles --json`) and no
 # branch an open PR or a unit uses is ever listed as a candidate.
@@ -470,11 +471,43 @@ is_merged() {
 
 # --- Directory facts: size, newest modification, git state ---
 
+# Each walk below one directory is bounded, so one huge folder (a macOS
+# `~/Library`, a cache of millions of files) cannot hold the whole detector up:
+# past `CLEANUP_DIR_TIMEOUT` seconds (default 60) the walk is stopped and the
+# field says it was not measured. A stock Mac has no `timeout`, and the script
+# runs under macOS's Bash 3.2, so the bound is a watchdog in plain Bash.
+dir_timeout="${CLEANUP_DIR_TIMEOUT:-60}"
+not_measured="? (not measured within ${dir_timeout}s)"
+
+# bounded <file> <cmd...> — run ONE external command with its stdout in <file>,
+# stopping it after $dir_timeout seconds. 0 when it finished, whatever its own
+# status; 1 when the bound stopped it. The command must be a single process
+# (not a function or a pipeline), since only that pid is signalled, and the
+# watchdog's output goes to /dev/null so a caller's `$(…)` never waits on it.
+bounded() {
+  local out="$1" pid w rc=0; shift
+  "$@" > "$out" 2>/dev/null &
+  pid=$!
+  ( sleep "$dir_timeout" & s=$!
+    trap 'kill "$s" 2>/dev/null; exit 0' TERM
+    wait "$s"; kill -TERM "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  w=$!
+  wait "$pid" 2>/dev/null || rc=$?
+  kill -TERM "$w" 2>/dev/null || true
+  wait "$w" 2>/dev/null || true
+  [ "$rc" -le 128 ]
+}
+
+# One scratch file for `bounded`'s output, removed on exit.
+bound_out=$(mktemp "${TMPDIR:-/tmp}/cleanup-sh.XXXXXX")
+trap 'rm -f "$bound_out"' EXIT
+
 # `du` exits non-zero when one file below is unreadable but still prints the
 # total, so its status is ignored and only an empty answer reads as unknown.
 dir_size() {
   local s
-  s=$(du -sh "$1" 2>/dev/null | cut -f1 || true)
+  if ! bounded "$bound_out" du -sh "$1"; then echo "$not_measured"; return; fi
+  s=$(cut -f1 < "$bound_out" 2>/dev/null || true)
   echo "${s:-?}"
 }
 
@@ -483,7 +516,10 @@ dir_size() {
 # `find -printf` where it exists; otherwise the directory's own mtime, labelled.
 dir_modified() {
   local t
-  t=$(find "$1" -xdev -printf '%TY-%Tm-%Td %TH:%TM\n' 2>/dev/null | LC_ALL=C sort | tail -1 || true)
+  if ! bounded "$bound_out" find "$1" -xdev -printf '%TY-%Tm-%Td %TH:%TM\n'; then
+    echo "$not_measured"; return
+  fi
+  t=$(LC_ALL=C sort < "$bound_out" 2>/dev/null | tail -1 || true)
   if [ -n "$t" ]; then echo "$t"; return; fi
   t=$(date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "?")
   echo "${t} (directory mtime)"
@@ -965,13 +1001,19 @@ scan_unrecognised() { # <dir> <kind>
     [ -e "$e" ] || continue
     [ -L "$e" ] && continue
     base="${e##*/}"
-    [ -e "$e/.git" ] && continue
+    # $HOME's standard folders, Linux's and macOS's alike, are skipped before
+    # anything looks inside them: on macOS `Library` alone can take `du` over
+    # an hour, and several of them are behind privacy prompts (#2754).
     case "$kind" in
       sibling)
         case "$base" in "$repo_name"|"$repo_name"-*|dad-*) continue ;; esac ;;
       home)
-        case "$base" in Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;; esac ;;
+        case "$base" in
+          Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;;
+          Library|Movies|Applications) continue ;;
+        esac ;;
     esac
+    [ -e "$e/.git" ] && continue
     # Wherever it is scanned, an entry that is or contains the sibling root
     # holds this repository and its worktrees.
     if [ -n "$sibling_root" ] && [ -d "$e" ]; then
@@ -990,9 +1032,15 @@ scan_unrecognised() { # <dir> <kind>
   if [ "$over" -gt 0 ]; then unrec_more="${unrec_more}${unrec_more:+, }${over} more in ${root}"; fi
 }
 if [ -n "$sibling_root" ]; then scan_unrecognised "$sibling_root" sibling; fi
+# On macOS, listing `~/Downloads` from a process the user has not granted
+# access waits on a privacy prompt with no timeout (#2754), so it is not read
+# there, and `DOWNLOADS_CHECK=unavailable` says so rather than implying it was
+# empty. `uname` is looked up on PATH, which is how the tests take this path.
+downloads_check="ok"
+if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then downloads_check="unavailable"; fi
 if [ -n "${HOME:-}" ]; then
   scan_unrecognised "$HOME" home
-  scan_unrecognised "$HOME/Downloads" downloads
+  if [ "$downloads_check" = "ok" ]; then scan_unrecognised "$HOME/Downloads" downloads; fi
 fi
 
 # --- Processes whose working directory was deleted ---
@@ -1031,6 +1079,7 @@ echo "DEFAULT_BRANCH=${default_branch}"
 echo "PROC_CHECK=${proc_check}"
 echo "GH_CHECK=${gh_check}"
 echo "DECK_CHECK=${deck_check}"
+echo "DOWNLOADS_CHECK=${downloads_check}"
 [ -n "$sibling_root" ] && echo "SIBLING_ROOT=${sibling_root}"
 
 total=$(( ${#worktrees_out[@]} + ${#local_out[@]} + ${#remote_out[@]} + ${#detached_out[@]} \
