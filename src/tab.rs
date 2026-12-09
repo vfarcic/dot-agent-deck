@@ -58,6 +58,11 @@ pub enum TabError {
     /// could run them a second time.
     #[error("Pane error after {started} of its roles started or may have started: {source}")]
     PartlyStarted { started: usize, source: PaneError },
+    /// Issue #929: an `on_demand` orchestration refused before any role
+    /// started, because the daemon does not support on-demand orchestrations
+    /// (or could not be asked). Carries the sentence the user reads.
+    #[error("{0}")]
+    OnDemandUnsupported(String),
 }
 
 impl TabError {
@@ -656,6 +661,12 @@ impl TabManager {
         // start role is started whatever this says.
         start_roles: Option<&[bool]>,
     ) -> Result<(usize, Vec<String>), TabError> {
+        // Issue #929: an on-demand orchestration opens only against a daemon
+        // that starts its workers on delegate; an older one would start none
+        // of them, so the open is refused before any role starts.
+        self.pane_controller
+            .require_on_demand_orchestration(config.on_demand)
+            .map_err(TabError::OnDemandUnsupported)?;
         let mut role_pane_ids: Vec<String> = Vec::with_capacity(config.roles.len());
         let (spawn_rows, spawn_cols) = spawn_dims;
 
@@ -738,9 +749,13 @@ impl TabManager {
         for (role_index, role) in config.roles.iter().enumerate() {
             // Issue #929: a role the restored snapshot did not record as running
             // keeps its card, as a dead slot named by this tab's identity, and
-            // starts no process. The start role always starts.
+            // starts no process. The start role always starts. In an
+            // `on_demand` orchestration it is the only role started at open: a
+            // delegate starts each worker.
             let start_this_role = role_index == orch_idx
-                || start_roles.is_none_or(|start| start.get(role_index).copied().unwrap_or(true));
+                || (!config.on_demand
+                    && start_roles
+                        .is_none_or(|start| start.get(role_index).copied().unwrap_or(true)));
             if !start_this_role {
                 role_pane_ids.push(crate::ui::dead_slot_pane_id(
                     &crate::state::OrchestrationIdentity {
@@ -1831,6 +1846,7 @@ mod tests {
     fn orch_config(name: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -1901,6 +1917,7 @@ mod tests {
             let mut tm = TabManager::new(pc.clone());
             let config = OrchestrationConfig {
                 default: false,
+                on_demand: false,
                 name: "seat".to_string(),
                 roles,
             };
@@ -1959,6 +1976,7 @@ mod tests {
         };
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "seat".to_string(),
             roles: vec![role("coder"), role("orchestrator")],
         };
@@ -2012,6 +2030,7 @@ mod tests {
         let mut tm = TabManager::new(pc.clone());
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "seat".to_string(),
             roles: vec![role("coder", "echo coder"), role("orchestrator", "pi")],
         };
@@ -2676,6 +2695,7 @@ mod tests {
     fn orch_config_4(name: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {

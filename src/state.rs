@@ -22,6 +22,10 @@ use crate::project_config::{
 /// are re-exported here beside the [`SessionStatus::Blocked`] they explain.
 pub use crate::quota_block::{BlockedKind, BlockedReason};
 
+// Issue #929: on-demand orchestrations' instances, kept in one place.
+#[path = "state_on_demand.rs"]
+pub mod on_demand;
+
 const MAX_RECENT_EVENTS: usize = 50;
 
 /// Issues #697 / #601: the most UNPROVEN sessions one [`AppState`] keeps — the
@@ -2429,6 +2433,10 @@ pub struct AppState {
     /// Daemon-only, like the routing map beside it: the TUI's `AppState` never
     /// routes and never populates it.
     pub orchestration_titles: HashMap<OrchestrationIdentity, OrchestrationTitle>,
+    /// Issue #929: the instances this daemon started for delegates from
+    /// on-demand orchestrations, and their numbering. Daemon-only, like the
+    /// routing maps beside it; see [`on_demand`].
+    pub on_demand_instances: on_demand::OnDemandInstances,
     /// Issue #1395: the per-publish orchestrator context file each
     /// orchestration's coordinator was started with, keyed by the same
     /// identity as [`Self::orchestration_titles`]. Created only by the daemon's
@@ -6887,6 +6895,10 @@ async fn dispatch_one_owned(
     state: Option<SharedState>,
     commission_in_flight: Option<crate::agent_pty::CommissionDispatchInFlight>,
     recorded_title: Option<OrchestrationTitle>,
+    // Issue #929: the declared role when `pane_id` holds an on-demand
+    // instance. Its config supplies the task's prompt template; its `clear`
+    // does not apply, since an instance's agent is never replaced.
+    instance_of: Option<String>,
 ) {
     // The order lock, then the dispatch lock, as before: dispatches to one pane
     // still run one at a time in the order they queued.
@@ -6923,7 +6935,12 @@ async fn dispatch_one_owned(
                 crate::trust_requests::RefusedCaller::new(&orchestrator_pane_id, agent, "delegate")
             });
             trust_refusal = configs.trust_refusal("delegate", c, identity.name(), caller.as_ref());
-            lookup_orchestration_role_indexed(&configs, c, identity.name(), &target_role)
+            lookup_orchestration_role_indexed(
+                &configs,
+                c,
+                identity.name(),
+                instance_of.as_deref().unwrap_or(&target_role),
+            )
         }
         _ => None,
     };
@@ -7074,6 +7091,7 @@ async fn dispatch_one_owned(
     let mut worker_agent_id: Option<String> = None;
     if let Some(role) = role_config.as_ref()
         && role.clear
+        && instance_of.is_none()
     {
         let recreated_display_title = match (role_index, orchestration.as_ref()) {
             (Some(_), Some(_)) => recorded_title
@@ -12785,10 +12803,19 @@ impl AppState {
         // pane's conversations, so a pane reusing the id must not inherit it.
         self.waiting_superseded_sessions.remove(pane_id);
         self.pauses_after_turn_end.remove(pane_id);
+        self.on_demand_instances.forget_pane(pane_id);
         if let Some(identity) = self.pane_orchestration_map.remove(pane_id) {
             // Issue #555 / #962: the title goes when the last pane of its
             // orchestration does.
             self.prune_orchestration_title(&identity);
+            // Issue #929: and so does its instance numbering.
+            if !self
+                .pane_orchestration_map
+                .values()
+                .any(|id| id == &identity)
+            {
+                self.on_demand_instances.forget_orchestration(&identity);
+            }
             // Issue #1395 item 2: and so does its per-publish context file.
             // Decided here, under the caller's lock; the unlink runs on a
             // blocking thread so no caller holds the state lock across IO.
@@ -13413,6 +13440,12 @@ impl AppState {
             let recorded_title = orchestration
                 .as_ref()
                 .and_then(|identity| self.orchestration_title_record(identity));
+            // Issue #929: an on-demand instance's task is wrapped in its
+            // declared role's template.
+            let instance_of = self
+                .on_demand_instances
+                .declared_role_of(&pane_id)
+                .map(str::to_owned);
             tokio::spawn(async move {
                 dispatch_one_owned(
                     registry,
@@ -13429,6 +13462,7 @@ impl AppState {
                     state_for_dispatch,
                     commission_in_flight,
                     recorded_title,
+                    instance_of,
                 )
                 .await;
             });
@@ -13644,6 +13678,20 @@ pub async fn handle_attested_delegate(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     sender_agent_id: Option<&str>,
 ) -> crate::event::DelegateResponse {
+    // Issue #929: from an on-demand orchestration, each role named starts a
+    // new instance first, and the delegate is then routed to the instances.
+    let signal = match on_demand::start_on_demand_instances(
+        signal,
+        state,
+        registry,
+        event_tx,
+        sender_agent_id,
+    )
+    .await
+    {
+        Ok(signal) => signal,
+        Err(response) => return *response,
+    };
     let (guard, configs) =
         read_guard_with_project_configs(state, |s| s.delegate_config_dirs(&signal, registry)).await;
     let response = guard
@@ -21371,6 +21419,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         id
@@ -21433,6 +21482,7 @@ mod tests {
             None,
             id.clone(),
             PointerQueueClock::new(registry.clone(), "ic-worker".to_string(), Some(seq)),
+            None,
             None,
             None,
             None,
@@ -21649,6 +21699,7 @@ mod tests {
             Some(cwd),
             id.clone(),
             PointerQueueClock::new(registry.clone(), worker_pane, None),
+            None,
             None,
             None,
             None,
@@ -22461,6 +22512,7 @@ mod tests {
                 None,
                 registry.inbox().mint_id(),
                 PointerQueueClock::new(registry.clone(), WORKER_PANE.to_string(), Some(armed.seq)),
+                None,
                 None,
                 None,
                 None,

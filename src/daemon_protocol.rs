@@ -1374,6 +1374,19 @@ pub const CAP_AGENT_CARDS_CATALOG_EDIT: &str = "agent-cards-catalog-edit";
 /// arm is not `#[cfg]`-gated.
 pub const CAP_AGENT_OPENED: &str = "agent-opened";
 
+/// Capability string for issue #929's on-demand orchestrations
+/// (`on_demand = true` in `.dot-agent-deck.toml`): this daemon starts a new
+/// instance of a role (`<role>-<N>`) for each `delegate --to <role>` from such
+/// an orchestration, so a client may open one starting only its orchestrator.
+/// No request carries it: the mode is read from the project config, which an
+/// older daemon parses without the key, so it would neither start a worker on
+/// delegate nor refuse. Every client open path therefore checks this with
+/// [`crate::daemon_client::DaemonCapabilities::require_on_demand_orchestration`]
+/// and refuses, telling the user to upgrade the daemon, rather than falling
+/// back to starting every role. Additive: no [`PROTOCOL_VERSION`] bump.
+/// Advertised on every platform.
+pub const CAP_ON_DEMAND_ORCHESTRATION: &str = "on-demand-orchestration";
+
 /// Capability string for PRD #2557's fleet view:
 /// [`AttachRequest::ListFleetViews`], [`AttachRequest::RequestFleetView`] and
 /// [`AttachRequest::FleetControl`]. Each is withheld by its
@@ -1646,7 +1659,9 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated.
+/// arms is `#[cfg]`-gated. Issue #929's [`CAP_ON_DEMAND_ORCHESTRATION`] is on
+/// both lists: the delegate path that starts an instance is not
+/// `#[cfg]`-gated.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1699,6 +1714,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_ON_DEMAND_ORCHESTRATION,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1742,6 +1758,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_ON_DEMAND_ORCHESTRATION,
 ];
 
 // ---------------------------------------------------------------------------
@@ -13418,6 +13435,7 @@ mod tests {
         let cwd = tmp.path().to_string_lossy().to_string();
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "loop".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -18126,6 +18144,7 @@ mod tests {
                 "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md \
                      for your role."
                     .into(),
+            on_demand: false,
         }
     }
 

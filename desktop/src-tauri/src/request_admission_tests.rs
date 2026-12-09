@@ -178,6 +178,7 @@ fn serve(op: &str) -> AttachResponse {
                     start: true,
                 }],
                 prompt: "Read .dot-agent-deck/context.md and carry out your task.".into(),
+                on_demand: false,
             },
             dot_agent_deck::daemon_protocol::PrepareSpelling::Orchestration,
         ),

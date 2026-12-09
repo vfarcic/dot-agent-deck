@@ -909,6 +909,13 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
     let mut start_target = None;
 
     for (role_index, role) in prepared.roles.iter().enumerate() {
+        // Issue #929: an on-demand orchestration starts only its start role;
+        // the daemon starts each worker when the orchestrator delegates to it.
+        // The start role keeps its own index, so it is seated where the
+        // configuration puts it.
+        if prepared.on_demand && !role.start {
+            continue;
+        }
         let pane_id = mint_desktop_pane_id();
         let options = configured_role_start_options(
             orchestration,
@@ -7470,6 +7477,21 @@ async fn start_orchestration_on(
         config_revision.as_deref(),
     )
     .await?;
+    // Issue #929: the preparation says whether this is an on-demand
+    // orchestration, and only a daemon that starts its workers on delegate may
+    // open one. Asked of the handshake the launch client holds, before any
+    // role starts.
+    if let Err(error) = launch_client
+        .capabilities()
+        .await
+        .and_then(|capabilities| capabilities.require_on_demand_orchestration(prepared.on_demand))
+    {
+        return Err(safe_message(match error {
+            ClientError::Server(message) => message,
+            other => other.to_string(),
+        })
+        .into());
+    }
     let launched = launch_configured_orchestration(
         &launch_client,
         &orchestration,
@@ -12140,6 +12162,7 @@ mod tests {
             prompt: "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md and \
                      carry out your task."
                 .into(),
+            on_demand: false,
         }
     }
 

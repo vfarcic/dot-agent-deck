@@ -1420,6 +1420,51 @@ enum ConfigAction {
 /// file** (issue #328): a FIFO with no writer would otherwise block the CLI
 /// forever inside `open`, and a character device such as `/dev/zero` never
 /// ends. See [`read_task_input`].
+/// Issue #929: the refusal for a dispatch that would open an `on_demand`
+/// orchestration against a daemon that does not advertise
+/// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], or `None`
+/// when it may go ahead. The config is read from `dir`, else this process's
+/// directory, which is where the daemon resolves a dispatch with no `--dir`
+/// from. Only an on-demand target asks the daemon anything.
+fn on_demand_dispatch_refusal(
+    dir: Option<&str>,
+    shape: Option<&dot_agent_deck::event::DispatchShape>,
+) -> Option<String> {
+    let dir = match dir {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::env::current_dir().ok()?,
+    };
+    let config = dot_agent_deck::spawn::load_config_for_dir(&dir);
+    if !dot_agent_deck::dispatch::dispatch_opens_on_demand(config.as_ref(), &dir, shape) {
+        return None;
+    }
+    on_demand_capability_refusal()
+}
+
+/// [`on_demand_dispatch_refusal`]'s question to the daemon, bounded.
+#[tokio::main(flavor = "current_thread")]
+async fn on_demand_capability_refusal() -> Option<String> {
+    let client = DaemonClient::new(client_attach_socket_path());
+    match tokio::time::timeout(std::time::Duration::from_secs(10), client.capabilities()).await {
+        Ok(Ok(capabilities)) => capabilities
+            .require_on_demand_orchestration(true)
+            .err()
+            .map(|e| match e {
+                dot_agent_deck::daemon_client::ClientError::Server(message) => message,
+                other => other.to_string(),
+            }),
+        Ok(Err(e)) => Some(format!(
+            "could not ask the daemon whether it supports on-demand orchestrations ({e}); \
+             nothing was dispatched"
+        )),
+        Err(_) => Some(
+            "the daemon did not say in time whether it supports on-demand orchestrations; \
+             nothing was dispatched"
+                .to_string(),
+        ),
+    }
+}
+
 /// PRD #468: `dispatch --dir <path>` as the absolute path the daemon is sent,
 /// resolved against this process's working directory and checked to be an
 /// existing directory ([`dot_agent_deck::dispatch::resolve_existing_dir`]).
@@ -2459,6 +2504,14 @@ fn main() -> ExitCode {
                     return report_dispatch_with_launch(
                         dot_agent_deck::hook::send_dispatch_with_launch(&signal),
                     );
+                }
+                // Issue #929: an on-demand orchestration is dispatched only to a
+                // daemon that starts its workers on delegate.
+                if let Some(refusal) =
+                    on_demand_dispatch_refusal(signal.dir.as_deref(), signal.shape.as_ref())
+                {
+                    eprintln!("Error: {refusal}");
+                    return ExitCode::FAILURE;
                 }
                 let msg = dot_agent_deck::event::DaemonMessage::Dispatch(signal);
                 let json = match serde_json::to_string(&msg) {

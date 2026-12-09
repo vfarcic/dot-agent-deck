@@ -1470,7 +1470,27 @@ impl DaemonCapabilities {
     pub fn supports_keep_worktree(&self) -> bool {
         self.supports(crate::daemon_protocol::CAP_KEEP_WORKTREE)
     }
+
+    /// Issue #929: whether an orchestration may be opened against this daemon.
+    /// `Ok(())` for an ordinary orchestration (`on_demand` false), whatever the
+    /// daemon advertised, and for an on-demand one when the daemon advertises
+    /// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`]. Otherwise an
+    /// error telling the user to upgrade the daemon: every client open path
+    /// refuses with it rather than starting every role.
+    pub fn require_on_demand_orchestration(&self, on_demand: bool) -> Result<(), ClientError> {
+        if !on_demand || self.supports(crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION) {
+            return Ok(());
+        }
+        Err(ClientError::Server(ON_DEMAND_UNSUPPORTED.to_string()))
+    }
 }
+
+/// Issue #929: the refusal [`DaemonCapabilities::require_on_demand_orchestration`]
+/// gives, one spelling for every client.
+pub const ON_DEMAND_UNSUPPORTED: &str = "this orchestration sets `on_demand = true`, which the \
+     running daemon does not support (it would start every role at once). Nothing was started. \
+     Upgrade the daemon to a release that supports on-demand orchestrations, or set \
+     `on_demand = false`.";
 
 /// Issue #717 / #1958: what [`DaemonClient::worktree_close_preview`] learned
 /// about closing a set of panes.

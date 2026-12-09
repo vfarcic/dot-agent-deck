@@ -23255,6 +23255,7 @@ mod deck_attention_tests {
                 config: crate::project_config::OrchestrationConfig {
                     name: "team".to_string(),
                     default: false,
+                    on_demand: false,
                     roles: vec![role("coder", false), role("captain", true)],
                 },
                 status: OrchestrationStatus::WaitingForOrchestrator,
@@ -36139,6 +36140,7 @@ pub fn render_new_pane_form_to_buffer(
         .iter()
         .map(|n| OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: (*n).to_string(),
             roles: Vec::new(),
         })
@@ -36175,6 +36177,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
 ) -> ratatui::buffer::Buffer {
     let orchestrations = vec![OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "tdd-cycle".to_string(),
         roles: vec![crate::project_config::OrchestrationRoleConfig {
             agent: None,
@@ -36223,6 +36226,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
 ) -> ratatui::buffer::Buffer {
     let orchestrations = vec![OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "tdd-cycle".to_string(),
         roles: vec![crate::project_config::OrchestrationRoleConfig {
             agent: None,
@@ -36345,6 +36349,7 @@ mod tests {
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
             default: false,
+            on_demand: false,
             roles: vec![role("orchestrator", true), role("coder", false)],
         };
         let slot = |role_index: usize, pane_id: &str, is_start_role: bool| OrchestrationRoleSlot {
@@ -37181,6 +37186,7 @@ mod tests {
         let mut tm = TabManager::new(pc.clone());
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -37249,6 +37255,7 @@ mod tests {
     fn an_already_built_tab_adopts_a_late_surfaced_context_path_only_when_unset() {
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -37334,6 +37341,7 @@ mod tests {
 
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -37558,6 +37566,7 @@ mod tests {
 
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -37673,6 +37682,7 @@ mod tests {
 
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -38224,6 +38234,7 @@ mod tests {
 
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -40837,6 +40848,7 @@ mod tests {
         let state = AppState::default();
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "tdd-cycle".into(),
             roles: vec![
                 mk_role("orch", true),
@@ -41418,6 +41430,7 @@ mod tests {
         use crate::project_config::{OrchestrationConfig, OrchestrationRoleConfig};
         let local = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "review".into(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -41887,6 +41900,7 @@ mod tests {
 
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "code-review".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -42059,6 +42073,7 @@ mod tests {
 
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "test".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -42094,6 +42109,7 @@ mod tests {
 
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "test".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -42150,6 +42166,7 @@ mod tests {
         let cwd = dir.path().to_str().unwrap();
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "test".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -42314,6 +42331,7 @@ mod tests {
             .iter()
             .map(|name| OrchestrationConfig {
                 default: false,
+                on_demand: false,
                 name: (*name).to_string(),
                 roles: Vec::new(),
             })
@@ -42379,6 +42397,7 @@ mod tests {
         .iter()
         .map(|name| OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: (*name).to_string(),
             roles: Vec::new(),
         })
@@ -45332,6 +45351,7 @@ mod tests {
     fn orch_config_local(name: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -46081,6 +46101,7 @@ mod tests {
         // `role_count - 1` would mask the leak by coincidentally yielding 1.
         let three_role_orch = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "orch".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -49413,6 +49434,7 @@ mod tests {
     fn make_orchestration(name: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -51412,6 +51434,7 @@ mod tests {
         // respawn the bug silently drops on each delegate).
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: CONFIG_NAME.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -54165,6 +54188,7 @@ mod tests {
         let mut tab_manager = TabManager::new(pc.clone());
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -56298,6 +56322,7 @@ mod tests {
         };
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![role("orchestrator", true), role("worker", false)],
         };
@@ -56400,6 +56425,7 @@ mod tests {
         };
         let cfg = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![role("orchestrator", true), role("worker", false)],
         };
@@ -56506,6 +56532,7 @@ mod tests {
                 let survivor = controller.create_pane(Some("cat"), None).unwrap();
                 let other = OrchestrationConfig {
                     default: false,
+                    on_demand: false,
                     name: "unaffected".into(),
                     roles: vec![role("orchestrator", true)],
                 };
@@ -60425,6 +60452,7 @@ mod pane_closure_tests {
     fn team() -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![role("lead", true), role("coder", false)],
         }
@@ -60698,6 +60726,7 @@ mod config_drift_tests {
     fn config(name: &str, roles: &[&str]) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: roles
                 .iter()

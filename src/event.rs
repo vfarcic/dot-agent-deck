@@ -2955,6 +2955,15 @@ pub struct PreparedOrchestration {
     /// fields, so it moves no version.
     #[serde(default)]
     pub prompt: String,
+    /// Issue #929: the orchestration sets `on_demand = true`, so a client
+    /// starts only its start role and the daemon starts each worker on
+    /// delegate. Additive on a response type, like [`Self::prompt`], and
+    /// written only when true, so an ordinary preparation's reply is
+    /// byte-for-byte what it was. An older daemon never sends it, and a client
+    /// asks [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`] of the
+    /// daemon before it starts an on-demand orchestration at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
 }
 
 /// The daemon's reply to a [`DaemonMessage::Delegate`], one JSON line back on

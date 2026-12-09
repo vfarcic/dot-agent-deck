@@ -7528,6 +7528,46 @@ without depending on the config struct API.
 - **Does not assert:** the exit status (the watchdog's own path reports 129, but a hangup that the event loop happens to acknowledge leaves by the ordinary detach path and reports 0 — both are correct and the test is about the process ending); that the session snapshot was written (the acknowledged path writes one, and it is the path that measurably does not win on crossterm 0.29 — see `src/terminal_hangup.rs`); the CPU burned during the bounded window before the exit; **macOS at all** — this is a lane-1 e2e test and `e2e-deterministic` is a Linux job, so nothing runs it there, and #1138 was never reproduced on macOS either. What macOS *does* run is the L1 half in `src/terminal_hangup.rs`, through `build-macos`'s `cargo nextest run --workspace`, and that half earned its place immediately: it failed on the first push because Apple's `poll` reports no hangup for an unrequested event, which would have shipped this fix as Linux-only.
 - **Platform coverage:** linux (reproduced and exercised). Not mac: the file is not `cfg`'d off, but no macOS job enables the `e2e` feature, so a macOS regression in the real-binary path would surface only on a developer's own machine.
 
+### On-demand orchestration workers
+
+#### orchestration/on-demand
+
+##### orchestration/on-demand/001 — On-demand workers are an opt-in orchestration setting.
+
+- **Layer:** fast pure-data integration (`tests/on_demand_workers.rs`).
+- **Agent:** none.
+- **Asserts:** `on_demand = true` parses as true, explicit false stays false, and omission defaults to false.
+- **Test:** `on_demand_001_config_is_opt_in`.
+- **Does not assert:** pane spawning or config inheritance.
+- **Platform coverage:** mac+linux.
+
+##### orchestration/on-demand/002 — An on-demand open requires daemon support and explains an upgrade when refused.
+
+- **Layer:** fast pure-data integration (`tests/on_demand_workers.rs`).
+- **Agent:** none.
+- **Asserts:** absent, empty and unrelated Hello capabilities refuse an on-demand open with an instruction to upgrade the daemon; the matching capability permits it, and ordinary orchestrations pass each case. This build advertises that capability.
+- **Test:** `on_demand_002_open_requires_an_advertising_daemon`.
+- **Does not assert:** TUI or desktop call-site wiring, or cross-version binary interoperability.
+- **Platform coverage:** mac+linux.
+
+##### orchestration/on-demand/003 — Opening an on-demand orchestration starts its orchestrator without workers.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** shell orchestrator and declared `cat` workers; no credential.
+- **Asserts:** the TUI new-pane flow visibly starts the orchestrator and the daemon's live pane list contains that role without either declared worker.
+- **Test:** `on_demand_003_open_starts_only_the_orchestrator`.
+- **Does not assert:** real-agent operation, desktop rendering or restart restoration.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/004 — Each delegate to a role creates a separately named instance and preserves its predecessor.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** shell orchestrator issuing the real delegate CLI with its own pane credentials, and `cat` reviewer instances; no agent credential.
+- **Asserts:** successive delegates to reviewer create reviewer-1 and reviewer-2, each gets its own bound inbox task, and the original reviewer agent remains open despite the role's `clear = true`. The second task does not reach the first instance.
+- **Test:** `on_demand_004_each_delegate_starts_a_new_instance_and_preserves_its_predecessor`.
+- **Does not assert:** real-agent task consumption, idle-instance reuse, per-role counter independence, direct instance addressing or restart restoration.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
 ### Orchestration delegation
 
 #### orchestration/delegate

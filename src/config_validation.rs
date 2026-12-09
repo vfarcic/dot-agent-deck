@@ -596,6 +596,7 @@ mod tests {
     fn make_orchestration(name: &str, roles: Vec<OrchestrationRoleConfig>) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles,
         }
@@ -1377,6 +1378,7 @@ description = "Does worker tasks"
         OrchestrationConfig {
             name: name.to_string(),
             default,
+            on_demand: false,
             roles: vec![make_role("orchestrator", true), make_role("worker", false)],
         }
     }
@@ -1455,6 +1457,7 @@ description = "Does worker tasks"
             OrchestrationConfig {
                 name: "placeholder".to_string(),
                 default: true,
+                on_demand: false,
                 roles: vec![],
             },
             declaring("real", false),

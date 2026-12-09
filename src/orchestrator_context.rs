@@ -4260,6 +4260,7 @@ mod tests {
     fn config() -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "digest".to_string(),
             roles: vec![
                 role("orchestrator", true, Some("You lead the team."), None),
@@ -4296,6 +4297,7 @@ mod tests {
     fn context_is_written_for_the_role_the_rule_seats() {
         let unflagged = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "digest".to_string(),
             roles: vec![
                 role("coder", false, None, Some("Implements features")),
@@ -4315,6 +4317,7 @@ mod tests {
 
         let flagged_beside_name = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "digest".to_string(),
             roles: vec![
                 role(

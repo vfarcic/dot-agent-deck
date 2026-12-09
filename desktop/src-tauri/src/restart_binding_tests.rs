@@ -149,6 +149,7 @@ fn serve(op: &str) -> AttachResponse {
                     name: "orchestrator".into(),
                     start: true,
                 }],
+                on_demand: false,
             },
             dot_agent_deck::daemon_protocol::PrepareSpelling::Orchestration,
         ),
