@@ -38,6 +38,19 @@ pub const MAX_WAITING_PER_AGENT: usize = 16;
 /// [`TypedState::Unconfirmed`].
 pub const SUBMIT_CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Issue #2736: how long the oldest press of an agent generation may wait
+/// because the deck can't check that its input box is empty
+/// ([`WaitReason::CannotCheckInput`]) before the deck posts it to the
+/// agent's inbox instead, as the inbox verb it replaces would have
+/// ([`TypedDeliveryStore::sent_to_inbox`]). The doorbell's wake-stall bound
+/// ([`crate::doorbell::DEFAULT_WAKE_STALL_AFTER`]): long enough for the
+/// composer probe's quick rechecks and its first backoff retry, so a box
+/// the deck can still check is typed into, and short enough that a press
+/// whose box it cannot check does not sit on a line nobody can act on. A
+/// draft the deck read in the box ([`WaitReason::InputNotEmpty`]) never
+/// starts this clock: it holds the press for as long as it is there.
+pub const CANNOT_CHECK_INBOX_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+
 // ---------------------------------------------------------------------------
 // Refusal codes (TypedPressResult::code when outcome is `refused`)
 // ---------------------------------------------------------------------------
@@ -266,6 +279,10 @@ pub enum InboxReason {
     /// An agent the deck types into, but whose start-up screen it did not
     /// recognise, so it will not type into this one.
     ScreenNotRecognised,
+    /// Issue #2736: a typed press waited [`CANNOT_CHECK_INBOX_AFTER`]
+    /// because the deck could not check that the agent's input box was
+    /// empty, so the deck posted it to the agent's inbox instead.
+    CannotCheckInput,
     /// A reason a newer deck names.
     #[serde(other)]
     Unknown,
@@ -752,6 +769,17 @@ pub struct NativePost {
     pub untrusted: bool,
 }
 
+/// Issue #2736: what a press on the typed route is posted to its agent's
+/// inbox as if the deck can't check its input box for
+/// [`CANNOT_CHECK_INBOX_AFTER`]: exactly what the inbox verb it replaces
+/// posts, its reason, subject and body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxPost {
+    pub reason: &'static str,
+    pub subject: String,
+    pub body: String,
+}
+
 /// One press on the typed or the native route, from its queueing to its end.
 ///
 /// On the native route [`TypedState::Typing`] means handed over: posted to
@@ -789,11 +817,24 @@ pub struct Delivery {
     /// it, the generation's next press waits for the agent to be seen busy
     /// after this epoch and idle again ([`TypedDeliveryStore::turn_gate`]).
     pub turn_epoch: Option<u64>,
+    /// Issue #2736: on the typed route, what it is posted to the agent's
+    /// inbox as should the deck not manage to check the input box
+    /// ([`TypedDeliveryStore::set_inbox_post`]).
+    pub inbox_post: Option<InboxPost>,
+    /// Issue #2736: since when this press has waited, without a break, as
+    /// the oldest of its generation because the deck can't check the box
+    /// ([`WaitReason::CannotCheckInput`]).
+    pub cannot_check_since: Option<std::time::Instant>,
 }
 
 impl Delivery {
     /// The ledger fields this delivery shows.
     pub fn ledger(&self) -> TypedLedger {
+        if self.route == Route::Inbox {
+            // Issue #2736: posted to the inbox once the deck could not check
+            // the box; the inbox's state is what the ledger shows now.
+            return TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
+        }
         TypedLedger {
             route: Some(self.route),
             inbox_reason: None,
@@ -1098,6 +1139,16 @@ impl TypedDeliveryStore {
             return result;
         };
         match self.get(id) {
+            Some(delivery) if delivery.route == Route::Inbox => {
+                // Issue #2736: posted to the inbox once the deck could not
+                // check the box: the answer is the inbox route's.
+                result.route = Some(Route::Inbox);
+                result.inbox_reason = Some(InboxReason::CannotCheckInput);
+                result.delivery_id = delivery.inbox_id.clone().or(result.delivery_id);
+                result.state = None;
+                result.wait_reason = None;
+                result.fail_reason = None;
+            }
             Some(delivery) => {
                 let ledger = delivery.ledger();
                 result.state = ledger.typed_state;
@@ -1261,6 +1312,8 @@ impl TypedDeliveryStore {
             native,
             inbox_id: None,
             turn_epoch: None,
+            inbox_post: None,
+            cannot_check_since: None,
         };
         inner
             .deliveries
@@ -1482,6 +1535,12 @@ impl TypedDeliveryStore {
             } else {
                 WaitReason::BehindEarlier
             };
+            if want == WaitReason::CannotCheckInput {
+                d.cannot_check_since
+                    .get_or_insert_with(std::time::Instant::now);
+            } else {
+                d.cannot_check_since = None;
+            }
             if d.wait_reason != Some(want) {
                 d.wait_reason = Some(want);
                 changed = true;
@@ -1514,7 +1573,77 @@ impl TypedDeliveryStore {
         {
             d.state = TypedState::Waiting;
             d.wait_reason = Some(reason);
+            d.cannot_check_since = None;
         }
+    }
+
+    /// Issue #2736: fail typed press `id` with `reason` if it still waits.
+    pub fn fail_waiting_one(&self, id: &str, reason: FailReason) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.state == TypedState::Waiting)
+        {
+            d.state = TypedState::Failed;
+            d.wait_reason = None;
+            d.cannot_check_since = None;
+            d.fail_reason = Some(reason);
+        }
+        Self::evict(&mut inner);
+    }
+
+    /// Issue #2736: what typed press `id` is posted to its agent's inbox as
+    /// should the deck not manage to check the box for
+    /// [`CANNOT_CHECK_INBOX_AFTER`].
+    pub fn set_inbox_post(&self, id: &str, post: InboxPost) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.route == Route::Typed)
+        {
+            d.inbox_post = Some(post);
+        }
+    }
+
+    /// Issue #2736: what typed press `id` is to be posted to its agent's
+    /// inbox as at `now`: it still waits, as its generation's oldest,
+    /// because the deck can't check the box, and has done so without a
+    /// break for at least [`CANNOT_CHECK_INBOX_AFTER`]. `None` otherwise.
+    pub fn inbox_post_due(&self, id: &str, now: std::time::Instant) -> Option<InboxPost> {
+        let inner = self.lock();
+        let d = inner.deliveries.get(id)?;
+        let overdue = d.state == TypedState::Waiting
+            && d.wait_reason == Some(WaitReason::CannotCheckInput)
+            && d.cannot_check_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= CANNOT_CHECK_INBOX_AFTER
+            });
+        overdue.then(|| d.inbox_post.clone()).flatten()
+    }
+
+    /// Issue #2736: typed press `id`, still waiting, was posted to its
+    /// agent's inbox as `inbox_id`: it ends, and its ledger shows the inbox
+    /// route from now on ([`Delivery::ledger`]). Whether it was waiting.
+    pub fn sent_to_inbox(&self, id: &str, inbox_id: String) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.route == Route::Typed && d.state == TypedState::Waiting)
+        else {
+            return false;
+        };
+        d.route = Route::Inbox;
+        // Ended: what happens to it now is the inbox message's.
+        d.state = TypedState::Delivered;
+        d.wait_reason = None;
+        d.cannot_check_since = None;
+        d.inbox_id = Some(inbox_id);
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        true
     }
 
     /// End `id` in `state` (with `fail` for [`TypedState::Failed`]).
@@ -2240,6 +2369,92 @@ mod tests {
             (gone.state, gone.wait_reason, gone.fail_reason),
             (None, None, None),
             "no admission-time state read as current"
+        );
+    }
+
+    fn fleet_inbox_post() -> InboxPost {
+        InboxPost {
+            reason: "fleet-view-message",
+            subject: "fleet view message".into(),
+            body: "Message from the user in Fleet: hi".into(),
+        }
+    }
+
+    /// Scenario: A typed press waits because the deck can't check that the agent's input box is empty. Before the bound it is not due for the inbox; once it has waited the bound without a break it is, with the post it was given; a wait for a draft the deck read in the box restarts the clock (issue #2736).
+    #[test]
+    fn typed_delivery_a_press_the_deck_cannot_check_for_the_bound_is_due_for_the_inbox() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "1", "hi".into(), None).unwrap();
+        store.set_inbox_post(&d.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let since = store.get(&d.id).unwrap().cannot_check_since.unwrap();
+        assert_eq!(store.inbox_post_due(&d.id, since), None, "not yet");
+        assert_eq!(
+            store.inbox_post_due(
+                &d.id,
+                since + CANNOT_CHECK_INBOX_AFTER - std::time::Duration::from_millis(1)
+            ),
+            None,
+            "just short of the bound"
+        );
+        assert_eq!(
+            store.inbox_post_due(&d.id, since + CANNOT_CHECK_INBOX_AFTER),
+            Some(fleet_inbox_post())
+        );
+        // Asking again for the same reason keeps the clock.
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        assert_eq!(store.get(&d.id).unwrap().cannot_check_since, Some(since));
+        // A draft the deck read holds the press as long as it is there: the
+        // clock stops, and starts again from the next can't-check wait.
+        store.set_waiting("p", "1", WaitReason::InputNotEmpty);
+        assert_eq!(store.get(&d.id).unwrap().cannot_check_since, None);
+        assert_eq!(
+            store.inbox_post_due(&d.id, since + 10 * CANNOT_CHECK_INBOX_AFTER),
+            None,
+            "a draft never sends the press to the inbox"
+        );
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        assert!(store.get(&d.id).unwrap().cannot_check_since.unwrap() >= since);
+    }
+
+    /// Scenario: Two presses wait behind each other for an agent whose box the deck can't check, and the earlier one has no inbox post (a native press, or one queued without it). Only the oldest press's clock runs, the later one waits behind it, and a press with no post is never due (issue #2736).
+    #[test]
+    fn typed_delivery_only_the_oldest_press_with_a_post_runs_the_inbox_clock() {
+        let store = TypedDeliveryStore::default();
+        let first = store.enqueue("p", "1", "one".into(), None).unwrap();
+        let second = store.enqueue("p", "1", "two".into(), None).unwrap();
+        store.set_inbox_post(&second.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let later = std::time::Instant::now() + 2 * CANNOT_CHECK_INBOX_AFTER;
+        assert_eq!(store.inbox_post_due(&first.id, later), None, "no post");
+        assert_eq!(store.get(&second.id).unwrap().cannot_check_since, None);
+        assert_eq!(store.inbox_post_due(&second.id, later), None, "behind");
+    }
+
+    /// Scenario: A typed press the deck could not check for the bound is posted to the inbox. It ends, its ledger and a status lookup read the inbox route with the can't-check reason and the inbox message's id, it can no longer be cancelled, and the generation holds no open press, so the doorbell may ring for the inbox message (issue #2736).
+    #[test]
+    fn typed_delivery_a_press_sent_to_the_inbox_reads_as_the_inbox_route() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "1", "hi".into(), None).unwrap();
+        store.set_inbox_post(&d.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let remembered = accepted_typed("r", &store.get(&d.id).unwrap());
+        assert!(store.sent_to_inbox(&d.id, "m-inbox".into()));
+        assert!(!store.sent_to_inbox(&d.id, "m-again".into()), "once");
+        assert!(!store.has_open("p", "1"));
+        assert_eq!(
+            store.get(&d.id).unwrap().ledger(),
+            TypedLedger::inbox(Some(InboxReason::CannotCheckInput))
+        );
+        let status = store.current_status(remembered);
+        assert_eq!(status.route, Some(Route::Inbox));
+        assert_eq!(status.inbox_reason, Some(InboxReason::CannotCheckInput));
+        assert_eq!(status.delivery_id.as_deref(), Some("m-inbox"));
+        assert_eq!((status.state, status.wait_reason), (None, None));
+        assert_eq!(store.cancel(&d.id).unwrap_err().0, CODE_NOT_WAITING);
+        assert_eq!(
+            serde_json::to_value(InboxReason::CannotCheckInput).unwrap(),
+            "cannot_check_input"
         );
     }
 

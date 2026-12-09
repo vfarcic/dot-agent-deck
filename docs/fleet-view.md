@@ -91,7 +91,8 @@ A press, and a message from the **Message the dispatcher** box, reach the dispat
 
 A press then reads:
 
-- **Waiting** and why, with **Cancel**: the dispatcher is busy, is at a prompt or dialog in its pane, has your text in its input box (submit or clear it; a grey suggested prompt does not count), a paste has not finished, or an earlier press is ahead. Presses go in one per turn, in order. **Cancel** takes a press off the queue until the deck starts typing it.
+- **Waiting** and why, with **Cancel**: the dispatcher is busy, is at a prompt or dialog in its pane, has your text in its input box (submit or clear it; a grey suggested prompt does not count), a paste has not finished, the deck can't check yet that its input box is empty, or an earlier press is ahead. Presses go in one per turn, in order. **Cancel** takes a press off the queue until the deck starts typing it.
+- **Sent to its inbox** when the deck still couldn't check that the dispatcher's input box was empty after two minutes: the press goes to the dispatcher's inbox instead of being typed, and the dispatcher gets it when it next takes its messages.
 - **Typing into its input box…** or **Handed to the dispatcher…**, then **Delivered**.
 - **Typed, not confirmed — check its pane**, or on OpenCode and Pi **Not confirmed: it may have reached the dispatcher. Check its pane before you send it again.** The deck does not send it again by itself.
 - **Not sent** and why: the dispatcher exited or was replaced, sent a newer view first, did not take it, or the text was left in its input box (submit or delete it there).

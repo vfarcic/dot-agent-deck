@@ -1625,6 +1625,41 @@ pub(crate) fn record_typed(
     ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
 }
 
+/// Issue #2736: typed press `delivery_id` to `agent_id` in `pane_id` was
+/// posted to the agent's inbox as `inbox_id` instead: its record in the
+/// dispatcher's ledger follows the inbox message from now on, with `typed`
+/// ([`crate::typed_delivery::TypedLedger::inbox`]) saying why.
+pub(crate) fn move_typed_to_inbox(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+    delivery_id: &str,
+    inbox_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) {
+    let moved = {
+        let store = registry.fleet_views();
+        let mut inner = store.lock();
+        let slot = inner.slot(pane_id, agent_id);
+        match slot
+            .deliveries
+            .iter_mut()
+            .find(|d| d.message_id == delivery_id)
+        {
+            Some(record) => {
+                record.message_id = inbox_id.to_string();
+                record.typed = typed;
+                record.last = ("queued".to_string(), None);
+                true
+            }
+            None => false,
+        }
+    };
+    if moved {
+        ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
+    }
+}
+
 /// Issue #2620: the id of the view `agent_id` last stored in `pane_id`, the
 /// one a control press must still have been made in when it is typed.
 pub(crate) fn current_view_id(

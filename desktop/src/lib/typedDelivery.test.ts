@@ -18,7 +18,7 @@ describe("typed delivery words (issue #2620)", () => {
       agent_busy: /the dispatcher is busy\. It is sent when the dispatcher is idle/,
       agent_not_ready: /at a prompt or a dialog/,
       input_not_empty: /you have text in its input box/,
-      cannot_check_input: /can't check that its input box is empty/,
+      cannot_check_input: /can't check yet that its input box is empty, and keeps trying\. If it still can't after two minutes, it sends this to the dispatcher's inbox instead\./,
       paste_open: /paste/,
       cannot_type: /can't type into the dispatcher/,
       screen_not_recognised: /doesn't recognise its screen/,
@@ -31,6 +31,8 @@ describe("typed delivery words (issue #2620)", () => {
       expect(status?.cancellable, reason).toBe(true);
     }
     expect(typedWaitWords("a_reason_from_a_newer_deck", "the dispatcher")).toBe("Waiting.");
+    // Issue #2736: the box may already be empty, so the line does not tell the user to clear it.
+    expect(typedWaitWords("cannot_check_input", "the dispatcher")).not.toMatch(/clear|Submit/);
   });
 
   /// Scenario: a press is typing, handed over, delivered, typed but not confirmed, handed over but not confirmed, failed for each reason, and cancelled; each reads as its own words and none can be cancelled.
@@ -70,6 +72,7 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedRouteWords("inbox", "integration_not_connected")).toMatch(/is not connected to the deck/);
     expect(typedRouteWords("inbox", "no_input_signal")).toMatch(/can't see whether this agent's input box is empty/);
     expect(typedRouteWords("inbox", "screen_not_recognised")).toMatch(/doesn't recognise this agent's screen/);
+    expect(typedRouteWords("inbox", "cannot_check_input")).toMatch(/^sent to its inbox: the deck couldn't check that this agent's input box was empty for two minutes/);
     expect(typedRouteWords("inbox", "a_reason_from_a_newer_deck")).toBe("sent to its inbox: the deck can't type into this agent");
     expect(cardTypedLedger({ route: "inbox", inbox_reason: "integration_outdated" })).toEqual({ route: "inbox", inboxReason: "integration_outdated" });
     expect(deliverySentence({ state: "queued", detail: null, route: "inbox", inbox_reason: "integration_outdated" })).toMatch(/\(sent to its inbox: this agent was started with the deck's OpenCode plugin/);

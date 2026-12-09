@@ -73,6 +73,8 @@ export function inboxReasonWords(reason: string | undefined): string {
       return "the deck can't see whether this agent's input box is empty, so it can't type into it";
     case "screen_not_recognised":
       return "the deck doesn't recognise this agent's screen, so it can't type into it";
+    case "cannot_check_input":
+      return "the deck couldn't check that this agent's input box was empty for two minutes, so it sent it to its inbox instead of typing it";
     default:
       return "the deck can't type into this agent";
   }
@@ -84,7 +86,7 @@ export function typedWaitWords(reason: string | undefined, who: string): string 
     case "agent_busy": return `Waiting: ${who} is busy. It is sent when ${who} is idle.`;
     case "agent_not_ready": return `Waiting: ${who} is at a prompt or a dialog in its pane. It is sent once that is answered.`;
     case "input_not_empty": return "Waiting: you have text in its input box. Submit or clear it in its pane, and this is sent.";
-    case "cannot_check_input": return "Waiting: the deck can't check that its input box is empty. Submit or clear what is in it in its pane.";
+    case "cannot_check_input": return `Waiting: the deck can't check yet that its input box is empty, and keeps trying. If it still can't after two minutes, it sends this to ${who}'s inbox instead.`;
     case "paste_open": return "Waiting: a paste into its pane has not finished.";
     case "cannot_type": return `Waiting: the deck can't type into ${who} right now. Check its pane.`;
     case "screen_not_recognised": return "Waiting: the deck doesn't recognise its screen yet, so it can't type into it.";

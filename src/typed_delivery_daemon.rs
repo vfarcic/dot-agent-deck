@@ -39,9 +39,9 @@ use crate::agent_pty::{AgentPtyRegistry, TypeOutcome, TypedAdmission};
 use crate::fleet_view_store::{FleetControlRequest, FleetMessageRequest};
 use crate::typed_delivery::{
     Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID,
-    CODE_UNKNOWN_REQUEST, Claim, ComposerReading, Delivery, FailReason, InboxReason, NativePost,
-    OUTCOME_ACCEPTED, OUTCOME_UNKNOWN, PressSource, Route, StatusClass, TextAuthor, TypedLedger,
-    TypedPressRequest, TypedPressResult, TypedState, WaitReason, accepted_typed,
+    CODE_UNKNOWN_REQUEST, Claim, ComposerReading, Delivery, FailReason, InboxPost, InboxReason,
+    NativePost, OUTCOME_ACCEPTED, OUTCOME_UNKNOWN, PressSource, Route, StatusClass, TextAuthor,
+    TypedLedger, TypedPressRequest, TypedPressResult, TypedState, WaitReason, accepted_typed,
     press_text_refusal, refused, route_for,
 };
 
@@ -272,11 +272,19 @@ async fn fleet_control(
                 subject: format!("fleet control: {}", control.source_component_id),
                 untrusted: false,
             };
+            let inbox_post = InboxPost {
+                reason: post.reason,
+                subject: post.subject.clone(),
+                body: crate::fleet_view_store::with_updated_view_line(&control.text),
+            };
             let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, view_id, post)
             {
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
             };
+            registry
+                .typed_deliveries()
+                .set_inbox_post(&delivery.id, inbox_post);
             crate::fleet_view_store::record_typed(
                 registry,
                 &pane_id,
@@ -355,10 +363,22 @@ async fn fleet_message(
                 subject: "fleet view message".to_string(),
                 untrusted: false,
             };
+            let inbox_post = InboxPost {
+                reason: post.reason,
+                subject: post.subject.clone(),
+                body: crate::fleet_view_store::with_updated_view_line(&format!(
+                    "{}{}",
+                    crate::fleet_view_store::MESSAGE_MARKER,
+                    message.text
+                )),
+            };
             let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, None, post) {
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
             };
+            registry
+                .typed_deliveries()
+                .set_inbox_post(&delivery.id, inbox_post);
             crate::fleet_view_store::record_typed(
                 registry,
                 &pane_id,
@@ -495,6 +515,11 @@ async fn card_press_checked(
                 subject: format!("card action: {}", checked.label),
                 untrusted: !checked.user_text,
             };
+            let inbox_post = InboxPost {
+                reason: post.reason,
+                subject: post.subject.clone(),
+                body: checked.body.clone(),
+            };
             let delivery = match enqueue(
                 registry,
                 route,
@@ -507,6 +532,9 @@ async fn card_press_checked(
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
             };
+            registry
+                .typed_deliveries()
+                .set_inbox_post(&delivery.id, inbox_post);
             let revision = crate::agent_cards::record_typed_press(
                 registry,
                 state,
@@ -804,10 +832,17 @@ async fn read_facts(
             }
         }
         _ if input.draft => {
+            // Issue #2736: the box was touched and the generation is
+            // `Armable`, so a check can read it, whether or not the last
+            // one failed. While the schedule waits after a failure (a
+            // refusal for the screen alone after a resize included) the
+            // press reads `CannotCheck`, and the driver asks the schedule's
+            // retry once it falls due: nothing else asks it while no inbox
+            // message rings the doorbell.
+            probe_could_check = true;
             if registry.composer_probe_failing(agent_id) {
                 (ComposerReading::CannotCheck, ComposerSource::Probe)
             } else {
-                probe_could_check = true;
                 (ComposerReading::NotEmpty, ComposerSource::Probe)
             }
         }
@@ -1112,13 +1147,23 @@ async fn drive_one(
         },
     );
     if let Some(reason) = reason {
-        if reason == WaitReason::InputNotEmpty && read.probe_could_check {
+        if matches!(
+            reason,
+            WaitReason::InputNotEmpty | WaitReason::CannotCheckInput
+        ) && read.probe_could_check
+        {
             // A box a check can read, touched or showing text: ask the
-            // composer probe, on the schedule the doorbell's tick uses.
+            // composer probe, on the schedule the doorbell's tick uses. A
+            // press waiting because the last check failed asks too
+            // (#2736): the schedule decides when its retry is due, so this
+            // asks no more often than the doorbell's tick would.
             registry.composer_probe_typed_check(&pane, &agent);
         }
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);
+        }
+        if let Some(post) = store.inbox_post_due(&first.id, std::time::Instant::now()) {
+            send_to_inbox(registry, state, first.clone(), post).await;
         }
         return;
     }
@@ -1193,6 +1238,86 @@ async fn drive_one(
             .remove(&key);
         ring_ledgers(&registry, &pane, &agent);
     });
+}
+
+/// Issue #2736: typed press `first` waited
+/// [`crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER`] because the deck
+/// can't check that its agent's input box is empty: post it to the agent's
+/// inbox as the inbox verb it replaces would have (`post`), end it, and move
+/// the Fleet row's and the card's record of it onto the inbox message, so
+/// both clients show it on the inbox route from now on. The inbox does not
+/// type into a box the deck can't check either: the doorbell keeps its own
+/// holds (PRD #1666's Q35-16 and Q35-21), and the agent's hooks hand the
+/// message over at its next turn's start or end. A post the inbox refuses
+/// ends the press failed.
+async fn send_to_inbox(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    first: Delivery,
+    post: crate::typed_delivery::InboxPost,
+) {
+    let store = registry.typed_deliveries();
+    let posted = crate::agent_cards::post_card_message(
+        registry,
+        &first.pane_id,
+        &first.agent_id,
+        post.reason,
+        post.subject,
+        post.body,
+    );
+    let inbox_id = match posted {
+        Ok(inbox_id) => inbox_id,
+        Err(why) => {
+            tracing::warn!(
+                target: "doorbell",
+                pane_id = %first.pane_id,
+                agent_id = %first.agent_id,
+                delivery_id = %first.id,
+                %why,
+                "typed press: the inbox did not take it after the deck could not check the box"
+            );
+            let gone = registry.pane_current_agent_id(&first.pane_id).as_deref()
+                != Some(first.agent_id.as_str());
+            let fail = if gone {
+                FailReason::AgentGone
+            } else {
+                FailReason::NotTaken
+            };
+            store.fail_waiting_one(&first.id, fail);
+            ring_ledgers(registry, &first.pane_id, &first.agent_id);
+            return;
+        }
+    };
+    if !store.sent_to_inbox(&first.id, inbox_id.clone()) {
+        // Cancelled or taken up since: the inbox message stays, as an inbox
+        // verb's would once posted.
+        tracing::warn!(
+            target: "doorbell",
+            delivery_id = %first.id,
+            message_id = %inbox_id,
+            "typed press: posted to the inbox, but it had stopped waiting meanwhile"
+        );
+    }
+    tracing::info!(
+        target: "doorbell",
+        pane_id = %first.pane_id,
+        agent_id = %first.agent_id,
+        delivery_id = %first.id,
+        message_id = %inbox_id,
+        "typed press: sent to the inbox after the deck could not check the box"
+    );
+    let ledger = TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
+    crate::fleet_view_store::move_typed_to_inbox(
+        registry,
+        &first.pane_id,
+        &first.agent_id,
+        &first.id,
+        &inbox_id,
+        ledger.clone(),
+    );
+    crate::agent_cards::move_typed_press_to_inbox(registry, state, &first.id, &inbox_id, ledger)
+        .await;
+    ring_ledgers(registry, &first.pane_id, &first.agent_id);
 }
 
 /// Issue #2620: whether the doorbell's refusal `clause` says the deck did not

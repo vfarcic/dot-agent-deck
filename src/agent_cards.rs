@@ -2933,6 +2933,35 @@ impl CardStore {
         false
     }
 
+    /// Issue #2736: the delivery recorded under `message_id` is the inbox
+    /// message `inbox_id` now, on the inbox route `typed` names. Whether
+    /// one was.
+    fn move_delivery(
+        &self,
+        message_id: &str,
+        inbox_id: &str,
+        typed: &crate::typed_delivery::TypedLedger,
+    ) -> bool {
+        let mut inner = self.lock();
+        inner.epoch += 1;
+        let epoch = inner.epoch;
+        for slot in inner.slots.values_mut() {
+            if let Some(delivery) = slot
+                .deliveries
+                .iter_mut()
+                .find(|d| d.message_id == message_id)
+            {
+                delivery.message_id = inbox_id.to_string();
+                delivery.typed = typed.clone();
+                delivery.state = DELIVERY_QUEUED.into();
+                delivery.detail = None;
+                slot.epoch = epoch;
+                return true;
+            }
+        }
+        false
+    }
+
     fn record_delivery(&self, key: &str, record: CardDeliveryRecord) {
         let mut inner = self.lock();
         inner.epoch += 1;
@@ -4890,6 +4919,24 @@ pub(crate) async fn note_inbox_route(
     let store = registry.agent_cards();
     let _turn = store.serial.lock().await;
     if store.mark_delivery_typed(message_id, &typed) {
+        refresh_in_turn(registry, state).await;
+    }
+}
+
+/// Issue #2736: typed card press `delivery_id` was posted to the agent's
+/// inbox as `inbox_id` instead: the card's record of it follows the inbox
+/// message from now on, with `typed`
+/// ([`crate::typed_delivery::TypedLedger::inbox`]) saying why.
+pub(crate) async fn move_typed_press_to_inbox(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    delivery_id: &str,
+    inbox_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) {
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    if store.move_delivery(delivery_id, inbox_id, &typed) {
         refresh_in_turn(registry, state).await;
     }
 }
