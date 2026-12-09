@@ -259,6 +259,27 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(hint).toMatch(/Shift\s*\+\s*Enter[^.]*line/i);
   });
 
+  /// Scenario: an input method's composition ends, and the user types another key, or leaves the field and comes back, before pressing Enter. That Enter is the user's own, not the composition's confirmation, so it sends the message once.
+  it.each(["another key", "blur"] as const)("desktop/fleet-view/037: Enter after a composition ended and %s sends", async (between) => {
+    const runtime = Object.assign(fleetRuntime(htmlPageViews()), {
+      sendFleetViewMessage: vi.fn(async (_request: { text: string }) => ({ messageId: "t-keyboard" })),
+    });
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const field = within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole("textbox", { name: MESSAGE_LABEL });
+    const text = "Composed café, then a full stop.";
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { data: "café" });
+    if (between === "another key") fireEvent.keyDown(field, { key: ".", code: "Period", keyCode: 190 });
+    else { fireEvent.blur(field); fireEvent.focus(field); }
+    const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, keyCode: 13 });
+    await act(async () => { field.dispatchEvent(key); });
+    expect(key.defaultPrevented).toBe(true);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dispatcherPaneId: PANE, text }));
+    expect(field).toHaveValue("");
+  });
+
   /// Scenario: open Fleet with an issue or PR whose composition supplies a fake title and URL. The deck's checked title appears, and clicking its reference opens that checked GitHub page in the app's browser.
   it.each(["issue", "pull_request"] as const)("desktop/fleet-view/017: %s shows the checked title and opens the in-app browser", async (kind) => {
     const views = fleetViews(messagesWith([{ id: "reference", component: "DeckRef", kind, repo: REPO, number: 7, title: "DISPATCHER-FAKE-TITLE", url: UNTRUSTED_URL }]));

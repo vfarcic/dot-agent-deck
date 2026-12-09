@@ -804,7 +804,7 @@ function choicePickers(view: ParsedView): Component[] {
  */
 export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: (dispatcherPaneId: string) => ReadonlyMap<string, unknown> | undefined, open?: FleetItemOpen): FleetControlOnScreen[] {
   return dispatchers.flatMap((dispatcher) => {
-    const view = parseFleetView(dispatcher.view?.messages);
+    const view = parsedFleetView(dispatcher.view?.messages);
     const picked = new Map(view.data);
     for (const [path, value] of values(dispatcher.dispatcherPaneId) ?? []) picked.set(path, value);
     return promptButtons(view).map((button) => {
@@ -1485,6 +1485,10 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         setHeight(fleetPageHeight(message.height));
         return;
       }
+      if (message.kind === "scroll") {
+        if (frame.current) scrollFrameTo(frame.current, message.top);
+        return;
+      }
       if (message.kind === "hover") {
         now.setPageHover?.(node.id, message.hovered);
         return;
@@ -1540,8 +1544,26 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/**
+ * PRD #2737 (PR #2759 review) — a link to a part of a page was followed: the
+ * frame is as tall as its page, so the view the frame is in scrolls to put
+ * that part, `top` pixels below the top of what the frame shows, at its top.
+ * The sandboxed page cannot scroll it itself in WebKit.
+ */
+function scrollFrameTo(frame: HTMLElement, top: number) {
+  const offset = Math.min(top, frame.clientHeight);
+  for (let at = frame.parentElement; at !== null; at = at.parentElement) {
+    const overflow = getComputedStyle(at).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && at.scrollHeight > at.clientHeight) {
+      at.scrollTop += frame.getBoundingClientRect().top + offset - at.getBoundingClientRect().top;
+      return;
+    }
+  }
+  window.scrollBy(0, frame.getBoundingClientRect().top + offset);
+}
+
 /** How soon after an input method's composition ends an Enter is still its confirmation rather than a send (issue #2735, PR #2759 review). */
-const FLEET_COMPOSITION_ENTER_MS = 500;
+const FLEET_COMPOSITION_ENTER_MS = 100;
 
 /** What a page's link button says when nothing on this screen can open a web page. */
 const FLEET_CANNOT_OPEN_PAGE = "This window cannot open a web page in your browser.";
@@ -1566,12 +1588,13 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const revision = ctx.dispatcher.view?.revision;
   const listed = latestDelivery(ctx.dispatcher.deliveries, node.id);
   const delivery = listed !== undefined && (listed.revision === undefined || listed.revision === revision || listed.typedState === "waiting" || listed.typedState === "typing") ? listed : undefined;
-  const drawnByStage = state?.sending === true || state?.uncertain === true ? undefined : delivery;
-  /* Every press of the page still waiting to be typed keeps its line and its Cancel, beside the newest press's progress: all the page's buttons are one control, so the newest press would otherwise hide an earlier one that has not gone out. So does every press the deck reports not sent or not confirmed, until the user dismisses it. */
-  const dismissed = ctx.controls.pageReceiptDismissed;
+  /* Every press of the page still waiting to be typed keeps its line and its Cancel, beside the newest press's progress: all the page's buttons are one control, so the newest press would otherwise hide an earlier one that has not gone out. So does every press the deck reports not sent or not confirmed, until the user dismisses it, wherever it is drawn: a dismissed outcome is never drawn again, not even as the latest press's stage. */
+  const isDismissed = (entry: FleetDelivery) => pageOutcomeKept(entry) && ctx.controls.pageReceiptDismissed?.(ctx.dispatcher, entry.requestId) === true;
+  const drawnByStage = state?.sending === true || state?.uncertain === true || (delivery !== undefined && isDismissed(delivery)) ? undefined : delivery;
   const kept = ctx.dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((entry) => entry.sourceComponentId === node.id && entry !== drawnByStage
-    && (pageStillWaiting(entry) || (pageOutcomeKept(entry) && dismissed?.(ctx.dispatcher, entry.requestId) !== true)));
+    && (pageStillWaiting(entry) || (pageOutcomeKept(entry) && !isDismissed(entry))));
   const dismiss = ctx.controls.dismissPageReceipt;
+  const dismissOf = (entry: FleetDelivery) => dismiss !== undefined && pageOutcomeKept(entry) ? () => dismiss(ctx.dispatcher, entry.requestId) : undefined;
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const hovered = ctx.pageHover?.get(node.id);
@@ -1596,14 +1619,14 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
         <UncertainPress id={node.id} state={state} again={again} ctx={ctx} />
       </div>
     )
-    : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} /> : null;
+    : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} onDismiss={dismissOf(drawnByStage)} /> : null;
   if (stage === null && refusal === undefined && early === undefined && preview === null && kept.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
       {preview}
       {early !== undefined && early !== refusal && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-refused-${domIdentity(node.id)}`}>{displayText(early, DISPLAY_LIMITS.message)}</div>}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
-      {kept.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismiss !== undefined && pageOutcomeKept(entry) ? () => dismiss(ctx.dispatcher, entry.requestId) : undefined} />)}
+      {kept.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} />)}
       {stage}
     </div>
   );
@@ -2012,12 +2035,12 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
   const sendable = message !== undefined && !blank && state?.sending !== true;
-  /* Issue #2735 — Enter sends, as the Send button does; Shift+Enter is the browser's new line, and an Enter that ends an input method's composition sends nothing. WebKit ends the composition before the confirming Enter's keydown, which then reads isComposing false with keyCode 229 (PR #2759 review): an Enter with keyCode 229, or one that comes right after a composition ended and before any key was released, is that confirmation. */
+  /* Issue #2735 — Enter sends, as the Send button does; Shift+Enter is the browser's new line, and an Enter that ends an input method's composition sends nothing. WebKit ends the composition before the confirming Enter's keydown, which then reads isComposing false with keyCode 229 (PR #2759 review): an Enter with keyCode 229, or one that comes within FLEET_COMPOSITION_ENTER_MS of a composition ending with no other key pressed or released in between and the field not left, is that confirmation. */
   const compositionEnded = useRef<number | undefined>(undefined);
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const ended = compositionEnded.current;
     compositionEnded.current = undefined;
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229 || (ended !== undefined && Date.now() - ended < FLEET_COMPOSITION_ENTER_MS)) return;
     event.preventDefault();
     if (!sendable) return;
@@ -2038,6 +2061,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
           onKeyDown={onKeyDown}
           onCompositionEnd={() => { compositionEnded.current = Date.now(); }}
           onKeyUp={() => { compositionEnded.current = undefined; }}
+          onBlur={() => { compositionEnded.current = undefined; }}
         />
       </label>
       <span className="fleet-message-keys" id={keysId}>{FLEET_MESSAGE_KEYS}</span>
@@ -2136,7 +2160,7 @@ export function fleetRestartLostWords(message: boolean): string {
  */
 export function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
   if (entry.message) return undefined;
-  const view = parseFleetView(dispatcher.view?.messages);
+  const view = parsedFleetView(dispatcher.view?.messages);
   const pages = drawnOf(view, FLEET_PAGE_COMPONENT)
     .filter((page) => typeof page.html === "string" && fleetPagePrompts(page.html).includes(entry.text))
     .map((page): FleetControlOnScreen => ({ dispatcher, sourceComponentId: page.id, text: entry.text, values: {}, cut: false }));

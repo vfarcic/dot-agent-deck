@@ -17,7 +17,9 @@
  *   link posts `{type: FLEET_PAGE_ACTION, componentId, actionId, kind,
  *   text | url}` to the app (a link's address as written, which the app opens
  *   when it is `http` or `https` and otherwise says why it did not; a link to
- *   a part of the page scrolls this document there instead), the button the pointer or focus is on is posted
+ *   a part of the page scrolls this document there instead, and posts
+ *   {@link FLEET_PAGE_SCROLL} so the frame scrolls the view it is in there
+ *   too), the button the pointer or focus is on is posted
  *   as {@link FLEET_PAGE_HOVER} (and `kind: "none"` once the pointer and
  *   focus have left it), so the frame can show the exact text it sends, and
  *   the page's height is posted as it changes, so the frame is as tall as its
@@ -41,6 +43,8 @@ export const FLEET_PAGE_ACTION = "dot-agent-deck:fleet-action";
 export const FLEET_PAGE_HOVER = "dot-agent-deck:fleet-hover";
 /** The message type a page's height is posted as. */
 export const FLEET_PAGE_HEIGHT = "dot-agent-deck:fleet-height";
+/** The message type a page posts when a link to a part of it was followed: where that part now is, below the top of what the frame shows. */
+export const FLEET_PAGE_SCROLL = "dot-agent-deck:fleet-scroll";
 /** The frame's sandbox: scripts, for the bridge, and nothing else. */
 export const FLEET_PAGE_SANDBOX = "allow-scripts";
 /** The shortest and tallest the frame is drawn, in CSS pixels. */
@@ -63,13 +67,12 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   var root = document.documentElement;
   var component = root.getAttribute("data-fleet-component") || "";
   function post(message) { parent.postMessage(message, "*"); }
-  /* A hyperlink's address as written, always a string: an HTML or SVG <a>, or an image map's <area>, by href or SVG's xlink:href. */
+  /* A hyperlink's address as written, always a string: an HTML or SVG <a>, or an image map's <area>, by href or SVG's xlink:href (the parser puts it in the XLink namespace). */
   function hrefOf(el) {
     var name = el.localName;
     if (name !== "a" && name !== "area") return null;
     var href = el.getAttribute("href");
     if (href === null) href = el.getAttributeNS("http://www.w3.org/1999/xlink", "href");
-    if (href === null) href = el.getAttribute("xlink:href");
     return href === null ? null : String(href).trim();
   }
   function web(href) { return href !== null && /^https?:\\/\\//i.test(href) ? href : null; }
@@ -90,12 +93,16 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var id = fragment;
     try { id = decodeURIComponent(fragment); } catch (error) { id = fragment; }
     var target = id === "" ? null : document.getElementById(id) || document.getElementById(fragment);
+    /* A fragment names an <a name=...> too, and no other element's name. */
     if (!target && id !== "") {
       var named = document.getElementsByName(id);
-      target = named.length > 0 ? named[0] : null;
+      for (var at = 0; at < named.length && !target; at++) if (named[at].localName === "a") target = named[at];
     }
+    if (!target && id !== "" && id.toLowerCase() !== "top") return;
     if (target && typeof target.scrollIntoView === "function") target.scrollIntoView();
-    else if (id === "" || id.toLowerCase() === "top") window.scrollTo(0, 0);
+    else window.scrollTo(0, 0);
+    /* The frame is as tall as its page, so what scrolls is usually the view the frame is in, which this sandboxed page cannot scroll: the frame scrolls it to the same place. */
+    post({ type: "dot-agent-deck:fleet-scroll", componentId: component, top: target ? target.getBoundingClientRect().top : 0 });
   }
   document.addEventListener("click", function (event) {
     var el = find(event.target);
@@ -150,7 +157,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-Avuq+TYpWlt0ZsyMuASu4jelDl5AO8JoeFHiurMttkI='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-ypwS4mU3Ei6nCwiZYl+/tA97iZB1ar0cSC0dKll6hXs='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -289,22 +296,39 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
   return `<!doctype html>\n${root.outerHTML}`;
 }
 
+/** How many pages' prompts {@link fleetPagePrompts} keeps, most recently read first out last. */
+const FLEET_PAGE_PROMPTS_KEPT = 16;
+/* The prompts of the pages read most recently, by their HTML, so a page is parsed once while it is shown rather than on every render of every warning that asks (PR #2759 review). */
+const PAGE_PROMPTS = new Map<string, readonly string[]>();
+
 /**
  * The prompts a page's buttons send (`data-fleet-prompt`), exactly as its
  * bridge posts them, in document order; none for a page over the size limit.
  * Press again after a restart finds the button a lost press pressed by them.
+ * Parsed once per page HTML while it is among the last
+ * {@link FLEET_PAGE_PROMPTS_KEPT} pages asked about.
  */
-export function fleetPagePrompts(html: string): string[] {
+export function fleetPagePrompts(html: string): readonly string[] {
   if (fleetPageTooLarge(html) || typeof DOMParser !== "function") return [];
+  const cached = PAGE_PROMPTS.get(html);
+  if (cached !== undefined) {
+    PAGE_PROMPTS.delete(html);
+    PAGE_PROMPTS.set(html, cached);
+    return cached;
+  }
   const page = new DOMParser().parseFromString(html, "text/html");
-  return Array.from(page.querySelectorAll("[data-fleet-prompt]"), (button) => button.getAttribute("data-fleet-prompt") ?? "");
+  const prompts = Object.freeze(Array.from(page.querySelectorAll("[data-fleet-prompt]"), (button) => button.getAttribute("data-fleet-prompt") ?? ""));
+  PAGE_PROMPTS.set(html, prompts);
+  if (PAGE_PROMPTS.size > FLEET_PAGE_PROMPTS_KEPT) PAGE_PROMPTS.delete(PAGE_PROMPTS.keys().next().value as string);
+  return prompts;
 }
 
-/** What a page's frame posted, once checked: a prompt to send, an address to open, or its height. */
+/** What a page's frame posted, once checked: a prompt to send, an address to open, its height, or where a link to a part of it scrolled. */
 export type FleetPageMessage =
   | { kind: "prompt"; actionId: string; text: string }
   | { kind: "open"; actionId: string; url: string }
   | { kind: "height"; height: number }
+  | { kind: "scroll"; top: number }
   | { kind: "hover"; hovered: { kind: "prompt"; text: string } | { kind: "open"; url: string } | undefined };
 
 /** A page's message, or `undefined` when it is not one the frame acts on. */
@@ -314,6 +338,9 @@ export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
   const actionId = typeof record.actionId === "string" ? record.actionId.slice(0, 200) : "";
   if (record.type === FLEET_PAGE_HEIGHT) {
     return typeof record.height === "number" && Number.isFinite(record.height) ? { kind: "height", height: record.height } : undefined;
+  }
+  if (record.type === FLEET_PAGE_SCROLL) {
+    return typeof record.top === "number" && Number.isFinite(record.top) ? { kind: "scroll", top: Math.min(FLEET_PAGE_MAX_HEIGHT, Math.max(0, record.top)) } : undefined;
   }
   if (record.type === FLEET_PAGE_HOVER) {
     if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text } };

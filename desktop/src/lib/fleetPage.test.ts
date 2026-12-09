@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -65,6 +65,52 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
       expect(scroll).toHaveBeenCalledTimes(1);
       expect(page.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_ACTION)).toEqual([]);
     } finally { page.remove(); }
+  });
+
+  /// Scenario: follow a link to a section named by `<a name>` in a page that also has a `<meta>` and an `<input>` of that name. The bridge scrolls to the anchor alone, as a browser does, and never to the other elements of that name.
+  it("desktop/fleet-view/044: a fragment's name matches only an <a name>", () => {
+    const page = bridgePage('<meta name="notes"><input name="notes"><a href="#notes">Notes</a><a name="notes">Release notes</a>');
+    try {
+      const [meta, input, , anchor] = Array.from(page.doc.body.children);
+      const scrolls = [meta, input, anchor].map((element) => {
+        const scroll = vi.fn();
+        Object.defineProperty(element, "scrollIntoView", { value: scroll });
+        return scroll;
+      });
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      page.doc.querySelector('a[href="#notes"]')!.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(scrolls[0], "a <meta name> is no fragment target").not.toHaveBeenCalled();
+      expect(scrolls[1], "an <input name> is no fragment target").not.toHaveBeenCalled();
+      expect(scrolls[2]).toHaveBeenCalledTimes(1);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: follow a link to `#` or `#top` in a page with no element of that id and only a `<meta name="top">`. The bridge scrolls the page to its top and tells the frame to scroll the view it is in to the page's top too, since the frame is as tall as its page; the meta is never scrolled to.
+  it.each(["#", "#top"])("desktop/fleet-view/044: %s scrolls the page's top into view in the frame's container", (href) => {
+    const page = bridgePage(`<meta name="top"><p style="height: 3000px">Long</p><a href="${href}">Back to top</a>`);
+    try {
+      const scrollTo = vi.fn();
+      Object.defineProperty(page.win, "scrollTo", { value: scrollTo, configurable: true });
+      const meta = vi.fn();
+      Object.defineProperty(page.doc.querySelector("meta")!, "scrollIntoView", { value: meta });
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      page.doc.querySelector("a")!.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(page.postMessage, "the frame must scroll the view it is in to the page's top too").toHaveBeenCalledWith({ type: FLEET_PAGE_SCROLL, componentId: "page", top: 0 }, "*");
+      expect(meta).not.toHaveBeenCalled();
+      expect(page.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_ACTION)).toEqual([]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page's bridge says where a followed section link scrolled to. The frame takes only a finite position, kept within the tallest frame, so a page can never scroll the view it is in past itself.
+  it("desktop/fleet-view/044: the frame reads a scroll position only within the page", () => {
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, componentId: "page", top: 640 })).toEqual({ kind: "scroll", top: 640 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: -50 })).toEqual({ kind: "scroll", top: 0 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: 1e9 })).toEqual({ kind: "scroll", top: FLEET_PAGE_MAX_HEIGHT });
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: Number.POSITIVE_INFINITY })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: "0" })).toBeUndefined();
   });
 
   /// Scenario: hover or focus a page button, then leave the document, tab outside it, or move focus to another window. The actual bridge posts kind none, and a clicked but unfocused iframe cannot revive an old preview on mouse leave.

@@ -65,6 +65,37 @@ test("desktop/fleet-view/044 — section links scroll inside the page without na
   await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling", "After scrolling"]);
 });
 
+/// Scenario: open a dispatcher page taller than the window but shorter than the iframe's maximum height, so the Fleet view, not the page, scrolls; scroll to its foot and click its "#top" link, in a page whose only element named "top" is a meta. Chromium and WebKit keep that srcdoc document and bring the page's top back into the window.
+test("desktop/fleet-view/044 — #top brings the page's top back into view when the Fleet view scrolls", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: '<head><meta name="top" content="not a fragment target"></head><body><h1>Top of the page</h1><div style="height:3000px">A long page</div><a href="#top">Back to top</a></body>' },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Top of the page" })).toBeVisible();
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBeGreaterThan(3000);
+  const link = frame.getByRole("link", { name: "Back to top" });
+  await link.scrollIntoViewIfNeeded();
+  await expect.poll(() => iframe.evaluate((el) => el.getBoundingClientRect().top), { message: "the Fleet view, not the page, scrolled to the link" }).toBeLessThan(0);
+  await link.click();
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await expect.poll(() => iframe.evaluate((el) => el.getBoundingClientRect().top >= -1), { message: "#top must bring the page's top back into the window" }).toBe(true);
+  expect(await child!.evaluate(() => location.href.startsWith("about:srcdoc"))).toBe(true);
+});
+
 /// Scenario: publish an HTML page containing benign script markers and requests to fixture app-origin resources, under a fixture server with no app CSP. In Chromium and WebKit the page's own policy blocks those scripts and resource loads while the deck's real bridge still sizes the iframe and delivers a button press.
 test("desktop/fleet-view/042 — the page policy allows the bridge and blocks agent scripts and app resources", async ({ page }) => {
   const app = await dashboard(page, true);

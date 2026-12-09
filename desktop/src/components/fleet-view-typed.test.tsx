@@ -94,6 +94,46 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     }
   });
 
+  /// Scenario: page press A is reported not sent, by a daemon that lists its revision or an older one that does not, and the frame's dock shows that outcome with a Dismiss. Clicking Dismiss hides the line and sends nothing; it stays hidden when a later press B is refused before the deck lists it, and after the Dashboard is left and drawn again.
+  it.each(["with a revision", "without a revision"] as const)("desktop/fleet-view/041: Dismiss hides a kept page outcome for good (%s)", async (kind) => {
+    const textA = "Button A was left in the input box";
+    const views = twoButtonPage(textA, "Button B is refused");
+    const runtime = Object.assign(fleetRuntime(views), {
+      cancelTypedPress: vi.fn(async (_id: string, _deck: string) => undefined),
+      sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
+    });
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
+    let drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const pressPage = async (text: string, actionId: string) => {
+      const iframe = dispatcher().querySelector("iframe")!;
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId, text } })); });
+    };
+    await pressPage(textA, "a");
+    const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
+    const failed = structuredClone(views);
+    const delivery = { requestId, sourceComponentId: "page", text: textA, sentAt: SENT_AT, state: "not_delivered", route: "typed", typedState: "failed", failReason: "left_in_input", messageId: "t-page-a", ...(kind === "with a revision" ? { revision: 7 } : {}) } as Delivery;
+    failed.dispatchers[0].deliveries = [delivery];
+    drawn.rerender(tree(failed));
+    const dock = () => dispatcher().querySelector(".fleet-dock")! as HTMLElement;
+    expect(dock()).toHaveTextContent(textA);
+    await act(async () => { fireEvent.click(within(dock()).getByRole("button", { name: "Dismiss" })); });
+    expect(dock(), "Dismiss hides A's outcome").not.toHaveTextContent(textA);
+    expect(runtime.sendFleetControl, "Dismiss sends nothing").toHaveBeenCalledTimes(1);
+    expect(runtime.cancelTypedPress).not.toHaveBeenCalled();
+    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    await pressPage("Button B is refused", "b");
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(dock()).toHaveTextContent(/the dispatcher's pane is gone/);
+    expect(dock(), "a later refused press must not bring A's dismissed outcome back").not.toHaveTextContent(textA);
+    drawn.unmount();
+    drawn = render(tree(structuredClone(failed)));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    expect(dock(), "leaving the Dashboard and coming back keeps A dismissed").not.toHaveTextContent(textA);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+  });
+
   /// Scenario: press page button A while the dispatcher is busy, then button B. A's waiting text and its own working Cancel stay beside B's sending or delivered progress in the frame's dock.
   it.each(["sending", "delivered"] as const)("desktop/fleet-view/041: an earlier page press keeps its waiting receipt and Cancel while B is %s", async (stage) => {
     const views = twoButtonPage("Button A waits for the dispatcher", "Button B has separate progress");
@@ -550,6 +590,44 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     expect(again.requestId, "Send again is a new message").not.toBe("fleet-m");
     await waitFor(() => expect(within(dispatcher()).queryByTestId(`fleet-view-restart-lost-${PANE}`)).toBeNull());
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: a press of a dispatcher's page is last seen waiting before a restart, and the dispatcher republishes the page with that button now sending a different prompt. The warning offers no Press again, only Dismiss, and nothing is sent.
+  it("desktop/fleet-view/045: no Press again when the republished page's button sends a different prompt", async () => {
+    const before = waitingBefore();
+    before.dispatchers[0].view = twoButtonPage(CONTROL_TEXT, "Another instruction").dispatchers[0].view;
+    before.dispatchers[0].deliveries[0].sourceComponentId = "page";
+    const after = restarted();
+    after.dispatchers[0].view = twoButtonPage(`${CONTROL_TEXT}, but changed`, "Another instruction").dispatchers[0].view;
+    const { runtime, update } = draw(before);
+    update(after);
+    const [press] = await entries();
+    expect(press).toHaveTextContent(CONTROL_TEXT);
+    expect(within(press).queryByRole("button", { name: /Press again/ })).toBeNull();
+    expect(within(press).getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: several presses of a dispatcher's page are last seen waiting before a restart, so several warnings ask which of the page's buttons each pressed. The page is parsed for its buttons once, not again for each warning, each keystroke in the message field or each later listing of the same page.
+  it("desktop/fleet-view/045: the page's buttons are read once for every warning and keystroke", async () => {
+    const unique = "Only the cache test's page sends this";
+    const before = waitingBefore();
+    before.dispatchers[0].view = twoButtonPage(unique, "Another instruction").dispatchers[0].view;
+    before.dispatchers[0].deliveries = [0, 1, 2].map((at) => ({ ...before.dispatchers[0].deliveries[0], requestId: `fleet-page-${at}`, sourceComponentId: "page", text: unique, messageId: `t-page-${at}` }));
+    const after = restarted();
+    after.dispatchers[0].view = twoButtonPage(unique, "Another instruction").dispatchers[0].view;
+    const { update } = draw(before);
+    const html = (after.dispatchers[0].view!.messages[1] as { updateComponents: { components: { html?: string }[] } }).updateComponents.components[1].html;
+    const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
+    update(after);
+    const warnings = await entries();
+    expect(warnings).toHaveLength(3);
+    for (const warning of warnings) expect(within(warning).getByRole("button", { name: `Press again: ${unique}` })).toBeTruthy();
+    const field = within(dispatcher()).getByRole("textbox", { name: "Message the dispatcher" });
+    for (const draft of ["a", "ab", "abc", "abcd"]) fireEvent.change(field, { target: { value: draft } });
+    update(structuredClone(after));
+    expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(3);
+    expect(parse.mock.calls.filter(([source]) => source === html), "the page's buttons must be read at most once, not per warning, keystroke or listing").toHaveLength(1);
   });
 
   /// Scenario: after the restart, the view now shown has no button with the press's text; the warning offers no Press again, only Dismiss, and nothing is sent.
