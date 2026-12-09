@@ -5,6 +5,8 @@
 dot_agent_deck_test_harness::link!(then = live::native_entry);
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/inbox_view.rs"]
+mod inbox_view;
 #[path = "support/live_segments.rs"]
 mod live;
 #[path = "support/inbox_route.rs"]
@@ -229,7 +231,7 @@ fn typed_002_user_messages_including_slash_commands_are_verbatim() {
     }
 }
 
-/// Scenario: A user types and submits a prompt in the dispatcher's pane, and the dispatcher finishes and returns idle with an empty box. A later Fleet message reaches the recipient as a separate exact turn or falls back to its inbox within thirty seconds, rather than waiting forever because the earlier box was touched.
+/// Scenario: Guard the working case where a user submits a prompt in the dispatcher's pane and the dispatcher returns idle with an empty box. A later Fleet message reaches the recipient as a separate exact turn or falls back to its inbox within thirty seconds; this synthetic case does not reproduce issue #2736.
 #[test]
 #[spec("fleet-view/typed/023")]
 fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
@@ -296,6 +298,58 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
         received.iter().filter(|turn| *turn == &expected).count() <= 1,
         "no duplicate Fleet submission: {received:?}"
     );
+}
+
+/// Scenario: Submit a human prompt in the dispatcher's pane, let the agent return idle with an empty box, then send a Fleet message immediately after resizing the pane. The message must reach the recipient as a separate exact turn or its inbox within thirty seconds rather than staying on cannot_check_input after a transient screen refusal. An independent pane without the resize provides the control.
+#[test]
+#[spec("fleet-view/typed/024")]
+fn typed_024_a_resize_does_not_strand_a_fleet_message() {
+    for resize in [false, true] {
+        let f = fixture();
+        let mut human = f.connect();
+        human.write("Human prompt before resize\r");
+        assert!(
+            common::wait_until(WAIT, || turns(&f).len() == 1),
+            "resize={resize}: human prompt must be submitted: {:?}",
+            turns(&f)
+        );
+        assert_eq!(turns(&f)[0], "Human prompt before resize");
+        f.hook_event("thinking");
+        f.hook_event("idle");
+        if resize {
+            let reply = inbox::attach(
+                &f.daemon,
+                json!({
+                    "op":"resize", "id":f.agent, "rows":40, "cols":110
+                }),
+            );
+            assert_eq!(reply["ok"], true, "resize must reach the real PTY: {reply}");
+        }
+        let shown = format!("Fleet message with resize={resize}");
+        let reply = request(&f, message(&f, &shown), "typed-after-resize");
+        assert_eq!(reply["ok"], true, "Fleet accepted: {reply}");
+        assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+        let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
+        let expected = format!("{shown}\n{UPDATE}");
+        assert!(
+            common::wait_until(Duration::from_secs(30), || {
+                if turns(&f).iter().any(|turn| turn == &expected) {
+                    return true;
+                }
+                inbox_view::count_containing(&f.daemon.attach_socket, PANE, &shown) > 0
+            }),
+            "resize={resize}: a pane resize must not strand the Fleet message in cannot_check_input; delivery {}; recipient turns {:?}; screen {}; admission decisions {:#?}",
+            delivery(&f, id),
+            turns(&f),
+            f.screen(),
+            decisions(&f)
+        );
+        eprintln!(
+            "resize={resize}: delivery={}; turns={:?}",
+            delivery(&f, id),
+            turns(&f)
+        );
+    }
 }
 
 /// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.

@@ -20498,11 +20498,18 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** that every write path records its stage (the e2e typed tests exercise those paths without a fault), or a fault on the PTY writer thread itself.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/typed/023 — A submitted human prompt does not strand a subsequent Fleet message.
+##### fleet-view/typed/023 — Guard a working submitted-human-prompt case before a Fleet message.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message`).
 - **Agent:** synthetic Claude Code dispatcher with a real composer probe.
 - **Asserts:** an untouched composer receives a control message; after a human types and submits a prompt and the agent returns idle, the next Fleet message reaches the recipient as a distinct exact turn or falls back to its inbox within thirty seconds; no duplicate Fleet turn or merged human/Fleet turn occurs. A failure prints the screen, recipient turns, delivery and admission decisions to distinguish CannotCheck branches.
-- **Does not assert:** real Claude Code's composer, an arbitrary launcher or a production wait-time default.
+- **Does not assert:** a reproduction of issue #2736 (this case is green), real Claude Code's composer, an arbitrary launcher or a production wait-time default.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/024 — A pane resize does not strand a subsequent Fleet message.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_024_a_resize_does_not_strand_a_fleet_message`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** after a human submits a prompt and the agent returns idle, a Fleet message sent immediately after a real PTY resize reaches the recipient as a separate exact turn or its inbox within thirty seconds. An independent pane without the resize is the control. Failure diagnostics include its receipt, screen, recipient turns and admission decisions. Reproduces #2736's visible wait with a transient screen refusal, followed by no scheduled retry.
+- **Does not assert:** that resizing caused the maintainer's occurrence of #2736, real Claude Code's response to resizing, or the desktop GUI generating a resize; the attach protocol sends it.
 - **Platform coverage:** linux.
 
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
