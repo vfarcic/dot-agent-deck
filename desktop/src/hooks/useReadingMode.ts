@@ -68,6 +68,15 @@ export interface UseReadingMode {
    * app's speech while the open is pending stays marked.
    */
   startSegment: (carried: boolean) => void;
+  /**
+   * Issue #2740 — a fresh capture boundary is being asked of the microphone,
+   * which splits the recording at some moment before it answers. Returns the
+   * call to make with its answer: granted, the next segment starts marked by
+   * the app's speech that was under way when it was asked or began since,
+   * since either may be in it; refused, nothing changes. Speech that ended
+   * before the ask is known to precede the split, and is not carried.
+   */
+  boundarySegment: () => (granted: boolean) => void;
 }
 
 export function useReadingMode(
@@ -126,10 +135,13 @@ export function useReadingMode(
   const spoke = useRef(false);
   /* The segment whose `voiceStop` is pending, if any. */
   const stopping = useRef<{ spoke: boolean } | null>(null);
+  /* Issue #2740 — the boundaries asked of the microphone and not yet answered. */
+  const asking = useRef(new Set<{ spoke: boolean }>());
   useEffect(() => queue.subscribe((speaking) => {
     if (!speaking) return;
     spoke.current = true;
     if (stopping.current) stopping.current.spoke = true;
+    for (const asked of asking.current) asked.spoke = true;
   }), [queue]);
   /* A save from any window that turned reading's switch off ends reading
      here too — a start in progress included, which the Rust side has no
@@ -195,6 +207,14 @@ export function useReadingMode(
     },
     startSegment: (carried) => {
       spoke.current = carried ? spoke.current || queue.speaking : queue.speaking;
+    },
+    boundarySegment: () => {
+      const asked = { spoke: queue.speaking };
+      asking.current.add(asked);
+      return (granted) => {
+        if (!asking.current.delete(asked)) return;
+        if (granted) spoke.current = asked.spoke || queue.speaking;
+      };
     },
   };
 }

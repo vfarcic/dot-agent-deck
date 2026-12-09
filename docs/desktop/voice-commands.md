@@ -121,7 +121,7 @@ While **Review project commands** is open ([Approving Project Commands](../proje
 - When the review shows **Deny** and **Approve** ([Answering the deck's request](../project-trust.md#answering-the-decks-request)), *approve* presses **Approve** and "cancel" presses **Deny**.
 - From a pane or another dialog, say "show the approval" to open a waiting review.
 
-If the review changed before your words were understood, nothing is approved.
+If the review changed around the time you spoke (while you said the words, or while the app worked out what you said), nothing is approved and the app says the review changed; read the review now on screen, then say it again.
 
 ## The star reminder
 
@@ -149,6 +149,8 @@ When a daemon restart left work behind ([Interrupted Work](../interrupted-work.m
 - "restore the agent" or "bring back fix-login" opens the [restore](../interrupted-work-restore.md) question, which you answer on screen.
 
 Name an item by position ("the last one"), name or branch; otherwise the selected row is used.
+
+What you say acts on the dialog as it was on screen while you said it. If the dialog changed around the time you spoke (another daemon's dialog opened, or the list or the selected row changed), nothing runs and the app says the list changed; look at the list, then say it again. What your own spoken command changes, such as the question it asks or the list it shows again, does not count against what you say next, once that change is on screen.
 
 **Send saved task.** When a restart started an agent over without its saved task ([What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), say "send saved task" on the dashboard, or "send fix-login its saved task" when several are waiting.
 

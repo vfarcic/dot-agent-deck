@@ -338,13 +338,13 @@ reason = "Clicking a dashboard row: `openFromRow` calls the `OpenAgentContext` v
 file = "desktop/src/components/AgentTile.tsx"
 handler = "onMouseDown"
 code = "onSelect"
-reason = "Pressing anywhere on a tile selects it: forwards `onSelect`, which DeckSurface wires to VOICE_ACTIONS.focusAgent (`no_voice`: selecting without enlarging; voice opens an agent with `open_agent`)."
+reason = "Pressing anywhere on a tile selects it: forwards `onSelect`. The Daemons screen's tile grid wired it to VOICE_ACTIONS.focusAgent until issue #1308 removed that screen; the Dashboard's pane passes a no-op, and voice opens an agent with `open_agent`."
 
 [[site]]
 file = "desktop/src/components/AgentTile.tsx"
 handler = "onClick"
 code = "onOpen"
-reason = "The tile's expand button: forwards `onOpen`, which DeckSurface wires to VOICE_ACTIONS.openAgent (`open_agent`)."
+reason = "The tile's expand button: forwards `onOpen`, shown only on a tile that is not the open pane. The Daemons screen's tile grid wired it to VOICE_ACTIONS.openAgent (`open_agent`) until issue #1308 removed that screen; the Dashboard's pane never shows it."
 
 [[site]]
 file = "desktop/src/components/EndedCardPane.tsx"
@@ -356,7 +356,7 @@ reason = "The ended pane's Back to dashboard (PR #2491 review J1): forwards `onC
 file = "desktop/src/components/AgentTile.tsx"
 handler = "onClick"
 code = "onClose"
-reason = "The open pane's close X: forwards `onClose`, which DeckSurface wires to VOICE_ACTIONS.closeAgentView (`close`)."
+reason = "The open pane's close X: forwards `onClose`, which DeckShell wires to VOICE_ACTIONS.closeAgentView (`close`)."
 
 [[site]]
 file = "desktop/src/components/AgentTile.tsx"

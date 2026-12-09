@@ -2428,6 +2428,13 @@ export interface DeckBridge {
    */
   voiceCancel(): Promise<VoiceStatusDto>;
   /**
+   * Issue #2740 — a fresh capture boundary (`desktop_voice_boundary`): start
+   * the next utterance on the open microphone, dropping what it holds so far,
+   * only when not one frame of it has risen out of the room. Answers whether
+   * it did; `false` with no microphone open. Never refused.
+   */
+  voiceBoundary(): Promise<boolean>;
+  /**
    * How reading mode's next sentence is to be spoken
    * (`desktop_voice_speech_plan`, PRD #1497 D9). Read per sentence, so a
    * changed Speech source applies to the next one.
@@ -4631,6 +4638,12 @@ class FixtureDeckBridge implements DeckBridge {
     return fixtureVoiceHeard(line ?? "");
   }
 
+  /** The preview records no audio, so there is never anything heard to keep: each boundary starts afresh. */
+  async voiceBoundary(): Promise<boolean> {
+    await Promise.resolve();
+    return true;
+  }
+
   /** Idempotent and never refused, for the reason the live one is not. */
   async voiceCancel(): Promise<VoiceStatusDto> {
     await Promise.resolve();
@@ -6719,6 +6732,11 @@ export class TauriDeckBridge implements DeckBridge {
   async voiceCancel(): Promise<VoiceStatusDto> {
     const invoke = await this.getInvoke();
     return invoke<VoiceStatusDto>("desktop_voice_cancel");
+  }
+
+  async voiceBoundary(): Promise<boolean> {
+    const invoke = await this.getInvoke();
+    return invoke<boolean>("desktop_voice_boundary");
   }
 
   async voiceSpeechPlan(): Promise<SpeechPlanDto> {

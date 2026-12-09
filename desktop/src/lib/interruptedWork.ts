@@ -17,6 +17,7 @@
 
 import type { VoiceResolvedParamDto } from "./bridge";
 import { collidingChoiceEntry, ordinal, spokenWords } from "./voiceChoice";
+import { shownDialogSlot } from "./shownDialogs";
 
 // ---------------------------------------------------------------------------
 // The daemon's answers.
@@ -359,29 +360,40 @@ export function resolveSpokenItem(ordered: readonly InterruptedItem[], selected:
  * PRD #1790 stage 2 (auditor 2) — the open dialog as voice sees it: `token`
  * names its deck, daemon process, opening, listed items, selection and view,
  * and `covered` says whether another modal is drawn over it. The voice
- * surface reads the token when an utterance is declared and refuses an
- * answer for the dialog once it moved; the dashboard refuses a spoken action
- * while the dialog is covered.
+ * surface binds an utterance to the token shown while its words were spoken
+ * (issue #2740) and refuses an answer for the dialog once it moved; the
+ * dashboard refuses a spoken action while the dialog is covered.
  */
-export interface ShownInterruptedDialog { token: string; covered: () => boolean }
-let shownDialog: ShownInterruptedDialog | undefined;
+export interface ShownInterruptedDialog {
+  token: string;
+  /** Issue #2740 — the opening the token belongs to (its deck, daemon process and opening), so a change of view, selection or items is told apart from another dialog. */
+  dialog?: string;
+  covered: () => boolean;
+}
+const interruptedSlot = shownDialogSlot<ShownInterruptedDialog>("interrupted");
 
 /** The dialog on screen, or `undefined` with none. */
 export function shownInterruptedDialog(): ShownInterruptedDialog | undefined {
-  return shownDialog;
+  return interruptedSlot.shown();
 }
 
-/** The token of the dialog on screen, or `undefined` with none (read when an utterance is declared). */
+/** The token of the dialog on screen, or `undefined` with none. */
 export function shownInterruptedToken(): string | undefined {
-  return shownDialog?.token;
+  return interruptedSlot.shown()?.token;
+}
+
+/**
+ * Issue #2740 — how many times the dialog on screen has changed. A spoken
+ * action on it notes the count when its words are taken, and is refused if it
+ * moved before the action is dispatched, even with the same token back.
+ */
+export function shownInterruptedChanges(): number {
+  return interruptedSlot.changes();
 }
 
 /** Publish the dialog on screen; answers the unpublish, which only takes back its own. */
 export function publishInterruptedDialog(dialog: ShownInterruptedDialog): () => void {
-  shownDialog = dialog;
-  return () => {
-    if (shownDialog === dialog) shownDialog = undefined;
-  };
+  return interruptedSlot.publish(dialog);
 }
 
 /** What a spoken action on the dialog says while another modal covers it. */
@@ -525,6 +537,11 @@ export function keptUntil(ms: number | null | undefined): string {
 /** `report_range_sentence`. */
 export function reportRangeSentence(first: number, last: number, total: number): string {
   return first === last ? `Report ${first} of ${total}.` : `Reports ${first} to ${last} of ${total}.`;
+}
+
+/** `agents_omitted_sentence` (issue #2751): the agents a reply left out are the ones the restart did not stop first, not the oldest. */
+export function agentsOmittedSentence(count: number): string {
+  return count === 1 ? "1 more agent is not shown." : `${count} more agents are not shown.`;
 }
 
 /** `omitted_sentence`. */

@@ -107,7 +107,28 @@ impl Sandbox {
         fs::write(root.join("fixtures/merged.tsv"), "").unwrap();
         fs::write(root.join("fixtures/open.txt"), "").unwrap();
         fs::write(root.join("fixtures/roles.json"), "[]\n").unwrap();
-        Sandbox { _dir: dir, root }
+        let sb = Sandbox { _dir: dir, root };
+        // The script reads `~/Downloads` everywhere but on macOS, so every run
+        // reports one platform whatever host runs the tests: Linux, unless a
+        // test asks for another.
+        sb.set_os("Linux");
+        sb
+    }
+
+    /// Makes `uname -s` answer `os` for the script; any other `uname` call
+    /// goes to the real one.
+    fn set_os(&self, os: &str) {
+        let stub = self.at("bin/uname");
+        fs::write(
+            &stub,
+            format!(
+                "#!/usr/bin/env bash\n\
+                 [ \"$1\" = -s ] && [ $# -eq 1 ] && {{ echo {os}; exit 0; }}\n\
+                 PATH=\"${{PATH#*:}}\" exec uname \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn at(&self, rel: &str) -> PathBuf {
@@ -341,12 +362,23 @@ impl Sandbox {
     }
 
     fn run_raw(&self, cwd: &Path, args: &[&str], proc_root: Option<&Path>) -> Output {
+        self.run_raw_env(cwd, args, proc_root, &[])
+    }
+
+    fn run_raw_env(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        proc_root: Option<&Path>,
+        envs: &[(&str, &str)],
+    ) -> Output {
         let mut cmd = Command::new("bash");
         cmd.arg(script()).args(args).current_dir(cwd);
         self.env(&mut cmd);
         if let Some(p) = proc_root {
             cmd.env("CLEANUP_PROC_ROOT", p);
         }
+        cmd.envs(envs.iter().copied());
         cmd.output().expect("run cleanup.sh")
     }
 
@@ -362,7 +394,11 @@ impl Sandbox {
     }
 
     fn run(&self, repo: &Path, proc_root: Option<&Path>) -> Report {
-        let out: Output = self.run_raw(repo, &[], proc_root);
+        self.run_env(repo, proc_root, &[])
+    }
+
+    fn run_env(&self, repo: &Path, proc_root: Option<&Path>, envs: &[(&str, &str)]) -> Report {
+        let out: Output = self.run_raw_env(repo, &[], proc_root, envs);
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(
             out.status.success(),
@@ -1456,4 +1492,153 @@ fn units_merged_pr_history_build_dirs_and_unrecognised_entries() {
             r.stdout
         );
     }
+}
+
+/// A tool on the sandbox's `PATH` that stalls on one argument, ignoring the
+/// TERM a bound sends it, as a walk blocked in the kernel would, and otherwise
+/// runs the real tool, found by dropping the sandbox's `bin` from `PATH`. The
+/// stall ends on its own after 30 seconds, so a bound that waits for it makes
+/// the test fail on its timing check rather than hang.
+fn stall_on(sb: &Sandbox, tool: &str, arg: &Path) {
+    let stub = sb.at("bin").join(tool);
+    fs::write(
+        &stub,
+        format!(
+            "#!/usr/bin/env bash\n\
+             for a in \"$@\"; do\n\
+               if [ \"$a\" = '{arg}' ]; then trap '' TERM; exec sleep 30; fi\n\
+             done\n\
+             PATH=\"${{PATH#*:}}\" exec {tool} \"$@\"\n",
+            arg = arg.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Scenario: give the sandbox a macOS-shaped `$HOME` (`Library`, `Movies`,
+/// `Applications`, a file in `Downloads`, and an unknown `dev` folder), run
+/// `cleanup.sh` once as on Linux and once with `uname -s` answering Darwin,
+/// again on Darwin with `$HOME` being the folder the checkout sits in, then
+/// with `du` and `find` stalling on one folder under a one-second bound; the
+/// standard folders are never listed, on Darwin no `Downloads` is read and the
+/// report says it was not checked, and the stalled folder is listed as not
+/// measured instead of holding the scan up (#2754).
+#[test]
+fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entry_stalls_it() {
+    if !tool_present("bash") || !tool_present("git") {
+        eprintln!("SKIP: cleanup.sh's sandbox test needs bash and git on PATH");
+        return;
+    }
+    let sb = Sandbox::new();
+    let repo = sb.build();
+    let home = sb.at("home");
+    for d in [
+        "Library/Caches",
+        "Movies",
+        "Applications",
+        "Downloads",
+        "dev",
+    ] {
+        fs::create_dir_all(home.join(d)).unwrap();
+    }
+    fs::write(home.join("Library/Caches/big"), "x").unwrap();
+    fs::write(home.join("Downloads/ci.log"), "log").unwrap();
+
+    let check = |r: &Report, home: &Path| {
+        assert!(
+            r.entry("UNRECOGNISED", &home.join("dev")).is_some(),
+            "the control entry is missing:\n{}",
+            r.stdout
+        );
+        for d in ["Library", "Movies", "Applications", "Downloads"] {
+            assert!(
+                r.entry("UNRECOGNISED", &home.join(d)).is_none(),
+                "{d} listed:\n{}",
+                r.stdout
+            );
+        }
+    };
+
+    // As on Linux: `~/Downloads` is read.
+    let r = sb.run(&repo, None);
+    check(&r, &home);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "ok", "{}", r.stdout);
+    assert!(
+        r.entry("UNRECOGNISED", &home.join("Downloads/ci.log"))
+            .is_some(),
+        "{}",
+        r.stdout
+    );
+
+    // As on macOS: reading `~/Downloads` can wait forever on a privacy
+    // prompt, so it is not read, and the report says it was not checked.
+    sb.set_os("Darwin");
+    let r = sb.run(&repo, None);
+    check(&r, &home);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
+    assert!(!r.mentions("ci.log"), "{}", r.stdout);
+
+    // Nor when `~/Downloads` is a link to a folder elsewhere.
+    let elsewhere = sb.at("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("linked.log"), "log").unwrap();
+    fs::rename(home.join("Downloads"), sb.at("downloads-real")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, home.join("Downloads")).unwrap();
+    let r = sb.run(&repo, None);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
+    assert!(!r.mentions("linked.log"), "{}", r.stdout);
+    fs::remove_file(home.join("Downloads")).unwrap();
+    // A link into a folder of `$HOME` keeps that folder off the list too.
+    fs::create_dir_all(home.join("incoming/downloads")).unwrap();
+    fs::write(home.join("incoming/downloads/inner.log"), "log").unwrap();
+    std::os::unix::fs::symlink(home.join("incoming/downloads"), home.join("Downloads")).unwrap();
+    let r = sb.run(&repo, None);
+    assert!(
+        r.entry("UNRECOGNISED", &home.join("incoming")).is_none(),
+        "{}",
+        r.stdout
+    );
+    assert!(!r.mentions("inner.log"), "{}", r.stdout);
+    fs::remove_file(home.join("Downloads")).unwrap();
+    fs::remove_dir_all(home.join("incoming")).unwrap();
+    fs::rename(sb.at("downloads-real"), home.join("Downloads")).unwrap();
+
+    // A checkout directly under `$HOME` makes `$HOME` the sibling root: the
+    // sibling scan then skips what the `$HOME` scan skips.
+    let work = sb.at("work");
+    for d in ["Library", "Movies", "Applications", "Downloads", "dev"] {
+        fs::create_dir_all(work.join(d)).unwrap();
+    }
+    fs::write(work.join("Downloads/ci.log"), "log").unwrap();
+    let work_home = work.to_str().unwrap();
+    let r = sb.run_env(&repo, None, &[("HOME", work_home)]);
+    check(&r, &work);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
+    assert!(!r.mentions("ci.log"), "{}", r.stdout);
+    assert!(
+        r.entry("UNRECOGNISED", &work.join("repo")).is_none(),
+        "{}",
+        r.stdout
+    );
+    sb.set_os("Linux");
+
+    // One huge folder cannot hold the scan up: `du` and `find` stall on it
+    // and ignore TERM, the bound abandons each, and the entry says it was
+    // not measured.
+    let slow = home.join("dev");
+    stall_on(&sb, "du", &slow);
+    stall_on(&sb, "find", &slow);
+    let started = std::time::Instant::now();
+    let r = sb.run_env(&repo, None, &[("CLEANUP_DIR_TIMEOUT", "1")]);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(25),
+        "the scan waited on the stalled folder for {took:?}"
+    );
+    let e = r
+        .entry("UNRECOGNISED", &slow)
+        .unwrap_or_else(|| panic!("the stalled folder is missing:\n{}", r.stdout));
+    assert!(e.contains("|size=? (not measured within 1s)|"), "{e}");
+    assert!(e.contains("|modified=? (not measured within 1s)"), "{e}");
 }

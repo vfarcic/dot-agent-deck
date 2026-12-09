@@ -2514,6 +2514,12 @@ export interface DeckRuntimeState {
   voiceStatus?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
   /** Abandon a recording without transcribing it. Idempotent and never refused. */
   voiceCancel?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
+  /**
+   * Issue #2740 — a fresh capture boundary: start the next utterance on the
+   * open microphone, dropping what it holds so far, only when not one frame of
+   * it has risen out of the room. Answers whether it did.
+   */
+  voiceBoundary?: () => Promise<boolean>;
   /** PRD #1497 D9 — how the next spoken sentence is to be said. */
   voiceSpeechPlan?: () => Promise<import("./lib/bridge").SpeechPlanDto>;
   /** PRD #1497 D9 — the Commands connection's speech audio for `text`. */

@@ -1757,7 +1757,7 @@ fn plan(
     let mut count = 0usize;
     for item in items {
         let mut agents = Vec::new();
-        for agent in &item.agents {
+        for (at, agent) in item.agents.iter().enumerate() {
             let run = agent.attempt.run();
             if rebooted.contains(run) || carried_rebooted.contains(agent.attempt.as_str()) {
                 if automatic_action(agent.restore, agent.agent_type.as_ref()).is_some() {
@@ -1773,9 +1773,12 @@ fn plan(
                 continue;
             }
             let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
-                // Review R12: excluded while planning, and why.
+                // Review R12: excluded while planning, and why. Issue #2751:
+                // named for the agents a reply of the item lists, the
+                // interrupted ones first, so an item's finished attempts do
+                // not each add an outcome when the read is incomplete.
                 let reason = agent.restore.reason();
-                if reported_left(reason) {
+                if reported_left(reason) && at < crate::interrupted_work::MAX_ITEM_AGENTS {
                     status
                         .outcomes
                         .push(left_for(agent, reason.unwrap_or(RestoreReason::Unknown)));
@@ -2890,6 +2893,7 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn file(phase: AutoRestorePhase) -> RunFile {
         RunFile {
@@ -4204,6 +4208,111 @@ mod tests {
             forecast(&JournalRead::default(), &launches, &attempt(1), true),
             ComesBack::none(RestoreReason::OldProcessUnknown)
         );
+    }
+
+    /// Scenario: A dead daemon run left one dispatched unit with seventeen agent attempts: sixteen finished, and the newest interrupted by the shutdown with its Claude conversation recorded. The stop gate forecasts that agent back with its conversation, and the next start's plan claims it to resume, though a reply of the item lists only sixteen agents (issue #2751).
+    #[cfg(unix)]
+    #[spec("journal/restore/286")]
+    #[test]
+    fn journal_restore_286_an_interrupted_agent_past_the_lists_cut_is_planned_as_forecast() {
+        use crate::deck_identity::DeckId;
+        use crate::work_journal::{EndCause, EndHow, Launch, Refs, WorkJournal};
+        let state = crate::test_temp::tempdir().unwrap();
+        let folder = state.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let deck = DeckId::parse("abcdefgh").unwrap();
+        let count = crate::interrupted_work::MAX_ITEM_AGENTS as u64 + 1;
+        let old = WorkJournal::try_open(state.path(), "r-old", &deck).unwrap();
+        let unit = old.mint_work_id().unwrap();
+        old.try_record(Event::Opened {
+            work: unit.clone(),
+            launch: Launch::Dispatch,
+            parent: None,
+            refs: Box::new(Refs::default()),
+            workspace: None,
+        })
+        .unwrap();
+        let attempt_of = |agent: u64| AttemptId::new("r-old", agent).unwrap();
+        for agent in 1..=count {
+            let attempt = attempt_of(agent);
+            let newest = agent == count;
+            old.try_record(Event::AttemptStarted {
+                work: unit.clone(),
+                attempt: attempt.clone(),
+                pane: agent.to_string(),
+                agent,
+                role: None,
+            })
+            .unwrap();
+            if newest {
+                old.try_record(Event::AttemptSession {
+                    work: unit.clone(),
+                    attempt: attempt.clone(),
+                    session: SESSION.into(),
+                    agent: AgentType::ClaudeCode,
+                    own: true,
+                })
+                .unwrap();
+            }
+            old.try_record(Event::AttemptEnded {
+                work: unit.clone(),
+                attempt: attempt.clone(),
+                how: if newest {
+                    EndHow::Interrupted
+                } else {
+                    EndHow::Exited
+                },
+                code: None,
+                cause: newest.then_some(EndCause::DaemonShutdown),
+            })
+            .unwrap();
+            let mut record = launches_of(1..=1).records.remove(0);
+            record.work = unit.clone();
+            record.attempt = attempt;
+            record.cwd = Some(folder.to_string_lossy().into_owned());
+            crate::launch_records::write(state.path(), &record).unwrap();
+        }
+        old.flush();
+        drop(old);
+        let now = WorkJournal::try_open(state.path(), "r-now", &deck).unwrap();
+        let retained = crate::retained_store::RetainedStore::open(
+            state.path(),
+            crate::retained_store::StoreConfig::from_env(),
+            crate::retained_store::Now::current(),
+        );
+        // The stop gate's verdict for the newest attempt.
+        let read = now.read().unwrap();
+        let launches = crate::launch_records::read_all_with_stats(state.path()).unwrap();
+        let basis = ForecastBasis {
+            read: Some(&read),
+            launches: Some(&launches),
+            switch: Switch::On,
+            store_complete: true,
+            reports_complete: true,
+        };
+        let newest = attempt_of(count);
+        assert_eq!(
+            forecast_batch(&basis, std::slice::from_ref(&newest)),
+            vec![ComesBack::conversation()],
+            "the stop gate lets the shutdown through for it"
+        );
+        // The restore's verdict: the next start claims it.
+        let planned = plan(
+            &now,
+            Some(&retained),
+            state.path(),
+            "p",
+            Switch::On,
+            Some("boot".into()),
+            Some(0),
+        );
+        assert_eq!(
+            planned.status.claimed,
+            vec![newest.to_string()],
+            "{:?}",
+            planned.status.outcomes
+        );
+        assert!(planned.items[0].agents[0].resume);
     }
 
     /// PR #2646 review Q3: a client's start that was let through before the

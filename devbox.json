@@ -6,7 +6,7 @@
     "git":                          "2.56.1",
     "upcloud-cli":                  "3.37.0",
     "openstackclient":              "10.5.0",
-    "gh":                           "2.106.0",
+    "gh":                           "2.106.1",
     "asciinema":                    "3.2.1",
     "cargo-nextest":                "0.9.151",
     "rustc":                        "1.99.1",
