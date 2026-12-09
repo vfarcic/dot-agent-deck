@@ -15,17 +15,26 @@
 //!   a placeholder the egress gateway replaces, never the real one.
 //!
 //! The seed merges into files that are already there and is idempotent, so
-//! an actor resumed with its home keeps what the agent wrote since. It runs
-//! with the agent's own rights and refuses a symlink on every path it
-//! touches, so nothing the agent plants in its home can make it write
-//! anywhere else ([`seed`]).
+//! an actor resumed with its home keeps what the agent wrote since. When the
+//! host runs as root, it runs with the agent's own rights, in a child that is
+//! killed after [`SEED_LIMIT`]; it never writes through a symlink, and reads
+//! only regular files of at most [`MAX_SEED_READ`] bytes ([`seed`]).
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::agent_link::frame::StartSpec;
 use crate::event::AgentType;
+
+/// The most the seed reads of a file in the home: Claude Code's are small,
+/// and a larger one is refused rather than read.
+pub const MAX_SEED_READ: u64 = 1 << 20;
+
+/// How long the seeding child may run before it is killed and the start
+/// fails.
+pub const SEED_LIMIT: Duration = Duration::from_secs(30);
 
 /// The agent type `spec` starts: the one it names, or the one its command
 /// runs.
@@ -94,12 +103,13 @@ pub struct SeedRequest {
 /// Make `home` ready for the agent `spec` starts in `cwd`. Only Claude Code
 /// needs anything.
 ///
-/// The home belongs to the agent, which may have planted a symlink anywhere
-/// in it since its last start, so the seed never writes there with more
-/// rights than the agent has: when the host runs as root with an agent
-/// `uid`, it runs in a child that `setpriv` drops to that uid
-/// ([`seed_as`]); otherwise it runs here, as the host's own user. Either way
-/// [`seed_here`] refuses a symlink on every path it touches.
+/// The home belongs to the agent, which may have planted anything in it
+/// since its last start, so the seed never writes there with more rights
+/// than the agent has: when the host runs as root with an agent `uid`, it
+/// runs in a child that `setpriv` drops to that uid ([`seed_as`]), within
+/// [`SEED_LIMIT`]; otherwise it runs here, as the host's own user. Either way
+/// [`seed_here`] refuses a symlink where it finds one, never writes through
+/// one, and reads only regular files.
 pub fn seed(
     home: &Path,
     cwd: &str,
@@ -131,38 +141,89 @@ pub fn seed(
 /// Run [`seed_here`] in `dot-agent-deck agent-host-seed`, dropped to `uid`
 /// (and its gid and groups) by `setpriv`, with `request` on its stdin.
 fn seed_as(uid: u32, request: &SeedRequest) -> Result<(), String> {
-    use std::io::Write as _;
     let exe = std::env::current_exe().unwrap_or_else(|_| request.exe.clone());
-    let mut child = std::process::Command::new("setpriv")
+    let mut command = std::process::Command::new("setpriv");
+    command
         .arg(format!("--reuid={uid}"))
         .arg(format!("--regid={uid}"))
         .arg("--init-groups")
         .arg("--")
         .arg(&exe)
-        .arg("agent-host-seed")
+        .arg("agent-host-seed");
+    run_seed_child(command, request, SEED_LIMIT)
+        .map_err(|e| format!("seeding the home as uid {uid}: {e}"))
+}
+
+/// Run `command` with `request` as JSON on its stdin, and wait for it at
+/// most `limit`: past it the child's process group is killed. Its stderr
+/// (the first 64 KiB) is the error when it fails, and a child that exits
+/// without reading its stdin is still waited for.
+pub(crate) fn run_seed_child(
+    mut command: std::process::Command,
+    request: &SeedRequest,
+    limit: Duration,
+) -> Result<(), String> {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::process::CommandExt as _;
+    let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    let mut child = command
         .env("HOME", &request.home)
         .current_dir("/")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
+        .process_group(0)
         .spawn()
-        .map_err(|e| format!("cannot run setpriv to seed the home as uid {uid}: {e}"))?;
-    let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&body)
-            .map_err(|e| format!("cannot hand the seed its request: {e}"))?;
+        .map_err(|e| format!("cannot start the seed: {e}"))?;
+    // Both pipes on threads of their own, so neither a child that does not
+    // read nor one that writes much can hold this one past `limit`.
+    let stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            // A child that exited first breaks the pipe: its exit and its
+            // stderr say why.
+            let _ = stdin.write_all(&body);
+        }
+    });
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(stderr) = stderr {
+            let _ = stderr.take(64 << 10).read_to_end(&mut text);
+        }
+        text
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let waited = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                break Err(format!(
+                    "the seed did not finish within {}s",
+                    limit.as_secs_f32()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => break Err(format!("the seed could not be waited for: {e}")),
+        }
+    };
+    if waited.is_err() {
+        // SAFETY: `killpg(2)` on the child's own process group, which
+        // `process_group(0)` made it the leader of.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("the seed did not finish: {e}"))?;
-    if out.status.success() {
+    let _ = writer.join();
+    let stderr = reader.join().unwrap_or_default();
+    let status = waited?;
+    if status.success() {
         return Ok(());
     }
-    let why = String::from_utf8_lossy(&out.stderr);
+    let why = String::from_utf8_lossy(&stderr);
     let why = why.trim();
     Err(if why.is_empty() {
-        format!("the seed exited with {}", out.status)
+        format!("the seed exited with {status}")
     } else {
         why.chars().take(500).collect()
     })
@@ -180,6 +241,79 @@ pub fn seed_from_stdin() -> Result<(), String> {
     let request: SeedRequest =
         serde_json::from_slice(&body).map_err(|e| format!("not a seed request: {e}"))?;
     seed_here(&request)
+}
+
+/// Refuse `path` when it is there and is not a regular file of at most
+/// [`MAX_SEED_READ`] bytes: a FIFO, a socket or a device would hold the
+/// seed's read, and a symlink would take its write elsewhere.
+fn refuse_unless_regular(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(meta) => regular_and_small(path, &meta),
+    }
+}
+
+fn regular_and_small(path: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "{} is a symlink; the deck does not write through it",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!(
+            "{} is not a regular file; the deck does not read it",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_SEED_READ {
+        return Err(format!(
+            "{} is larger than {} bytes; the deck does not read it",
+            path.display(),
+            MAX_SEED_READ
+        ));
+    }
+    Ok(())
+}
+
+/// `path`'s bytes, `None` when it is not there. Opened without following a
+/// symlink or waiting on a FIFO, and read only when it is a regular file of
+/// at most [`MAX_SEED_READ`] bytes.
+fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(format!(
+                "{} is a symlink; the deck does not write through it",
+                path.display()
+            ));
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    regular_and_small(path, &meta)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SEED_READ + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_SEED_READ {
+        return Err(format!(
+            "{} is larger than {} bytes; the deck does not read it",
+            path.display(),
+            MAX_SEED_READ
+        ));
+    }
+    Ok(Some(bytes))
 }
 
 /// Refuse `path` when it is a symlink: the seed writes only what is in the
@@ -204,15 +338,16 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     std::fs::create_dir_all(&settings_dir)
         .map_err(|e| format!("{}: {e}", settings_dir.display()))?;
     refuse_symlink(&settings_dir)?;
-    refuse_symlink(&settings)?;
+    // The hook installer reads the file itself: it is checked first. What
+    // the agent swaps in after the check is read with the agent's rights
+    // when the host is root, and within [`SEED_LIMIT`].
+    refuse_unless_regular(&settings)?;
     crate::hooks_manage::install_at(&settings, &request.exe.to_string_lossy())?;
 
     let path = home.join(".claude.json");
-    refuse_symlink(&path)?;
-    let current = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+    let current = match read_regular(&path)? {
+        Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+        None => json!({}),
     };
     let seeded = claude_json(current.clone(), &request.cwd, request.api_key.as_deref());
     if seeded != current {
@@ -348,7 +483,8 @@ mod tests {
     }
 
     /// A Claude Code start seeds the hooks and `~/.claude.json`, and a seed
-    /// request survives its trip through JSON to the seeding child.
+    /// request round-trips through JSON (the seeding child itself runs in
+    /// `run_seed_child`'s tests and `tests/agent_host_seed.rs`).
     #[test]
     fn a_claude_start_seeds_the_home() {
         let home = tempfile::tempdir().unwrap();
@@ -380,6 +516,103 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
         assert_eq!(back.cwd, "/w");
         assert_eq!(back.home, request.home);
+    }
+
+    /// A FIFO, a directory or an oversized file planted where the seed
+    /// reads is refused at once: the seed never waits on a writer or reads
+    /// without a bound.
+    #[test]
+    fn a_planted_fifo_or_oversized_file_is_refused_promptly() {
+        let exe = Path::new("/usr/local/bin/dot-agent-deck");
+        let fifo = |path: &Path| {
+            let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: `mkfifo(3)` on a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        };
+        let seed_after = |plant: &dyn Fn(&Path)| {
+            let home = tempfile::tempdir().unwrap();
+            plant(home.path());
+            let started = std::time::Instant::now();
+            let result = seed(home.path(), "/deck/work", exe, None, &claude_spec());
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                started.elapsed()
+            );
+            result
+        };
+        let err = seed_after(&|home| fifo(&home.join(".claude.json"))).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        let err = seed_after(&|home| {
+            std::fs::create_dir(home.join(".claude")).unwrap();
+            fifo(&home.join(".claude/settings.json"));
+        })
+        .unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        let err = seed_after(&|home| std::fs::create_dir(home.join(".claude.json")).unwrap())
+            .unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        let err = seed_after(&|home| {
+            let big = std::fs::File::create(home.join(".claude.json")).unwrap();
+            big.set_len(MAX_SEED_READ + 1).unwrap();
+        })
+        .unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+    }
+
+    fn request(home: &Path) -> SeedRequest {
+        SeedRequest {
+            home: home.to_path_buf(),
+            cwd: "/w".into(),
+            exe: "/x".into(),
+            api_key: None,
+        }
+    }
+
+    fn sh(script: &str) -> std::process::Command {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.arg("-c").arg(script);
+        command
+    }
+
+    /// The seeding child gets the request on its stdin and `HOME`; one
+    /// that does not finish in time is killed and the seed fails; one that
+    /// exits without reading its request is still reaped, its stderr kept.
+    #[test]
+    fn the_seeding_child_is_fed_bounded_and_reaped() {
+        let home = tempfile::tempdir().unwrap();
+        run_seed_child(
+            sh(r#"cat > "$HOME/request.json""#),
+            &request(home.path()),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        let got: SeedRequest =
+            serde_json::from_slice(&std::fs::read(home.path().join("request.json")).unwrap())
+                .unwrap();
+        assert_eq!(got.home, home.path());
+
+        let started = std::time::Instant::now();
+        let err = run_seed_child(
+            sh("sleep 30"),
+            &request(home.path()),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+
+        let err = run_seed_child(
+            sh("exec 0<&-; echo refused-by-the-child >&2; exit 3"),
+            &request(home.path()),
+            Duration::from_secs(20),
+        )
+        .unwrap_err();
+        assert!(err.contains("refused-by-the-child"), "{err}");
     }
 
     #[test]

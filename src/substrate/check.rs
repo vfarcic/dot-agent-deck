@@ -221,7 +221,7 @@ const SET: &str = "dot-agent-deck substrate set";
 /// The `settings` piece's line when `size.disk` is set: Substrate v1.0.1
 /// has no way to size an actor's durable volume, so the value does nothing
 /// yet, and the check says so rather than let it read as applied.
-pub const DISK_NOT_APPLIED: &str = "Every required setting is set. size.disk is not applied yet: Substrate cannot size an agent's disk, so each agent gets the cluster's default.";
+pub const DISK_NOT_APPLIED: &str = "Every required setting is set. size.disk is not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default.";
 
 /// The `settings` piece.
 pub fn settings_piece(settings: &SubstrateSettings) -> CheckPiece {

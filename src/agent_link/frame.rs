@@ -15,7 +15,16 @@ use serde::{Deserialize, Serialize};
 /// The link protocol version this build speaks. Separate from the
 /// TUI↔daemon `PROTOCOL_VERSION`: an agent image's deck need not be the
 /// daemon's build, only speak an overlapping link version.
-pub const LINK_VERSION: u32 = 1;
+///
+/// - 1: the first link.
+/// - 2: the host reports the keystrokes it is done with
+///   ([`Frame::InputDone`]), and the daemon keeps at most a window of them
+///   outstanding. A version-1 peer drops the frame (it is optional) and the
+///   daemon sends without the window.
+pub const LINK_VERSION: u32 = 2;
+
+/// The first link version whose host sends [`Frame::InputDone`].
+pub const INPUT_DONE_LINK_VERSION: u32 = 2;
 
 /// The oldest link version this build still speaks.
 pub const MIN_LINK_VERSION: u32 = 1;
@@ -47,6 +56,7 @@ const T_HOOK_REPLY: u8 = 10;
 const T_PROCS: u8 = 11;
 const T_PROCS_REPLY: u8 = 12;
 const T_ERROR: u8 = 13;
+const T_INPUT_DONE: u8 = 14;
 
 /// One frame of the link, either direction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +86,11 @@ pub enum Frame {
     ProcsReply(ProcsReply),
     /// Either: the link cannot go on; the sender closes after it.
     Error(LinkError),
+    /// Host→daemon, link version 2 and up, optional: how many bytes of
+    /// `IN` the host is done with since it started, counted once each is
+    /// written to the agent's terminal or discarded with a generation that
+    /// ended. The daemon keeps at most a window of keystrokes past it.
+    InputDone(u64),
 }
 
 /// The frames of a direction's ordered log. Host→daemon: `Out` and `Event`.
@@ -354,6 +369,11 @@ impl Frame {
             }
             Frame::ProcsReply(reply) => json_frame(&mut out, T_PROCS_REPLY, reply),
             Frame::Error(error) => json_frame(&mut out, T_ERROR, error),
+            Frame::InputDone(bytes) => {
+                // Optional: a version-1 daemon drops it.
+                out.extend_from_slice(&[T_INPUT_DONE, FLAG_OPTIONAL]);
+                out.extend_from_slice(&bytes.to_be_bytes());
+            }
         }
         out
     }
@@ -437,6 +457,16 @@ impl Frame {
                 }
             }
             T_PROCS_REPLY => Frame::ProcsReply(json_body(ty, body)?),
+            T_INPUT_DONE => {
+                let (bytes, rest) = split_u64(ty, body)?;
+                if !rest.is_empty() {
+                    return Err(FrameError::BadBody {
+                        ty,
+                        why: "trailing bytes".into(),
+                    });
+                }
+                Frame::InputDone(bytes)
+            }
             T_ERROR => Frame::Error(json_body(ty, body)?),
             unknown if flags & FLAG_OPTIONAL != 0 => {
                 tracing::debug!(
@@ -569,6 +599,7 @@ mod tests {
                 agent_pgid: Some(10),
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
+            Frame::InputDone(1 << 40),
         ]
     }
 
@@ -609,6 +640,15 @@ mod tests {
             Frame::decode(&[T_ACK, 0, 1]),
             Err(FrameError::Truncated(T_ACK))
         );
+    }
+
+    /// `INPUT_DONE` is sent optional, so a version-1 peer, which does not
+    /// know the type, drops it rather than failing the link.
+    #[test]
+    fn input_done_is_optional_on_the_wire() {
+        let bytes = Frame::InputDone(7).encode();
+        assert_eq!(bytes[0], T_INPUT_DONE);
+        assert_eq!(bytes[1] & FLAG_OPTIONAL, FLAG_OPTIONAL);
     }
 
     /// An unknown type is dropped when the sender marked it optional, and

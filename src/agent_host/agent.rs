@@ -17,6 +17,7 @@ use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 
 use super::Host;
 use crate::agent_link::frame::{Event, HostState, Sequenced, StartSpec};
+use crate::agent_link::session::LinkEnd;
 
 /// How long the exit waits for the output reader to drain once the child
 /// has exited: a grandchild holding the PTY open must not hold the exit.
@@ -28,18 +29,20 @@ const READ_CHUNK: usize = 32 << 10;
 
 /// How many bytes of keystrokes wait for the agent's PTY at most. Past it
 /// the host's inbound consumer waits for room, which stops the link's pump
-/// reading and so holds the daemon back.
+/// reading and so holds the daemon back. A daemon on link version 2 keeps
+/// fewer than this outstanding ([`crate::agent_link::remote_pty::IN_WINDOW`]),
+/// so its keystrokes never wait here and a signal behind them is applied at
+/// once.
 pub const INPUT_BYTES: usize = 1 << 20;
 
-/// How long the inbound consumer waits for room for keystrokes. An agent
-/// that has not read its terminal for that long has its further keystrokes
-/// dropped, with a warning, until it reads again: a signal or a resize
-/// queued behind them is not held up by an agent that never reads.
-#[cfg(not(test))]
-pub const INPUT_STALL: Duration = Duration::from_secs(5);
-/// Shortened for the unit tests, which wait it out.
-#[cfg(test)]
-pub const INPUT_STALL: Duration = Duration::from_millis(500);
+/// The most of one `IN` frame queued as one piece: a larger frame is split,
+/// and every piece holds room for each of its bytes.
+pub const INPUT_PIECE: usize = 64 << 10;
+
+/// The most written to the PTY at once: room and the daemon's window come
+/// back as each such chunk is written, so an agent that reads slowly still
+/// lets keystrokes through.
+pub const PTY_WRITE_CHUNK: usize = 4 << 10;
 
 /// The running generation, if any.
 #[derive(Default)]
@@ -63,11 +66,63 @@ struct Running {
 }
 
 /// The running generation's keystroke queue, bounded to [`INPUT_BYTES`]:
-/// each chunk holds permits for its bytes until the PTY writer wrote it.
+/// each piece holds room for its bytes until the PTY writer wrote them.
 #[derive(Clone)]
 pub struct Input {
-    tx: std_mpsc::Sender<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)>,
+    tx: std_mpsc::Sender<Piece>,
     room: Arc<tokio::sync::Semaphore>,
+    ledger: Arc<GenInput>,
+}
+
+/// One queued piece of keystrokes and the room it holds.
+struct Piece {
+    bytes: Vec<u8>,
+    room: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// One generation's keystrokes not yet done with, and where the host counts
+/// the ones it is done with ([`LinkEnd::add_input_done`]): every byte
+/// queued is counted once, when it is written or when the generation ends
+/// with it still queued.
+struct GenInput {
+    link: Arc<LinkEnd>,
+    state: Mutex<(u64, bool)>,
+}
+
+impl GenInput {
+    /// Count `n` bytes as queued; `false` when the generation already ended,
+    /// in which case they are done with at once.
+    fn charge(&self, n: u64) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.1 {
+            drop(state);
+            self.link.add_input_done(n);
+            return false;
+        }
+        state.0 += n;
+        true
+    }
+
+    /// `n` queued bytes were written.
+    fn written(&self, n: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.1 {
+            state.0 = state.0.saturating_sub(n);
+            drop(state);
+            self.link.add_input_done(n);
+        }
+    }
+
+    /// The generation ended: whatever is still queued is done with.
+    fn end(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.1 {
+            state.1 = true;
+            let left = std::mem::take(&mut state.0);
+            drop(state);
+            self.link.add_input_done(left);
+        }
+    }
 }
 
 /// What became of one chunk of keystrokes.
@@ -75,47 +130,61 @@ pub struct Input {
 pub enum Queued {
     /// Queued for the PTY.
     Queued,
-    /// Dropped: the agent did not read its input for [`INPUT_STALL`].
-    Dropped,
-    /// The generation is gone.
+    /// The generation is gone; the bytes are counted done with.
     Gone,
 }
 
 impl Input {
-    /// Queue `bytes`, waiting up to [`INPUT_STALL`] for room — not at all
-    /// when `stalled` (the agent already failed to make room once and has
-    /// not since). Never holds the slot's lock.
-    pub async fn send(&self, bytes: Vec<u8>, stalled: bool) -> Queued {
-        if bytes.is_empty() {
-            return Queued::Queued;
-        }
-        let need = u32::try_from(bytes.len().min(INPUT_BYTES)).unwrap_or(u32::MAX);
-        let permit = match Arc::clone(&self.room).try_acquire_many_owned(need) {
-            Ok(permit) => permit,
-            Err(tokio::sync::TryAcquireError::Closed) => return Queued::Gone,
-            Err(tokio::sync::TryAcquireError::NoPermits) if stalled => return Queued::Dropped,
-            Err(tokio::sync::TryAcquireError::NoPermits) => {
-                match tokio::time::timeout(
-                    INPUT_STALL,
-                    Arc::clone(&self.room).acquire_many_owned(need),
-                )
+    /// Queue `bytes` in pieces of at most [`INPUT_PIECE`], waiting for room
+    /// for each: never dropped while the generation runs. Never holds the
+    /// slot's lock.
+    pub async fn send(&self, bytes: Vec<u8>) -> Queued {
+        let mut left = bytes.len() as u64;
+        for piece in bytes.chunks(INPUT_PIECE) {
+            let n = piece.len() as u64;
+            let room = match Arc::clone(&self.room)
+                .acquire_many_owned(piece.len() as u32)
                 .await
-                {
-                    Ok(Ok(permit)) => permit,
-                    Ok(Err(_)) => return Queued::Gone,
-                    Err(_) => return Queued::Dropped,
+            {
+                Ok(room) => room,
+                Err(_) => {
+                    self.ledger.link.add_input_done(left);
+                    return Queued::Gone;
                 }
+            };
+            if !self.ledger.charge(n) {
+                self.ledger.link.add_input_done(left - n);
+                return Queued::Gone;
             }
-        };
-        match self.tx.send((bytes, permit)) {
-            Ok(()) => Queued::Queued,
-            Err(_) => Queued::Gone,
+            left -= n;
+            let piece = Piece {
+                bytes: piece.to_vec(),
+                room,
+            };
+            if self.tx.send(piece).is_err() {
+                // The writer ended, and with it the generation's count.
+                self.ledger.end();
+                self.ledger.link.add_input_done(left);
+                return Queued::Gone;
+            }
         }
+        Queued::Queued
     }
 
     /// How many bytes wait for the PTY.
-    pub fn queued_bytes(&self) -> usize {
-        INPUT_BYTES.saturating_sub(self.room.available_permits())
+    pub fn queued_bytes(&self) -> u64 {
+        self.ledger
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+    }
+
+    /// The generation ended: its queued keystrokes are done with, and a
+    /// sender waiting for room is told so.
+    fn end(&self) {
+        self.ledger.end();
+        self.room.close();
     }
 }
 
@@ -156,10 +225,11 @@ impl AgentSlot {
                 );
                 return;
             }
-            if let Some(old) = inner.running.take()
-                && let Some(pgid) = old.pgid
-            {
-                signal_group(pgid, libc::SIGKILL);
+            if let Some(old) = inner.running.take() {
+                old.input.end();
+                if let Some(pgid) = old.pgid {
+                    signal_group(pgid, libc::SIGKILL);
+                }
             }
             inner.generation = generation;
             inner.started_any = true;
@@ -336,17 +406,111 @@ pub(crate) fn agent_env(
 
 fn prepare_dirs(host: &Host) -> Result<(), String> {
     for dir in [&host.options.home, &host.options.work] {
-        // The host chowns these as root: never through a link.
-        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!(
-                "{} is a symlink; the agent host does not follow it",
-                dir.display()
-            ));
+        match host.options.agent_uid {
+            Some(uid) => give_dir(dir, uid)?,
+            None => {
+                if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(format!(
+                        "{} is a symlink; the agent host does not follow it",
+                        dir.display()
+                    ));
+                }
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
         }
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        if let Some(uid) = host.options.agent_uid {
-            chown(dir, uid)?;
+    }
+    Ok(())
+}
+
+/// Make `dir` a directory owned by `uid`, as root, without a path the agent
+/// can redirect between a check and the change: the parent (the host's
+/// choice, such as `/deck`) loses its group and other write bits first, so
+/// nothing the agent runs can rename an entry of it afterwards; then `dir`
+/// is made with `mkdirat` and opened with `O_DIRECTORY | O_NOFOLLOW`
+/// relative to the parent, and the open descriptor is `fchown`ed. A symlink
+/// or a non-directory at `dir` is refused. What the agent renamed into the
+/// parent before it was locked is a directory that the agent could already
+/// rename, and that is the directory this hands over.
+fn give_dir(dir: &std::path::Path, uid: u32) -> Result<(), String> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    let fail = |what: &str| {
+        format!(
+            "{}: {what}: {}",
+            dir.display(),
+            std::io::Error::last_os_error()
+        )
+    };
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return Err(format!(
+            "{}: not a directory the host can give",
+            dir.display()
+        ));
+    };
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let c_parent = std::ffi::CString::new(parent.as_os_str().as_bytes())
+        .map_err(|_| format!("{}: has a NUL byte", parent.display()))?;
+    let c_name = std::ffi::CString::new(name.as_bytes())
+        .map_err(|_| format!("{}: has a NUL byte", dir.display()))?;
+    // SAFETY: `open(2)` on a NUL-terminated path; the descriptor is owned
+    // below.
+    let raw = unsafe {
+        libc::open(
+            c_parent.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if raw < 0 {
+        return Err(fail("cannot open its parent"));
+    }
+    // SAFETY: `raw` is a descriptor this function just opened.
+    let parent_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: an all-zero `stat` is a valid value to be overwritten.
+    let mut meta: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat(2)` into a `stat` we own.
+    if unsafe { libc::fstat(parent_fd.as_raw_fd(), &mut meta) } != 0 {
+        return Err(fail("cannot read its parent"));
+    }
+    let writable = libc::S_IWGRP | libc::S_IWOTH;
+    if meta.st_mode & writable != 0 {
+        // SAFETY: `fchmod(2)` on the parent's descriptor.
+        if unsafe {
+            libc::fchmod(
+                parent_fd.as_raw_fd(),
+                (meta.st_mode & 0o7777 & !writable) as _,
+            )
+        } != 0
+        {
+            return Err(fail("cannot make its parent unwritable by the agent"));
         }
+    }
+    // SAFETY: `mkdirat(2)` relative to the parent's descriptor.
+    if unsafe { libc::mkdirat(parent_fd.as_raw_fd(), c_name.as_ptr(), 0o755) } != 0
+        && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST)
+    {
+        return Err(fail("cannot create it"));
+    }
+    // SAFETY: `openat(2)` relative to the parent's descriptor; the
+    // descriptor is owned below.
+    let raw = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw < 0 {
+        return Err(format!(
+            "{} is a symlink or not a directory; the agent host does not follow it ({})",
+            dir.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `raw` is a descriptor this function just opened.
+    let dir_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: `fchown(2)` on the directory's own descriptor.
+    if unsafe { libc::fchown(dir_fd.as_raw_fd(), uid, uid) } != 0 {
+        return Err(fail(&format!("cannot give it to {uid}")));
     }
     Ok(())
 }
@@ -418,25 +582,34 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     let generation = spec.generation;
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    let (input_tx, input_rx) = std_mpsc::channel::<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)>();
-    let room = Arc::new(tokio::sync::Semaphore::new(INPUT_BYTES));
+    let (input_tx, input_rx) = std_mpsc::channel::<Piece>();
     let input = Input {
         tx: input_tx,
-        room: Arc::clone(&room),
+        room: Arc::new(tokio::sync::Semaphore::new(INPUT_BYTES)),
+        ledger: Arc::new(GenInput {
+            link: Arc::clone(&host.link),
+            state: Mutex::new((0, false)),
+        }),
     };
+    let writer_input = input.clone();
     std::thread::spawn(move || {
-        // Each chunk's permits go back once it is written.
-        while let Ok((bytes, _permit)) = input_rx.recv() {
-            if writer
-                .write_all(&bytes)
-                .and_then(|()| writer.flush())
-                .is_err()
-            {
-                break;
+        // In small chunks, each giving its room back once written.
+        'pieces: while let Ok(Piece { bytes, mut room }) = input_rx.recv() {
+            for chunk in bytes.chunks(PTY_WRITE_CHUNK) {
+                if writer
+                    .write_all(chunk)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break 'pieces;
+                }
+                drop(room.split(chunk.len()));
+                writer_input.ledger.written(chunk.len() as u64);
             }
         }
-        // The PTY is gone: a sender waiting for room is told so.
-        room.close();
+        // The PTY is gone: what is queued is done with, and a sender
+        // waiting for room is told so.
+        writer_input.end();
     });
 
     let (drained_tx, drained_rx) = std_mpsc::channel::<()>();
@@ -463,8 +636,11 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
 
     let waiter_host = Arc::clone(host);
     let waiter_done = Arc::clone(&done);
+    let waiter_input = input.clone();
     std::thread::spawn(move || {
         let status = child.wait();
+        // Keystrokes still queued for an agent that exited are done with.
+        waiter_input.end();
         let _ = drained_rx.recv_timeout(DRAIN_AFTER_EXIT);
         waiter_done.store(true, std::sync::atomic::Ordering::SeqCst);
         let (code, signal, error) = match status {
@@ -559,6 +735,35 @@ mod tests {
         assert_eq!(get("TERM"), Some("xterm-256color"));
         assert_eq!(get("DOT_AGENT_DECK_PANE_ID"), Some("p1"));
         assert_eq!(env.iter().filter(|(k, _)| k == "HOME").count(), 1);
+    }
+
+    /// A directory is given over through its descriptor: its parent stops
+    /// being writable by others first, and a symlink or a file in its place
+    /// is refused, its target untouched.
+    #[test]
+    fn a_directory_is_given_over_only_when_it_is_one() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let scratch = crate::test_temp::tempdir().expect("a scratch dir");
+        let parent = scratch.path().join("deck");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+        // SAFETY: `getuid(2)` has no preconditions.
+        let me = unsafe { libc::getuid() };
+        give_dir(&parent.join("home"), me).unwrap();
+        assert!(parent.join("home").is_dir());
+        assert_eq!(std::fs::metadata(&parent).unwrap().mode() & 0o777, 0o755);
+        // Again, on what is already there.
+        give_dir(&parent.join("home"), me).unwrap();
+
+        let target = scratch.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, parent.join("link")).unwrap();
+        let err = give_dir(&parent.join("link"), me).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        std::fs::write(parent.join("file"), "x").unwrap();
+        let err = give_dir(&parent.join("file"), me).unwrap_err();
+        assert!(err.contains("not a directory"), "{err}");
+        assert_eq!(std::fs::metadata(&target).unwrap().uid(), me);
     }
 
     /// A generation that writes and exits at once still reaches the log as

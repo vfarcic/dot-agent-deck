@@ -70,7 +70,7 @@ async fn attach(
     key: &str,
     out_acked: u64,
 ) -> (
-    tokio_tungstenite::WebSocketStream<Box<dyn crate::agent_link::transport::LinkIo>>,
+    crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
     Frame,
 ) {
     let io = DirectTransport::Unix(socket.to_path_buf())
@@ -466,13 +466,13 @@ async fn the_admission_bound_evicts_the_oldest() {
     assert_eq!(admission.held(), 1);
 }
 
-/// An agent that never reads its terminal holds at most
-/// [`super::agent::INPUT_BYTES`] of keystrokes in the host, and a signal
-/// queued behind megabytes of them still reaches it within a few
-/// [`super::agent::INPUT_STALL`]s: the keystrokes past the bound are
-/// dropped, not kept, once it has not read for that long.
+/// One `IN` frame larger than the host's room for keystrokes is split and
+/// queued as room frees, never dropped: the bytes waiting for the agent stay
+/// within [`super::agent::INPUT_BYTES`] while it is not reading (and fill
+/// it), every byte arrives in order once it reads, and every byte is counted
+/// done with, once.
 #[tokio::test]
-async fn unread_keystrokes_are_bounded_and_a_signal_still_gets_through() {
+async fn a_frame_larger_than_the_room_is_bounded_and_delivered_whole() {
     let dir = crate::test_temp::tempdir().expect("a scratch dir");
     let (host, _rx) = super::Host::new(HostOptions {
         listen: Listen::Tcp("127.0.0.1:0".parse().unwrap()),
@@ -485,50 +485,198 @@ async fn unread_keystrokes_are_bounded_and_a_signal_still_gets_through() {
         exit_with_parent: false,
         claim_file: None,
     });
-    let Sequenced::Start(spec) = start(1, "stty raw -echo; exec sleep 600") else {
+    let big: Vec<u8> = (0..3 * super::agent::INPUT_BYTES + 777)
+        .map(|i| b'a' + (i % 26) as u8)
+        .collect();
+    let out = dir.path().join("typed");
+    let ready = dir.path().join("ready");
+    let Sequenced::Start(spec) = start(
+        1,
+        &format!(
+            "stty raw -echo; touch '{}'; sleep 2; head -c {} > '{}'; exec sleep 600",
+            ready.display(),
+            big.len(),
+            out.display()
+        ),
+    ) else {
         unreachable!()
     };
     let starting = Arc::clone(&host);
     tokio::task::spawn_blocking(move || starting.agent.start(&starting, spec))
         .await
         .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the agent never got ready"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let input = host.agent.input().expect("a running generation");
     let (inbound_tx, inbound_rx) = mpsc::channel(4);
     let consumer = tokio::spawn(Arc::clone(&host).run_inbound(inbound_rx));
-    let feeder = tokio::spawn(async move {
-        for _ in 0..64 {
-            inbound_tx
-                .send(Inbound::Seq(Sequenced::In(vec![b'x'; 64 << 10])))
-                .await
-                .unwrap();
-        }
-        inbound_tx
-            .send(Inbound::Seq(Sequenced::Signal {
-                generation: 1,
-                signo: libc::SIGKILL,
-            }))
-            .await
-            .unwrap();
-        inbound_tx
-    });
-    let deadline =
-        tokio::time::Instant::now() + super::agent::INPUT_STALL * 4 + Duration::from_secs(10);
+    inbound_tx
+        .send(Inbound::Seq(Sequenced::In(big.clone())))
+        .await
+        .unwrap();
     let mut most = 0;
     loop {
         most = most.max(input.queued_bytes());
-        if host.agent.state().0 == HostState::Exited {
+        if std::fs::metadata(&out).is_ok_and(|m| m.len() == big.len() as u64) {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the agent was not killed past its unread input"
+            "the paste never arrived whole"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(
-        most <= super::agent::INPUT_BYTES,
+        most <= super::agent::INPUT_BYTES as u64,
         "{most} bytes queued for the agent"
     );
-    let _keep = feeder.await.unwrap();
+    assert!(
+        most > (super::agent::INPUT_BYTES - super::agent::INPUT_PIECE) as u64,
+        "the room filled while the agent was not reading: {most}"
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), big);
+    while host.link.input_done() < big.len() as u64 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "not every byte was counted"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(host.link.input_done(), big.len() as u64);
+    assert_eq!(input.queued_bytes(), 0);
+    host.agent.kill_all();
     consumer.abort();
+}
+
+/// Keystrokes for no generation, and keystrokes still queued when their
+/// generation is replaced, are counted done with, so a daemon waiting on
+/// the count is not held by a generation that is gone.
+#[tokio::test]
+async fn keystrokes_a_generation_never_read_are_counted_when_it_ends() {
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let (host, _rx) = super::Host::new(HostOptions {
+        listen: Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+        state: dir.path().join("state"),
+        hook_socket: dir.path().join("run").join("h.sock"),
+        home: dir.path().join("home"),
+        work: dir.path().join("work"),
+        agent_uid: None,
+        exe: std::env::current_exe().unwrap(),
+        exit_with_parent: false,
+        claim_file: None,
+    });
+    let (inbound_tx, inbound_rx) = mpsc::channel(4);
+    let consumer = tokio::spawn(Arc::clone(&host).run_inbound(inbound_rx));
+    inbound_tx
+        .send(Inbound::Seq(Sequenced::In(vec![b'x'; 100])))
+        .await
+        .unwrap();
+    inbound_tx
+        .send(Inbound::Seq(start(1, "stty raw -echo; exec sleep 600")))
+        .await
+        .unwrap();
+    // Within the room, as a daemon's window keeps it: more would hold the
+    // consumer, and the start behind it, until the agent reads.
+    let queued = super::agent::INPUT_BYTES / 2;
+    let total = 100 + queued as u64;
+    inbound_tx
+        .send(Inbound::Seq(Sequenced::In(vec![b'y'; queued])))
+        .await
+        .unwrap();
+    inbound_tx
+        .send(Inbound::Seq(start(2, "exec sleep 600")))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while host.link.input_done() < total {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} of {total} counted",
+            host.link.input_done()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.link.input_done(), total);
+    host.agent.kill_all();
+    consumer.abort();
+}
+
+/// A connection that upgraded to the link but has not sent its `ATTACH` is
+/// still one of the bounded connections: evicted by newer ones, it is
+/// closed at once, not left to [`super::ATTACH_WAIT`].
+#[tokio::test]
+async fn an_upgraded_link_evicted_before_its_attach_is_closed() {
+    let served = serve_host().await;
+    let io = DirectTransport::Unix(served.socket.clone())
+        .dial()
+        .await
+        .expect("dials");
+    let mut upgraded = open_link(io).await.expect("upgrades");
+    // Let the upgrade reach the link before the newer connections arrive.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut newer = Vec::new();
+    for _ in 0..super::server::PRE_AUTH_CONNECTIONS {
+        newer.push(
+            tokio::net::UnixStream::connect(&served.socket)
+                .await
+                .unwrap(),
+        );
+    }
+    let ended = tokio::time::timeout(Duration::from_secs(3), session::recv(&mut upgraded))
+        .await
+        .expect("the evicted link is closed well before its ATTACH wait");
+    assert!(ended.is_err(), "{ended:?}");
+}
+
+/// A refusal to a peer that does not read it ends within
+/// [`super::server::REFUSE_WAIT`], and at once when the connection is
+/// evicted meanwhile.
+#[tokio::test]
+async fn a_refusal_to_a_peer_that_does_not_read_is_bounded() {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+    // A buffer smaller than the refusal, never read: every write blocks.
+    let (ours, _theirs) = tokio::io::duplex(8);
+    let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        crate::agent_link::transport::Metered::new(ours),
+        Role::Server,
+        None,
+    )
+    .await;
+    let admission = Arc::new(super::server::Admission::new(1));
+    let slot = admission.admit();
+    let started = tokio::time::Instant::now();
+    let refusing = async {
+        super::refuse(&mut ws, Some(&slot), LinkError::PROTOCOL, "no").await;
+    };
+    let evict = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        admission.admit()
+    };
+    let ((), _newer) = tokio::join!(refusing, evict);
+    assert!(
+        started.elapsed() < super::server::REFUSE_WAIT,
+        "an eviction ends the refusal: {:?}",
+        started.elapsed()
+    );
+
+    let (ours, _theirs) = tokio::io::duplex(8);
+    let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        crate::agent_link::transport::Metered::new(ours),
+        Role::Server,
+        None,
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    super::refuse(&mut ws, None, LinkError::PROTOCOL, "no").await;
+    let took = started.elapsed();
+    assert!(
+        took >= super::server::REFUSE_WAIT && took < super::server::REFUSE_WAIT * 2,
+        "{took:?}"
+    );
 }

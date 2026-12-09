@@ -14,6 +14,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,13 +29,51 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::{Host, LISTEN_ADDR_FILE, Listen};
-use crate::agent_link::transport::{LINK_PATH, READY_PATH, ws_config};
+use crate::agent_link::transport::{LINK_PATH, Metered, READY_PATH, ws_config};
 
 /// How many connections may be held before their `ATTACH` at once.
 pub const PRE_AUTH_CONNECTIONS: usize = 32;
 
 /// How long a connection has to send its request headers.
 pub const HEADER_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a refused connection is given to take its refusal before it
+/// is dropped: a peer that does not read it does not keep its socket open.
+pub const REFUSE_WAIT: Duration = Duration::from_secs(2);
+
+/// A pre-attach slot's eviction: set once, and seen by every waiter from
+/// then on, whenever it starts waiting.
+#[derive(Default)]
+pub struct Evicted {
+    set: AtomicBool,
+    changed: tokio::sync::Notify,
+}
+
+impl Evicted {
+    fn set(&self) {
+        self.set.store(true, Ordering::SeqCst);
+        self.changed.notify_waiters();
+    }
+
+    /// Whether the slot was evicted.
+    pub fn is_set(&self) -> bool {
+        self.set.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once the slot is evicted, at once if it already was.
+    pub async fn wait(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            // Registered before the check, so a `set` between the two wakes it.
+            changed.as_mut().enable();
+            if self.is_set() {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
 
 /// The connections not yet past their `ATTACH`, oldest first.
 pub struct Admission {
@@ -45,14 +84,14 @@ pub struct Admission {
 #[derive(Default)]
 struct AdmissionInner {
     next: u64,
-    held: VecDeque<(u64, Arc<tokio::sync::Notify>)>,
+    held: VecDeque<(u64, Arc<Evicted>)>,
 }
 
 /// One connection's pre-attach slot; dropped, it is given back.
 pub struct PreAuth {
     admission: Arc<Admission>,
     id: u64,
-    evicted: Arc<tokio::sync::Notify>,
+    evicted: Arc<Evicted>,
 }
 
 impl Admission {
@@ -70,11 +109,11 @@ impl Admission {
     /// A slot for a new connection, evicting the oldest held one when every
     /// slot is taken.
     pub fn admit(self: &Arc<Self>) -> PreAuth {
-        let evicted = Arc::new(tokio::sync::Notify::new());
+        let evicted = Arc::new(Evicted::default());
         let mut inner = self.lock();
         while inner.held.len() >= self.cap {
             if let Some((_, oldest)) = inner.held.pop_front() {
-                oldest.notify_one();
+                oldest.set();
             }
         }
         let id = inner.next;
@@ -94,9 +133,10 @@ impl Admission {
 }
 
 impl PreAuth {
-    /// Resolves once a newer connection evicted this one.
+    /// Resolves once a newer connection evicted this one, at once if one
+    /// already did.
     pub async fn evicted(&self) {
-        self.evicted.notified().await;
+        self.evicted.wait().await;
     }
 }
 
@@ -155,8 +195,16 @@ where
 {
     let slot = host.admission.admit();
     let evicted = Arc::clone(&slot.evicted);
-    // The slot moves to the link when the connection upgrades.
+    // The slot moves to the link when the connection upgrades; from then on
+    // the link watches the eviction, and this connection no longer does.
     let slot = Arc::new(Mutex::new(Some(slot)));
+    let held = Arc::clone(&slot);
+    let watch = async move {
+        evicted.wait().await;
+        if held.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            std::future::pending::<()>().await;
+        }
+    };
     let service =
         hyper::service::service_fn(move |req| route(Arc::clone(&host), Arc::clone(&slot), req));
     let conn = hyper::server::conn::http1::Builder::new()
@@ -170,7 +218,7 @@ where
                 tracing::debug!(error = %e, "agent host: an HTTP connection ended");
             }
         }
-        () = evicted.notified() => {
+        () = watch => {
             tracing::debug!("agent host: evicted an HTTP connection that never attached");
         }
     }
@@ -221,7 +269,7 @@ fn upgrade(host: Arc<Host>, slot: Slot, mut req: Request<Incoming>) -> Response<
         match on_upgrade.await {
             Ok(upgraded) => {
                 let ws = WebSocketStream::from_raw_socket(
-                    TokioIo::new(upgraded),
+                    Metered::new(TokioIo::new(upgraded)),
                     Role::Server,
                     Some(ws_config()),
                 )

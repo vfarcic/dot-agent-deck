@@ -20627,6 +20627,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** log overflow or a host process restart.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/004 — The seeding child seeds an agent's home and refuses a FIFO planted in it.
+- **Layer:** L1/fast, the real binary as a subprocess (`tests/agent_host_seed.rs`).
+- **Agent:** none.
+- **Asserts:** `dot-agent-deck agent-host-seed` reads its seed request from stdin and writes the deck's hooks into `~/.claude/settings.json` and Claude Code's onboarding, the working directory's trust and the key's approval into `~/.claude.json`; with a FIFO at `~/.claude.json` it exits non-zero within seconds, naming the file as not a regular file.
+- **Does not assert:** `setpriv` dropping to the agent's uid (it needs root; `run_seed_child`'s unit test covers the child's timeout and reaping), or a real actor (`substrate/kind/001`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/pane
 
 ##### substrate/pane/001 — The TUI chooses Substrate, shows the running pane and its placement/status, and closes its agent.

@@ -7,8 +7,11 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
@@ -17,6 +20,80 @@ use super::frame::MAX_FRAME_BYTES;
 /// The stream a transport dials.
 pub trait LinkIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> LinkIo for T {}
+
+/// A link's stream, counting the bytes written to it, so a write is judged
+/// by its progress ([`super::session::WRITE_LIMIT`]) rather than by how long
+/// it takes.
+#[derive(Debug)]
+pub struct Metered<S> {
+    inner: S,
+    written: Arc<AtomicU64>,
+}
+
+impl<S> Metered<S> {
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            written: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// The count of bytes written so far, shared.
+    pub fn written(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.written)
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Metered<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = &polled {
+            self.written.fetch_add(*n as u64, Ordering::SeqCst);
+        }
+        polled
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        if let Poll::Ready(Ok(n)) = &polled {
+            self.written.fetch_add(*n as u64, Ordering::SeqCst);
+        }
+        polled
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A link connection: a WebSocket over a [`Metered`] stream.
+pub type LinkSocket<S> = WebSocketStream<Metered<S>>;
 
 /// A boxed future, as a transport's dial returns it.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -94,13 +171,13 @@ pub fn ws_config() -> WebSocketConfig {
 }
 
 /// Upgrade a dialled stream to the link's WebSocket.
-pub async fn open_link<S>(io: S) -> io::Result<WebSocketStream<S>>
+pub async fn open_link<S>(io: S) -> io::Result<LinkSocket<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let (ws, _response) = tokio_tungstenite::client_async_with_config(
         format!("ws://agent{LINK_PATH}"),
-        io,
+        Metered::new(io),
         Some(ws_config()),
     )
     .await

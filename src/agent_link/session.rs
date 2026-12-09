@@ -14,12 +14,18 @@
 //! - unsequenced frames (resize, hook replies, process lists) go out from a
 //!   control queue the end keeps across connections, and come in to the
 //!   consumer as they are;
+//! - the host's count of keystrokes it is done with ([`Frame::InputDone`])
+//!   goes out whenever it grows and at the start of every connection, and
+//!   comes in to [`LinkEnd::peer_input_done`], where the daemon's writer
+//!   waits for room ([`LinkEnd::wait_peer_input_done`]);
 //! - the end that pings ([`PumpOptions::ping_every`]) gives up on a peer
 //!   that misses [`MISSED_PONGS`] pongs in a row;
-//! - every write — a frame, an ack, a ping, a greeting — must finish within
-//!   [`WRITE_LIMIT`], so a peer that keeps the connection open but stops
+//! - every write — a frame, an ack, a ping, a greeting — must make progress
+//!   at least every [`WRITE_LIMIT`] (bytes reaching the stream, counted by
+//!   [`super::transport::Metered`]), so a peer that keeps the connection open but stops
 //!   draining it ends the connection (and the next one replays) instead of
-//!   holding the writer, and the heartbeat with it, forever.
+//!   holding the writer, and the heartbeat with it, forever, while a large
+//!   frame on a slow link that is still moving is not cut off.
 //!
 //! A connection ending loses nothing: the next one replays. Applying an
 //! inbound frame and recording it as applied happen with no `.await`
@@ -38,6 +44,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::frame::{Frame, Sequenced};
 use super::log::{Applied, Bound, LogFull, OutLog};
+use super::transport::LinkSocket;
 
 /// The longest an applied frame goes unacknowledged.
 pub const ACK_EVERY: Duration = Duration::from_millis(50);
@@ -51,9 +58,14 @@ pub const MISSED_PONGS: u32 = 3;
 /// What the daemon pings the host at.
 pub const PING_EVERY: Duration = Duration::from_secs(10);
 
-/// How long one write may take before the connection is given up: as long
-/// as the pinging end waits for its missed pongs.
+/// How long a write may go without any of its bytes reaching the stream
+/// before the connection is given up: as long as the pinging end waits for
+/// its missed pongs. Progress renews it, so a frame of any legal size
+/// finishes on a link that keeps moving.
 pub const WRITE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How often a write in progress looks at whether it moved.
+const WRITE_CHECK: Duration = Duration::from_secs(1);
 
 /// How many applied frames wait for an end's consumer at most. Past it the
 /// pump stops reading the connection until the consumer catches up, so a
@@ -80,6 +92,13 @@ pub struct LinkEnd {
     applied: AtomicU64,
     control_tx: mpsc::Sender<Frame>,
     control_rx: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
+    /// The peer's keystrokes this end is done with (the host's count).
+    input_done: AtomicU64,
+    input_done_grew: Notify,
+    /// The count the peer reported of this end's keystrokes (the daemon's
+    /// view of the host's), and its waiters.
+    peer_input_done: std::sync::Mutex<u64>,
+    peer_input_done_grew: std::sync::Condvar,
 }
 
 impl LinkEnd {
@@ -91,7 +110,70 @@ impl LinkEnd {
             applied: AtomicU64::new(0),
             control_tx,
             control_rx: tokio::sync::Mutex::new(control_rx),
+            input_done: AtomicU64::new(0),
+            input_done_grew: Notify::new(),
+            peer_input_done: std::sync::Mutex::new(0),
+            peer_input_done_grew: std::sync::Condvar::new(),
         }
+    }
+
+    /// Count `bytes` more of the peer's keystrokes as done with (written to
+    /// the agent's terminal, or discarded with its generation): the pump
+    /// tells the peer.
+    pub fn add_input_done(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.input_done.fetch_add(bytes, Ordering::SeqCst);
+        self.input_done_grew.notify_one();
+    }
+
+    /// How many of the peer's keystroke bytes this end is done with.
+    pub fn input_done(&self) -> u64 {
+        self.input_done.load(Ordering::SeqCst)
+    }
+
+    /// How many of this end's keystroke bytes the peer reported done.
+    pub fn peer_input_done(&self) -> u64 {
+        *self
+            .peer_input_done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn note_peer_input_done(&self, done: u64) {
+        let mut seen = self
+            .peer_input_done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if done > *seen {
+            *seen = done;
+            self.peer_input_done_grew.notify_all();
+        }
+    }
+
+    /// Block until the peer reports more than `past` done, or `timeout`
+    /// passes, or [`Self::wake_input_waiters`]; what it reports then.
+    pub fn wait_peer_input_done(&self, past: u64, timeout: Duration) -> u64 {
+        let seen = self
+            .peer_input_done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (seen, _) = self
+            .peer_input_done_grew
+            .wait_timeout_while(seen, timeout, |seen| *seen <= past)
+            .unwrap_or_else(|e| e.into_inner());
+        *seen
+    }
+
+    /// Wake every writer waiting in [`Self::wait_peer_input_done`], to look
+    /// again at why it waits.
+    pub fn wake_input_waiters(&self) {
+        let _seen = self
+            .peer_input_done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.peer_input_done_grew.notify_all();
     }
 
     /// Append a sequenced frame to the outbound log; the live connection,
@@ -151,6 +233,7 @@ fn frame_name(frame: &Frame) -> &'static str {
         Frame::HookReply { .. } => "hook_reply",
         Frame::Procs { .. } => "procs",
         Frame::ProcsReply(_) => "procs_reply",
+        Frame::InputDone(_) => "input_done",
         _ => "other",
     }
 }
@@ -181,7 +264,7 @@ pub enum PumpEnd {
     Io(String),
     /// The peer stopped answering pings.
     Unresponsive,
-    /// A write made no progress within [`WRITE_LIMIT`].
+    /// A write made no progress for [`WRITE_LIMIT`].
     Stalled,
     /// The peer broke the protocol, or sent an error.
     Protocol(String),
@@ -190,21 +273,43 @@ pub enum PumpEnd {
 }
 
 /// Send one frame.
-pub async fn send<S>(ws: &mut WebSocketStream<S>, frame: &Frame) -> Result<(), PumpEnd>
+pub async fn send<S>(ws: &mut LinkSocket<S>, frame: &Frame) -> Result<(), PumpEnd>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    bounded_send(ws, Message::Binary(frame.encode().into())).await
+    let written = ws.get_ref().written();
+    bounded_send(ws, Message::Binary(frame.encode().into()), &written).await
 }
 
-/// Send `message` on `sink`, within [`WRITE_LIMIT`].
-async fn bounded_send<K>(sink: &mut K, message: Message) -> Result<(), PumpEnd>
+/// Send `message` on `sink`, giving up once `written` (the stream's count
+/// of bytes written) has not moved for [`WRITE_LIMIT`].
+async fn bounded_send<K>(
+    sink: &mut K,
+    message: Message,
+    written: &std::sync::atomic::AtomicU64,
+) -> Result<(), PumpEnd>
 where
     K: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    match tokio::time::timeout(WRITE_LIMIT, sink.send(message)).await {
-        Ok(sent) => sent.map_err(|e| PumpEnd::Io(e.to_string())),
-        Err(_) => Err(PumpEnd::Stalled),
+    let sending = sink.send(message);
+    tokio::pin!(sending);
+    let mut seen = written.load(Ordering::SeqCst);
+    let mut moved_at = tokio::time::Instant::now();
+    let mut check = tokio::time::interval(WRITE_CHECK);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            sent = &mut sending => return sent.map_err(|e| PumpEnd::Io(e.to_string())),
+            _ = check.tick() => {
+                let now = written.load(Ordering::SeqCst);
+                if now != seen {
+                    seen = now;
+                    moved_at = tokio::time::Instant::now();
+                } else if moved_at.elapsed() >= WRITE_LIMIT {
+                    return Err(PumpEnd::Stalled);
+                }
+            }
+        }
     }
 }
 
@@ -236,7 +341,7 @@ where
 /// concurrently, so two ends each sending a long backlog never wait on each
 /// other's reads.
 pub async fn pump<S>(
-    ws: WebSocketStream<S>,
+    ws: LinkSocket<S>,
     end: &Arc<LinkEnd>,
     peer_applied: u64,
     deliver: &mpsc::Sender<Inbound>,
@@ -248,6 +353,7 @@ where
     // Whatever the peer applied, it no longer needs.
     end.lock_out().ack(peer_applied);
     let mut control = end.control_rx.lock().await;
+    let written = ws.get_ref().written();
     let (mut sink, mut stream) = ws.split();
     let missed_pongs = std::sync::atomic::AtomicU32::new(0);
     // Set while the reader waits for room in `deliver`: it reads nothing
@@ -300,6 +406,7 @@ where
                     }
                 }
                 Frame::Ack(seq) => end.lock_out().ack(seq),
+                Frame::InputDone(done) => end.note_peer_input_done(done),
                 Frame::Error(error) => {
                     let why = format!("{}: {}", error.code, error.message);
                     let _ =
@@ -325,6 +432,9 @@ where
     let writer = async {
         let mut sent = peer_applied;
         let mut acked_sent = end.applied();
+        // What this connection told the peer of the keystrokes this end is
+        // done with: nothing yet, so a count above zero goes out first.
+        let mut input_done_sent = 0u64;
         let mut ack_tick = tokio::time::interval(ACK_EVERY);
         ack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut ping_tick =
@@ -332,14 +442,22 @@ where
         ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping_tick.tick().await;
         // Tell the peer where this end stands, so its log can shrink at once.
-        if let Err(end) = send_on(&mut sink, &Frame::Ack(acked_sent)).await {
+        if let Err(end) = send_on(&mut sink, &written, &Frame::Ack(acked_sent)).await {
             return end;
         }
         loop {
+            let input_done = end.input_done();
+            if input_done > input_done_sent {
+                input_done_sent = input_done;
+                if let Err(end) = send_on(&mut sink, &written, &Frame::InputDone(input_done)).await
+                {
+                    return end;
+                }
+            }
             // Everything the log holds past what this connection sent.
             let pending: Vec<(u64, Sequenced)> = end.lock_out().after(sent).cloned().collect();
             for (seq, body) in pending {
-                if let Err(end) = send_on(&mut sink, &Frame::Seq(seq, body)).await {
+                if let Err(end) = send_on(&mut sink, &written, &Frame::Seq(seq, body)).await {
                     return end;
                 }
                 sent = seq;
@@ -347,11 +465,14 @@ where
             let mut ack = false;
             tokio::select! {
                 () = end.pushed.notified() => {}
+                // Looked at on every turn (the ack tick bounds the wait), so
+                // a wake taken by a connection being replaced is not lost.
+                () = end.input_done_grew.notified() => {}
                 queued = control.recv() => {
                     let Some(frame) = queued else {
                         return PumpEnd::ConsumerGone;
                     };
-                    if let Err(end) = send_on(&mut sink, &frame).await {
+                    if let Err(end) = send_on(&mut sink, &written, &frame).await {
                         return end;
                     }
                 }
@@ -367,7 +488,7 @@ where
                     } else {
                         missed_pongs.fetch_add(1, Ordering::SeqCst);
                     }
-                    if let Err(end) = bounded_send(&mut sink, Message::Ping(Vec::new().into())).await {
+                    if let Err(end) = bounded_send(&mut sink, Message::Ping(Vec::new().into()), &written).await {
                         return end;
                     }
                 }
@@ -375,7 +496,7 @@ where
             let applied = end.applied();
             if ack && applied > acked_sent {
                 acked_sent = applied;
-                if let Err(end) = send_on(&mut sink, &Frame::Ack(applied)).await {
+                if let Err(end) = send_on(&mut sink, &written, &Frame::Ack(applied)).await {
                     return end;
                 }
             }
@@ -399,11 +520,15 @@ async fn parked_while<F: std::future::Future>(
     out
 }
 
-async fn send_on<K>(sink: &mut K, frame: &Frame) -> Result<(), PumpEnd>
+async fn send_on<K>(
+    sink: &mut K,
+    written: &std::sync::atomic::AtomicU64,
+    frame: &Frame,
+) -> Result<(), PumpEnd>
 where
     K: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    bounded_send(sink, Message::Binary(frame.encode().into())).await
+    bounded_send(sink, Message::Binary(frame.encode().into()), written).await
 }
 
 #[cfg(test)]
@@ -412,26 +537,27 @@ mod tests {
     use crate::agent_link::frame::{
         Attach, Event, Hello, HostState, LINK_VERSION, MIN_LINK_VERSION,
     };
+    use crate::agent_link::transport::Metered;
     use spec::spec;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     /// A WebSocket pair over an in-memory duplex.
     async fn ws_pair() -> (
-        WebSocketStream<tokio::io::DuplexStream>,
-        WebSocketStream<tokio::io::DuplexStream>,
+        LinkSocket<tokio::io::DuplexStream>,
+        LinkSocket<tokio::io::DuplexStream>,
     ) {
         // A small buffer, so a pump cut mid-stream leaves frames in flight.
         let (a, b) = tokio::io::duplex(4096);
-        let a = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
-        let b = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let a = WebSocketStream::from_raw_socket(Metered::new(a), Role::Client, None).await;
+        let b = WebSocketStream::from_raw_socket(Metered::new(b), Role::Server, None).await;
         (a, b)
     }
 
     /// Exchange the greeting each end's real counterpart sends: the daemon
     /// side its applied in an `Attach`, the host side its in a `Hello`.
     async fn greet(
-        daemon_ws: &mut WebSocketStream<tokio::io::DuplexStream>,
-        host_ws: &mut WebSocketStream<tokio::io::DuplexStream>,
+        daemon_ws: &mut LinkSocket<tokio::io::DuplexStream>,
+        host_ws: &mut LinkSocket<tokio::io::DuplexStream>,
         daemon: &LinkEnd,
         host: &LinkEnd,
     ) -> (u64, u64) {
@@ -828,7 +954,7 @@ mod tests {
     async fn a_peer_that_stops_draining_ends_the_connection() {
         for ping_every in [Some(PING_EVERY), None] {
             let (a, b) = tokio::io::duplex(4096);
-            let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+            let ws = WebSocketStream::from_raw_socket(Metered::new(a), Role::Client, None).await;
             // The peer: open, never read.
             let _peer = b;
             let end = Arc::new(LinkEnd::new(Bound::DAEMON));
@@ -850,5 +976,40 @@ mod tests {
                 "the frames stay in the log for the next connection to replay"
             );
         }
+    }
+
+    /// A frame far larger than the stream's buffer, on a peer that reads
+    /// slowly but keeps reading, is sent whole although it takes many times
+    /// [`WRITE_LIMIT`]: the limit is on going without progress, not on how
+    /// long the write takes.
+    #[tokio::test(start_paused = true)]
+    async fn a_large_frame_on_a_slow_but_moving_link_is_not_cut_off() {
+        use tokio::io::AsyncReadExt as _;
+        let (a, mut b) = tokio::io::duplex(4096);
+        let mut ws = WebSocketStream::from_raw_socket(Metered::new(a), Role::Client, None).await;
+        let frame = Frame::Seq(1, Sequenced::In(vec![b'x'; 256 << 10]));
+        let size = frame.encode().len();
+        let peer = tokio::spawn(async move {
+            let mut got = 0usize;
+            let mut buf = vec![0u8; 4096];
+            while got < size {
+                tokio::time::sleep(WRITE_LIMIT / 3).await;
+                match b.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            got
+        });
+        let started = tokio::time::Instant::now();
+        send(&mut ws, &frame)
+            .await
+            .expect("a moving link is not given up");
+        assert!(
+            started.elapsed() > WRITE_LIMIT * 4,
+            "the write took longer than the limit: {:?}",
+            started.elapsed()
+        );
+        assert!(peer.await.unwrap() >= size);
     }
 }

@@ -30,6 +30,46 @@ pub mod remote_pty;
 pub mod session;
 pub mod transport;
 
+/// Cleanups spawned in the background ([`spawn_cleanup`]) that have not
+/// finished, with the runtime each runs on.
+static CLEANUPS: std::sync::LazyLock<std::sync::Mutex<Vec<Cleanup>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+/// One background cleanup and the runtime it runs on.
+type Cleanup = (tokio::runtime::Id, tokio::task::JoinHandle<()>);
+
+/// Spawn `cleanup` on the current runtime, where a runtime about to be
+/// dropped waits for it ([`settle_cleanups`]) rather than aborting it.
+pub fn spawn_cleanup(
+    handle: &tokio::runtime::Handle,
+    cleanup: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    let task = handle.spawn(cleanup);
+    let mut cleanups = CLEANUPS.lock().unwrap_or_else(|e| e.into_inner());
+    cleanups.retain(|(_, task)| !task.is_finished());
+    cleanups.push((handle.id(), task));
+}
+
+/// Wait, at most `limit`, for the cleanups spawned on the current runtime:
+/// what the runtime's owner calls before dropping it, which would abort
+/// them.
+pub async fn settle_cleanups(limit: std::time::Duration) {
+    let here = tokio::runtime::Handle::current().id();
+    let mine: Vec<tokio::task::JoinHandle<()>> = {
+        let mut cleanups = CLEANUPS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *cleanups)
+            .into_iter()
+            .filter(|(_, task)| !task.is_finished())
+            .partition(|(id, _)| *id == here);
+        *cleanups = others;
+        mine.into_iter().map(|(_, task)| task).collect()
+    };
+    if mine.is_empty() {
+        return;
+    }
+    let _ = tokio::time::timeout(limit, futures_util::future::join_all(mine)).await;
+}
+
 /// A fresh 256-bit key from the OS, hex: the session key, a boot id.
 pub fn random_hex(bytes: usize) -> std::io::Result<String> {
     let mut buf = vec![0u8; bytes];

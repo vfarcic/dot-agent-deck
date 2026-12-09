@@ -8,8 +8,11 @@
 //!
 //! - the reader yields the generation's `OUT` bytes and returns `Ok(0)` only
 //!   after its `exited` event, so a cut link never reads as an exit;
-//! - the writer appends `IN` frames to the link's log, and fails with "the
-//!   agent is reconnecting" when the log is full while the link is down;
+//! - the writer appends `IN` frames to the link's log, keeping at most
+//!   [`IN_WINDOW`] bytes past what the host reports it is done with, and
+//!   waits for room past that, as a write to a local terminal waits on an
+//!   agent that is not reading; it fails once the generation or the session
+//!   ended (and, to a host on link version 1, when the log is full);
 //! - the master's `resize` sends `RESIZE` (re-sent after every attach);
 //! - the child answers the teardown's signal request
 //!   ([`crate::platform::proc::answer_signal_request`]) with a `SIGNAL`, and
@@ -51,8 +54,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::frame::{
-    Attach, Event, Frame, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced, StartSpec,
-    negotiate,
+    Attach, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError, MIN_LINK_VERSION,
+    Sequenced, StartSpec, negotiate,
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
@@ -90,6 +93,29 @@ pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(120);
 /// Shortened for the unit tests, which wait it out.
 #[cfg(test)]
 pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(4);
+
+/// How many keystroke bytes the daemon keeps outstanding at most on a host
+/// that reports what it is done with (link version 2): past it the pane's
+/// writer waits, as it waits on a local terminal whose agent is not reading.
+/// Smaller than the host's own room for them
+/// ([`crate::agent_host::agent::INPUT_BYTES`]), so the host never waits for
+/// them and a signal behind them is applied at once; and at most half the
+/// daemon's log ([`super::log::DAEMON_LOG_BYTES`]), so a start or a signal
+/// always fits in it.
+pub const IN_WINDOW: u64 = 128 << 10;
+
+/// The most of one write sent as one `IN` frame.
+pub const IN_CHUNK: usize = 16 << 10;
+
+/// How long a session's thread waits for the cleanups its run left in the
+/// background before dropping its runtime: each is bounded by its own
+/// limit (the Substrate identity request's delete, 10 s), and this bounds
+/// them all.
+const CLEANUP_SETTLE_LIMIT: Duration = Duration::from_secs(15);
+
+/// How often a writer waiting for room looks again at whether its
+/// generation or the session ended.
+const IN_WAIT_TICK: Duration = Duration::from_millis(250);
 
 /// How many output chunks wait for the pane's reader at most. One chunk is
 /// one `OUT` frame, at most the host's 32 KiB read.
@@ -310,6 +336,7 @@ impl RemoteLaunch {
             }),
             writer: Box::new(RemoteWriter {
                 session: Arc::clone(&session),
+                generation,
             }),
             reader: Box::new(reader),
             process_group: crate::platform::proc::AgentProcessGroup::adopt(None),
@@ -394,6 +421,12 @@ struct Core {
     /// Whom the relayed status events are from: the pane, the agent and the
     /// hook capability the daemon started the generation with.
     owner: Mutex<StatusOwner>,
+    /// Whether the host reports the keystrokes it is done with, so the
+    /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
+    /// otherwise (a link-version-1 host), it does.
+    input_window: AtomicBool,
+    /// The keystroke bytes pushed to the log since the session opened.
+    in_sent: Mutex<u64>,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -459,6 +492,8 @@ impl LinkSession {
             cleanup: Mutex::new(Some(cleanup)),
             watcher,
             owner: Mutex::new(StatusOwner::default()),
+            input_window: AtomicBool::new(true),
+            in_sent: Mutex::new(0),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -469,7 +504,12 @@ impl LinkSession {
             .name("agent-link".into())
             .spawn(move || {
                 runtime.block_on(thread_core.clone().run());
-                // Whatever the run left (a pending relay), the session is over.
+                // A cleanup the run left in the background (deleting an
+                // identity request it gave up waiting on) finishes first:
+                // dropping the runtime would abort it.
+                runtime.block_on(super::settle_cleanups(CLEANUP_SETTLE_LIMIT));
+                // Whatever else the run left (a pending relay), the session
+                // is over.
                 drop(runtime);
                 if let Some(cleanup) = thread_core
                     .cleanup
@@ -593,6 +633,7 @@ impl LinkSession {
     fn end(&self) {
         self.core.stopping.store(true, Ordering::SeqCst);
         self.core.stop.notify_one();
+        self.core.end.wake_input_waiters();
     }
 }
 
@@ -662,6 +703,7 @@ impl Core {
         generation.exit = Some(status);
         drop(gens);
         self.exited.notify_all();
+        self.end.wake_input_waiters();
     }
 
     /// End every generation still running with `why`.
@@ -730,8 +772,22 @@ impl Core {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
+            // Before the first attach, no attempt runs past its limit, so
+            // the session gives up when it says it does.
+            let attempt = async {
+                if attached_once {
+                    return self.attempt().await;
+                }
+                tokio::time::timeout_at(first_attach_by, self.attempt())
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(ConnectError::Retry(
+                            "the last attempt to connect had not finished".to_string(),
+                        ))
+                    })
+            };
             let connected = tokio::select! {
-                connected = self.attempt() => connected,
+                connected = attempt => connected,
                 () = self.stop.notified() => break,
             };
             match connected {
@@ -760,25 +816,43 @@ impl Core {
                 }
             }
             if !attached_once && tokio::time::Instant::now() >= first_attach_by {
-                let why = format!(
-                    "the agent host could not be reached within {}s: {}",
-                    FIRST_ATTACH_LIMIT.as_secs(),
-                    safe_reason(&last_error)
-                );
-                tracing::warn!(why, host = %self.transport.describe(), "agent link: giving up on the first attach");
-                self.fail_for_good(&why);
+                self.give_up_first_attach(&last_error);
                 break;
             }
-            self.set_link(LinkState::Reconnecting);
+            // A pane never attached is still starting: it has not lost a
+            // connection, it has yet to make one.
+            if attached_once {
+                self.set_link(LinkState::Reconnecting);
+            }
             let jitter = Duration::from_millis(
                 u64::from(jitter_ms()) % (backoff.as_millis() as u64 / 2 + 1),
             );
+            let mut wake = tokio::time::Instant::now() + backoff + jitter;
+            if !attached_once {
+                wake = wake.min(first_attach_by);
+            }
             tokio::select! {
-                () = tokio::time::sleep(backoff + jitter) => {}
+                () = tokio::time::sleep_until(wake) => {}
                 () = self.stop.notified() => break,
+            }
+            if !attached_once && tokio::time::Instant::now() >= first_attach_by {
+                self.give_up_first_attach(&last_error);
+                break;
             }
             backoff = (backoff * 2).min(BACKOFF_MAX);
         }
+    }
+
+    /// End a session that never attached, within [`FIRST_ATTACH_LIMIT`],
+    /// with the last reason an attempt gave.
+    fn give_up_first_attach(&self, last_error: &str) {
+        let why = format!(
+            "the agent host could not be reached within {}s: {}",
+            FIRST_ATTACH_LIMIT.as_secs(),
+            safe_reason(last_error)
+        );
+        tracing::warn!(why, host = %self.transport.describe(), "agent link: giving up on the first attach");
+        self.fail_for_good(&why);
     }
 
     /// One attempt: what the transport needs before its dial, within
@@ -789,7 +863,7 @@ impl Core {
         &self,
     ) -> Result<
         (
-            tokio_tungstenite::WebSocketStream<Box<dyn super::transport::LinkIo>>,
+            super::transport::LinkSocket<Box<dyn super::transport::LinkIo>>,
             u64,
         ),
         ConnectError,
@@ -821,7 +895,7 @@ impl Core {
         &self,
     ) -> Result<
         (
-            tokio_tungstenite::WebSocketStream<Box<dyn super::transport::LinkIo>>,
+            super::transport::LinkSocket<Box<dyn super::transport::LinkIo>>,
             u64,
         ),
         ConnectError,
@@ -848,12 +922,17 @@ impl Core {
         .map_err(|e| ConnectError::Retry(format!("{e:?}")))?;
         match session::recv(&mut ws).await {
             Ok(Frame::Hello(hello)) => {
-                if negotiate(LINK_VERSION, MIN_LINK_VERSION, hello.link, hello.min_link).is_none() {
+                let Some(link) =
+                    negotiate(LINK_VERSION, MIN_LINK_VERSION, hello.link, hello.min_link)
+                else {
                     return Err(ConnectError::Fatal(incompatible(
                         hello.min_link,
                         hello.link,
                     )));
-                }
+                };
+                self.input_window
+                    .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
+                self.end.wake_input_waiters();
                 let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
                 match boot.as_deref() {
                     Some(first) if first != hello.boot_id => {
@@ -1133,8 +1212,9 @@ pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
 }
 
 /// Bind `event` to `owner`: each of its pane, agent and capability must be
-/// the owner's or absent, and an absent one becomes the owner's. A link
-/// that knows no pane binds nothing to one, so it relays nothing.
+/// the owner's or absent, and an absent one becomes the owner's; an agent
+/// or a capability the owner has none of is removed. A link that knows no
+/// pane binds nothing to one, so it relays nothing.
 fn bind_to_owner(
     event: &mut serde_json::Map<String, serde_json::Value>,
     owner: &StatusOwner,
@@ -1155,7 +1235,12 @@ fn bind_to_owner(
             "a status event with another capability",
         ),
     ] {
-        let Some(want) = want else { continue };
+        let Some(want) = want else {
+            // Nothing to bind it to: a value the sandbox supplied is
+            // dropped, never passed on as if the daemon had given it.
+            event.remove(field);
+            continue;
+        };
         match event.get(field) {
             None | Some(serde_json::Value::Null) => {
                 event.insert(field.to_string(), serde_json::Value::String(want.clone()));
@@ -1291,21 +1376,64 @@ impl Read for RemoteReader {
 
 struct RemoteWriter {
     session: Arc<LinkSession>,
+    generation: u32,
 }
 
 impl Write for RemoteWriter {
+    /// Push up to [`IN_CHUNK`] of `buf` as one `IN` frame, once the host has
+    /// room for it: while [`IN_WINDOW`] bytes are outstanding this waits, as a
+    /// write to a local terminal whose agent is not reading waits. Fails once
+    /// the generation or the session has ended.
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
-        self.session
-            .core
-            .end
-            .push(Sequenced::In(buf.to_vec()))
-            .map_err(|_| {
-                std::io::Error::other("the agent is reconnecting; the keystrokes were not sent")
-            })?;
-        Ok(buf.len())
+        let core = &self.session.core;
+        loop {
+            if core.exit_status(self.generation).is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "the agent exited; the keystrokes were not sent",
+                ));
+            }
+            if core.stopping.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "the agent link has ended; the keystrokes were not sent",
+                ));
+            }
+            let windowed = core.input_window.load(Ordering::SeqCst);
+            let mut sent = core.in_sent.lock().unwrap_or_else(|e| e.into_inner());
+            let done = core.end.peer_input_done();
+            let room = if windowed {
+                IN_WINDOW.saturating_sub(sent.saturating_sub(done))
+            } else {
+                u64::MAX
+            };
+            if room > 0 {
+                let n = buf
+                    .len()
+                    .min(IN_CHUNK)
+                    .min(usize::try_from(room).unwrap_or(usize::MAX));
+                match core.end.push(Sequenced::In(buf[..n].to_vec())) {
+                    Ok(_) => {
+                        *sent += n as u64;
+                        return Ok(n);
+                    }
+                    // A host on link version 1 reports nothing to wait for:
+                    // as before, a full log refuses the write.
+                    Err(_) if !windowed => {
+                        return Err(std::io::Error::other(
+                            "the agent is reconnecting; the keystrokes were not sent",
+                        ));
+                    }
+                    // Starts and signals fill the rest of the log: wait.
+                    Err(_) => {}
+                }
+            }
+            drop(sent);
+            core.end.wait_peer_input_done(done, IN_WAIT_TICK);
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {

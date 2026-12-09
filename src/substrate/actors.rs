@@ -252,9 +252,12 @@ pub fn template(
             ],
             // Substrate v1.0.1 gives an actor's root only AUDIT_WRITE, KILL
             // and NET_BIND_SERVICE. The host needs CHOWN to give the agent its
-            // home, work and hook directories, DAC_OVERRIDE and FOWNER to seed
-            // the home once it is the agent's, and SETUID and SETGID for
-            // `setpriv` to drop to the agent's uid, which keeps none of them.
+            // home, work and hook directories; DAC_OVERRIDE to reach the hook
+            // socket's directory, the agent's with mode 0700, as it binds the
+            // socket at boot (`hooks::bind`); FOWNER to take the write bits
+            // for others off `/deck` whoever owns it (`agent::give_dir`); and
+            // SETUID and SETGID for `setpriv` to drop to the agent's uid, which
+            // keeps none of them. The home itself is seeded as the agent.
             security_context: Some(api::SecurityContext {
                 capabilities: Some(api::Capabilities {
                     add: AGENT_HOST_CAPABILITIES
@@ -700,14 +703,14 @@ impl LinkTransport for SubstrateTransport {
     fn before_dial(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let ready = self.ready().await?;
-            let fresh = self.fresh_identity.swap(false, Ordering::SeqCst);
-            match self.tls(&ready, fresh).await {
-                Ok(_) => Ok(()),
-                Err(e) => {
-                    self.fresh_identity.store(fresh, Ordering::SeqCst);
-                    Err(e)
-                }
+            // Cleared only once a fresh identity is in hand: an attempt cut
+            // short meanwhile leaves the next one asking for a fresh one too.
+            let fresh = self.fresh_identity.load(Ordering::SeqCst);
+            self.tls(&ready, fresh).await?;
+            if fresh {
+                self.fresh_identity.store(false, Ordering::SeqCst);
             }
+            Ok(())
         })
     }
 

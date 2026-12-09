@@ -340,8 +340,11 @@ async fn delete_ours(kube: &KubeClient, ours: &Ours) -> Result<(), KubeError> {
 /// Deletes the check's request ([`delete_ours`]) when dropped before
 /// [`Self::delete`] finished — the check was cancelled while it waited for
 /// the signer, or while its own cleanup was still in flight — on a task of
-/// its own, best effort: a runtime that is shutting down may not run it. A
-/// background cleanup that fails is logged with the request's name.
+/// its own ([`crate::agent_link::spawn_cleanup`]), bounded by
+/// [`DELETE_TIMEOUT`]. A link session waits for it before dropping its
+/// runtime ([`crate::agent_link::settle_cleanups`]); a runtime dropped
+/// without that wait aborts it. A background cleanup that fails or runs out
+/// of time is logged with the request's name.
 struct DeleteOnDrop {
     kube: Option<KubeClient>,
     ours: Ours,
@@ -375,8 +378,16 @@ impl Drop for DeleteOnDrop {
         {
             let ours = self.ours.clone();
             let outstanding = self.outstanding.clone();
-            handle.spawn(async move {
-                match delete_ours(&kube, &ours).await {
+            crate::agent_link::spawn_cleanup(&handle, async move {
+                let deleted = tokio::time::timeout(DELETE_TIMEOUT, delete_ours(&kube, &ours))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(KubeError::Unreachable(format!(
+                            "no answer within {}s",
+                            DELETE_TIMEOUT.as_secs()
+                        )))
+                    });
+                match deleted {
                     Ok(()) => outstanding.set(None),
                     Err(error) => {
                         let name = ours.item.rsplit('/').next().unwrap_or(&ours.item);
@@ -769,6 +780,27 @@ mod tests {
             code,
             serde_json::json!({"kind": "Status", "message": message}),
         ))
+    }
+
+    /// A guard dropped on a link session's runtime deletes its request
+    /// before that runtime is dropped: the session waits for the cleanup
+    /// ([`crate::agent_link::settle_cleanups`]) instead of aborting it.
+    #[test]
+    fn a_dropped_guard_deletes_before_its_runtime_is_dropped() {
+        let api_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let api = api_runtime.block_on(FakeApi::start(|_, _, _, _| status(404, "not found")));
+        let session = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        session.block_on(async { drop(guard(&api.kube)) });
+        session.block_on(crate::agent_link::settle_cleanups(DELETE_TIMEOUT));
+        drop(session);
+        assert_eq!(api.count("DELETE", ITEM), 1);
     }
 
     /// A request that is already gone when the check deletes it counts as

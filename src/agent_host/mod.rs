@@ -33,7 +33,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc};
-use tokio_tungstenite::WebSocketStream;
 
 use crate::agent_link::frame::{
     Attach, Frame, Hello, HostState, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced,
@@ -41,6 +40,7 @@ use crate::agent_link::frame::{
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
+use crate::agent_link::transport::LinkSocket;
 
 /// Where the host's hook socket is in an actor.
 pub const DEFAULT_HOOK_SOCKET: &str = "/run/dot-agent-deck/hook.sock";
@@ -190,7 +190,7 @@ impl Host {
 
     /// Serve one upgraded link connection until it ends or a newer one
     /// replaces it.
-    pub async fn serve_link<S>(self: &Arc<Self>, ws: WebSocketStream<S>)
+    pub async fn serve_link<S>(self: &Arc<Self>, ws: LinkSocket<S>)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     {
@@ -202,7 +202,7 @@ impl Host {
     /// ends; admitted, it gives the slot back.
     pub(crate) async fn serve_admitted_link<S>(
         self: &Arc<Self>,
-        mut ws: WebSocketStream<S>,
+        mut ws: LinkSocket<S>,
         pre_auth: Option<server::PreAuth>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
@@ -225,6 +225,7 @@ impl Host {
             Ok(Ok(_)) => {
                 refuse(
                     &mut ws,
+                    pre_auth.as_ref(),
                     LinkError::PROTOCOL,
                     "the first frame must be ATTACH",
                 )
@@ -236,13 +237,19 @@ impl Host {
                 return;
             }
             Err(_) => {
-                refuse(&mut ws, LinkError::PROTOCOL, "no ATTACH in time").await;
+                refuse(
+                    &mut ws,
+                    pre_auth.as_ref(),
+                    LinkError::PROTOCOL,
+                    "no ATTACH in time",
+                )
+                .await;
                 return;
             }
         };
         if let Err((code, message)) = self.admit(&attach) {
             tracing::warn!(code, message, "agent host: refused an attach");
-            refuse(&mut ws, code, message).await;
+            refuse(&mut ws, pre_auth.as_ref(), code, message).await;
             return;
         }
         // Past its `ATTACH`: no longer one of the connections the admission
@@ -388,30 +395,25 @@ impl Host {
     }
 
     /// Apply what the links deliver, in order, until the host stops.
+    ///
+    /// Keystrokes are never dropped while their generation runs: with no
+    /// room for them this waits, which holds the link back. A daemon on link
+    /// version 2 keeps fewer outstanding than the room
+    /// ([`crate::agent_link::remote_pty::IN_WINDOW`] against
+    /// [`agent::INPUT_BYTES`]), so this never waits for its keystrokes, and a
+    /// signal, a resize, a hook reply or a process list behind them is
+    /// applied at once.
     pub async fn run_inbound(self: Arc<Self>, mut inbound: mpsc::Receiver<Inbound>) {
-        // Set once the agent left its input unread for [`agent::INPUT_STALL`]:
-        // keystrokes are dropped, not waited on, until it reads again.
-        let mut stalled = false;
         while let Some(item) = inbound.recv().await {
             match item {
                 Inbound::Seq(Sequenced::In(bytes)) => {
                     let Some(input) = self.agent.input() else {
+                        // No generation to type into: done with them.
+                        self.link.add_input_done(bytes.len() as u64);
                         continue;
                     };
-                    let len = bytes.len();
-                    match input.send(bytes, stalled).await {
-                        agent::Queued::Queued => stalled = false,
-                        agent::Queued::Dropped => {
-                            if !stalled {
-                                tracing::warn!(
-                                    waited_ms = agent::INPUT_STALL.as_millis() as u64,
-                                    "agent host: the agent is not reading its input; dropping keystrokes until it does"
-                                );
-                            }
-                            tracing::debug!(len, "agent host: dropped keystrokes");
-                            stalled = true;
-                        }
-                        agent::Queued::Gone => {}
+                    if input.send(bytes).await == agent::Queued::Gone {
+                        tracing::debug!("agent host: keystrokes for a generation that ended");
                     }
                 }
                 Inbound::Seq(Sequenced::Start(spec)) => {
@@ -477,12 +479,35 @@ impl Drop for CurrentConnection<'_> {
     }
 }
 
-async fn refuse<S>(ws: &mut WebSocketStream<S>, code: &str, message: impl Into<String>)
-where
+/// Tell a connection why it is refused, then close it: within
+/// [`server::REFUSE_WAIT`], and at once if it is evicted meanwhile, so a
+/// peer that does not read its refusal does not keep the connection.
+pub(crate) async fn refuse<S>(
+    ws: &mut LinkSocket<S>,
+    pre_auth: Option<&server::PreAuth>,
+    code: &str,
+    message: impl Into<String>,
+) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let _ = session::send(ws, &Frame::Error(LinkError::new(code, message))).await;
-    let _ = tokio::time::timeout(session::WRITE_LIMIT, ws.close(None)).await;
+    let error = Frame::Error(LinkError::new(code, message));
+    let told = async {
+        if session::send(ws, &error).await.is_ok() {
+            let _ = ws.close(None).await;
+        }
+    };
+    let evicted = async {
+        match pre_auth {
+            Some(slot) => slot.evicted().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::time::timeout(server::REFUSE_WAIT, told) => {}
+        () = evicted => {
+            tracing::debug!("agent host: a refused connection was evicted");
+        }
+    }
 }
 
 /// `dot-agent-deck agent-host`: run until killed.
@@ -696,14 +721,16 @@ mod tests {
     /// A WebSocket pair over an in-memory duplex: the daemon's end, the
     /// host's end.
     async fn ws_pair() -> (
-        WebSocketStream<tokio::io::DuplexStream>,
-        WebSocketStream<tokio::io::DuplexStream>,
+        LinkSocket<tokio::io::DuplexStream>,
+        LinkSocket<tokio::io::DuplexStream>,
     ) {
+        use crate::agent_link::transport::Metered;
+        use tokio_tungstenite::WebSocketStream;
         use tokio_tungstenite::tungstenite::protocol::Role;
         let (a, b) = tokio::io::duplex(1 << 16);
         (
-            WebSocketStream::from_raw_socket(a, Role::Client, None).await,
-            WebSocketStream::from_raw_socket(b, Role::Server, None).await,
+            WebSocketStream::from_raw_socket(Metered::new(a), Role::Client, None).await,
+            WebSocketStream::from_raw_socket(Metered::new(b), Role::Server, None).await,
         )
     }
 

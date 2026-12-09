@@ -91,7 +91,10 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
             command: Some("echo ready; while read l; do eval \"$l\"; done".into()),
             shell: Some("/bin/sh".into()),
             cwd: None,
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-1".into())],
+            env: vec![
+                ("DOT_AGENT_DECK_PANE_ID".into(), "remote-1".into()),
+                ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t".into()),
+            ],
             rows: 24,
             cols: 80,
             role: None,
@@ -455,7 +458,8 @@ impl crate::agent_link::transport::LinkTransport for Unreachable {
 
 /// An unreachable host is dialled once per backoff wait (100 ms doubling,
 /// with jitter), not every 100 ms: about five dials in two seconds, where a
-/// retry inside each attempt made twenty.
+/// retry inside each attempt made twenty. A pane that has never attached
+/// stays `starting` meanwhile: it has not lost a connection.
 #[test]
 fn reconnecting_backs_off_between_dials() {
     let transport = Arc::new(Unreachable::default());
@@ -481,7 +485,7 @@ fn reconnecting_backs_off_between_dials() {
     let dials = transport.0.load(Ordering::SeqCst);
     // 0, 0.1, 0.3, 0.7, 1.5 s (+ up to half again in jitter).
     assert!((2..=6).contains(&dials), "{dials} dials in 2 s");
-    assert_eq!(launch.link_state(), super::LinkState::Reconnecting);
+    assert_eq!(launch.link_state(), super::LinkState::Starting);
     drop(pty);
 }
 
@@ -780,4 +784,214 @@ fn a_slow_identity_is_not_cut_short_by_the_dial_limit() {
     read_until(&mut *reader, &mut seen, "ready");
     assert_eq!(launch.link_state(), super::LinkState::Connected);
     drop((child, reader));
+}
+
+fn start_command(command: &str) -> RemoteStart {
+    RemoteStart {
+        agent_type: None,
+        command: Some(command.into()),
+        shell: Some("/bin/sh".into()),
+        cwd: None,
+        env: Vec::new(),
+        rows: 24,
+        cols: 80,
+        role: None,
+    }
+}
+
+/// A paste larger than the host's 1 MiB of room, typed while the agent is
+/// not reading, waits in the pane's writer rather than being dropped, and
+/// once the agent reads it arrives byte for byte; the daemon never had more
+/// than its window outstanding.
+#[test]
+fn a_large_paste_to_a_slow_reader_arrives_whole() {
+    let served = serve_host();
+    let out = served.dir.path().join("pasted");
+    let paste: Vec<u8> = (0..(3 << 19) + 4321)
+        .map(|i: usize| b'a' + (i % 26) as u8)
+        .collect();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(start_command(&format!(
+            "stty raw -echo; echo READY; sleep 2; head -c {} > '{}'; echo WROTE",
+            paste.len(),
+            out.display()
+        )))
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        child,
+        mut writer,
+        mut reader,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "READY");
+    let typed = paste.clone();
+    let typing = std::thread::spawn(move || writer.write_all(&typed).map(|()| writer));
+    read_until(&mut *reader, &mut seen, "WROTE");
+    let _writer = typing.join().unwrap().expect("the whole paste was taken");
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        paste,
+        "delivered byte for byte"
+    );
+    drop(child);
+}
+
+/// While keystrokes back up behind an agent that never reads, a kill still
+/// reaches it over the link (the host reports the kill, rather than the
+/// daemon giving up waiting for it), and the writer waiting for room is
+/// released with an error.
+#[test]
+fn a_kill_gets_through_while_input_is_backed_up() {
+    let served = serve_host();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let pty = launch
+        .start(start_command("stty raw -echo; echo READY; exec sleep 600"))
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut writer,
+        mut reader,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "READY");
+    let typing = std::thread::spawn(move || writer.write_all(&vec![b'x'; 4 << 20]));
+    // Long enough for the window to fill and the writer to wait.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!typing.is_finished(), "the writer waits for room");
+    let started = Instant::now();
+    child.kill().unwrap();
+    let status = child.wait().unwrap();
+    assert!(
+        started.elapsed() < super::KILL_CONFIRM_LIMIT,
+        "the kill was confirmed by the host: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !format!("{status:?}").contains("did not confirm"),
+        "{status:?}"
+    );
+    let typed = typing.join().unwrap();
+    assert!(typed.is_err(), "the waiting writer is released: {typed:?}");
+}
+
+/// A transport that hangs in `before_dial` for longer than the session's
+/// first-attach limit.
+#[derive(Debug)]
+struct Hangs;
+
+impl crate::agent_link::transport::LinkTransport for Hangs {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(async { Err(std::io::Error::other("never dialled")) })
+    }
+
+    fn describe(&self) -> String {
+        "hangs".into()
+    }
+}
+
+/// An attempt still running at the first-attach limit is cut off there, so
+/// the session ends when its message says it does: within the limit, not
+/// one attempt's own bound later.
+#[test]
+fn the_first_attach_limit_holds_against_an_attempt_that_hangs() {
+    let launch = RemoteLaunch::new(Arc::new(Hangs), false, None, Box::new(|| {}));
+    let started = Instant::now();
+    let mut pty = launch.start(start_command("true")).unwrap();
+    assert_eq!(launch.link_state(), super::LinkState::Starting);
+    let deadline = started + super::FIRST_ATTACH_LIMIT + Duration::from_secs(2);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the session outlived its first-attach limit"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(launch.link_state(), super::LinkState::Failed);
+}
+
+/// Tests that need the `e2e` build, whose host can hold its link down.
+#[cfg(feature = "e2e")]
+mod e2e_only {
+    use super::*;
+
+    /// A pane that attached once and then lost its host reads `reconnecting`.
+    /// Needs the `e2e` build, whose host can hold its link down.
+    #[test]
+    fn a_pane_that_lost_its_attached_host_is_reconnecting() {
+        let served = serve_host();
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        );
+        let pty = launch
+            .start(start_command("echo READY; exec sleep 600"))
+            .expect("starts");
+        let crate::agent_pty::AgentPty {
+            child, mut reader, ..
+        } = pty;
+        let mut seen = String::new();
+        read_until(&mut *reader, &mut seen, "READY");
+        assert_eq!(launch.link_state(), super::super::LinkState::Connected);
+        // Hold the link down: the host drops it and refuses new ones.
+        std::fs::write(
+            served
+                .dir
+                .path()
+                .join("state")
+                .join(crate::agent_host::E2E_DROP_LINK_FILE),
+            "",
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while launch.link_state() != super::super::LinkState::Reconnecting {
+            assert!(Instant::now() < deadline, "{:?}", launch.link_state());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(child);
+    }
+}
+
+/// An agent or a capability the link's owner has none of is removed from a
+/// relayed status event rather than passed on as the daemon's own.
+#[test]
+fn a_field_the_owner_lacks_is_not_relayed() {
+    let event = serde_json::json!({
+        "session_id": "s-1",
+        "agent_type": "claude_code",
+        "event_type": "thinking",
+        "timestamp": "2026-12-08T00:00:00Z",
+        "pane_id": "p",
+        "agent_id": "a-from-the-sandbox",
+        "token": "t-from-the-sandbox",
+    });
+    let out = super::relayable(format!("{event}\n").as_bytes(), &owner("p", None));
+    let line: serde_json::Value =
+        serde_json::from_slice(out.lines.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(line["pane_id"], "p");
+    assert!(line.get("agent_id").is_none(), "{line}");
+    assert!(line.get("token").is_none(), "{line}");
 }

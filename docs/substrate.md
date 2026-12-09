@@ -69,7 +69,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `anthropic_key_secret` | no | — | The Kubernetes Secret holding the Anthropic API key for Claude Code agents in Substrate, as `namespace/secret/key`. It names the Secret; the key itself is never in the settings (see [Run an agent in Substrate](#run-an-agent-in-substrate)). |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
-| `size.disk` | no | `20Gi` | Not applied yet: Substrate cannot size an agent's disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
+| `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
 
 `kubeconfig`, `context` and `token_file` show "decided when connecting" when unset, because the deck works them out when it connects.
 
@@ -108,7 +108,7 @@ A failing piece names its own fix in the check's output, and that line is the on
 
 ## Run an agent in Substrate
 
-Once a deck's Substrate settings are complete (run the connection check to make sure they work), its **New agent** form offers **Run in**, with **Local** (the deck's own machine, the default) and **Substrate**. Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.*` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
+Once a deck's Substrate settings are complete (run the connection check to make sure they work), its **New agent** form offers **Run in**, with **Local** (the deck's own machine, the default) and **Substrate**. Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.cpu` and `size.memory` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
 
 - **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
 - **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
@@ -128,7 +128,7 @@ The agent's card and its pane's border carry a badge that says where it runs:
 
 **What happens to the agent when a client or the deck goes away:**
 
-- Closing the TUI or the desktop app, or detaching from the deck, leaves the agent running; attach again to find it.
+- Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
 - Stopping the agent, or closing its pane, deletes its sandbox and everything in it, including the files it wrote.
 - Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. The daemon waits a few seconds for the deletes; a sandbox it could not delete in that time, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
 
