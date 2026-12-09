@@ -679,7 +679,8 @@ struct HubState {
     cancelled_handed: HashSet<String>,
     /// Issue #1784 (PR #2761 review): each addendum's task and worker pane,
     /// kept past its watch so a report releases only its own task's
-    /// addenda's saved bodies. Pruned at each report commit.
+    /// addenda's saved bodies. Only an addendum with a saved body has one,
+    /// pruned at a report commit once the spill ledger no longer holds it.
     addenda_tasks: HashMap<String, (String, String)>,
     /// Issue #1784 (PR #2761 review): addenda the worker took after their
     /// task's report was admitted, as (task, orchestrator, notice). Posted when
@@ -2071,14 +2072,15 @@ impl InboxHub {
                     missed_report: false,
                 },
             );
-            st.addenda_tasks.insert(
-                id.to_string(),
-                (task_id.to_string(), worker.pane_id.clone()),
-            );
             // PR #2761 review: a saved long body is held as its task's is,
             // until the task is retired, not on ordinary retention: the
-            // worker may need it again after taking the excerpt.
+            // worker may need it again after taking the excerpt. The map
+            // names its task for the report that releases it.
             if let Some((path, bytes)) = spill.take() {
+                st.addenda_tasks.insert(
+                    id.to_string(),
+                    (task_id.to_string(), worker.pane_id.clone()),
+                );
                 st.spills.own_task(path, id.as_str(), bytes, &worker);
                 self.record_spills(st);
             }
@@ -5596,7 +5598,6 @@ fn retire_reported_task(st: &mut HubState, now: Instant, task_id: &str, worker_p
     // by the addendum map, which outlives an acknowledged addendum's watch.
     // Another task's bodies on the pane are left alone.
     let HubState {
-        inbox,
         spills,
         addenda_tasks,
         ..
@@ -5607,7 +5608,10 @@ fn retire_reported_task(st: &mut HubState, now: Instant, task_id: &str, worker_p
                 .get(message)
                 .is_some_and(|(task, _)| task == task_id)
     });
-    addenda_tasks.retain(|id, (task, pane)| task != task_id && inbox.get(id, pane).is_some());
+    // An entry goes with the hold it names (PR #2761 review): kept while the
+    // spill ledger still holds that body, whatever the inbox history still
+    // remembers; a supersession or the worker's exit released the rest.
+    addenda_tasks.retain(|id, (task, _)| task != task_id && spills.holds_task(id));
 }
 
 fn remove_watch(st: &mut HubState, id: &str) -> Option<DelegateWatch> {
@@ -9758,7 +9762,7 @@ mod tests {
 
     /// Issue #1784 (PR #2761 review): a report releases its own task's
     /// addenda's saved bodies and no other task's, even an acknowledged one on
-    /// the same pane.
+    /// the same pane that the inbox's history has already forgotten.
     #[test]
     fn a_report_releases_only_its_own_tasks_addendum_bodies() {
         let dir = tempfile::tempdir().unwrap();
@@ -9779,6 +9783,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hub.test_take_acked("w", "wa").len(), 1);
+        // The inbox's bounded history forgets the acknowledged addendum; its
+        // task still holds the body (PR #2761 review).
+        hub.lock().inbox.forget_pane_history("w");
         {
             let mut st = hub.lock();
             retire_reported_task(&mut st, Instant::now(), "t1", "w");
