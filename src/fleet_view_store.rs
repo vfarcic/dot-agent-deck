@@ -573,6 +573,11 @@ pub struct FleetViewStore {
     /// waiting for. A read waits for it, so a registry lock that stays
     /// contended parks at most one blocking thread, not one per operation.
     reader: Arc<tokio::sync::Mutex<()>>,
+    /// TEST: how many operations have asked for the [`Self::serial`] turn,
+    /// so a test can tell that one reached it (issue #2736, fourth review:
+    /// reviewer N2, auditor S4).
+    #[cfg(test)]
+    turn_requests: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for FleetViewStore {
@@ -590,6 +595,18 @@ impl FleetViewStore {
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) -> impl Sized + '_ {
         self.lock()
+    }
+
+    /// TEST: how many operations have asked for the turn so far.
+    #[cfg(test)]
+    pub(crate) fn turn_requests_for_test(&self) -> usize {
+        self.turn_requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// TEST: hold the [`Self::serial`] turn, as a long Fleet operation would.
+    #[cfg(test)]
+    pub(crate) async fn hold_turn_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.serial.lock().await
     }
 
     /// [`Self::lock`] without waiting: `None` while another holder has it.
@@ -638,6 +655,9 @@ impl FleetViewStore {
         &self,
         deadline: tokio::time::Instant,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, DeckReadStalled> {
+        #[cfg(test)]
+        self.turn_requests
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tokio::time::timeout_at(deadline, self.serial.lock())
             .await
             .map_err(|_| DeckReadStalled)

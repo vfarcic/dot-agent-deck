@@ -115,9 +115,17 @@ export interface TypedStatus {
   cancellable: boolean;
 }
 
-/** Issue #2736 — a typed press the deck is posting to the agent's inbox (or was, when the post ended without an answer) because it couldn't check the box: the daemon names the inbox reason beside the typed state. */
+/** Issue #2736 — a typed press the deck is posting to the agent's inbox because it couldn't check the box: the daemon names the inbox reason beside the typed state. */
 function handingToInbox(ledger: TypedLedger): boolean {
   return ledger.route === "typed" && ledger.inboxReason === "cannot_check_input";
+}
+
+/**
+ * Issue #2736 (fourth review) — a press the deck posted, or was posting, to the agent's inbox because it couldn't check the box, whose delivery is uncertain with no detail saying why: the daemon reports a post that ended without an answer this way, on the inbox route in the ledger's `uncertain`, so it may or may not be in the inbox. The sentence names the route itself, so it is shown without the route's words. `undefined` for anything else.
+ */
+export function inboxHandoffUncertainWords(delivery: { route?: string; inboxReason?: string; state: string; detail?: string | null }, who: string): string | undefined {
+  if (delivery.route !== "inbox" || delivery.inboxReason !== "cannot_check_input" || delivery.state !== "uncertain" || delivery.detail) return undefined;
+  return `Not confirmed: the deck couldn't check that its input box was empty, so it tried to send this to ${who}'s inbox instead, and it may have reached it. Check its inbox before you send it again.`;
 }
 
 /** Where the press is now; `undefined` when it carries no typed state (an inbox press, or an older daemon's). */
@@ -128,8 +136,7 @@ export function typedStatus(ledger: TypedLedger, who: string): TypedStatus | und
     case "typing": return { text: ledger.route === "native" ? `Handed to ${who}…` : handingToInbox(ledger) ? `Sending to ${who}'s inbox…` : "Typing into its input box…", cancellable: false };
     case "delivered": return { text: "Delivered", cancellable: false };
     // Ruling 8: a native press whose start the agent's integration cannot prove may have reached it, and is never sent again on its own.
-    // Issue #2736: so may a press the deck was posting to the inbox when its post ended without an answer.
-    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its pane before you send it again.` : handingToInbox(ledger) ? `Not confirmed: it may have reached ${who}'s inbox. Check its inbox before you send it again.` : "Typed, not confirmed — check its pane", cancellable: false };
+    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its pane before you send it again.` : "Typed, not confirmed — check its pane", cancellable: false };
     case "failed": return { text: typedFailWords(ledger.failReason, who), cancellable: false };
     case "cancelled": return { text: "Cancelled: nothing was sent", cancellable: false };
     default: return { text: ledger.typedState.replace(/_/g, " "), cancellable: false };

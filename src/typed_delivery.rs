@@ -327,7 +327,10 @@ pub struct TypedPressResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
     /// On the inbox route, why the press was not typed or handed to the
-    /// agent's integration.
+    /// agent's integration. Issue #2736: also
+    /// [`InboxReason::CannotCheckInput`] beside [`Route::Typed`] while the
+    /// deck is posting a typed press to the agent's inbox (its state
+    /// [`TypedState::Typing`]), because it could not check the input box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_reason: Option<InboxReason>,
     /// The typed route's state as the answer leaves the daemon.
@@ -611,7 +614,10 @@ pub struct TypedLedger {
     /// inbox verb.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
-    /// On the inbox route, why ([`InboxReason`]).
+    /// On the inbox route, why ([`InboxReason`]). Issue #2736: also
+    /// [`InboxReason::CannotCheckInput`] beside [`Route::Typed`] while the
+    /// deck is posting a typed press to the agent's inbox (its state
+    /// [`TypedState::Typing`]), because it could not check the input box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_reason: Option<InboxReason>,
     /// The typed or native route's state.
@@ -828,10 +834,13 @@ enum ClaimPhase {
 ///
 /// - Ended before the inbox was asked ([`Self::posting`] not called): the
 ///   press waits again, due at once, and nothing was posted.
-/// - Ended while the inbox was being asked, with no answer: the post may
-///   have gone in, so the press ends unconfirmed
+/// - Ended while the inbox was taking the post in, with no answer: the
+///   post may have gone in, so the press ends unconfirmed
 ///   ([`TypedDeliveryStore::inbox_claim_uncertain`]): never posted again on
-///   its own, never read as unsent.
+///   its own, never read as unsent, and read on the inbox route
+///   ([`Delivery::ledger`]). Fourth review (auditor S1): only a panic inside
+///   the insertion itself ends here, since the id is recorded as soon as the
+///   message is in, before any file work.
 /// - Ended once the inbox took it ([`Self::accepted`]): the press ends on
 ///   the inbox route with that message's id
 ///   ([`TypedDeliveryStore::sent_to_inbox`]).
@@ -855,9 +864,10 @@ impl InboxClaim<'_> {
         &self.post
     }
 
-    /// The inbox is about to be asked to take the post: from now until
+    /// The inbox is about to take the post in: from now until
     /// [`Self::accepted`] or [`Self::refused`], an end cannot tell whether it
-    /// went in.
+    /// went in. Call it right before the insertion, and [`Self::accepted`]
+    /// right after it, before any other work.
     pub fn posting(&mut self) {
         self.phase = ClaimPhase::Posting;
     }
@@ -944,17 +954,22 @@ pub struct Delivery {
     /// a cancel and every waiting-only change refuse it meanwhile. Third
     /// review (auditor S2): its ledger names the inbox handoff
     /// ([`InboxReason::CannotCheckInput`] beside the typing state) rather
-    /// than reading as typed into the box, and so does a press whose post
-    /// ended uncertain ([`TypedDeliveryStore::inbox_claim_uncertain`]).
+    /// than reading as typed into the box. A press whose post ended
+    /// uncertain ([`TypedDeliveryStore::inbox_claim_uncertain`]) keeps the
+    /// mark and reads on the inbox route ([`Self::inbox_uncertain`]).
     pub inbox_claimed: bool,
 }
 
 impl Delivery {
     /// The ledger fields this delivery shows.
     pub fn ledger(&self) -> TypedLedger {
-        if self.route == Route::Inbox {
+        if self.route == Route::Inbox || self.inbox_uncertain() {
             // Issue #2736: posted to the inbox once the deck could not check
             // the box; the inbox's state is what the ledger shows now.
+            // Fourth review (auditor B1): so is a press whose post ended
+            // without an answer, with no typed state: beside the legacy
+            // `uncertain` it reads as an inbox delivery not confirmed, to
+            // every client, and never as text typed into the pane.
             return TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
         }
         TypedLedger {
@@ -982,6 +997,14 @@ impl Delivery {
     /// ([`TypedDeliveryStore::claim_inbox_post`]).
     pub fn claimed_for_inbox(&self) -> bool {
         self.inbox_claimed && self.route == Route::Typed && self.state == TypedState::Typing
+    }
+
+    /// Issue #2736 (fourth review, auditor B1 and S3): its post to the
+    /// inbox ended without an answer
+    /// ([`TypedDeliveryStore::inbox_claim_uncertain`]): it may be in the
+    /// agent's inbox.
+    pub fn inbox_uncertain(&self) -> bool {
+        self.inbox_claimed && self.route == Route::Typed && self.state == TypedState::Unconfirmed
     }
 
     /// A native press handed over and not yet taken: it waits on the inbox,
@@ -1283,7 +1306,9 @@ impl TypedDeliveryStore {
             Some(delivery) => {
                 let ledger = delivery.ledger();
                 // Issue #2736 (third review, auditor S2): a press claimed for
-                // the inbox says so.
+                // the inbox says so; fourth review (auditor B1): one whose
+                // post ended without an answer reads on the inbox route.
+                result.route = ledger.route.or(result.route);
                 result.inbox_reason = ledger.inbox_reason;
                 result.state = ledger.typed_state;
                 result.wait_reason = ledger.wait_reason;
@@ -1820,8 +1845,9 @@ impl TypedDeliveryStore {
     /// post may have gone in. The press ends [`TypedState::Unconfirmed`],
     /// still marked as the inbox handoff ([`Delivery::inbox_claimed`]), so it
     /// is never posted again on its own and never reads as unsent: the user
-    /// checks the agent's inbox before sending it again.
-    pub fn inbox_claim_uncertain(&self, id: &str) -> bool {
+    /// checks the agent's inbox before sending it again. Only
+    /// [`InboxClaim`]'s end calls it.
+    fn inbox_claim_uncertain(&self, id: &str) -> bool {
         let mut inner = self.lock();
         let Some(d) = inner
             .deliveries
@@ -1918,19 +1944,17 @@ impl TypedDeliveryStore {
     }
 
     /// Cancel `id` while it waits: the cancelled delivery, or the refusal
-    /// code ([`CODE_UNKNOWN_DELIVERY`], [`CODE_NOT_WAITING`]) with its
-    /// current state and failure reason.
-    #[allow(clippy::type_complexity)]
-    pub fn cancel(
-        &self,
-        id: &str,
-    ) -> Result<Delivery, (&'static str, Option<(TypedState, Option<FailReason>)>)> {
+    /// code ([`CODE_UNKNOWN_DELIVERY`], [`CODE_NOT_WAITING`]) with the
+    /// delivery as the refusal found it, read under the same lock (issue
+    /// #2736, fourth review, reviewer S2), so every field of a refusal comes
+    /// from one state.
+    pub fn cancel(&self, id: &str) -> Result<Delivery, (&'static str, Option<Box<Delivery>>)> {
         let mut inner = self.lock();
         let Some(d) = inner.deliveries.get_mut(id) else {
             return Err((CODE_UNKNOWN_DELIVERY, None));
         };
         if d.state != TypedState::Waiting {
-            return Err((CODE_NOT_WAITING, Some((d.state, d.fail_reason))));
+            return Err((CODE_NOT_WAITING, Some(Box::new(d.clone()))));
         }
         d.state = TypedState::Cancelled;
         d.wait_reason = None;
@@ -2787,7 +2811,10 @@ mod tests {
         );
         let (code, current) = store.cancel(&d.id).unwrap_err();
         assert_eq!(code, CODE_NOT_WAITING);
-        assert_eq!(current, Some((TypedState::Typing, None)));
+        assert_eq!(
+            current.map(|d| (d.state, d.fail_reason)),
+            Some((TypedState::Typing, None))
+        );
         assert!(!store.start_typing(&d.id), "not typed as well");
         assert!(
             store

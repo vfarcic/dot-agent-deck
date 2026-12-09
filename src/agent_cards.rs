@@ -2983,33 +2983,18 @@ impl CardStore {
             .and_then(|slot| slot.deliveries.back().map(|d| d.message_id.clone()))
     }
 
-    /// Issue #2736: the delivery recorded under `message_id` is the inbox
-    /// message `inbox_id` now, on the inbox route `typed` names. Whether
-    /// one was.
-    fn move_delivery(
+    /// Issue #2736 (fourth review): the latest delivery the card of
+    /// `agent_id` in `pane_id` records, for a test.
+    #[cfg(test)]
+    pub(crate) fn delivery_record_for_test(
         &self,
-        message_id: &str,
-        inbox_id: &str,
-        typed: &crate::typed_delivery::TypedLedger,
-    ) -> bool {
-        let mut inner = self.lock();
-        inner.epoch += 1;
-        let epoch = inner.epoch;
-        for slot in inner.slots.values_mut() {
-            if let Some(delivery) = slot
-                .deliveries
-                .iter_mut()
-                .find(|d| d.message_id == message_id)
-            {
-                delivery.message_id = inbox_id.to_string();
-                delivery.typed = typed.clone();
-                delivery.state = DELIVERY_QUEUED.into();
-                delivery.detail = None;
-                slot.epoch = epoch;
-                return true;
-            }
-        }
-        false
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Option<CardDeliveryRecord> {
+        self.lock()
+            .slots
+            .get(&entry_key(pane_id, agent_id))
+            .and_then(|slot| slot.deliveries.back().cloned())
     }
 
     fn record_delivery(&self, key: &str, record: CardDeliveryRecord) {
@@ -3483,9 +3468,9 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
                 // inbox, so the inbox message's from then on, and never
                 // "delivered" under the typed press's id. Third review
                 // (auditor B1): the commit moves the record onto the inbox
-                // message itself ([`follow_typed_to_inbox`]), so the card
-                // follows it even when `move_typed_press_to_inbox` has not
-                // run, or never does.
+                // message itself ([`follow_typed_to_inbox`]). Fourth review
+                // (auditor S2): that is the only move; every read of the
+                // cards refreshes them first, so no task waits to make it.
                 if let Some(inbox_id) = delivery.inbox_id {
                     states.insert(format!("{TYPED_INBOX_KEY}{id}"), (inbox_id, None));
                 }
@@ -3523,9 +3508,9 @@ const TYPED_INBOX_KEY: &str = "typed-inbox:";
 
 /// Issue #2736 (third review, auditor B1): when `delivery` records a typed
 /// press the deck posted to the agent's inbox, move it onto that inbox
-/// message, in the message's state (queued while that is not known), the
-/// move [`move_typed_press_to_inbox`] makes, so a card whose move never ran
-/// is repaired by its next refresh. Whether it was moved.
+/// message, in the message's state (queued while that is not known), at
+/// the card's next refresh, which every read of the cards makes first
+/// (fourth review, auditor S2). Whether it was moved.
 fn follow_typed_to_inbox(
     delivery: &mut CardDeliveryRecord,
     states: &HashMap<String, (String, Option<String>)>,
@@ -5018,24 +5003,6 @@ pub(crate) async fn note_inbox_route(
     }
 }
 
-/// Issue #2736: typed card press `delivery_id` was posted to the agent's
-/// inbox as `inbox_id` instead: the card's record of it follows the inbox
-/// message from now on, with `typed`
-/// ([`crate::typed_delivery::TypedLedger::inbox`]) saying why.
-pub(crate) async fn move_typed_press_to_inbox(
-    registry: &Arc<AgentPtyRegistry>,
-    state: &crate::state::SharedState,
-    delivery_id: &str,
-    inbox_id: &str,
-    typed: crate::typed_delivery::TypedLedger,
-) {
-    let store = registry.agent_cards();
-    let _turn = store.serial.lock().await;
-    if store.move_delivery(delivery_id, inbox_id, &typed) {
-        refresh_in_turn(registry, state).await;
-    }
-}
-
 /// Issue #2620: the batch's distinct entries, each with the request id a
 /// single press of it runs under ([`batch_entry_request_id`]) and the press
 /// itself, confirmed by the batch's own confirmation.
@@ -5083,7 +5050,10 @@ pub(crate) fn post_card_message(
     body: String,
 ) -> Result<String, String> {
     let prepared = prepare_card_message(registry, pane_id, agent_id, reason, subject, body)?;
-    commit_card_message(registry, prepared)
+    match commit_card_message(registry, prepared) {
+        Ok(posted) => Ok(posted.finish(registry)),
+        Err(refused) => Err(refused.why),
+    }
 }
 
 /// Issue #2736 (third review, auditor S4): a card message checked and with
@@ -5159,28 +5129,77 @@ pub(crate) fn prepare_card_message(
     })
 }
 
+/// Issue #2736 (fourth review, auditor S1): a card message the inbox took
+/// ([`commit_card_message`]), with the file work and the hand-over to the
+/// agent's receipt receivers still to do ([`Self::finish`]), outside any
+/// turn the commit ran in.
+#[must_use = "the inbox took the message; finish it to hand it over"]
+#[derive(Debug)]
+pub(crate) struct PostedCardMessage {
+    id: String,
+    to: crate::inbox::Recipient,
+    spilled: bool,
+}
+
+impl PostedCardMessage {
+    /// The inbox message's id.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Record the body it saved, and hand it to the agent's receipt
+    /// receivers ([`crate::inbox_hub::InboxHub::finish_owned_post`]): file
+    /// work, so never inside a turn other operations wait for. The inbox
+    /// message's id.
+    pub(crate) fn finish(self, registry: &Arc<AgentPtyRegistry>) -> String {
+        registry.inbox().finish_owned_post(&self.to, self.spilled);
+        self.id
+    }
+}
+
+/// Issue #2736 (fourth review, auditor S1): the inbox did not take a card
+/// message: why, and the body saved for it, which its holder drops (removing
+/// the file) once it has left any turn it holds.
+#[derive(Debug)]
+pub(crate) struct CommitRefused {
+    pub(crate) why: String,
+    /// Held for its drop, which removes the file.
+    pub(crate) _spill: crate::inbox_hub::MintedSpill,
+}
+
 /// The second half of [`post_card_message`]: post `prepared`, refused unless
 /// the generation it was prepared for still holds its pane, checked again
-/// under the inbox's lock right before it goes in. Quick: nothing is saved
-/// here. The inbox message's id.
+/// under the inbox's lock right before it goes in. Issue #2736 (fourth
+/// review, auditor S1): it writes no file and hands nothing over: the
+/// message goes in and its saved body is owned in memory, in one section of
+/// the inbox's lock, and the rest is [`PostedCardMessage::finish`]'s.
 pub(crate) fn commit_card_message(
     registry: &Arc<AgentPtyRegistry>,
     prepared: PreparedCardMessage,
-) -> Result<String, String> {
+) -> Result<PostedCardMessage, CommitRefused> {
     let PreparedCardMessage {
         pane_id,
         live,
         to,
         content,
-        spill,
+        mut spill,
     } = prepared;
+    let spilled = spill.path().is_some();
     let still_live = || registry.pane_current_agent_id(&pane_id).as_deref() == Some(live.as_str());
-    let id = registry
+    match registry
         .inbox()
-        .post_direct_where(to, content, &still_live)
-        .map_err(|e| format!("the deck's inbox did not take the message: {e}"))?;
-    registry.inbox().own_spill(spill, &id);
-    Ok(id.to_string())
+        .post_direct_owning_where(&to, content, &mut spill, &still_live)
+    {
+        Ok(id) => Ok(PostedCardMessage {
+            id: id.to_string(),
+            to,
+            spilled,
+        }),
+        Err(e) => Err(CommitRefused {
+            why: format!("the deck's inbox did not take the message: {e}"),
+            _spill: spill,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -5188,7 +5207,7 @@ mod tests {
     use super::*;
     use crate::card_catalog::resolve;
 
-    /// Scenario: An agent card's typed press waits past the inbox bound; the deck claims it, and the typed store ends it on the inbox route before the card's record has moved onto the inbox message. The card's delivery states never read it as delivered under the typed press's id, while claimed or after, and the move then puts the record on the inbox message, queued (issue #2736, second review: reviewer B2.1).
+    /// Scenario: An agent card's typed press waits past the inbox bound; the deck claims it, and the typed store ends it on the inbox route before the card's record has moved onto the inbox message. The card's delivery states never read it as delivered under the typed press's id, while claimed or after, and the card's next refresh puts the record on the inbox message, queued (issue #2736, second review: reviewer B2.1; fourth review: auditor S2).
     #[test]
     fn typed_delivery_a_card_never_reads_an_inbox_handoff_as_delivered() {
         use crate::typed_delivery::{InboxPost, InboxReason, Route, TypedLedger, WaitReason};
@@ -5247,17 +5266,6 @@ mod tests {
                 repaired.message_id.as_str(),
                 repaired.state.as_str(),
                 &repaired.typed
-            ),
-            ("m-inbox", DELIVERY_QUEUED, &inbox)
-        );
-        assert!(store.move_delivery(&d.id, "m-inbox", &inbox));
-        let inner = store.lock();
-        let record = &inner.slots[&entry_key("p1", "1")].deliveries[0];
-        assert_eq!(
-            (
-                record.message_id.as_str(),
-                record.state.as_str(),
-                &record.typed
             ),
             ("m-inbox", DELIVERY_QUEUED, &inbox)
         );

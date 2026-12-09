@@ -778,7 +778,7 @@ export interface FleetDelivery {
    * made with an inbox verb (an older daemon).
    */
   route?: string;
-  /** Issue #2620 — on the `inbox` route, why the press went there (`integration_outdated`, `integration_not_connected`, `no_input_signal`, `screen_not_recognised`). */
+  /** Issue #2620 — on the `inbox` route, why the press went there (`integration_outdated`, `integration_not_connected`, `no_input_signal`, `screen_not_recognised`, `cannot_check_input`). Issue #2736: `cannot_check_input` also rides beside the `typed` route while the deck is posting a typed press to the inbox. */
   inboxReason?: string;
   typedState?: string;
   waitReason?: string;

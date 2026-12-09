@@ -8,7 +8,7 @@ import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, di
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge } from "../lib/fleetPage";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
-import { FLEET_UPDATED_VIEW_LINE, typedRouteWords, typedStatus } from "../lib/typedDelivery";
+import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -1245,6 +1245,8 @@ function deliveryWords(delivery: FleetDelivery): { route?: string; state: string
   const route = typedRouteWords(delivery.route, delivery.inboxReason);
   const typed = typedStatus(delivery, "the dispatcher");
   if (typed !== undefined) return { ...(route !== undefined ? { route } : {}), state: typed.text, cancellable: typed.cancellable };
+  const uncertain = inboxHandoffUncertainWords(delivery, "the dispatcher");
+  if (uncertain !== undefined) return { state: uncertain, cancellable: false };
   return { ...(route !== undefined ? { route } : {}), state: own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " "), cancellable: false };
 }
 
