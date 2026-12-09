@@ -19942,10 +19942,9 @@ mod tests {
             })
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            // The probe connection is itself counted; wait for it to drain.
-            if tokio::net::UnixStream::connect(&sock).await.is_ok() {
-                break;
+        let probe = loop {
+            if let Ok(probe) = tokio::net::UnixStream::connect(&sock).await {
+                break probe;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -19953,7 +19952,14 @@ mod tests {
                 sock.display()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        };
+        // The probe connection is itself counted, by the task the server
+        // spawns once it accepts it, which can run after the probe is closed.
+        // So the probe is held open until it is counted and only then closed
+        // and drained: a count of zero read before the server got to it would
+        // let it be counted later, beside the connection a test then opens.
+        wait_for_client_count(&counter, 1, Duration::from_secs(5)).await;
+        drop(probe);
         wait_for_client_count(&counter, 0, Duration::from_secs(5)).await;
         (dir, sock, counter, server)
     }
