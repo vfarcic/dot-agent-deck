@@ -532,7 +532,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   */
   const viewKey = view.kind === "list" || view.kind === "dismissAll" ? view.kind : view.kind === "details" ? `details:${view.id}:${view.show?.reports_from ?? "-"}` : `${view.kind}:${view.id}`;
   const token = [target.deckId, target.instance, opening, ordered.map((candidate) => candidate.id).join(","), selected?.id ?? "", viewKey].join("\u0000");
-  useLayoutEffect(() => publishInterruptedDialog({ token, covered: () => overlayAbove(ref.current) }), [ref, token]);
+  const dialog = [target.deckId, target.instance, opening].join("\u0000");
+  useLayoutEffect(() => publishInterruptedDialog({ token, dialog, covered: () => overlayAbove(ref.current) }), [ref, token, dialog]);
 
   /* Reviewer 5 — the selected row stays in view; a key that moved the selection from a row moves focus with it. */
   const listRef = useRef<HTMLUListElement>(null);
